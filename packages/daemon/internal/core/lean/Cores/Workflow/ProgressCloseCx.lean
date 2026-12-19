@@ -14,9 +14,10 @@ which wants agents, has an open task with no next move (`¬ Progressing`). Every
 (`decide +kernel`); the needs' rank is given where a task needs another.
 
 - `cx_mergeAtClosedPull`: the merge at rest while the issue holds no pull request (neither open, merged nor closed), a
-  state of `Inv` the close leaves with no next move. The fact that once reached it, the merger's report while the
-  issue holds no pull request, is refused now (`merger_report_refused`, merger-no-pull-refused; planted in
-  `Faults/MergeAtClosedPull.lean`).
+  state of `Inv` the close leaves with no next move. The merger's report while the issue holds no pull request is
+  refused now (`merger_report_refused`, merger-no-pull-refused; that route planted in `Faults/MergeAtClosedPull.lean`),
+  but one fact still reaches it: the merger's report taken while the pull request is open, then GitHub's write emptying
+  the unmerged pull request (`fact_mergeAtClosedPull`), so `factKeepsProgress_false : ¬ FactKeepsProgress step`.
 - `cx_finishedAttesterVerifying` (a done attester while a task verifies: the rerun's guard (a)),
   `cx_ownAttestationStale` (one implementing task, which the stale-evidence rerun skips) and `cx_workNotStandingImpl`
   (a wait whose work does not stand, of a task that implements).
@@ -58,7 +59,6 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
@@ -264,14 +264,16 @@ def mergerReport : Report :=
 /-- The close leaves the merge at rest as it is. -/
 theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] = mergeAtRest := by decide +kernel
 
-/-- **Invariant gap (the merge at rest on a pull request the record does not hold).** Task `m` stands idle at its merge,
+/-- **Copy defect (the merge at rest on a pull request the record does not hold).** Task `m` stands idle at its merge,
 the merger's run is open at that place in the generation, its row is completed, and the issue's own pull request is
 neither open, nor merged, nor closed. The close changes nothing: the settle keeps the run (its task stands idle at its
 place, `runOver`), no pass of the settle moves a task idle at its merge, and no agent waits. No case of `NextMove` reads
 the configuration: the report is taken (M3 needs it owed), M8 needs the pull request open, M7's merge notices need it
-merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. The fact that
-once reached it, the merger's report while the issue holds no pull request, is refused now (`merger_report_refused`);
-whether another fact completes a merger's row while the issue holds no pull request is not read here. -/
+merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. The merger's
+report while the issue holds no pull request is refused now (`merger_report_refused`), but a fact reaches the
+configuration another way: the merger's report taken while the pull request is open, then GitHub's write emptying the
+unmerged pull request, which `GitHubWrite` admits (`ClearEarlierRunPullRequest`, `workflow/pullrequest.go:1751-1766`)
+(`fact_mergeAtClosedPull`). -/
 theorem cx_mergeAtClosedPull :
     Inv mergeAtRest ∧ Inv (closeFact step mergeAtRest 300 []) ∧ CloseOK step 300 [] mergeAtRest ∧
       Kept (closeFact step mergeAtRest 300 []) ∧ ¬ NoMergeAtClosedPull (closeFact step mergeAtRest 300 []) ∧
@@ -296,6 +298,58 @@ theorem merger_report_refused :
       (step mergeOwed (NewReport 200 mergerReport)).2.map (·.refuse.code) = ["MERGE_NO_PULL_REQUEST"] :=
   ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), by decide +kernel,
     by decide +kernel, by decide +kernel⟩
+
+/-- `mergeOwed` with the issue's own pull request open at `hp`. -/
+def mergeOwedOpen : State :=
+  { mergeOwed with pullRequest := { (default : PullRequest) with head := "hp", state := PullRequestOpen } }
+
+/-- The state the merger's report leaves of `mergeOwedOpen`: taken, the merger's row completed at 200. -/
+def mergeTaken : State := (step mergeOwedOpen (NewReport 200 mergerReport)).1
+
+/-- GitHub's write that empties the issue's unmerged pull request (`GitHubWrite`: "An unmerged pull request's fields
+may empty", `ClearEarlierRunPullRequest`, `workflow/pullrequest.go:1751-1766`; `links.go:193`). -/
+def pullCleared (s : State) : State := { s with pullRequest := default }
+
+/-- The fact: the merger's report at 200 while the pull request is open, GitHub's write emptying it, then the close at
+300 with no engine acts. -/
+def clearFact : List Act := [.event (NewReport 200 mergerReport), .write (pullCleared mergeTaken)]
+
+/-- GitHub's write that empties the unmerged pull request meets `GitHubWrite`: no merge to main to keep, every row
+and task as they were. -/
+theorem pullCleared_write : GitHubWrite mergeTaken (pullCleared mergeTaken) :=
+  ⟨fun h => absurd h.1 (by decide +kernel), fun _ _ _ => rfl, rfl, fun _ _ => ⟨rfl, id⟩, rfl⟩
+
+/-- **A fact reaches the merge at rest on a pull request the record does not hold.** From `mergeOwedOpen`, which keeps
+the invariant and where `m` has M3 (its report is owed), the merger's report is taken (its row completed, no effect:
+the pull request is open, so `MERGE_NO_PULL_REQUEST` does not refuse it), GitHub's write empties the unmerged pull
+request (`pullCleared_write`), and the close leaves `m` idle at its merge with its report taken and no pull request, so
+with no next move. -/
+theorem fact_mergeAtClosedPull :
+    Inv mergeOwedOpen ∧ NextMove (fun _ => True) mergeOwedOpen mergeTask ∧
+      FactActs step 300 [] mergeOwedOpen [] clearFact ∧
+      factOf step mergeOwedOpen clearFact 300 [] = pullCleared mergeTaken ∧
+      Inv (factOf step mergeOwedOpen clearFact 300 []) ∧
+      ¬ NoMergeAtClosedPull (factOf step mergeOwedOpen clearFact 300 []) ∧
+      ¬ Progressing (fun _ => True) (factOf step mergeOwedOpen clearFact 300 []) := by
+  have hf : factOf step mergeOwedOpen clearFact 300 [] = pullCleared mergeTaken := by decide +kernel
+  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), ?_, hf, ?_, ?_, ?_⟩
+  · refine ⟨trivial, by decide +kernel, by decide +kernel, trivial, _, [],
+      EngineWrite.gitHub mergeTaken (pullCleared mergeTaken) (fun _ h _ => absurd h (by decide +kernel))
+        pullCleared_write, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, ?_⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  · rw [hf]; inv_dec (fun _ => 0)
+  · rw [hf]; decide +kernel
+  · rw [hf]
+    exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+        (by decide +kernel) (by decide +kernel) (by decide +kernel))
+
+/-- **Progress over a fact is false over the copy**: the merger's report while the pull request is open, then GitHub's
+write emptying it (`fact_mergeAtClosedPull`), its close with no engine acts (`mid = []`). -/
+theorem factKeepsProgress_false : ¬ FactKeepsProgress step := by
+  intro h
+  obtain ⟨hI, -, hF, -, -, -, hP⟩ := fact_mergeAtClosedPull
+  exact hP (h (fun _ => True) mergeOwedOpen clearFact 300 [] hI hF (fun _ _ _ => trivial)).2
 
 /-! ## A pull request that moved after the pass: the copy returns the task -/
 
@@ -771,6 +825,12 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms cx_mergeAtClosedPull
 /-- info: 'Workflow.Progress.Close.Cx.merger_report_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merger_report_refused
+/-- info: 'Workflow.Progress.Close.Cx.pullCleared_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pullCleared_write
+/-- info: 'Workflow.Progress.Close.Cx.fact_mergeAtClosedPull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fact_mergeAtClosedPull
+/-- info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms factKeepsProgress_false
 /-- info: 'Workflow.Progress.Close.Cx.pullMoved_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullMoved_control
 /-- info: 'Workflow.Progress.Close.Cx.pullMoved_answer_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

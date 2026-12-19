@@ -1,6 +1,6 @@
 import Cores.Workflow.Progress
 import Cores.Workflow.ProgressClose
-import Cores.Workflow.ProgressKept
+import Cores.Workflow.ProgressKeptAll
 
 /-!
 # The guarantee as it is stated: progress over a fact and over a run, the close's exclusions carried
@@ -10,6 +10,17 @@ configurations `Close.Excluded` names (`ProgressClose.lean`): each is a state to
 built as a counterexample and named as a #10082 defect. So the guarantee is stated in two parts: the invariant after
 every fact, unconditionally, and a next move for every open task where the fact's result is not excluded.
 
+The start state keeps, beside the invariant `Inv`, the invariants of the evidence and the plan every fact keeps
+(`KeptAll`, `ProgressKeptAll.lean`: `Kept`, `Heads.HeadsKept`, `SelfFrame`), and each fact reads the loader's and the
+events' contracts beside its contract `FactActs` (`FactLoads`; a run's, `FactsLoads`). With them three of the excluded
+configurations hold of no state a fact leaves, so the guarantee states only the rest (`Close.StatedExcluded`):
+
+- `headsRecorded` (`Close.HeadsRecorded`, a pass at no head) by `Heads.headsRecorded_of_inv` (`ProgressHeads.lean`);
+- `ownAttestationStale` and `failedAtHead` (an attester that implements holds stale or failed evidence of itself) by
+  `SelfCovStep.excludes_of_frame` (`ProgressSelfCoveredStep9.lean`).
+
+`ProgressKeptAll.excluded_of_stated` gives `Close.Excluded` back from them.
+
 The statements live here, apart from their proof (`ProgressFact.lean`), so that a planted fault can refute them
 without building the proof of the close.
 -/
@@ -17,27 +28,29 @@ without building the proof of the close.
 namespace Workflow
 namespace Progress
 
-open Close (Excluded)
+open Close (StatedExcluded)
 
-/-- **Progress over a fact, the close's exclusions carried**: every fact whose acts meet the contract, from a state that
-keeps the invariant and the evidence's invariants (`Kept`, `ProgressKept.lean`), keeps the invariant; and where its
-result holds none of the excluded configurations and each notice the result owes reaches its recipient, every open
-task of an issue that wants agents has a next move. -/
+/-- **Progress over a fact, the close's stated exclusions carried**: every fact whose acts meet the contract and whose
+loads meet the loader's and the events' contracts (`FactLoads`), from a state that keeps the invariant and the
+invariants of the evidence and the plan (`KeptAll`), keeps the invariant; and where its result holds none of the stated
+excluded configurations (`Close.StatedExcluded`) and each notice the result owes reaches its recipient, every open task
+of an issue that wants agents has a next move. -/
 def FactKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    Inv s → Kept s → FactActs stepFn «at» mid s [] acts →
+    Inv s → KeptAll s → FactActs stepFn «at» mid s [] acts → FactLoads stepFn s acts «at» mid →
     Inv (factOf stepFn s acts «at» mid) ∧
-      (Excluded (factOf stepFn s acts «at» mid) →
+      (StatedExcluded (factOf stepFn s acts «at» mid) →
         (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
         Progressing reaches (factOf stepFn s acts «at» mid))
 
-/-- **Progress over a run, the close's exclusions carried**: at every state a run of facts reaches from one that keeps
-the invariant and `Kept`, where that state holds none of the excluded configurations and each notice it owes reaches
-its recipient, every open task of an issue that wants agents has a next move. -/
+/-- **Progress over a run, the close's stated exclusions carried**: at every state a run of facts reaches from one
+that keeps the invariant and `KeptAll`, its facts meeting the contract and their loads the loader's and the events'
+contracts (`FactsLoads`), where that state holds none of the stated excluded configurations and each notice it owes
+reaches its recipient, every open task of an issue that wants agents has a next move. -/
 def RunKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s → Kept s →
-    FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
-      Excluded (runFacts stepFn s (facts.take k)) →
+  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s → KeptAll s →
+    FactsOK stepFn s facts → FactsLoads stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
+      StatedExcluded (runFacts stepFn s (facts.take k)) →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
 

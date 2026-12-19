@@ -24,9 +24,10 @@ engine's re-admission of the orphan into the next generation, which carries the 
 
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `t` open with no next move (`stuck`): passed, no run, so no
   read can be asked, nothing it waits for.
-- `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
-  (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `Kept` (its one pass records a read
-  head): its result holds none of them (`planted_excluded`). `t` carries its test's pass of `a` (`tPass`); without it
+- `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's stated exclusions
+  carried (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `KeptAll` (`before_keptAll`:
+  its one pass records a read head), under the fact's loads (`acts_loads`): its result holds none of the exclusions
+  (`planted_excluded`). `t` carries its test's pass of `a` (`tPass`); without it
   the settle's pass, which the plant shares with the copy, rejoins `t` for its stale evidence (`ownEvidenceStale`,
   `Step.lean:505-509`), and nothing stalls.
 - `control`: the copy's `step` on the same fact rejoins `t`: running at its attesting place, waiting for its join (M5).
@@ -153,15 +154,16 @@ theorem not_finishedAttesterUncovered {s : State}
   rw [hf] at this
   exact absurd this (by decide)
 
-/-- A fact's close leaves a result that holds none of the close's exclusions, in an issue that wants agents, with an
-open task that has no next move: the guarantee with the exclusions carried fails for the step. -/
+/-- A fact's close leaves a result that holds none of the close's stated exclusions, in an issue that wants agents,
+with an open task that has no next move: the guarantee with the stated exclusions carried fails for the step. -/
 theorem refute_excluded_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act}
-    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
-    (hX : Close.Excluded (factOf stepFn s acts at_ mid)) (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
+    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hK : Progress.KeptAll s) (hA : FactActs stepFn at_ mid s [] acts)
+    (hL : Progress.FactLoads stepFn s acts at_ mid) (hX : Close.StatedExcluded (factOf stepFn s acts at_ mid))
+    (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgressExcluded stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA hL).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
@@ -230,6 +232,9 @@ task, `t`, does not merge (`PassedNoMerge`). -/
 theorem before_kept : Progress.Kept before :=
   ⟨by unfold Progress.PassReadHead; decide +kernel, by unfold Progress.PassedNoMerge; decide +kernel⟩
 
+/-- `before` keeps every invariant of the evidence and the plan (`KeptAll`), decided. -/
+theorem before_keptAll : Progress.KeptAll before := ⟨before_kept, by decide +kernel, by decide +kernel⟩
+
 /-- Before the fact `t` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
   .read (by decide +kernel) (by decide +kernel)
@@ -244,6 +249,22 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
     FactActs stepFn 100 [] before [] acts := by
   refine ⟨trivial, handOffs readmitted, [], readmit_write,
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
+
+/-- The fact meets `FactActsN` (`FactActs` with the loader's frame after its write; no report). -/
+theorem acts_okN (stepFn : State → Event → State × List Effect)
+    (h1 : IdsPositive (stepFn readmitted (NewSettle 100)).2)
+    (h2 : IdsPositive (stepFn (stepFn readmitted (NewSettle 100)).1
+      (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
+    FactActsN stepFn 100 [] before [] acts := by
+  refine ⟨trivial, handOffs readmitted, [], readmit_write,
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
+
+/-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, its write narrowed
+(`Progress.ReplanOK`: no replan) with the rows sorted, no act inside its close, and its result's lines of the shape. -/
+theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
+  ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
+    ⟨Progress.writeNarrowed_of (by decide +kernel) (by decide +kernel), by decide +kernel, trivial⟩, trivial,
+    by decide +kernel⟩
 
 /-- With the plant, `t` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; no run of it stands in the generation, so no read is due; `a` is done and no other task attests. -/
@@ -267,12 +288,15 @@ the guarantee leaves out (`t`'s own attestation covers `a`, `tPass`). -/
 theorem planted_excluded : Close.Excluded planted := by
   constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
-/-- Row 5's third rule refutes the registered guarantee, the close's exclusions carried (`FactKeepsProgressExcluded`,
-`ProgressStated.lean`): the same fact, whose result is not excluded. -/
+/-- Row 5's third rule refutes the registered guarantee, the close's stated exclusions carried
+(`FactKeepsProgressExcluded`, `ProgressStated.lean`): the same fact from `before`, which keeps `KeptAll`, under its
+loads, whose result is not excluded. -/
 theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact refute_excluded_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
-    (by unfold IdsPositive; decide +kernel)) planted_excluded hout hm hf hn
+  exact refute_excluded_of before_inv before_keptAll (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+    (by unfold IdsPositive; decide +kernel)) acts_loads
+    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and rejoins `t`: running at its attesting place,
 waiting for the join of its next attempt (M5). -/

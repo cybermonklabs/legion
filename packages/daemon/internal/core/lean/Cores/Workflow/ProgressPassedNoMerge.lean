@@ -1659,13 +1659,11 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
     · simp [isDone, hp', TaskVerifying, TaskDone, TaskPassed] at hd
     · rw [hp'] at hr; exact absurd hr (by decide)
     · exact hm
-  | endTasks ts hlen hk =>
+  | endTasks ts leave hlen hk =>
     refine pnm_of_pointwise hlen (fun k hk' hp => ?_) h
-    rw [hk k hk'] at hp ⊢
-    dsimp only at hp ⊢
-    split at hp
-    · exact ⟨hp, rfl⟩
-    · exact absurd hp (by decide)
+    rw [hk k hk'] at hp
+    dsimp only at hp
+    split at hp <;> exact absurd hp (by decide)
   | runStarted tasks _ hlen htk =>
     refine pnm_of_pointwise hlen (fun k hk' hp => ?_) h
     obtain ⟨he, hl⟩ := htk k hk'
@@ -1675,7 +1673,7 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
     rcases hl with hl | hl
     · rw [hl]
     · rw [hl, merges_besideMerge]
-  | replan tasks rows planRoles _ hstarted hnew hnd =>
+  | replan tasks rows planRoles _ _ hstarted hnew hnd =>
     intro T hT hp
     have hns : ¬ Unstarted T := fun hu => by rw [hu.1] at hp; exact absurd hp (by decide)
     obtain ⟨t, ht, hid, htu⟩ : ∃ t ∈ s.tasks, t.id = T.id ∧ ¬ Unstarted t := by

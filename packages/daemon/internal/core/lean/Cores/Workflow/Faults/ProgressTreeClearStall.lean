@@ -12,20 +12,21 @@ carries nothing. Here that route is a whole fact.
 
 The plant is that write (`OldTreeClear`) among the engine's writes (`PlantedWrite`). The written state meets the
 registered contract (`Contract`), so the plant is stated over it, with the shape of `ProgressReadmitOwes`
-(`FactKeepsProgressExcludedWith W C K`, `Kept` as the parameter `K`, which `ghBefore` keeps: no evidence,
-`before_no_evidence`).
+(`FactKeepsProgressExcludedWith W C K L`: `KeptAll` as the parameter `K`, which `ghBefore` keeps, and the fact's loads
+as the parameter `L`, since `FactLoads` reads its writes as `EngineWrite`s, which the planted write is not).
 
 The fact, from `ghBefore` (`Inv`, `before_inv`; copied from `ProgressWrites.lean`'s `ghBefore`, with `tcAfter` its
 clear): the clear, then its close.
 
-- `refutes : ∀ K, K ghBefore → ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K step`, and `refutes_of` for
-  every write relation that admits this write: after the fact `m` stands idle at its merge with no pull request, no
-  owe and no run, and has no next move (`stuck`), in a result none of the close's exclusions names
-  (`planted_excluded`).
+- `refutes : ∀ K L, K ghBefore → L ghBefore acts 101 [] → ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L
+  step`, and `refutes_of` for every write relation that admits this write: after the fact `m` stands idle at its merge
+  with no pull request, no owe and no run, and has no next move (`stuck`), in a result none of the close's exclusions
+  names (`planted_excluded`).
 - `old_gitHub_admits`, `refutes_old_github`: the GitHub write without the named gap (`OldGitHub`, `EngineWrite.gitHub`
   at 47b6ffbd: `GitHubWrite` leaves a pull request merged into another issue's branch free, and empties it here with
   no merge to take) admits the same write, so the same fact refutes the guarantee at the engine's writes with that
-  GitHub write (`OldGitHubWrite`), for every `K` that holds of `ghBefore`. `gap_blocks`: the engine's `gitHub` now asks
+  GitHub write (`OldGitHubWrite`), for every `K` that holds of `ghBefore` and every `L` of the fact. `gap_blocks`: the
+  engine's `gitHub` now asks
   `KeepsBranchMerge` (`Fact.lean` at 5ce6fcd8, pending LEGION's 23:31Z merger-no-pull-refused), which this write
   breaks: the named gap is what keeps the write out of the registered writes.
 - `control`: the engine's `treeClear` leaves `m`'s start owed to its fact (`memberStarts`, `new_owes`); the fact that
@@ -167,20 +168,23 @@ theorem planted_excluded : Close.Excluded planted := by
   constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
 /-- **The clear refutes the guarantee** over every write relation that admits it, with the registered contract: one
-fact from a state that keeps the invariant and `Kept` leaves `m` open with no next move, in a result none of the
-close's exclusions names. -/
+fact from a state that keeps the invariant and `K`, its loads `L`, leaves `m` open with no next move, in a result none
+of the close's exclusions names. -/
 theorem refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (hW : W ghBefore tcAfter [] []) (K : State → Prop) (hK : K ghBefore) :
-    ¬ FactKeepsProgressExcludedWith W Contract K step := by
+    (hW : W ghBefore tcAfter [] []) (K : State → Prop) (hK : K ghBefore)
+    (L : State → List Act → Core.Time → List Act → Prop) (hL : L ghBefore acts 101 []) :
+    ¬ FactKeepsProgressExcludedWith W Contract K L step := by
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
-  exact hn ((h (fun _ => True) ghBefore acts 101 [] before_inv hK (acts_ok W hW)).2 planted_excluded
+  exact hn ((h (fun _ => True) ghBefore acts 101 [] before_inv hK (acts_ok W hW) hL).2
+    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout mergingM ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old clear, for every invariant of the evidence
-that `ghBefore` keeps (`Kept` among them, by `before_no_evidence`). -/
-theorem refutes (K : State → Prop) (hK : K ghBefore) : ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K step :=
-  refutes_of PlantedWrite (Or.inr ⟨clear_old, rfl, rfl⟩) K hK
+that `ghBefore` keeps (`KeptAll` among them) and every loads condition the fact meets. -/
+theorem refutes (K : State → Prop) (hK : K ghBefore) (L : State → List Act → Core.Time → List Act → Prop)
+    (hL : L ghBefore acts 101 []) : ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L step :=
+  refutes_of PlantedWrite (Or.inr ⟨clear_old, rfl, rfl⟩) K hK L hL
 
 /-! ## The same write as GitHub's state, without the named gap -/
 
@@ -203,10 +207,11 @@ theorem old_gitHub_admits : OldGitHub ghBefore tcAfter [] [] := by
   rfl
 
 /-- **The GitHub write without the gap stalls too**: the same fact, made by GitHub's state, refutes the guarantee at
-the engine's writes with that GitHub write, for every invariant of the evidence that `ghBefore` keeps. -/
-theorem refutes_old_github (K : State → Prop) (hK : K ghBefore) :
-    ¬ FactKeepsProgressExcludedWith OldGitHubWrite Contract K step :=
-  refutes_of OldGitHubWrite (Or.inr old_gitHub_admits) K hK
+the engine's writes with that GitHub write, for every invariant of the evidence that `ghBefore` keeps and every loads
+condition the fact meets. -/
+theorem refutes_old_github (K : State → Prop) (hK : K ghBefore) (L : State → List Act → Core.Time → List Act → Prop)
+    (hL : L ghBefore acts 101 []) : ¬ FactKeepsProgressExcludedWith OldGitHubWrite Contract K L step :=
+  refutes_of OldGitHubWrite (Or.inr old_gitHub_admits) K hK L hL
 
 /-- **Control: the named gap is what excludes it.** The engine's `gitHub` asks `KeepsBranchMerge` first, which this
 write breaks: `m` stands idle at its merge, its pull request merged into another issue's branch, and the write empties

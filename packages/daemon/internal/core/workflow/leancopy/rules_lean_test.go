@@ -2867,15 +2867,15 @@ func TestLean_Witnesses_RerunUnmerged_control_no_merge(t *testing.T) {
 }
 
 var witnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",
-	"Workflow.Witnesses.ReachMergeMissing.r2_stuck",
+	"Workflow.Witnesses.ReachMergeMissing.r2_moves",
 	"Workflow.Witnesses.ReachMergeMissing.acts1_ok",
 	"Workflow.Witnesses.ReachMergeMissing.acts2_ok",
 	"Workflow.Witnesses.ReachMergeMissing.control_full",
 	"Workflow.Witnesses.ReachMergeMissing.guard_takes",
 	"Workflow.Witnesses.ReachMergeMissing.answer_closes")
 
-func TestLean_Witnesses_ReachMergeMissing_r2_stuck(t *testing.T) {
-	witnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.r2_stuck")
+func TestLean_Witnesses_ReachMergeMissing_r2_moves(t *testing.T) {
+	witnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.r2_moves")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_acts1_ok(t *testing.T) {
@@ -2899,25 +2899,25 @@ func TestLean_Witnesses_ReachMergeMissing_answer_closes(t *testing.T) {
 }
 
 var witnessesReachFinishedOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-	"Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
+	"Workflow.Witnesses.ReachFinishedOnMain.witness_rerun",
 	"Workflow.Witnesses.ReachFinishedOnMain.witness_off_main",
-	"Workflow.Witnesses.ReachFinishedOnMain.r5_stuck",
+	"Workflow.Witnesses.ReachFinishedOnMain.r5_moves",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts2_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts3_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.control_not_on_main",
-	"Workflow.Witnesses.ReachFinishedOnMain.control_flag_outlives_head")
+	"Workflow.Witnesses.ReachFinishedOnMain.control_flag_cleared")
 
-func TestLean_Witnesses_ReachFinishedOnMain_witness_stuck(t *testing.T) {
-	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck")
+func TestLean_Witnesses_ReachFinishedOnMain_witness_rerun(t *testing.T) {
+	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.witness_rerun")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_witness_off_main(t *testing.T) {
 	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.witness_off_main")
 }
 
-func TestLean_Witnesses_ReachFinishedOnMain_r5_stuck(t *testing.T) {
-	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.r5_stuck")
+func TestLean_Witnesses_ReachFinishedOnMain_r5_moves(t *testing.T) {
+	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.r5_moves")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_acts2_ok(t *testing.T) {
@@ -2936,8 +2936,8 @@ func TestLean_Witnesses_ReachFinishedOnMain_control_not_on_main(t *testing.T) {
 	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.control_not_on_main")
 }
 
-func TestLean_Witnesses_ReachFinishedOnMain_control_flag_outlives_head(t *testing.T) {
-	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.control_flag_outlives_head")
+func TestLean_Witnesses_ReachFinishedOnMain_control_flag_cleared(t *testing.T) {
+	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.control_flag_cleared")
 }
 
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",

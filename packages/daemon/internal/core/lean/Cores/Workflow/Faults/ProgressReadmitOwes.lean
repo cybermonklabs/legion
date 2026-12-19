@@ -16,22 +16,23 @@ The plant is that write (`OldReadmitCarried`) among the engine's writes (`Plante
 `OwesApart` after every write (`Progress.Contract`), and the old write breaks it at this fact, so over the registered
 contract no fact makes that write (`contract_blocks`, `contract_blocks_registered`) and the registered guarantee holds
 of it only vacuously. The plant therefore states the guarantee over the loader's contract without `OwesApart`
-(`ContractGo`), the one clause Go does not keep at that write. `FactKeepsProgressExcludedWith W C K` is
-`FactKeepsProgressExcluded` (`ProgressStated.lean`) with the engine's writes `W`, the contract `C` and the evidence's
-invariant `K` as parameters: at `EngineWrite` its acts' contract is `FactActs` (`factActsWith_registered`), at
-`Contract` its invariant is `Inv` (`invWith_registered`), and at `Progress.Kept` it is the registered statement word
-for word. This module imports only `ProgressClose`: `ProgressStated` reads `Kept` through `ProgressPassHead`, which does
-not build in this tree yet, so the refutation is stated for every `K` that holds of `s0`, as `Kept` does
-(`kept_empty`: `s0` has no evidence, `before_no_evidence`).
+(`ContractGo`), the one clause Go does not keep at that write. `FactKeepsProgressExcludedWith W C K L` is
+`FactKeepsProgressExcluded` (`ProgressStated.lean`) with the engine's writes `W`, the contract `C`, the evidence's
+invariant `K` and the fact's loads `L` as parameters: at `EngineWrite` its acts' contract is `FactActs`
+(`factActsWith_registered`), at `Contract` its invariant is `Inv` (`invWith_registered`), and at `Progress.KeptAll` and
+`Progress.FactLoads step` it is the registered statement word for word. The refutation is stated for every `K` that
+holds of `s0`, as `KeptAll` does, and every `L` that holds of the fact: `FactLoads` reads its writes as `EngineWrite`s,
+which the planted write is not, so the plant's own loads take its place.
 
 The fact, from `s0` (`Inv`, `before_inv`): task `a` owed at its test step, the run of that owe open in generation 2.
 Its acts: the old re-admission into generation 3 (`carried`), and the hand-off of `a`'s start, which the write leaves
 owed; then its close.
 
-- `refutes : ∀ K, K s0 → ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K step`, and `refutes_of` for every
-  write relation that admits the old write: the hand-off finds the old owe and changes nothing (`hand_still`), the
-  close's `Settle` ends the old run and withdraws the owe with it, and `a` stands idle at its step with nothing owed
-  and no run, with no next move (`stuck`), in a result none of the close's exclusions names (`planted_excluded`).
+- `refutes : ∀ K L, K s0 → L s0 acts 101 [] → ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step`, and
+  `refutes_of` for every write relation that admits the old write: the hand-off finds the old owe and changes nothing
+  (`hand_still`), the close's `Settle` ends the old run and withdraws the owe with it, and `a` stands idle at its step
+  with nothing owed and no run, with no next move (`stuck`), in a result none of the close's exclusions names
+  (`planted_excluded`).
 - `contract_blocks`, `contract_blocks_registered`: over the registered contract no fact makes the old write.
 - `control`: the same fact (the write, the hand-off, the close) with the engine's `readmitCarried` (the remap: the run
   moves into generation 3, its owe stays; the carried start owed to the fact, PR-9's core event) meets the registered
@@ -65,14 +66,15 @@ def FactActsWith (W : State → State → List (String × Int64) → List (Strin
 /-- `Inv` over the contract `C`. -/
 def InvWith (C : State → Prop) (s : State) : Prop := C s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
 
-/-- `FactKeepsProgressExcluded` (`ProgressStated.lean`) over the writes `W`, the contract `C` and the evidence's
-invariant `K` (there `Progress.Kept`). -/
+/-- `FactKeepsProgressExcluded` (`ProgressStated.lean`) over the writes `W`, the contract `C`, the evidence's invariant
+`K` (there `Progress.KeptAll`) and the fact's loads `L` (there `Progress.FactLoads`). -/
 def FactKeepsProgressExcludedWith (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (C K : State → Prop) (stepFn : State → Event → State × List Effect) : Prop :=
+    (C K : State → Prop) (L : State → List Act → Core.Time → List Act → Prop)
+    (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    InvWith C s → K s → FactActsWith W C stepFn «at» mid s [] acts →
+    InvWith C s → K s → FactActsWith W C stepFn «at» mid s [] acts → L s acts «at» mid →
     InvWith C (factOf stepFn s acts «at» mid) ∧
-      (Close.Excluded (factOf stepFn s acts «at» mid) →
+      (Close.StatedExcluded (factOf stepFn s acts «at» mid) →
         (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
         Progressing reaches (factOf stepFn s acts «at» mid))
 
@@ -304,20 +306,23 @@ theorem planted_excluded : Close.Excluded planted := by
   constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
 /-- **The old re-admission refutes the guarantee** over every write relation that admits it, with the contract Go keeps
-there: one fact from a state that keeps the invariant and `Kept` leaves `a` open with no next move, in a result none of
-the close's exclusions names. -/
+there: one fact from a state that keeps the invariant and `K`, its loads `L`, leaves `a` open with no next move, in a
+result none of the close's exclusions names. -/
 theorem refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (hW : ∀ s s', OldReadmitCarried s s' → W s s' (handOffs s') []) (K : State → Prop) (hK : K s0) :
-    ¬ FactKeepsProgressExcludedWith W ContractGo K step := by
+    (hW : ∀ s s', OldReadmitCarried s s' → W s s' (handOffs s') []) (K : State → Prop) (hK : K s0)
+    (L : State → List Act → Core.Time → List Act → Prop) (hL : L s0 acts 101 []) :
+    ¬ FactKeepsProgressExcludedWith W ContractGo K L step := by
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
-  exact hn ((h (fun _ => True) s0 acts 101 [] before_invGo hK (acts_ok W hW)).2 planted_excluded
+  exact hn ((h (fun _ => True) s0 acts 101 [] before_invGo hK (acts_ok W hW) hL).2
+    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout idleTask ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old re-admission, for every invariant of the
-evidence that `s0` keeps (`Kept` among them, by `before_no_evidence`). -/
-theorem refutes (K : State → Prop) (hK : K s0) : ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K step :=
-  refutes_of PlantedWrite (fun _ _ h => Or.inr ⟨h, rfl, rfl⟩) K hK
+evidence that `s0` keeps (`KeptAll` among them) and every loads condition the fact meets. -/
+theorem refutes (K : State → Prop) (hK : K s0) (L : State → List Act → Core.Time → List Act → Prop)
+    (hL : L s0 acts 101 []) : ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step :=
+  refutes_of PlantedWrite (fun _ _ h => Or.inr ⟨h, rfl, rfl⟩) K hK L hL
 
 /-- Over the contract with `OwesApart`, no fact that makes the old write meets the contract, whatever its write relation,
 acts and close: the registered contract keeps this fact out. -/

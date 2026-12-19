@@ -1024,6 +1024,9 @@ MODULES = {
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
     ],
+    "Cores.Workflow.Faults.ProgressWaitingOnMain": [
+        "Cores.Workflow.ProgressHeads",
+    ],
     "Cores.Workflow.Faults.PullMovedStays": [
         "Cores.Workflow.Witnesses.PullHead",
     ],
@@ -1402,6 +1405,12 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
+        "Cores.Workflow.ProgressPassedNoMerge",
+    ],
+    "Cores.Workflow.ProgressKeptAll": [
+        "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.ProgressKept",
+        "Cores.Workflow.ProgressSelfCoveredStep9",
     ],
     "Cores.Workflow.ProgressPassHead": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1409,10 +1418,15 @@ MODULES = {
         "Cores.Workflow.Progress",
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.ProgressPassedNoMerge": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.Progress",
+    ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.ProgressHeads",
         "Cores.Workflow.ProgressRelease2",
         "Cores.Workflow.ReportRuleSettle",
     ],
@@ -1446,6 +1460,56 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.ProgressCloseCx3",
     ],
+    "Cores.Workflow.ProgressSelfCoveredStep": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.LackingOnce",
+        "Cores.Workflow.MainGateRules",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.ReviewHandler",
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep10": [
+        "Cores.Workflow.ProgressSelfCovered",
+        "Cores.Workflow.ProgressSelfCoveredStep9",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep11": [
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressSelfCoveredStep8",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep2": [
+        "Cores.Workflow.ProgressSelfCoveredStep",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep3": [
+        "Cores.Workflow.ProgressSelfCoveredStep2",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep4": [
+        "Cores.Workflow.ProgressSelfCoveredStep3",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep5": [
+        "Cores.Workflow.ProgressSelfCoveredStep4",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep6": [
+        "Cores.Workflow.ProgressReportFrame",
+        "Cores.Workflow.ProgressSelfCoveredStep5",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep7": [
+        "Cores.Workflow.ProgressSelfCoveredStep6",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep8": [
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressSelfCoveredStep7",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep9": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressSelfCoveredStep11",
+    ],
     "Cores.Workflow.ProgressSettle": [
         "Cores.Workflow.ProgressEntryMoves",
         "Cores.Workflow.ProofsReturn",
@@ -1455,12 +1519,13 @@ MODULES = {
     "Cores.Workflow.ProgressStated": [
         "Cores.Workflow.Progress",
         "Cores.Workflow.ProgressClose",
-        "Cores.Workflow.ProgressKept",
+        "Cores.Workflow.ProgressKeptAll",
     ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.ProgressWrites": [
+        "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressReportRound",
     ],
     "Cores.Workflow.Proofs": [
@@ -1893,6 +1958,8 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressLackingWaits",
             "Cores.Workflow.Faults.ProgressLinkedRejection",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
+            "Cores.Workflow.Faults.ProgressReadmitOwes",
+            "Cores.Workflow.Faults.ProgressTreeClearStall",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",

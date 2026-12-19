@@ -155,11 +155,15 @@ func TestLean_Progress_acts_held_move(t *testing.T) {
 
 var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
+	"Workflow.Progress.Close.Cx.merger_report_refused",
+	"Workflow.Progress.Close.Cx.pullCleared_write",
 	"Workflow.Progress.Close.Cx.fact_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
 	"Workflow.Progress.Close.Cx.pullMoved_control",
 	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
-	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
+	"Workflow.Progress.Close.Cx.testerOnMain_control",
+	"Workflow.Progress.Close.Cx.passedOnMain_control",
+	"Workflow.Progress.Close.Cx.cx_finishedAttesterVerifying",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.selfStale_close",
 	"Workflow.Progress.Close.Cx.gate_rerun_control",
@@ -168,12 +172,20 @@ var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progres
 	"Workflow.Progress.Close.Cx.approvalBehind_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
 	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+	"Workflow.Progress.Close.Cx.mainUnstood_control",
 	"Workflow.Progress.Close.Cx.workUnstood_control",
 	"Workflow.Progress.Close.Cx.closeProgress_false")
 
 func TestLean_Progress_cx_mergeAtClosedPull(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mergeAtClosedPull")
+}
+
+func TestLean_Progress_merger_report_refused(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.merger_report_refused")
+}
+
+func TestLean_Progress_pullCleared_write(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullCleared_write")
 }
 
 func TestLean_Progress_fact_mergeAtClosedPull(t *testing.T) {
@@ -192,8 +204,16 @@ func TestLean_Progress_pullMoved_answer_refused(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
 }
 
-func TestLean_Progress_cx_finishedAttesterOnMain(t *testing.T) {
-	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain")
+func TestLean_Progress_testerOnMain_control(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.testerOnMain_control")
+}
+
+func TestLean_Progress_passedOnMain_control(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.passedOnMain_control")
+}
+
+func TestLean_Progress_cx_finishedAttesterVerifying(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_finishedAttesterVerifying")
 }
 
 func TestLean_Progress_cx_ownAttestationStale(t *testing.T) {
@@ -228,8 +248,8 @@ func TestLean_Progress_cx_workNotStandingImpl(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingImpl")
 }
 
-func TestLean_Progress_cx_workNotStandingMain(t *testing.T) {
-	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+func TestLean_Progress_mainUnstood_control(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.mainUnstood_control")
 }
 
 func TestLean_Progress_workUnstood_control(t *testing.T) {
@@ -241,13 +261,13 @@ func TestLean_Progress_closeProgress_false(t *testing.T) {
 }
 
 var progressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
-	"Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
+	"Workflow.Progress.Close.CxOrdering.passedMerge_control",
 	"Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
 	"Workflow.Progress.Close.CxOrdering.close_static",
 	"Workflow.Progress.Close.CxOrdering.closeProgress_false_heads")
 
-func TestLean_Progress_cx_mergeMissingAttestationHead(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead")
+func TestLean_Progress_passedMerge_control(t *testing.T) {
+	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.passedMerge_control")
 }
 
 func TestLean_Progress_cx_headsRecorded(t *testing.T) {
@@ -591,11 +611,107 @@ func TestLean_Progress_runFacts_kept(t *testing.T) {
 	progressKept.Check(t, "Workflow.Progress.runFacts_kept")
 }
 
-var progressFactKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressFact",
-	"Workflow.Progress.factKeepsKept_step")
+var progressKeptAll = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressKeptAll",
+	"Workflow.Progress.actsHeadsOf_step",
+	"Workflow.Progress.factOf_keptAll",
+	"Workflow.Progress.runFacts_keptAll",
+	"Workflow.Progress.runFacts_shapes",
+	"Workflow.Progress.excluded_of_stated")
 
-func TestLean_Progress_factKeepsKept_step(t *testing.T) {
-	progressFactKept.Check(t, "Workflow.Progress.factKeepsKept_step")
+func TestLean_Progress_actsHeadsOf_step(t *testing.T) {
+	progressKeptAll.Check(t, "Workflow.Progress.actsHeadsOf_step")
+}
+
+func TestLean_Progress_factOf_keptAll(t *testing.T) {
+	progressKeptAll.Check(t, "Workflow.Progress.factOf_keptAll")
+}
+
+func TestLean_Progress_runFacts_keptAll(t *testing.T) {
+	progressKeptAll.Check(t, "Workflow.Progress.runFacts_keptAll")
+}
+
+func TestLean_Progress_runFacts_shapes(t *testing.T) {
+	progressKeptAll.Check(t, "Workflow.Progress.runFacts_shapes")
+}
+
+func TestLean_Progress_excluded_of_stated(t *testing.T) {
+	progressKeptAll.Check(t, "Workflow.Progress.excluded_of_stated")
+}
+
+var progressPassedNoMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPassedNoMerge",
+	"Workflow.Progress.step_passedNoMerge",
+	"Workflow.Progress.write_passedNoMerge",
+	"Workflow.Progress.factOf_passedNoMerge",
+	"Workflow.Progress.runFacts_passedNoMerge",
+	"Workflow.Progress.no_passed_merge")
+
+func TestLean_Progress_step_passedNoMerge(t *testing.T) {
+	progressPassedNoMerge.Check(t, "Workflow.Progress.step_passedNoMerge")
+}
+
+func TestLean_Progress_write_passedNoMerge(t *testing.T) {
+	progressPassedNoMerge.Check(t, "Workflow.Progress.write_passedNoMerge")
+}
+
+func TestLean_Progress_factOf_passedNoMerge(t *testing.T) {
+	progressPassedNoMerge.Check(t, "Workflow.Progress.factOf_passedNoMerge")
+}
+
+func TestLean_Progress_runFacts_passedNoMerge(t *testing.T) {
+	progressPassedNoMerge.Check(t, "Workflow.Progress.runFacts_passedNoMerge")
+}
+
+func TestLean_Progress_no_passed_merge(t *testing.T) {
+	progressPassedNoMerge.Check(t, "Workflow.Progress.no_passed_merge")
+}
+
+var faultsProgressReadmitOwes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressReadmitOwes",
+	"Workflow.Faults.ProgressReadmitOwes.refutes",
+	"Workflow.Faults.ProgressReadmitOwes.contract_blocks_registered",
+	"Workflow.Faults.ProgressReadmitOwes.control",
+	"Workflow.Faults.ProgressReadmitOwes.control_progress")
+
+func TestLean_Faults_ProgressReadmitOwes_refutes(t *testing.T) {
+	faultsProgressReadmitOwes.Check(t, "Workflow.Faults.ProgressReadmitOwes.refutes")
+}
+
+func TestLean_Faults_ProgressReadmitOwes_contract_blocks_registered(t *testing.T) {
+	faultsProgressReadmitOwes.Check(t, "Workflow.Faults.ProgressReadmitOwes.contract_blocks_registered")
+}
+
+func TestLean_Faults_ProgressReadmitOwes_control(t *testing.T) {
+	faultsProgressReadmitOwes.Check(t, "Workflow.Faults.ProgressReadmitOwes.control")
+}
+
+func TestLean_Faults_ProgressReadmitOwes_control_progress(t *testing.T) {
+	faultsProgressReadmitOwes.Check(t, "Workflow.Faults.ProgressReadmitOwes.control_progress")
+}
+
+var faultsProgressTreeClearStall = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressTreeClearStall",
+	"Workflow.Faults.ProgressTreeClearStall.refutes",
+	"Workflow.Faults.ProgressTreeClearStall.refutes_old_github",
+	"Workflow.Faults.ProgressTreeClearStall.gap_blocks",
+	"Workflow.Faults.ProgressTreeClearStall.control",
+	"Workflow.Faults.ProgressTreeClearStall.control_progress")
+
+func TestLean_Faults_ProgressTreeClearStall_refutes(t *testing.T) {
+	faultsProgressTreeClearStall.Check(t, "Workflow.Faults.ProgressTreeClearStall.refutes")
+}
+
+func TestLean_Faults_ProgressTreeClearStall_refutes_old_github(t *testing.T) {
+	faultsProgressTreeClearStall.Check(t, "Workflow.Faults.ProgressTreeClearStall.refutes_old_github")
+}
+
+func TestLean_Faults_ProgressTreeClearStall_gap_blocks(t *testing.T) {
+	faultsProgressTreeClearStall.Check(t, "Workflow.Faults.ProgressTreeClearStall.gap_blocks")
+}
+
+func TestLean_Faults_ProgressTreeClearStall_control(t *testing.T) {
+	faultsProgressTreeClearStall.Check(t, "Workflow.Faults.ProgressTreeClearStall.control")
+}
+
+func TestLean_Faults_ProgressTreeClearStall_control_progress(t *testing.T) {
+	faultsProgressTreeClearStall.Check(t, "Workflow.Faults.ProgressTreeClearStall.control_progress")
 }
 
 var progressPassHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPassHead",
