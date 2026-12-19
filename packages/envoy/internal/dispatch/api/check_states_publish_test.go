@@ -49,10 +49,10 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 }
 
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: on an owed issue, a settle whose computed
-// heads include one that names no repository is refused before that head takes a serial, and the transaction rolls
-// back the event and the set of the head before it, so the issue's log holds no new
-// check.state_changed, no set is stored at that head and the issue's serial stays 0; the corrected
-// settle then numbers its one event 1, with no gap, and stores the head's set.
+// heads include one that names no repository is refused before that head takes a serial, and the
+// transaction rolls back the event and the set of the head before it, so the issue's log holds no
+// new check.state_changed, no set is stored at that head and the issue's serial stays 0; the
+// corrected settle then numbers its one event 1, with no gap, and stores the head's set.
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -62,13 +62,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	// The settle reads the issue's mark, as a round does, so the refusal is the head's: a round that
 	// read no mark is refused on an issue that holds no state no event published.
 	rig.owe(t, rig.issue)
-	var marks []int64
-	for _, mark := range marksHeld(t, rig.database, rig.issue) {
-		marks = append(marks, mark.id)
-	}
-	if len(marks) == 0 {
-		t.Fatalf("%s holds no mark after it was owed", rig.issue)
-	}
+	marks := markIDs(marksHeld(t, rig.database, rig.issue))
 	after := lastEventID(t, rig.database)
 	if _, err := rig.settler.publish(ctx, rig.issue, marks, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil || errors.Is(err, errCheckStateMarksSettled) {
 		t.Fatalf("a head without a repository: publish answered %v, want the settle refused for that head", err)

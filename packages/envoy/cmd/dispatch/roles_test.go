@@ -15,6 +15,15 @@ var nonemptyRoleSets = []roles.Set{
 	roles.Set(roles.Rooms | roles.Worker), roles.All,
 }
 
+// The merge bot's landing borrows the merge window's lease caller (startGitHubLoops), which a
+// process holds only where it runs the merge window.
+func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
+	t.Parallel()
+	if bot, window := jobs[jobMergeBot].roles, jobs[jobMergeWindow].roles; bot != window {
+		t.Fatalf("the merge bot runs in %s and the merge window, whose caller it borrows, in %s", bot, window)
+	}
+}
+
 func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
@@ -35,11 +44,6 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"delivery reconcile", "deploy fan-out", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune",
-	}
-	// The merge bot's landing borrows the merge window's lease caller (startGitHubLoops), which a
-	// process holds only where it runs the merge window.
-	if bot, window := jobs[jobMergeBot].roles, jobs[jobMergeWindow].roles; bot != window {
-		t.Fatalf("the merge bot runs in %s and the merge window, whose caller it borrows, in %s", bot, window)
 	}
 	for _, tc := range []struct {
 		set  roles.Set

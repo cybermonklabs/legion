@@ -654,17 +654,17 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 // no and leaves no mark.
 //
 // In "a round with no mark, the successor commits first" k1's row at H1 is a state no event carried
-// (event_seq 0), which is why A's round runs with no mark, and A computes no for no_result, as no
-// result is recorded. Writer 1 then passes k1, and B settles that mark, publishing yes and every
-// state no event carried. A, released, finds no state no event published: its settle answers
-// failed and k1 stays yes. With no fence A, which has no mark for a successor to delete, appends
-// its stale no over B's yes, and no mark is left to correct it.
+// (event_seq 0), which is why A's round runs though it read no mark, and A computes no for
+// no_result, as no result is recorded. Writer 1 then passes k1, and B settles that mark, publishing
+// yes and every state no event carried. A, released, finds no state left that no event published:
+// its settle answers failed and k1 stays yes. With no fence A, which has no mark for a successor to
+// delete, appends its stale no over B's yes, and no mark is left to correct it.
 func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name              string
 		lateFirst, noMark bool
-		// endState and endReason are k1's published state at H1 once both settles are done.
+		// endState and endReason are k1's published state at H1 at the row's end, once no mark is left.
 		endState, endReason string
 	}{
 		{"the successor commits first", false, false, "no", "no_result"},

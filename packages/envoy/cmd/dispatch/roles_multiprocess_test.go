@@ -3213,10 +3213,14 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 			asKeyed(dispatchTestLogin, "roles-commit")).await(t, 30*time.Second, "the keyed issue write on A", a)
 	}
 	// The handler's ERROR line carries the failure's SQLSTATE and not its text, so each branch of
-	// the trigger raises a code of its own.
-	if first := post(); first.status != http.StatusInternalServerError ||
-		!a.logged("level=ERROR", "error.sqlstate=RK002") {
-		t.Fatalf("A answered %v, want a 500 from the deferred constraint after it saw the key's mark", first)
+	// the trigger raises a code of its own. The handler writes that line after its answer
+	// (handler_errors.go), so the test waits for it.
+	if first := post(); first.status != http.StatusInternalServerError {
+		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
+	}
+	a.awaitLog(t, "level=ERROR", "error.sqlstate=RK00")
+	if !a.logged("level=ERROR", "error.sqlstate=RK002") {
+		t.Fatalf("A's 500 came from the trigger's refusal before the key's mark, want the one after it:\n%s", a.Output.String())
 	}
 	requireRows := func(wantIssues, wantKeys, wantMarks int) {
 		t.Helper()

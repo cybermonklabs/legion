@@ -78,9 +78,8 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 const checkStatesLeasePrefix = "check-states:"
 
 // errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read,
-// or, in a round that read no mark, left no state no event published: a successor on this release
-// publishes every such state, though one on a release that withholds the event leaves its own.
-var errCheckStateMarksSettled = errors.New("another settle published what this settle read")
+// or, in a round that read no mark, left no state that no event published.
+var errCheckStateMarksSettled = errors.New("another settle settled what this settle read")
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
 // time between the starts of two passes, and the wait before a pass that skipped an issue, read a
@@ -1092,8 +1091,8 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // so the rows it reads here are the newest published. A settle whose lease connection died runs on
 // to its end (duty.Exclusive), and a successor can settle the same marks from newer reads
 // meanwhile, so a settle that finds a mark it read already deleted, or a round that read no mark
-// and finds no state no event published left, publishes nothing (errCheckStateMarksSettled). The
-// event of a row the backlog holds as it is (checkStatesBacklog), whose state the settle still
+// and finds no state left that no event published, publishes nothing (errCheckStateMarksSettled).
+// The event of a row the backlog holds as it is (checkStatesBacklog), whose state the settle still
 // computes, is quiet, and the commit drops the issue from the backlog. It answers the events, which
 // the caller publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
@@ -1109,14 +1108,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if len(marks) == 0 {
 		// A round with no mark runs only for a state no event published (settleRound), and has no
 		// mark whose delete a successor's settle would refuse; a successor on this release publishes
-		// every such state. One on a release that withholds the event stores its states so too, and
-		// this check does not tell them from the ones this round read.
+		// every such state. Beside, or after a rollback to, a build that withholds the event, a
+		// successor of that build stores its states with no event too, which this check does not tell
+		// from the ones this round read, so a late round's stale state stands until the next mark.
 		unpublished, err := holdsUnpublishedStates(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
 		if !unpublished {
-			return nil, fmt.Errorf("%w: %s holds no state no event published", errCheckStateMarksSettled, issue)
+			return nil, fmt.Errorf("%w: %s holds no state left that no event published", errCheckStateMarksSettled, issue)
 		}
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)

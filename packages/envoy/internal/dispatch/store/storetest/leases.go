@@ -23,13 +23,18 @@ func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	return leases
 }
 
-// RawLeases reserves one connection and returns the untracked pool for hold or intake SQL.
+// RawLeases reserves one connection and returns the untracked pool for hold or intake SQL, opened:
+// the lease pool opens on its first use and lives with the process, so a test that counts the
+// goroutines of a run on it does not count the pool's own.
 func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
 	t.Helper()
 	callers, name := leaseCaller(t, pool)
 	leases, err := callers.ForAll(name)
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
+	}
+	if leases.Stat() == nil {
+		t.Fatal("open the lease pool")
 	}
 	return leases
 }
