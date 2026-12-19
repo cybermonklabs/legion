@@ -80,6 +80,24 @@ type callerSend struct {
 	// header is each header the request carries beside its credential, such as an
 	// Idempotency-Key.
 	header http.Header
+	// bearerActor is whether a bearer whose credential proves no session sends the JSON body with
+	// the world's session as its actor where the body names none (withBearerActor): the route
+	// records such a writer only as the session its body names (bearerSessionActor), and a
+	// credential that proves a session writes as that session with no actor named.
+	bearerActor bool
+}
+
+// withBearerActor is send as a bearer whose credential proves no session sends it: where
+// bearerActor is set and the JSON body names no actor, the body names session.
+func (s callerSend) withBearerActor(session string) callerSend {
+	body, isMap := s.body.(map[string]any)
+	if !s.bearerActor || s.raw != nil || !isMap || body["actor"] != nil {
+		return s
+	}
+	named := maps.Clone(body)
+	named["actor"] = map[string]any{"kind": "session", "id": session}
+	s.body = named
+	return s
 }
 
 // request is send carrying authorization and dpop, "" for none.
@@ -298,10 +316,10 @@ func callerPressed(present func(*testing.T, *callerWorld, callerSend, callerTarg
 }
 
 // callerPresentsBearer presents a bearer token: a personal token, the shared token or a
-// service-account token.
+// service-account token, none of which proves a session (callerSend.withBearerActor).
 func callerPresentsBearer(token func(*testing.T, *callerWorld, callerTarget) string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
-		return send.request(t, "Bearer "+token(t, w, target), "")
+		return send.withBearerActor(w.session).request(t, "Bearer "+token(t, w, target), "")
 	}
 }
 

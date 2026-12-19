@@ -60,6 +60,21 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			add(name, callerTourWrite(step, name))
 		}
 	}
+	// An issue's create records a bearer that proves no session as the session its body names, and
+	// refuses one whose body names none 400 ACTOR_KIND before the scope check (requestWriter), so
+	// such a bearer is sent the body naming one (callerSend.bearerActor).
+	for _, name := range callerIssueCreateMounts {
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					built.send.bearerActor = true
+					return built
+				}
+			}
+		}
+	}
 	// The two upgrades a browser's page opens: the live socket naming its page's build, and the
 	// document socket of the seed's notes at the schema version this build writes
 	// (TestARestrictedMemberIsRefusedEitherSocket).
