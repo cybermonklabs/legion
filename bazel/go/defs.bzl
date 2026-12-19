@@ -48,7 +48,7 @@ go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.
 Tools, deadlines, checks and tags compose with services. A part inherits its base's services
 unless it selects its own; tools and checks are per target.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
+go_test also declares, in a module go vet covers, the test's vet twin (bazel/go/vet.bzl, vet_twin).
 go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
 loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
 
@@ -91,9 +91,10 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
+load(":vet.bzl", "vet_twin")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -258,6 +259,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
     test)."""
     all_files()
+    vet_twin(_go_test, name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
@@ -298,9 +300,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
-        # A part's copy of its base's: no job's server URL, and no test Docker's settings where it
-        # starts no image (bazel/tools/defs.bzl gives a requires-docker test DOCKER_ENV).
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
+        # A part's copy of its base's: no job's server URL or PATH (EXTERNAL_INHERIT), and no test
+        # Docker's settings where it starts no image (bazel/tools/defs.bzl gives a requires-docker
+        # test DOCKER_ENV).
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT and (images or key not in DOCKER_ENV)]
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -315,7 +318,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         # private fixture instead of a partially configured job service.
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
@@ -414,7 +417,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         data = service_data_files,
         env = env | given,
         args = args,
-        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_urls(job_services)),
+        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_inherit(job_services)),
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **run_attrs
     )
@@ -586,7 +589,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT]
     tags = attrs.pop("tags", [])
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
@@ -594,7 +597,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
     run = dict(
         name = name,
@@ -658,20 +661,34 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []), inherited = inherited, attrs = attrs)
 
-def go_tagged_inner(name, of, tag):
+def go_tagged_inner(name, of, tag, data = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
     gotags = [tag], tagged ci-inner and manual. The public test holds it in its data and carries
-    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone)."""
+    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone).
+
+    Args:
+      name: the inner go_test's name.
+      of: the go_test whose package's tests it compiles.
+      tag: the build tag.
+      data: the files the tag's tests read, in place of `of`'s data, with the package's all_files
+        and //:bazel_pins added, as go_tagged_test adds them: `of`'s data serves every tag's tests
+        and makes a test that reads less rerun on a change to what only the others read.
+    """
     _, build = _of(name, of)
+    if data == None:
+        data = build["data"]
+    else:
+        all_files()
+        data = data + [":all_files", "//:bazel_pins"]
     _go_test(
         name = name,
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
-        data = build["data"],
+        data = data,
         x_defs = build.get("x_defs", {}),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
@@ -695,60 +712,6 @@ def _vet_each_tag_set(goos, goarch, tool):
         "done <<< \"$$sets\"",
         "exit \"$$status\"",
     ]
-
-def go_vet_darwin(name, data = [], tags = [], deadline = None):
-    """The darwin vet of the Go module whose root is this package.
-
-    One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
-    (the root go.work and the module files it binds, which choose the toolchain and each module's
-    version) and the trees of the other modules this one imports through go.work. Each vet runs
-    cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
-    caches each package's vet under, so a package that two sets build alike is vetted once (that
-    script says why). The loop is _vet_each_tag_set's.
-
-    Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
-    is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
-    ci.yaml's test-x86_64 sets it in a leg whose part holds //packages/envoy:go_vet_darwin, after
-    restoring there ci-caches.yaml's go-envoy-darwin-vet entry, so that vet reads the darwin objects
-    its fill compiled, and no other test's leg downloads them. The other modules' vets run in
-    test-arm64 legs, which set no such directory: the infra module's reads its darwin objects from
-    go-envoy-infra, in the leg's GOCACHE.
-
-    Args:
-      name: the target's name.
-      data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
-      deadline: the hard outer deadline of the vet, in seconds (step_test).
-    """
-    directory = native.package_name()
-    step_test(
-        name = name,
-        timeout = "long",
-        deadline = deadline,
-        command = [
-            "bash",
-            "-eo",
-            "pipefail",
-            "-c",
-            "\n".join([
-                "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi",
-            ] + _vet_each_tag_set("darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
-        ],
-        data = [
-            ":tree",
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-            "//:go_work",
-        ] + data,
-        directory = directory,
-        env_inherit = ["LEGION_DARWIN_VET_GOCACHE"],
-        tags = tags + [
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
 
 def go_code_rules_vet(name, command, tags = []):
     """The code-rule vet of the Go module whose root is this package.
