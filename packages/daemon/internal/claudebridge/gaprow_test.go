@@ -426,6 +426,50 @@ func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 	}
 }
 
+// Claude Code's later Send rests on the answer the start writes back, with an empty time or one
+// that does not parse, and a newer answer of Claude Code's own, with no parent, ends the file. As it
+// stands, the file resumes from the newer answer. Written back, the answer is the file's last row
+// and the newer answer stays the newest, so the pass below the last row takes the later Send, as
+// Claude Code ranks such a time there, and the resume would go from the later Send and exit: an exit
+// the turn makes, not the file. The start keeps a resume: it writes the turn and Legion's last-prompt
+// row naming the answer, the newest row whose resume holds the turn, and records the repair done. A
+// start that judged the exit on the file with the turn alone would write no last-prompt row and
+// leave Claude Code to exit.
+func TestTheStartEndsAnExitTheTurnItWritesBackMakes(t *testing.T) {
+	newer := `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"a newer answer"}]},"uuid":"f9000000-0000-4000-8000-000000000002","timestamp":"` + laterPastStep + `"}` + "\n"
+	for _, row := range []struct{ name, time string }{
+		{"a later Send with an empty time", ""},
+		{"a later Send with a time that does not parse", "not-a-time"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+				`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
+				`","timestamp":"` + row.time + `"}` + "\n"
+			restored := claudeRow(repairParent, "") + later + newer
+			if leaf, outcome := resumeOf(t, restored).leaf(); outcome != resumesRows {
+				t.Fatalf("a resume of the restored file resumes from %q with outcome %d, want a resume", leaf, outcome)
+			}
+			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+			startedOn(r)
+			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 3, r.log.String())
+			data, err := os.ReadFile(rigTranscript(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leaf, outcome := resumeOf(t, string(data)).leaf(); leaf != observedAnswer || outcome != resumesRows {
+				t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want the answer written back, %s; the bridge logged:\n%s", leaf, outcome, observedAnswer, r.log)
+			}
+			lines := linesAt(t, rigTranscript(r))
+			if gaps := gapLines(lines); len(gaps) != 0 {
+				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
+			}
+			requireLeafRow(t, lines, observedAnswer, r.log.String())
+			requireDone(t, r, dispatchUUID, observedAnswer)
+		})
+	}
+}
+
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
 // repair's record was durable, or within the gap row, leaves the next start to finish the repair
 // from the file: it writes no row the file holds again, writes the gap row cut short whole on a
