@@ -1350,6 +1350,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dbcompare$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
@@ -1564,6 +1565,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/dbcompare$
             - github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
             - github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
@@ -1741,6 +1743,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dbcompare$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
@@ -1967,6 +1970,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dbcompare$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$

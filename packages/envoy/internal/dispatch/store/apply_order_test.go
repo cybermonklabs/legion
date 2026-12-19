@@ -927,8 +927,9 @@ func seedEveryTable(logf func(format string, args ...any)) func(context.Context,
 	}
 }
 
-// seedTables reads every table the seed writes, comparedTables' list without schema_migrations,
-// with its columns, its foreign keys and whether it has an insert trigger of its own.
+// seedTables reads every table the seed writes, dbcompare.TableNames' list without
+// schema_migrations, with its columns, its foreign keys and whether it has an insert trigger of
+// its own.
 func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, error) {
 	read, err := conn.Query(ctx, `select c.oid::regclass::text, n.nspname::text, c.relname::text, a.attname::text, a.attnotnull,
 			a.atthasdef or a.attidentity <> '' or a.attgenerated <> '',
