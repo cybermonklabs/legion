@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill holds
@@ -239,32 +241,96 @@ func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
 	}}, []string{"embeddings", "meaning_vectors"})
 }
 
-// TestTheFillProgressMigrationStampsTheExistingRow holds the migration to giving the row that stood
-// before the column the time the migration ran, which no change of the fill before it can be later
-// than: on a database migrated to the version before it, with the fill paused part-way, progress_at
-// reads a time between two reads of the database's clock around the migration.
+// TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor holds the
+// migration's update of the row that stood before the column to its reason. The column's default,
+// now(), is the migration transaction's start, and a change of the fill can commit after that start
+// while the migration waits for the table's lock, as a batch under way does. On a database migrated
+// to the version before it, a holder moves the fill's cursor and keeps its transaction open; the
+// migration, in a transaction begun after that, waits for the table's lock; the holder reads the
+// database's clock and commits. progress_at must then be no earlier than that reading, and no later
+// than the clock read after the migration commits.
 //
-// Negative control: the migration's update replaced by one that sets progress_at to
-// '2000-01-01 00:00:00+00' fails it.
-func TestTheFillProgressMigrationStampsTheExistingRow(t *testing.T) {
+// The migration runs under its own 500 ms lock_timeout. Where the holder does not commit inside it
+// (a loaded server), the migration's statement fails with 55P03 and rolls back, and the test tries
+// again with a new holder and a new migration transaction, as a runner's retry would; it fails after
+// five such attempts.
+//
+// Negative controls: with the migration's `update … set progress_at = clock_timestamp()` removed,
+// the row keeps now(), the migration's start, and the test fails at the lower bound; with it setting
+// '2000-01-01 00:00:00+00', the same.
+func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, meaningVectorsFillProgressVersion))
+	text, err := migrationFiles.ReadFile("migrations/20261219182129_meaning_vectors_fill_progress_at.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = 'issue', id = 'LABL-1', done = false, paused = true, requires_backup = true, backup_ref = 'test backup'`); err != nil {
-		t.Fatalf("pause the fill part-way: %v", err)
+		set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
+		t.Fatalf("start the fill: %v", err)
 	}
-	before := databaseNow(t, db.Pool)
-	if err := db.MigrateThrough(ctx, meaningVectorsFillProgressVersion); err != nil {
-		t.Fatalf("migrate through %d: %v", meaningVectorsFillProgressVersion, err)
-	}
-	after := databaseNow(t, db.Pool)
-	var at time.Time
-	if err := db.Pool.QueryRow(ctx, `select progress_at from meaning_vectors_fill`).Scan(&at); err != nil {
-		t.Fatalf("read the fill's progress_at: %v", err)
-	}
-	if at.Before(before) || at.After(after) {
-		t.Fatalf("the row that stood before the column reads progress_at %s, want the migration's time, from %s to %s",
-			at.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano))
+	const attempts = 5
+	for attempt := 1; ; attempt++ {
+		holder, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, `update meaning_vectors_fill set id = $1`, fmt.Sprintf("LABL-%d", attempt)); err != nil {
+			t.Fatalf("move the fill's cursor in the holder: %v", err)
+		}
+		migration, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pid uint32
+		if err := migration.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		applied := make(chan error, 1)
+		go func() {
+			_, err := migration.Exec(ctx, string(text))
+			applied <- err
+		}()
+		testwait.Until(t, "the migration to wait for meaning_vectors_fill's lock", func() (bool, bool) {
+			if len(applied) == 1 {
+				t.Fatalf("the migration's statements returned (%v) without waiting for the holder's lock", <-applied)
+			}
+			var waiting bool
+			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, pid).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting
+		})
+		var committed time.Time
+		if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed); err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		err = testwait.Receive(t, "the migration's statements to return once the holder committed", applied)
+		if isSQLState(err, "55P03") && attempt < attempts {
+			_ = migration.Rollback(ctx)
+			t.Logf("attempt %d: the migration's lock_timeout ended its wait before the holder committed; trying again", attempt)
+			continue
+		}
+		if err != nil {
+			_ = migration.Rollback(ctx)
+			t.Fatalf("apply the migration on attempt %d: %v", attempt, err)
+		}
+		if err := migration.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		after := databaseNow(t, db.Pool)
+		var at time.Time
+		if err := db.Pool.QueryRow(ctx, `select progress_at from meaning_vectors_fill`).Scan(&at); err != nil {
+			t.Fatalf("read the fill's progress_at: %v", err)
+		}
+		if at.Before(committed) || at.After(after) {
+			t.Fatalf("the row that stood before the column reads progress_at %s, want no earlier than %s, when the change the migration waited for committed, and no later than %s, after the migration",
+				at.Format(time.RFC3339Nano), committed.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano))
+		}
+		return
 	}
 }
