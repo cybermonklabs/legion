@@ -1964,7 +1964,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		read = nil
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
 		if err == nil && !withdrawn && !frameStoredLate(frame, stored.Time) {
-			withdrawn, err = noRecordWithdrawal(ctx, cfg, frame, seq, role)
+			withdrawn, err = noRecordWithdrawal(ctx, cfg, frame, seq, stored.Keep, role)
 		}
 		if err != nil || !withdrawn {
 			return storedDelivered, err
@@ -1990,47 +1990,48 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 }
 
 // noRecordWithdrawal reports whether a withdrawal mark stands for frame, stored at seq on a
-// holder's agent subject, that frameStoredLate does not read as late. The one such mark is the role
-// lane's, for a message pinned to a holder whose session had no record and whose copy no takeover
-// copied (judgeStoredForward, publishWithdrawalMark), published while the role's claim named
-// another session or none, so it is read on the kept lane of the frame's role
-// (withdrawalMarkAfter). A frame a kept copy's forward made (KeptAt) is never one the lane
-// withdrew, and an edge listener, which writes no mark, reads for none. A mark for another role
-// returns errLateFrameKeyConflict, and a read that settled nothing errLateFrameUnsettled, as
-// lateFrameWithdrawn does. Every duplicate reader checks for this mark, including the publish
-// route (roleSend.standing), which can meet a role-lane frame under the lane's id when the
-// message's key names its upstream event (roleForward.msgID).
-func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, role string) (bool, error) {
+// holder's agent subject with keep, its keep headers, that frameStoredLate does not read as late.
+// The one such mark is the role lane's, for a message pinned to a holder whose session had no
+// record and whose copy no takeover copied (judgeStoredForward, publishWithdrawalMark), published
+// while the role's claim named another session or none, on the kept lane of the frame's role and
+// keep time, so it is read there (withdrawalMarkAfter). A frame a kept copy's forward made
+// (KeptAt) is never one the lane withdrew, and an edge listener, which writes no mark, reads for
+// none. A mark for another role returns errLateFrameKeyConflict, and a read that settled nothing
+// errLateFrameUnsettled, as lateFrameWithdrawn does. Every duplicate reader checks for this mark,
+// including the publish route (roleSend.standing), which can meet a role-lane frame under the
+// lane's id when the message's key names its upstream event (roleForward.msgID).
+func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, keep bus.Keep, role string) (bool, error) {
 	if frame.KeptAt != nil || cfg.edge != nil {
 		return false, nil
 	}
 	marked := frameRole(frame, role)
 	key := frameForwardKey(frame.DedupeKey)
-	withdrawn, err := withdrawalMarkAfter(ctx, cfg, key, marked, seq, frame.EventID)
+	withdrawn, err := withdrawalMarkAfter(ctx, cfg, key, marked, seq, keep, frame.EventID)
 	if err == nil && withdrawn && marked != role {
 		return false, errLateFrameKeyConflict
 	}
 	return withdrawn, err
 }
 
-// withdrawalMarkAfter reports whether the withdrawal mark of a frame stands on role's kept lane:
-// the frame the stream stored at seq on a holder's agent subject, whose forward key, its forward
-// mark taken off, is key. A mark is published after its frame is stored, so it is looked for from
-// the frame's sequence on, by the id a takeover copy of the frame and its mark both take
-// (takenFrameMsgID), with no publish, and a message found under that id is a mark or a copy as
-// keptMarkAt reads it; the lane's end with none under it is no mark. One read reads at most the
-// configuration's scan bound of the lane (keptScanBound) and ends by ctx or roleForwardTimeout,
-// whichever comes first. A bound reached is no answer: a read that reads its whole bound without
-// finding the frame's message or the lane's end settles nothing, returns errLateFrameUnsettled, and
-// says so once at WARN (roleWithdrawalScanBoundLine), naming the role, the frame's sequence, its
-// event id, the bound and the sequence the next read starts at. It leaves where it stopped in the
-// configuration's withdrawalScans, as a read that fails does, so the next read for the frame - the
-// walk's next forward of the copy, the lane's next attempt, the relay's next delivery of the frame
-// - goes on from there and reaches a mark however far along the lane it lies. A read that settles
-// drops the frame's entry.
-func withdrawalMarkAfter(ctx context.Context, cfg listenerDeliveryHandlerConfig, key, role string, seq uint64, eventID string) (bool, error) {
+// withdrawalMarkAfter reports whether the withdrawal mark of a frame stands on the kept lane of
+// role and keep, the frame's keep headers, which is the lane the mark is published on
+// (publishWithdrawalMark): the frame the stream stored at seq on a holder's agent subject, whose
+// forward key, its forward mark taken off, is key. A mark is published after its frame is stored,
+// so it is looked for from the frame's sequence on, by the id a takeover copy of the frame and its
+// mark both take (takenFrameMsgID), with no publish, and a message found under that id is a mark
+// or a copy as keptMarkAt reads it; the lane's end with none under it is no mark. One read reads at
+// most the configuration's scan bound of the lane (keptScanBound) and ends by ctx or
+// roleForwardTimeout, whichever comes first. A bound reached is no answer: a read that reads its
+// whole bound without finding the frame's message or the lane's end settles nothing, returns
+// errLateFrameUnsettled, and says so once at WARN (roleWithdrawalScanBoundLine), naming the role,
+// the frame's sequence, its event id, the bound and the sequence the next read starts at. It leaves
+// where it stopped in the configuration's withdrawalScans, as a read that fails does, so the next
+// read for the frame - the walk's next forward of the copy, the lane's next attempt, the relay's
+// next delivery of the frame - goes on from there and reaches a mark however far along the lane it
+// lies. A read that settles drops the frame's entry.
+func withdrawalMarkAfter(ctx context.Context, cfg listenerDeliveryHandlerConfig, key, role string, seq uint64, keep bus.Keep, eventID string) (bool, error) {
 	msgID := takenFrameMsgID(key, role, seq)
-	lane := bus.KeptRoleSubject(role)
+	lane := (keptLane{role: role, keepFor: keep.For}).subject()
 	readCtx, cancel := context.WithTimeout(ctx, roleForwardTimeout)
 	defer cancel()
 	next := cfg.withdrawalScans.from(msgID, seq+1)

@@ -332,7 +332,7 @@ type listenerDeliveryHandlerConfig struct {
 	// walk sets a few here.
 	keptDrainMax int
 	// withdrawalScans is how far each read for a frame's withdrawal mark that ran out its bound
-	// read of its role's kept lane (withdrawalMarkAfter), shared by every copy of this
+	// read of the frame's kept lane (withdrawalMarkAfter), shared by every copy of this
 	// configuration, so the next read for that frame goes on from there. main.go sets one; a
 	// configuration with none keeps no progress, and every such read starts at its frame.
 	withdrawalScans *withdrawalScans

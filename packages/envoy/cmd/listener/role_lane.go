@@ -686,11 +686,15 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 
 // judgeStoredCopy settles a forward's own acknowledged copy once its resolution may be late or
 // its holder has no session record. forward.item is the envelope already forwarded, including
-// its forward mark, and keep the keep headers it was forwarded with, which its withdrawal mark
-// carries: none for the lane's own forward, the frame's for a forward past a mark. Both the first
-// forward (judgeStoredForward) and a forward past a withdrawal mark (forwardPastLateFrame) use the
-// same claim and withdrawal rules. It returns the frame a duplicate's late judgement read back, or
-// nil where it read none, so a duplicate check after it reads that frame no second time.
+// its forward mark, and keep the keep headers it was forwarded with: none for the lane's own
+// forward, the frame's for a forward past a mark. A withdrawal mark carries the keep headers of
+// the frame it withdraws and stands on that keep time's lane, where every reader of the frame
+// looks for it (withdrawalMarkAfter): keep for a copy this forward stored, and for a duplicate,
+// which names a frame any writer of the message may have stored, the headers read back with that
+// frame. Both the first forward (judgeStoredForward) and a forward past a withdrawal mark
+// (forwardPastLateFrame) use the same claim and withdrawal rules. It returns the frame a
+// duplicate's judgement read back, or nil where it read none, so a duplicate check after it reads
+// that frame no second time.
 func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool, keep bus.Keep) (storedVerdict, *storedFrame, error) {
 	role, _ := roleOfLaneTopic(forward.item.Topic)
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
@@ -727,6 +731,16 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 			if copies {
 				return storedDelivered, read, nil
 			}
+		}
+		if ack.Duplicate && read == nil {
+			readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
+			frame, stored, readErr := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
+			cancelRead()
+			if readErr != nil {
+				return storedDelivered, nil, fmt.Errorf("%w; the copy its forward met at sequence %d on %s was not read back: %w", why, ack.Sequence, subject, readErr)
+			}
+			read = &storedFrame{frame: frame, stored: stored}
+			keep = stored.Keep
 		}
 		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence, keep)
 	case late:

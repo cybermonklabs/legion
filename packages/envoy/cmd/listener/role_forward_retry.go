@@ -115,10 +115,10 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 // duplicate acknowledgement or the route's record named (heldCopy), with its keep headers and the
 // time the stream stored it. It checks a late frame's withdrawal through lateFrameWithdrawn, and a
 // prompt frame's no-record withdrawal through noRecordWithdrawal. Both read the kept lane of the
-// frame's own role: a send under a key the sender used for another role meets that role's frame. A
-// failed read gets the answer from heldCopy. An unsettled forward gets a retryable 503, but a
-// confirmed withdrawal for a different role gets a 409: the sender must use a new key for a new
-// message.
+// frame's own role and keep time: a send under a key the sender used for another role meets that
+// role's frame. A failed read gets the answer from heldCopy. An unsettled forward gets a retryable
+// 503, but a confirmed withdrawal for a different role gets a 409: the sender must use a new key
+// for a new message.
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
 	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
@@ -126,7 +126,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	}
 	withdrawn, err := lateFrameWithdrawn(context.WithoutCancel(ctx), *s.d.delivery, held, stored, s.role)
 	if err == nil && !withdrawn && !frameStoredLate(held, stored.Time) {
-		withdrawn, err = noRecordWithdrawal(context.WithoutCancel(ctx), *s.d.delivery, held, seq, s.role)
+		withdrawn, err = noRecordWithdrawal(context.WithoutCancel(ctx), *s.d.delivery, held, seq, stored.Keep, s.role)
 	}
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder

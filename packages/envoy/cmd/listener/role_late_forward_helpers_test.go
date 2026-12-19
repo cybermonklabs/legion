@@ -169,17 +169,23 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	return lateWithdrawal{body: body, eventID: failure.EventID, seq: forward.seq}
 }
 
-// withdrawalMarks is how many withdrawal marks of eventID role's kept lane holds (isWithdrawnFrame),
-// of every event where eventID is empty.
+// withdrawalMarks is how many withdrawal marks of eventID role's default kept lane holds
+// (isWithdrawnFrame), of every event where eventID is empty.
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
-	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+	return withdrawalMarksOn(t, rig, keptLane{role: role}, eventID)
+}
+
+// withdrawalMarksOn is withdrawalMarks of lane, one of a role's kept lanes.
+func withdrawalMarksOn(t *testing.T, rig *crashRig, lane keptLane, eventID string) int {
+	t.Helper()
+	return countStoredMatching(t, rig, lane.subject(), func(stored bus.StoredMessage) bool {
 		frame, err := readRoleFrame(stored.Data)
 		if err != nil {
 			return false
 		}
 		item := frame.envelope()
-		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
+		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role)
 	})
 }
 
