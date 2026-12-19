@@ -74,6 +74,11 @@ type FileTextLane struct {
 	Backlog bool
 }
 
+// fileTextClaimable is the rows a claim may take: owed and unclaimed, or claimed more than a minute
+// ago. The backlog turn reads the same rows (takeFileTextBacklogTurnQuery), so a lane takes the
+// turn only when its batch can claim a row.
+const fileTextClaimable = `state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')`
+
 // claimFileTextsHead and claimFileTextsTail make a lane's claim of up to $1 owed rows whose owed_at
 // is on its side of $2 (claimFreshFileTextsQuery, claimBacklogFileTextsQuery), the latest owed
 // first and then in key order, in one statement and so in one short transaction of its own: a row
@@ -89,7 +94,7 @@ const (
 	update file_text set claimed_at = now()
 	 where artifact_id in (
 	       select artifact_id from file_text
-	        where state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')
+	        where ` + fileTextClaimable + `
 	          and owed_at `
 	claimFileTextsTail = ` $2
 	        order by owed_at desc, artifact_id
@@ -273,25 +278,46 @@ func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 // stopped process held comes back within minutes.
 const FileTextBacklogTurnHold = 2 * time.Minute
 
-// TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
-// (file_text_backlog_turn, migration 20261218181249) where its time has come, setting it
-// FileTextBacklogTurnHold ahead, and answers whether it took it. A lane that took it runs one
-// batch and then ends it (EndFileTextBacklogTurn). So two app pods' backlog lanes run their
-// batches one after another, paced together, as one process's does.
-func (s *Store) TakeFileTextBacklogTurn(ctx context.Context) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `
-		update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
-		 where next_at <= now()`, FileTextBacklogTurnHold.Seconds())
-	if err != nil {
-		return false, fmt.Errorf("take the file text backlog's turn: %w", err)
-	}
-	return tag.RowsAffected() == 1, nil
+// FileTextBacklogTurn is a turn a backlog lane took (TakeFileTextBacklogTurn): the time its hold
+// ends, which its end matches (EndFileTextBacklogTurn).
+type FileTextBacklogTurn struct {
+	heldUntil time.Time
 }
 
-// EndFileTextBacklogTurn ends the turn a lane took, so the next turn comes pause from now: the
-// pause the batch's text gives (api's fileTextBacklogPausePerMiB), or none.
-func (s *Store) EndFileTextBacklogTurn(ctx context.Context, pause time.Duration) error {
-	if _, err := s.Pool.Exec(ctx, `update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)`, pause.Seconds()); err != nil {
+// takeFileTextBacklogTurnQuery takes the turn where its time has come and the backlog lane with
+// Since $2 has work: a file owed its search item, or a row its batch can claim. So an idle lane's
+// take matches no row and writes nothing, and takes no transaction id.
+const takeFileTextBacklogTurnQuery = `
+	update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
+	 where next_at <= now()
+	   and (exists (select from file_text_search_owed)
+	        or exists (select from file_text where ` + fileTextClaimable + ` and owed_at < $2))
+	returning next_at`
+
+// TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
+// (file_text_backlog_turn, migration 20261218181249) where its time has come and the backlog lane
+// with since has work, setting it FileTextBacklogTurnHold ahead, and answers the turn and whether
+// it took it. A lane that took it runs one batch and then ends it (EndFileTextBacklogTurn). So two
+// app pods' backlog lanes run their batches one after another, paced together, as one process's
+// does, and a lane with nothing to do writes nothing.
+func (s *Store) TakeFileTextBacklogTurn(ctx context.Context, since time.Time) (FileTextBacklogTurn, bool, error) {
+	var turn FileTextBacklogTurn
+	switch err := s.Pool.QueryRow(ctx, takeFileTextBacklogTurnQuery, FileTextBacklogTurnHold.Seconds(), since).Scan(&turn.heldUntil); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return FileTextBacklogTurn{}, false, nil
+	case err != nil:
+		return FileTextBacklogTurn{}, false, fmt.Errorf("take the file text backlog's turn: %w", err)
+	}
+	return turn, true, nil
+}
+
+// EndFileTextBacklogTurn ends turn, so the next turn comes pause from now: the pause the batch's
+// text gives (api's fileTextBacklogPausePerMiB), or none. It writes nothing where turn's hold has
+// passed and another lane has taken the turn since, so it never shortens that lane's hold.
+func (s *Store) EndFileTextBacklogTurn(ctx context.Context, turn FileTextBacklogTurn, pause time.Duration) error {
+	if _, err := s.Pool.Exec(ctx, `
+		update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
+		 where next_at = $2`, pause.Seconds(), turn.heldUntil); err != nil {
 		return fmt.Errorf("end the file text backlog's turn: %w", err)
 	}
 	return nil

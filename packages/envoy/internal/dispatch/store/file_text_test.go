@@ -264,33 +264,68 @@ func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
 	}
 }
 
-// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken by one
-// lane at a time; while it is held, or until the pause its end set has passed, no lane takes it;
-// a turn ended with no pause is taken again at once.
+// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken only where
+// the lane has work, a file owed its search item or a row its batch can claim, and with none it is
+// not taken and its row is not written; it is taken by one lane at a time, and while it is held, or
+// until the pause its end set has passed, no lane takes it; a turn ended with no pause is taken
+// again at once; and the end of a turn whose hold another lane has since taken writes nothing.
 func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	take := func(what string, want bool) {
+	seedFileTextIssue(t, store)
+	since := time.Now().Add(time.Hour)
+	take := func(what string, want bool) FileTextBacklogTurn {
 		t.Helper()
-		took, err := store.TakeFileTextBacklogTurn(ctx)
+		turn, took, err := store.TakeFileTextBacklogTurn(ctx, since)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if took != want {
 			t.Errorf("%s: took the turn %v, want %v", what, took, want)
 		}
+		return turn
 	}
-	take("the first lane", true)
+	end := func(turn FileTextBacklogTurn, pause time.Duration) {
+		t.Helper()
+		if err := store.EndFileTextBacklogTurn(ctx, turn, pause); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rowVersion := func() string {
+		t.Helper()
+		var xmin string
+		if err := store.Pool.QueryRow(ctx, `select xmin::text from file_text_backlog_turn`).Scan(&xmin); err != nil {
+			t.Fatal(err)
+		}
+		return xmin
+	}
+
+	before := rowVersion()
+	take("a lane with no work", false)
+	if after := rowVersion(); after != before {
+		t.Errorf("a lane with no work wrote the turn's row (xmin %s, then %s), want no write", before, after)
+	}
+
+	file := seedFileTextArtifact(t, store, "file", "owed.log")
+	insertFileVersion(t, store, nil, file, 1, []byte("a version owed before the lane's start\n"), true)
+	first := take("the first lane", true)
 	take("another lane while the first holds it", false)
-	if err := store.EndFileTextBacklogTurn(ctx, 0); err != nil {
-		t.Fatal(err)
-	}
-	take("a lane once the turn ended with no pause", true)
-	if err := store.EndFileTextBacklogTurn(ctx, time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	end(first, 0)
+	second := take("a lane once the turn ended with no pause", true)
+	end(second, time.Hour)
 	take("a lane during the pause", false)
+
+	// A lane whose hold passed before it ended: another lane took the turn meanwhile, and the
+	// first's end must leave that hold as it is.
+	seedSearchItemsExec(t, store, "the pause's end", `update file_text_backlog_turn set next_at = now()`)
+	late := take("a lane after the pause", true)
+	seedSearchItemsExec(t, store, "the late lane's hold passing", `update file_text_backlog_turn set next_at = now()`)
+	held := take("a lane once the late lane's hold passed", true)
+	end(late, 0)
+	take("a lane while the second still holds the turn, after the late lane's end", false)
+	end(held, 0)
+	take("a lane once the holder ended its turn", true)
 }
 
 // openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where

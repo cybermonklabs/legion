@@ -195,6 +195,7 @@ func extractFileTexts(ctx context.Context, database *store.Store, open store.Fil
 		full = store.FileTextBacklogBatch
 	}
 	for ctx.Err() == nil {
+		var turn store.FileTextBacklogTurn
 		if lane.Backlog {
 			if len(queued) > 0 {
 				waiting, err := database.DocumentItemsQueued(ctx, queued)
@@ -209,13 +210,14 @@ func extractFileTexts(ctx context.Context, database *store.Store, open store.Fil
 				}
 				queued = nil
 			}
-			took, err := database.TakeFileTextBacklogTurn(ctx)
+			taken, took, err := database.TakeFileTextBacklogTurn(ctx, lane.Since)
 			if err != nil || !took {
 				if err != nil && ctx.Err() == nil {
 					slog.Error("dispatch: the file text extractor's backlog lane could not take its turn; it tries again at its next batch", "error", err)
 				}
 				return 0, queued
 			}
+			turn = taken
 		}
 		// The backlog lane queues an owed item first: it needs no read of the file store, and a
 		// file whose item a roll lost then comes back before the rest of the backfill.
@@ -233,7 +235,7 @@ func extractFileTexts(ctx context.Context, database *store.Store, open store.Fil
 			// A stopping process still ends its turn, so the other pod's lane does not wait out
 			// the hold.
 			endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			if endErr := database.EndFileTextBacklogTurn(endCtx, pause); endErr != nil {
+			if endErr := database.EndFileTextBacklogTurn(endCtx, turn, pause); endErr != nil {
 				slog.Error("dispatch: the file text extractor's backlog lane could not end its turn; the turn comes back once its hold has passed", "error", endErr)
 			}
 			cancel()
