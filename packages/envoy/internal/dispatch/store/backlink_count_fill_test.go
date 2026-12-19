@@ -39,7 +39,7 @@ func requireBacklinkCountsAreQAfterTheFill(t *testing.T, database *store.Store) 
 	filled := make(chan struct{})
 	go func() {
 		defer close(filled)
-		refs.RunBacklinkFill(fillContext, identity)
+		refs.RunBacklinkFill(fillContext, identity, 1)
 	}()
 	testwait.Eventually(t, "the fill of the count definition registered after the count's migrations to end", func() bool {
 		var ended bool
