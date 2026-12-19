@@ -868,7 +868,7 @@ forward_cut() {
 # run. No step saves the build, as only main saves these entries, so a re-run builds it again.
 previous_build() {
   local scripts=packages/envoy/scripts dir commit status=0 refusal why
-  local bound=${CI_LEG_PREVIOUS_BUILD_SECONDS:-600} started=$SECONDS
+  local bound=${CI_LEG_PREVIOUS_BUILD_SECONDS:-5} started=$SECONDS
   [[ $bound =~ ^[1-9][0-9]*$ ]] || fail "CI_LEG_PREVIOUS_BUILD_SECONDS is $bound; want whole seconds"
   dir=${DISPATCH_BUILD_CACHE:-}
   dir=${dir%%:*}

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# scratch INFRA-8904 c-release-build-live run 2 (a comment that moves the restore key).
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
