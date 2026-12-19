@@ -1686,6 +1686,10 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // a related-item check - and each is read with the fill done, still labelling, and behind a lock
 // that ends the read with 55P03. That last one records the fill done first, so the false it
 // answers is the failed read's and not the row's.
+//
+// The last caller opens its transaction at a cut but passes the read a present-time context: the
+// end of the savepoint must follow the transaction it ran in, not that context, so a cut
+// transaction still ends the savepoint in two statements rather than one list its cut refuses.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1694,19 +1698,24 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	cut := databaseCut(t, database)
 	atCut := asof.WithCut(present, cut)
 	for _, caller := range []struct {
-		name  string
-		ctx   context.Context
-		begin func(context.Context) (pgx.Tx, error)
+		name    string
+		ctx     context.Context
+		readCtx context.Context
+		begin   func(context.Context) (pgx.Tx, error)
 	}{
-		{"meaning search of the present", present, func(ctx context.Context) (pgx.Tx, error) {
+		{"meaning search of the present", present, present, func(ctx context.Context) (pgx.Tx, error) {
 			bound, _ := served.searchBounds(ctx)
 			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
 		}},
-		{"meaning search at a cut", atCut, func(ctx context.Context) (pgx.Tx, error) {
+		{"meaning search at a cut", atCut, atCut, func(ctx context.Context) (pgx.Tx, error) {
 			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
 				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
 		}},
-		{"related-item check", present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
+		{"related-item check", present, present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
+		{"a cut transaction read with a present context", atCut, present, func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
+		}},
 	} {
 		for _, read := range []struct {
 			name   string
@@ -1735,7 +1744,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 					t.Fatalf("read lock_timeout before the progress read: %v", err)
 				}
 
-				if filled := served.embeddingProjectKeysFilled(ctx, tx); filled != read.want {
+				if filled := served.embeddingProjectKeysFilled(caller.readCtx, tx); filled != read.want {
 					t.Fatalf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
 				}
 

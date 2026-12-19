@@ -3595,19 +3595,23 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 // which keeps the `set local` lock bound for the statements after the read and which Postgres
 // refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
 //
-// A search of the present sends the two in one Exec: they carry no argument, so pgx sends them as
-// one list over the simple protocol, as beginSearchScan sends its settings. At a cut the store
-// refuses a list of statements (asof.Bind), so each goes in an Exec of its own. No error is
-// returned: a transaction that cannot end the savepoint fails the caller's next statement, whose
-// error is the one the caller reports.
+// It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
+// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
+// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
+// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
+// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
+// transaction the read ran in, so a caller that opened the transaction under one context and
+// passed another here cannot send a cutTx a list it refuses. Any other error from the list leaves
+// the end there: a transaction that cannot end the savepoint fails the caller's next statement,
+// whose error is the one the caller reports.
 func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err == nil {
-			_, _ = tx.Exec(ctx, embeddingProjectKeysFilledRelease)
-		}
+	var refused *asof.RefusedError
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
 		return
 	}
-	_, _ = tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease)
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err == nil {
+		_, _ = tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	}
 }
 
 // embeddingProjectKeysFilledSavepoint opens the savepoint the progress read runs in
