@@ -728,11 +728,11 @@ async function watchB(args: string[]) {
 // Send labels name what a Send stages beyond the ordinary gates: a Send the first-start rule or the
 // plugin's words check must answer cannot-tell (FM, the false match; X and Y, Sends of one text
 // against fewer rows; Z, Sends whose words a folded row holds; PC, a Send the earlier release moved
-// whose words a row holds), and a Send that must also be written (PT, a Send the earlier release
-// moved whose words no row holds). Every other Send is judged by the ordinary gates.
-function expectationOf(label: string): "cannot-tell" | "turn" | "written-turn" {
+// whose words a row holds). Every other Send is judged by the ordinary gates, PT among them: the
+// earlier release's acceptance carries no write receipt, so its run as the person's own turn is
+// the whole of what it must show.
+function expectationOf(label: string): "cannot-tell" | "turn" {
   if (/^(FM|X|Y|Z)\d/.test(label) || label === "PC") return "cannot-tell";
-  if (label === "PT") return "written-turn";
   return "turn";
 }
 
@@ -1351,8 +1351,6 @@ async function readTable(args: string[]) {
       else if (twice && card) verdict = "TWICE, AS A CARD";
       else if (twice) verdict = "TWICE";
       else if (card) verdict = "AS A CARD";
-      else if (expected === "written-turn" && !written)
-        verdict = `NOT WRITTEN: Dispatch ${latestOutcome ?? "no attempt"}`;
       else verdict = "PASS";
       // A bridge record names a line by its own id and its row UUID, and only some carry the
       // message: every row id of one message equals the message's UUID outside its low 31 bits

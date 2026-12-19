@@ -84,7 +84,6 @@ Every Send is a person's, posted to Dispatch (`POST /api/v1/agents/<session>/mes
 | gate | judged on |
 | :--- | :--- |
 | no Send is lost | at least one main model request carries the Send as its newest user text |
-| written (PT) | the ordinary gates, and Dispatch holds a `written` receipt of it |
 | no Send reaches the model twice | at most one main model request carries it as its newest user text, no request holds it in two user messages, and the transcript holds at most one user row of it |
 | no Send comes back as a card | every text block that carries the Send's token, in a model request's newest user message or a transcript user row, is the Send's body; any other is the envelope claude-envoy renders for a frame it does not take as the person's own turn, a notice among them |
 | the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), in M and N LF's record is dated more than an hour back, and in P the move was staged (below) |

@@ -45,8 +45,8 @@
 #   P  as A, with PT and PC behind S1's held turn, which 7.3.0 accepts and answers with its
 #      moved-Send reply as it closes at the relaunch; the relaunched pane stands for a new pod,
 #      whose claude-envoy starts once the old pane's has exited, on plugin data of its own that
-#      holds no turn file (run_case_P). PT is judged by the ordinary gates and a written receipt,
-#      PC cannot-tell, and the run is UNSTAGED where either was not so moved.
+#      holds no turn file (run_case_P). PT is judged by the ordinary gates, PC cannot-tell, and the
+#      run is UNSTAGED where either was not so moved.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1).
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
