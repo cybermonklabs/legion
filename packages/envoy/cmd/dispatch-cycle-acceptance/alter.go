@@ -45,8 +45,9 @@ type alteration struct {
 	change func(r *Record) error
 }
 
-// alterations is every copy the negative control lists: twelve that fail, each on its own rule,
-// and two that pass.
+// alterations is every copy the negative control lists, twelve that fail, each on its own rule, and
+// two that pass, and five more that fail on a missing rule: copies that keep the spans a reading
+// claims and empty its rows, which an hour that holds no row would otherwise read as a zero.
 var alterations = []alteration{
 	{Copy{Name: "pg-type-age-at-limit", Expect: expectFail, Rule: "age-reading", Files: []string{fileAges},
 		What: "pg_type's last daily age is 200,000,000"}, alterPgTypeAge},
@@ -68,6 +69,16 @@ var alterations = []alteration{
 		What: "an EXPLAIN (ANALYZE) ran inside the traffic window"}, alterExplainInside},
 	{Copy{Name: "write-counts-without-baseline", Expect: expectFail, Rule: "missing:write-counts", Files: []string{fileWriteCounts},
 		What: "the write counts hold the cycle's hours alone, not the seven days before it"}, alterNoBaseline},
+	{Copy{Name: "write-counts-rows-empty", Expect: expectFail, Rule: "missing:write-counts", Files: []string{fileWriteCounts},
+		What: "the write counts keep their claimed spans and coverage and hold no row"}, alterWriteCountsEmpty},
+	{Copy{Name: "write-counts-baseline-day-empty", Expect: expectFail, Rule: "missing:write-counts", Files: []string{fileWriteCounts},
+		What: "the write counts hold no row of any class on the day before the cycle's first hour"}, alterWriteCountsDayEmpty},
+	{Copy{Name: "write-counts-cycle-hour-empty", Expect: expectFail, Rule: "missing:write-counts", Files: []string{fileWriteCounts},
+		What: "the write counts hold no row of any class in the cycle's last hour"}, alterWriteCountsHourEmpty},
+	{Copy{Name: "search-records-rows-empty", Expect: expectFail, Rule: "missing:search-records", Files: []string{fileSearches},
+		What: "the search records keep their claimed spans and hold no hour"}, alterSearchesEmpty},
+	{Copy{Name: "search-records-cycle-hour-empty", Expect: expectFail, Rule: "missing:search-records", Files: []string{fileSearches},
+		What: "the search records hold no entry for the cycle's last hour"}, alterSearchesHourEmpty},
 	{Copy{Name: "platform-factor-missing", Expect: expectFail, Rule: "missing:platform-factor", Files: []string{filePlatform},
 		What: "the record names no measured platform factor"}, alterNoFactor},
 	{Copy{Name: "platform-factor-from-cycles", Expect: expectFail, Rule: "platform-factor", Files: []string{filePlatform},
@@ -285,6 +296,66 @@ func alterNoBaseline(r *Record) error {
 	counts := r.WriteCounts
 	counts.BaselineFrom, counts.BaselineTo = nil, nil
 	counts.Hours = slices.DeleteFunc(counts.Hours, func(row ClassHour) bool { return row.Hour.Before(counts.CycleFrom) })
+	return nil
+}
+
+func alterWriteCountsEmpty(r *Record) error {
+	if len(r.WriteCounts.Hours) == 0 {
+		return errors.New("the write counts hold no row to take out")
+	}
+	r.WriteCounts.Hours = []ClassHour{}
+	return nil
+}
+
+func alterWriteCountsDayEmpty(r *Record) error {
+	c, err := recordCycle(r)
+	if err != nil {
+		return err
+	}
+	first := c.Start.UTC().Truncate(time.Hour)
+	return dropWriteCounts(r, first.Add(-24*time.Hour), first)
+}
+
+func alterWriteCountsHourEmpty(r *Record) error {
+	c, err := recordCycle(r)
+	if err != nil {
+		return err
+	}
+	hours := cycleHours(c, r.Meta.CollectedAt)
+	last := hours[len(hours)-1]
+	return dropWriteCounts(r, last, last.Add(time.Hour))
+}
+
+// dropWriteCounts takes out every row of the write counts from from to to.
+func dropWriteCounts(r *Record, from, to time.Time) error {
+	held := len(r.WriteCounts.Hours)
+	r.WriteCounts.Hours = slices.DeleteFunc(r.WriteCounts.Hours, func(row ClassHour) bool { return !row.Hour.Before(from) && row.Hour.Before(to) })
+	if len(r.WriteCounts.Hours) == held {
+		return fmt.Errorf("no write count from %s to %s", stamp(from), stamp(to))
+	}
+	return nil
+}
+
+func alterSearchesEmpty(r *Record) error {
+	if len(r.Searches.Hours) == 0 {
+		return errors.New("the search records hold no hour to take out")
+	}
+	r.Searches.Hours = []SearchHour{}
+	return nil
+}
+
+func alterSearchesHourEmpty(r *Record) error {
+	c, err := recordCycle(r)
+	if err != nil {
+		return err
+	}
+	hours := cycleHours(c, r.Meta.CollectedAt)
+	last := hours[len(hours)-1]
+	held := len(r.Searches.Hours)
+	r.Searches.Hours = slices.DeleteFunc(r.Searches.Hours, func(hour SearchHour) bool { return hour.Hour.Equal(last) })
+	if len(r.Searches.Hours) == held {
+		return fmt.Errorf("no search records at %s", stamp(last))
+	}
 	return nil
 }
 

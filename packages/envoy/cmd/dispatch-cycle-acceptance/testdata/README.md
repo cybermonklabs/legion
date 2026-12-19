@@ -2,7 +2,7 @@
 
 `record-pass/` is a record that passes every rule of the evaluation.
 It was built by hand from the shapes of the readings `--mode collect` writes, not read from any deployment.
-`TestTheUnalteredRecordPasses` holds it to passing, and `--mode alter` makes every copy the check's negative control lists from it.
+`TestTheUnalteredRecordPasses` holds it to passing, and `--mode alter` makes from it every copy the check's negative control lists, and the copies that keep a reading's claimed spans and empty its rows.
 
 ## The record
 
@@ -79,6 +79,11 @@ A rule that needs a reading the record lacks is not applied, so one absence fail
 | `replacement-without-scans`: the old OID shows scans before the swap, the replacement none after | fail | `replacement-scans` |
 | `explain-inside-window` | fail | `statement-in-window` |
 | `write-counts-without-baseline` | fail | `missing:write-counts` |
+| `write-counts-rows-empty`: the claimed spans and coverage kept, no row | fail | `missing:write-counts` |
+| `write-counts-baseline-day-empty`: no row of any class on the day before the cycle's first hour | fail | `missing:write-counts` |
+| `write-counts-cycle-hour-empty`: no row of any class in the cycle's last hour | fail | `missing:write-counts` |
+| `search-records-rows-empty`: the claimed spans kept, no hour | fail | `missing:search-records` |
+| `search-records-cycle-hour-empty`: no entry for the cycle's last hour | fail | `missing:search-records` |
 | `platform-factor-missing` | fail | `missing:platform-factor` |
 | `platform-factor-from-cycles`: the factor divides the cycles' durations | fail | `platform-factor` |
 | `pg-authid-wraparound-reported`: an 11-minute wraparound vacuum of pg_authid | pass | reported |

@@ -17,9 +17,10 @@ const recordPass = "testdata/record-pass"
 // deadline is R4's: 20 h from the time the cycle became due.
 const deadline = 20 * time.Hour
 
-// alteredCopies is each altered copy cf-production's negative control lists, by the name alter
-// writes it under, with the one rule it must fail on. A copy that fails another rule beside its
-// own is a copy whose alteration broke more than the fault it stands for, and fails the test.
+// alteredCopies is each altered copy alter writes, by the name it writes it under, with the one rule
+// it must fail on: each copy cf-production's negative control lists, and the copies that keep a
+// reading's claimed spans and empty its rows. A copy that fails another rule beside its own is a
+// copy whose alteration broke more than the fault it stands for, and fails the test.
 var alteredCopies = map[string]string{
 	// a daily age of 200,000,000 for pg_type
 	"pg-type-age-at-limit": "age-reading",
@@ -41,6 +42,16 @@ var alteredCopies = map[string]string{
 	"explain-inside-window": "statement-in-window",
 	// a record missing its seven days of write counts
 	"write-counts-without-baseline": "missing:write-counts",
+	// write counts that claim the seven days and the cycle's hours and hold no row
+	"write-counts-rows-empty": "missing:write-counts",
+	// write counts with no row of any class on one day of the seven
+	"write-counts-baseline-day-empty": "missing:write-counts",
+	// write counts with no row of any class in one hour of the cycle
+	"write-counts-cycle-hour-empty": "missing:write-counts",
+	// search records that claim their spans and hold no hour
+	"search-records-rows-empty": "missing:search-records",
+	// search records with no entry for one hour of the cycle
+	"search-records-cycle-hour-empty": "missing:search-records",
 	// a record missing the measured platform factor
 	"platform-factor-missing": "missing:platform-factor",
 	// a record whose platform factor divides the two cycles' durations instead of their rebuild windows
