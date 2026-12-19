@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // checkoutBuildsEnv names, as a runfile, the directory of the builds dispatch_checkout_builds_test
@@ -51,7 +51,7 @@ func declaredCheckoutBuild(t testing.TB, name string) (string, bool) {
 // The returned function waits for every started build and the key generation to finish.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+	if _, set, _ := testdb.Server(); !set {
 		return func() {}
 	}
 	waitKeys := func() {}
