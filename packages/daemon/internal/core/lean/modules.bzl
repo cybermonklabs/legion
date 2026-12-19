@@ -1907,6 +1907,11 @@ MODULES = {
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressClose",
     ],
+    "Cores.Workflow.Witnesses.ReachFinishedVerifying": [
+        "Cores.Workflow.ProgressCloseCx",
+        "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.Witnesses.RerunUnmerged",
+    ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressClose",
     ],
@@ -2116,6 +2121,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.Witnesses.HeadsRoutes",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+            "Cores.Workflow.Witnesses.ReachFinishedVerifying",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],

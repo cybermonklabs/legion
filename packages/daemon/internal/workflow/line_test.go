@@ -560,3 +560,39 @@ func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
 		return nil
 	})
 }
+
+// The merge's move into verifying writes the issue's own state verifying only where no other task
+// runs, waits at no act or is held (ownStateAfter over tasksPhaseBesides): beside a task passed,
+// done or left it writes verifying, beside any other none. The workflow core's loader reads the
+// done task that merges as verifying only under that own state (corerun/workflowcore's line.state),
+// so a merge taken while another task runs leaves no task verifying, and the copy's guard (a) on the
+// rerun of a done attester (no task verifying, rerunsDone) does not hold that rerun back
+// (INFRA-6532, Witnesses/ReachFinishedVerifying.lean on the progress line).
+//
+// The faults it catches are an own state written over a running, waiting or held task (the first
+// three rows) and one refused over a task that only waits for its attestation (the passed row,
+// which a check that read every task not done as running would fail).
+func TestTheMergeEntersVerifyingOnlyWhereNoOtherTaskRuns(t *testing.T) {
+	t.Parallel()
+	mergeLine := record.Line([]record.PlanStep{{Task: "m", Position: 1, Role: "reviewer", Type: "review"}}, true)
+	testLine := record.Line([]record.PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "test"}}, false)
+	merged := Walk{Stored: true, Task: "m", Line: mergeLine, Merges: true, State: record.TaskDone,
+		Place: record.TaskPlace{Kind: record.PlaceMerge}}
+	for _, c := range []struct {
+		state record.TaskState
+		place record.TaskPlace
+		want  record.IssueState
+	}{
+		{record.TaskRunning, stepPlace(1), record.IssueStateNone},
+		{record.TaskHeld, stepPlace(1), record.IssueStateNone},
+		{record.TaskWaiting, record.TaskPlace{}, record.IssueStateNone},
+		{record.TaskPassed, stepPlace(1), record.IssueVerifying},
+		{record.TaskDone, stepPlace(1), record.IssueVerifying},
+		{record.TaskLeft, stepPlace(1), record.IssueVerifying},
+	} {
+		other := Walk{Stored: true, Task: "b", Line: testLine, State: c.state, Place: c.place}
+		if got := ownStateAfter(record.IssueVerifying, []Walk{other, merged}); got != c.want {
+			t.Errorf("the merge's move into verifying beside a task %s writes the own state %q, want %q", c.state, got, c.want)
+		}
+	}
+}

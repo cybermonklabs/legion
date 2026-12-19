@@ -97,6 +97,7 @@
       "Cores.Workflow.Faults.ProgressPullCleared",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "Cores.Workflow.Witnesses.ReachFinishedVerifying",
       "Cores.Workflow.Witnesses.HeadsRoutes",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
@@ -6866,6 +6867,46 @@
       "name": "Workflow.Witnesses.ReachFinishedOnMain.control_flag_cleared",
       "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_cleared"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.not_asked",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_not_asked"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.ended_not_uncovered",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_ended_not_uncovered"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.next_change_verifies_nothing",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_next_change_verifies_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.verifying_attester_stall",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_verifying_attester_stall"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.guarded_tester_stall",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_guarded_tester_stall"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.guard_is_the_block",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_guard_is_the_block"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.no_stall_before_new_head",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_no_stall_before_new_head"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedVerifying.no_stall_without_second_pull",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "test": "TestLean_Witnesses_ReachFinishedVerifying_no_stall_without_second_pull"
     },
     {
       "name": "Workflow.Faults.MainGateStalls.rule",

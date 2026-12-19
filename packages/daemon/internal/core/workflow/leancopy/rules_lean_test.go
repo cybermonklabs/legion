@@ -3109,6 +3109,48 @@ func TestLean_Witnesses_ReachFinishedOnMain_control_flag_cleared(t *testing.T) {
 	witnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.control_flag_cleared")
 }
 
+var witnessesReachFinishedVerifying = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+	"Workflow.Witnesses.ReachFinishedVerifying.not_asked",
+	"Workflow.Witnesses.ReachFinishedVerifying.ended_not_uncovered",
+	"Workflow.Witnesses.ReachFinishedVerifying.next_change_verifies_nothing",
+	"Workflow.Witnesses.ReachFinishedVerifying.verifying_attester_stall",
+	"Workflow.Witnesses.ReachFinishedVerifying.guarded_tester_stall",
+	"Workflow.Witnesses.ReachFinishedVerifying.guard_is_the_block",
+	"Workflow.Witnesses.ReachFinishedVerifying.no_stall_before_new_head",
+	"Workflow.Witnesses.ReachFinishedVerifying.no_stall_without_second_pull")
+
+func TestLean_Witnesses_ReachFinishedVerifying_not_asked(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.not_asked")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_ended_not_uncovered(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.ended_not_uncovered")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_next_change_verifies_nothing(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.next_change_verifies_nothing")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_verifying_attester_stall(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.verifying_attester_stall")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_guarded_tester_stall(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.guarded_tester_stall")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_guard_is_the_block(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.guard_is_the_block")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_no_stall_before_new_head(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.no_stall_before_new_head")
+}
+
+func TestLean_Witnesses_ReachFinishedVerifying_no_stall_without_second_pull(t *testing.T) {
+	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.no_stall_without_second_pull")
+}
+
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
 	"Workflow.Faults.MainGateStalls.rule",
 	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",
