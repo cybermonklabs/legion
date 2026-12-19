@@ -373,8 +373,30 @@ func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block fu
 // The process's stop is runIntake's, which waits for Run through the shared wait.
 func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), options ...bus.ConnectOption) *intakeProcess {
 	t.Helper()
+	return startIntakeProcessOn(t, pool, natsURL, block, before, false, options...)
+}
+
+// startIntakeProcessWithDayLongRows is startIntakeProcessWith for a row that moves the intake's
+// fake hold clock through the hold's renewals. A renewal renews only a row still live on the
+// database's clock (duty's renewHold), which the row's moves do not reach, so the process's takes
+// and renewals give the row a day there (dayLongHoldRows): no span of the wall clock a loaded
+// machine puts between the moves lapses it first, while the hold's own deadlines stay on
+// intakeHoldTTL and its fake clock. A row that wants the hold lapsed lapses its row by hand
+// (lapseHoldRow), as the TTL passing with no renewal does.
+func startIntakeProcessWithDayLongRows(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), options ...bus.ConnectOption) *intakeProcess {
+	t.Helper()
+	return startIntakeProcessOn(t, pool, natsURL, block, before, true, options...)
+}
+
+// startIntakeProcessOn is startIntakeProcessWith, with dayLong choosing day-long hold rows
+// (startIntakeProcessWithDayLongRows).
+func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), dayLong bool, options ...bus.ConnectOption) *intakeProcess {
+	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
-	leasePool := deliveryTestLeases(t, second.Pool)
+	var leasePool DurableLeases = deliveryTestLeases(t, second.Pool)
+	if dayLong {
+		leasePool = dayLongHoldRows{leasePool}
+	}
 	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
@@ -1690,9 +1712,10 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 
 	// The standby tries on a fake hold clock the row moves one durableBindInterval at a time
 	// (holdTries): its try at its start, which takes the hold, and three after it have each ended
-	// standing by before the message is published, as #4445 brought them.
+	// standing by before the message is published, as #4445 brought them. The moves pass the hold's
+	// renewals, so its rows last a day on the database's clock (startIntakeProcessWithDayLongRows).
 	tries := newHoldTries()
-	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	standby := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby while the previous build is bound", 3)
 	first := publishMergedPullRequest(t, publisher, 1)
 	waitFor(t, func() bool { return received.Load() == 1 }, func() string {
@@ -1851,7 +1874,9 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 // the take-over returns. No moment of theirs is a retry's: those fall a quarter second off the
 // loop's 2 s and 5 s grids, and a renewal's bound and the hold's loss deadline are no sooner than
 // 10 s past start. Nor is a try's own call deadline, takeOverCallTimeout past it, ever pending
-// beside its retry: the try's call has ended before its retry is armed.
+// beside its retry: the try's call has ended before its retry is armed. The intake must run as a
+// process of startIntakeProcessWithDayLongRows's with holdClock: its hold's row then lasts a day on the
+// database's clock, so each renewal the moves pass lands however long the tries took.
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
@@ -1929,7 +1954,7 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt(t 
 	})
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	process := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
+	process := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
 	tries := bringCreateRetries(t, holdClock, start, &failed, gaveUp)
 	if tries < 2 {
 		t.Fatalf("the take-over tried the create %d times before its finish deadline %s, want it tried again", tries, takeOverFinishWithin)
