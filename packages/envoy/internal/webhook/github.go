@@ -244,17 +244,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				recorded.Number = head.Number
 				logRecorded(recorded, true)
 			}
-			action := "github ci record"
+			recordAction := "github ci record"
 			if o.CheckName == "" {
-				action = "github ci suite record"
+				recordAction = "github ci suite record"
 			}
 			// A record past its bounds refuses the run, as it refuses every run of that record, so
 			// a redelivery would meet the same refusal: it is logged on the line the
 			// webhook-refused alarm counts, and the delivery goes on to the envelope below.
 			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(delivery, action, err)
+				failures.logFailure(delivery, recordAction, err)
 			} else if err != nil {
-				failures.deliveryFailed(w, delivery, action, err)
+				failures.deliveryFailed(w, delivery, recordAction, err)
 				return
 			}
 			held = heads

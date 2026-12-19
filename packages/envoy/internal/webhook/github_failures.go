@@ -55,20 +55,12 @@ func newFailedDeliveries(kept int, age time.Duration) *failedDeliveries {
 	return &failedDeliveries{kept: kept, age: age, now: time.Now, logged: make(map[failedDelivery]struct{})}
 }
 
-// deliveryFailed answers delivery's failure as the package's deliveryFailed does, and logs its line
-// as logFailure does.
 func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, delivery, action string, err error) {
 	status, answer := f.logFailure(delivery, action, err)
 	http.Error(w, answer, status)
 }
 
-// logFailure logs the counted line of delivery's failure (failureLine) only if this is the first
-// time it has logged this failure of this delivery; every later one logs that same line behind a
-// `redelivery <delivery>: ` prefix, which no alarm counts. It answers the status and body the
-// failure is answered with, for a caller that answers the delivery with it (deliveryFailed). A
-// held write's refusal by a record past its bounds is logged here and not answered: the delivery
-// goes on past that record.
-func (f *failedDeliveries) logFailure(delivery, action string, err error) (int, string) {
+func (f *failedDeliveries) logFailure(delivery, action string, err error) (status int, answer string) {
 	result, status, answer := failureOutcome(err)
 	line := failureLine(action, result, err)
 	if !f.first(failedDelivery{delivery, action + " " + result}) {
