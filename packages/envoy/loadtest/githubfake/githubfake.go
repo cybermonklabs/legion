@@ -205,7 +205,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.unhandled++
 		f.mu.Unlock()
-		fmt.Fprintf(f.log, "githubfake: no handler for %s %s\n", r.Method, r.URL.EscapedPath())
+		_, _ = fmt.Fprintf(f.log, "githubfake: no handler for %s %s\n", r.Method, r.URL.EscapedPath())
 		writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 		return
 	}

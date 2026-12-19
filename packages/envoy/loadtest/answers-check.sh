@@ -187,7 +187,7 @@ approved_version() {
 # the block or entry it names (for a spec, a version no newer than the approved one), else to the
 # reason.
 check_holder() {
-  local holder=$1 link=$1 ver= key block slug entry
+  local holder=$1 link=$1 ver='' key block slug entry
   REASON=
   if [[ $holder =~ ^(.+)@v([1-9][0-9]*)$ ]]; then
     link=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}
