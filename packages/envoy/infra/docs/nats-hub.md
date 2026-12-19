@@ -8,6 +8,15 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
+## Purging the notification stream
+
+Use `envoy-dispatch ci-purge --nats-creds <operator-creds> --seq <n>` or `--all` to purge
+`ENVOY_NOTIFICATIONS`. The command records possible pending `dispatch-ci` ranges in Dispatch's
+database before purging. It needs `DATABASE_URL` and the hub's NATS URLs. It may record a gap
+for a message acknowledged out of order, since NATS does not report those message identities.
+Do not replace the stream or change the `dispatch-ci` consumer while the command runs: its
+identity recheck and purge are not atomic.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

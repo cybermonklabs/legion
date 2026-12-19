@@ -25,5 +25,6 @@ The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
 Purge `ENVOY_NOTIFICATIONS` only with `envoy-dispatch ci-purge`, using the operator's NATS credentials.
-That command records the pending `dispatch-ci` ranges before it sends the purge request.
+That command records ranges that may still be pending before it sends the purge request; they can include messages acknowledged out of order.
+Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
