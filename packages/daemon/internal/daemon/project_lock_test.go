@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -611,12 +613,15 @@ type stopSteps struct {
 	steps []string
 	// failed is each read a step could not make, which the row reports.
 	failed []error
-	// heldAfterStop is the session holding the project's key three checks after the "stop" step
-	// ended the hold's session; tookAtRelease is whether a foreign take succeeded at "release";
-	// stampedAtRelease whether the boot was stamped by then.
+	// heldAfterStop is the session holding the project's key once the "stop" step ended the hold's
+	// session; tookAtRelease is whether a foreign take succeeded at "release"; stampedAtRelease
+	// whether the boot was stamped by then.
 	heldAfterStop    int32
 	tookAtRelease    bool
 	stampedAtRelease bool
+	// checkAtStop is the goroutine dump's entry of the hold's check still in its loop as the "stop"
+	// step began (holdCheckOf), empty where the check had left it.
+	checkAtStop string
 }
 
 func (s *stopSteps) record(step string, err error) {
@@ -626,6 +631,57 @@ func (s *stopSteps) record(step string, err error) {
 	if err != nil {
 		s.failed = append(s.failed, fmt.Errorf("%s: %w", step, err))
 	}
+}
+
+// dumpedGoroutine and dumpedStarter read a goroutine's entry of the dump runtime.Stack writes: its
+// id and state, and the goroutine that started it.
+var (
+	dumpedGoroutine = regexp.MustCompile(`^goroutine (\d+) \[([^\]]*)\]:`)
+	dumpedStarter   = regexp.MustCompile(`(?m)^created by \S+ in goroutine (\d+)$`)
+)
+
+// currentGoroutine is the id of the goroutine that calls it.
+func currentGoroutine() int {
+	buf := make([]byte, 64)
+	id, _ := strconv.Atoi(dumpedGoroutine.FindStringSubmatch(string(buf[:runtime.Stack(buf, false)]))[1])
+	return id
+}
+
+// holdCheckOf is the goroutine dump's entry of the hold check (projectHold.watch) of the boot that
+// the goroutine test started, through the goroutines each started in turn ("created by ... in
+// goroutine N"), and whether that check is in its loop: parked in the select between two checks,
+// or running one (projectHold.check). A check that has left its loop is running its return, in
+// neither. found is false where no goroutine of that boot is in watch.
+func holdCheckOf(test int) (entry string, inLoop, found bool) {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = runtime.Stack(buf, true)
+	}
+	entries := strings.Split(string(buf[:n]), "\n\n")
+	starter := map[int]int{}
+	for _, e := range entries {
+		header, created := dumpedGoroutine.FindStringSubmatch(e), dumpedStarter.FindStringSubmatch(e)
+		if header == nil || created == nil {
+			continue
+		}
+		id, _ := strconv.Atoi(header[1])
+		starter[id], _ = strconv.Atoi(created[1])
+	}
+	for _, e := range entries {
+		header := dumpedGoroutine.FindStringSubmatch(e)
+		if header == nil || !strings.Contains(e, "daemon.(*projectHold).watch(") {
+			continue
+		}
+		id, _ := strconv.Atoi(header[1])
+		for started, ok := starter[id]; ok; started, ok = starter[started] {
+			if started == test {
+				return e, strings.HasPrefix(header[2], "select") || strings.Contains(e, "daemon.(*projectHold).check("), true
+			}
+		}
+	}
+	return "", false, false
 }
 
 // A daemon's stop stops its hold's check before anything else of the stop, and lets the hold go
@@ -660,7 +716,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
-				time.Sleep(3 * check)
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
@@ -669,7 +724,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				time.Sleep(3 * check)
 				pid, _, err := readKeyHolder(observer, project)
 				steps.mu.Lock()
 				steps.heldAfterStop = pid
@@ -679,6 +733,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			test := currentGoroutine()
 			cfg := testConfig(t)
 			observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 			foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
@@ -698,6 +753,12 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				var err error
 				switch step {
 				case "stop":
+					entry, inLoop, _ := holdCheckOf(test)
+					if inLoop {
+						steps.mu.Lock()
+						steps.checkAtStop = entry
+						steps.mu.Unlock()
+					}
 					if row.atStop != nil {
 						err = row.atStop(cfg.Project, stopReader, taken, holder.Load(), steps)
 					}
@@ -729,6 +790,12 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Fatalf("no session holds project %s's key while its daemon serves", cfg.Project)
 			}
 			holder.Store(session)
+			// The check's goroutine is read in its loop before the stop, so the read at the stop's
+			// first step can tell a check that left its loop from one it no longer finds.
+			testwait.Until(t, "the hold's check of this boot in its loop", func() (string, bool) {
+				entry, inLoop, found := holdCheckOf(test)
+				return entry, found && inLoop
+			})
 			if row.foreignWaits {
 				taken = awaitProjectKey(t, observer, foreign, cfg.Project)
 			}
@@ -767,7 +834,10 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Error("a foreign take of the key succeeded at the step before the release, want it the daemon's until then")
 			}
 			if row.servesEnd && steps.heldAfterStop != 0 {
-				t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", steps.heldAfterStop)
+				t.Errorf("server session %d took the key again at the stop's first step, want the check stopped", steps.heldAfterStop)
+			}
+			if steps.checkAtStop != "" {
+				t.Errorf("the hold's check was still in its loop as the stop's first step began, want it stopped before:\n%s", steps.checkAtStop)
 			}
 		})
 	}

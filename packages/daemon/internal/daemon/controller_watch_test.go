@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -81,6 +84,30 @@ func envoyRoleRegistry(t *testing.T, session string, alive bool) (*httptest.Serv
 	return envoy, &lookups
 }
 
+// controllerSweeps counts the liveness sweep's passes (watchController) as a store tracer: each
+// pass reads the project's controller record once, whatever it then finds, and the read is counted
+// only when watchController sent it, so no other reader of the record counts.
+type controllerSweeps struct{ passes atomic.Int64 }
+
+func (s *controllerSweeps) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from controllers where project") && slices.ContainsFunc(claimsCallers(), func(frame string) bool {
+		return strings.HasSuffix(frame, ".watchController")
+	}) {
+		s.passes.Add(1)
+	}
+	return ctx
+}
+
+func (*controllerSweeps) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// await waits until the sweep has passed n more times than when the wait began: n passes of its
+// ticker span at least n-1 of its intervals.
+func (s *controllerSweeps) await(t *testing.T, n int64) {
+	t.Helper()
+	seen := s.passes.Load()
+	testwait.Eventually(t, fmt.Sprintf("%d more passes of the liveness sweep", n), func() bool { return s.passes.Load() >= seen+n })
+}
+
 // Under `controller: operator` the daemon launches no controller, under either runtime, so it says
 // when none is registered, or when the Envoy role registry says the registered one is gone, and how
 // to start one — once per worker boot timeout, and never about a controller the registry holds
@@ -110,13 +137,15 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
 			logs := &syncBuffer{}
+			sweeps := &controllerSweeps{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.orphanSweep = 20 * time.Millisecond
+			o.orphanSweep, o.storeTracer = 20*time.Millisecond, sweeps
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			// The first sweep runs as the daemon starts serving, and a due line comes from it. The
 			// count then waits out further sweeps, where a second line would show: a registered
 			// controller is looked up in the role registry on every sweep, so three more lookups are
-			// three more sweeps; with none registered nothing is looked up, and ten intervals pass.
+			// three more sweeps; with none registered nothing is looked up, and eleven more of the
+			// sweep's own reads of the record are ten intervals.
 			if tc.want > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
@@ -124,7 +153,7 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 				seen := lookups.Load()
 				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
 			} else {
-				time.Sleep(10 * o.orphanSweep)
+				sweeps.await(t, 11)
 			}
 			d.stop()
 			lines := loggedLines(t, logs.String(), notRegisteredLine)
@@ -196,10 +225,11 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
 			logs := &syncBuffer{}
+			sweeps := &controllerSweeps{}
 			rt := fake.NewRuntime()
 			var record built
 			o := fakeRuntime(rt, &record)
-			o.orphanSweep = 20 * time.Millisecond
+			o.orphanSweep, o.storeTracer = 20*time.Millisecond, sweeps
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			launch := controllerLaunched(t, rt, claim.ControllerToken(project))
 			if tc.register {
@@ -227,7 +257,7 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 				seen := lookups.Load()
 				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
 			} else {
-				time.Sleep(10 * o.orphanSweep)
+				sweeps.await(t, 11)
 			}
 			d.stop()
 			warns := loggedLines(t, logs.String(), notRegisteredLine)

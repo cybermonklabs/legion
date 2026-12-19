@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -226,6 +228,30 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
+// awaitOrphanSweeps waits until the orphan sweep (reconcileOrphans) has run n more times than when
+// the wait began, each run one ReconcileOrphans call of rt: n runs span at least n-1 of its
+// intervals. Under `controller: operator` no keeper runs and the boot leaves the controller out of
+// its relaunches of unfinished launches, so the sweep is the one pass left that could launch it.
+func awaitOrphanSweeps(t *testing.T, rt *fake.Runtime, n int) {
+	t.Helper()
+	seen := len(rt.CallsOf("ReconcileOrphans"))
+	testwait.Eventually(t, fmt.Sprintf("%d more runs of the orphan sweep", n), func() bool {
+		return len(rt.CallsOf("ReconcileOrphans")) >= seen+n
+	})
+}
+
+// sendKeeperTick hands the controller keeper one tick (overrides.keeperTicks), which it takes only
+// once its pass before has returned, and fails by name where the keeper's loop no longer takes one
+// before the test binary's deadline.
+func sendKeeperTick(t *testing.T, ticks chan<- time.Time) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(t).Done():
+		t.Fatal("the controller keeper's loop stopped taking its ticks: no pass took one before the test binary's deadline")
+	}
+}
+
 // A daemon-launched controller can fail forever when its stored session is lost with a reaped
 // volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
 // starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
@@ -371,13 +397,17 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 }
 
 // A daemon that restarts finds its controller's claim in the store with the process it launched and
-// re-adopts it: the keeper launches no second controller over the one still running.
+// re-adopts it: the keeper launches no second controller over the one still running. The restarted
+// keeper passes on the test's ticks, and takes each only once its pass before has returned, so the
+// sixth tick is taken once five passes after its first have run; what those passes posted to the
+// claim's machine is decided once the machine's inbox is drained.
 func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	rt := fake.NewRuntime()
-	o := fakeRuntime(rt, &built{})
+	var record built
+	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, cfg, o)
 	project, err := claim.ProjectToken(cfg.Project)
@@ -394,11 +424,19 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
+	ticks := make(chan time.Time)
+	o.keeperTicks = ticks
 	d = startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return d.claim(token).State == string(supervise.StateLaunching)
 	})
-	time.Sleep(5 * o.orphanSweep)
+	for range 6 {
+		sendKeeperTick(t, ticks)
+	}
+	record.mu.Lock()
+	listener := record.conns.(*stream.Listener)
+	record.mu.Unlock()
+	testwait.Receive(t, "the controller's machine to decide every event posted to it", listener.Drain(token))
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
@@ -437,7 +475,7 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	if !released {
 		t.Fatalf("the operator's daemon never released the controller's process; runtime calls %+v", rt.Calls())
 	}
-	time.Sleep(5 * o.orphanSweep)
+	awaitOrphanSweeps(t, rt, 6)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the switch, want once", spawns)
 	}
@@ -702,7 +740,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	if state := d.claim(token).State; state != string(supervise.StateRetired) {
 		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
 	}
-	time.Sleep(5 * o.orphanSweep)
+	awaitOrphanSweeps(t, rt, 6)
 	if spawns := controllerSpawns(rt, token); spawns != 0 {
 		t.Fatalf("the operator's daemon spawned the controller %d times, want none", spawns)
 	}

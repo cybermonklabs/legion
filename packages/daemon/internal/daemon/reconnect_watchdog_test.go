@@ -10,11 +10,10 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // fakeConnStatus is reconnectWatchdog's test double for *nats.Conn: a test sets connected and err
@@ -50,35 +49,45 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 // say nothing while stuck between them. reconnectWatchdog is what gives an operator a periodic
 // signal instead: a warn every reconnectWarnEvery naming the downtime so far and the connection's
 // own LastError, and none at all while connected.
+//
+// The watchdog reads time.NewTicker, time.Now and time.Since itself and no clock.Clock, and this
+// test drives it through fakeConnStatus and a log buffer alone, so it runs in a synctest bubble:
+// each span is on the bubble's clock, and synctest.Sleep returns once the watchdog has handled
+// every tick up to that moment. The first tick after the disconnect starts the downtime and the
+// first tick at warnEvery past it warns, so by warnEvery and two ticks after the disconnect the
+// warn is logged.
 func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) {
 	t.Parallel()
-	logBuf := &syncBuffer{}
-	log := slog.New(slog.NewTextHandler(logBuf, nil))
-	conn := &fakeConnStatus{connected: true}
-	w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	synctest.Test(t, func(t *testing.T) {
+		logBuf := &syncBuffer{}
+		log := slog.New(slog.NewTextHandler(logBuf, nil))
+		conn := &fakeConnStatus{connected: true}
+		w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
 
-	time.Sleep(40 * time.Millisecond)
-	if strings.Contains(logBuf.String(), "NATS has not reconnected") {
-		t.Fatal("the watchdog warned while connected")
-	}
+		synctest.Sleep(40 * time.Millisecond)
+		if strings.Contains(logBuf.String(), "NATS has not reconnected") {
+			t.Fatal("the watchdog warned while connected")
+		}
 
-	conn.set(false, errors.New("nats: protocol exception, INFO not received"))
-	testwait.Eventually(t, "the watchdog warns while disconnected", func() bool {
-		return strings.Contains(logBuf.String(), "NATS has not reconnected")
+		conn.set(false, errors.New("nats: protocol exception, INFO not received"))
+		synctest.Sleep(w.reconnectWarnEvery + 2*w.reconnectPollInterval)
+		if !strings.Contains(logBuf.String(), "NATS has not reconnected") {
+			t.Fatalf("the watchdog did not warn %v after the disconnect, warnEvery and two ticks: %q", w.reconnectWarnEvery+2*w.reconnectPollInterval, logBuf.String())
+		}
+		cancel()
+		<-done
+
+		msg := logBuf.String()
+		if !strings.Contains(msg, "downtime=") {
+			t.Fatalf("warn log = %q, want it to name the downtime so far", msg)
+		}
+		if !strings.Contains(msg, "protocol exception, INFO not received") {
+			t.Fatalf("warn log = %q, want it to name conn.LastError()", msg)
+		}
 	})
-	cancel()
-	<-done
-
-	msg := logBuf.String()
-	if !strings.Contains(msg, "downtime=") {
-		t.Fatalf("warn log = %q, want it to name the downtime so far", msg)
-	}
-	if !strings.Contains(msg, "protocol exception, INFO not received") {
-		t.Fatalf("warn log = %q, want it to name conn.LastError()", msg)
-	}
 }
 
 // Once NATS reconnects, the watchdog's downtime clock and its own warn throttle both reset: a
@@ -87,55 +96,61 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 // here outlasts warnEvery itself, so a broken reset's leftover clocks would already be overdue the
 // moment the second disconnect begins, and would warn within one poll tick of it — which the
 // no-warn check below would catch. The two outages' errors print as two classes
-// (natsconn.ConnectionClass), which tell their warns apart.
+// (natsconn.ConnectionClass), which tell their warns apart. Every span is on a synctest bubble's
+// clock, as in TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected.
 func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	t.Parallel()
-	const firstOutage, secondOutage = "nats: no servers available for connection", "connection refused"
-	logBuf := &syncBuffer{}
-	log := slog.New(slog.NewTextHandler(logBuf, nil))
-	conn := &fakeConnStatus{connected: false, err: nats.ErrNoServers}
-	warnEvery := 1200 * time.Millisecond
-	w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: warnEvery}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	synctest.Test(t, func(t *testing.T) {
+		const firstOutage, secondOutage = "nats: no servers available for connection", "connection refused"
+		logBuf := &syncBuffer{}
+		log := slog.New(slog.NewTextHandler(logBuf, nil))
+		conn := &fakeConnStatus{connected: false, err: nats.ErrNoServers}
+		warnEvery := 1200 * time.Millisecond
+		w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: warnEvery}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
 
-	testwait.Eventually(t, "the watchdog warns about the first outage", func() bool {
-		return strings.Contains(logBuf.String(), firstOutage)
+		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
+		if !strings.Contains(logBuf.String(), firstOutage) {
+			t.Fatalf("the watchdog did not warn about the first outage within warnEvery and two ticks: %q", logBuf.String())
+		}
+		conn.set(true, nil)
+		synctest.Sleep(3 * warnEvery / 2)
+		logBuf.Reset()
+		conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
+
+		// With a broken reset, disconnectedSince and warnedAt would still be the first outage's —
+		// already more than warnEvery stale by now — so the very next poll tick would warn. A
+		// quarter of warnEvery is many poll ticks (poll interval is 5ms here), long enough to catch
+		// that.
+		synctest.Sleep(warnEvery / 4)
+		if strings.Contains(logBuf.String(), secondOutage) {
+			t.Fatalf("warned about the second outage before its own fresh warnEvery elapsed (the reset is broken): %q", logBuf.String())
+		}
+
+		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
+		msg := logBuf.String()
+		if !strings.Contains(msg, secondOutage) {
+			t.Fatalf("the watchdog did not warn about the second outage once its own warnEvery elapsed: %q", msg)
+		}
+		match := reconnectDowntimeRe.FindStringSubmatch(msg)
+		if match == nil {
+			t.Fatalf("warn log = %q, want a parseable downtime=", msg)
+		}
+		downtime, err := time.ParseDuration(match[1])
+		if err != nil {
+			t.Fatalf("parse downtime %q: %v", match[1], err)
+		}
+		// Counted from the second disconnect alone, downtime is close to warnEvery. Counted
+		// cumulatively from the first disconnect (connected interval included, as a broken reset
+		// would), it would be well over twice that.
+		if downtime >= 2*warnEvery {
+			t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
+		}
+		cancel()
+		<-done
 	})
-	conn.set(true, nil)
-	time.Sleep(3 * warnEvery / 2)
-	logBuf.Reset()
-	conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
-
-	// With a broken reset, disconnectedSince and warnedAt would still be the first outage's —
-	// already more than warnEvery stale by now — so the very next poll tick would warn. A quarter
-	// of warnEvery is many poll ticks (poll interval is 5ms here), long enough to catch that.
-	time.Sleep(warnEvery / 4)
-	if strings.Contains(logBuf.String(), secondOutage) {
-		t.Fatalf("warned about the second outage before its own fresh warnEvery elapsed (the reset is broken): %q", logBuf.String())
-	}
-
-	testwait.Eventually(t, "the watchdog warns about the second outage once its own warnEvery elapses", func() bool {
-		return strings.Contains(logBuf.String(), secondOutage)
-	})
-	msg := logBuf.String()
-	match := reconnectDowntimeRe.FindStringSubmatch(msg)
-	if match == nil {
-		t.Fatalf("warn log = %q, want a parseable downtime=", msg)
-	}
-	downtime, err := time.ParseDuration(match[1])
-	if err != nil {
-		t.Fatalf("parse downtime %q: %v", match[1], err)
-	}
-	// Counted from the second disconnect alone, downtime is close to warnEvery. Counted
-	// cumulatively from the first disconnect (connected interval included, as a broken reset
-	// would), it would be well over twice that.
-	if downtime >= 2*warnEvery {
-		t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
-	}
-	cancel()
-	<-done
 }
 
 var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
@@ -145,39 +160,44 @@ var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
 // default 2s reconnect wait: the deep review measured about one ordinary reconnect in five
 // tripping it. The first warn must wait for the downtime itself to reach warnEvery, exactly as
 // pollHoldReleaseWith holds its own first warn for holdWarnAfter, then warn every warnEvery after.
+// Every span is on a synctest bubble's clock, as in
+// TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected.
 func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 	t.Parallel()
-	logBuf := &syncBuffer{}
-	log := slog.New(slog.NewTextHandler(logBuf, nil))
-	conn := &fakeConnStatus{connected: true}
-	warnEvery := 1200 * time.Millisecond
-	w := &workflowRuntime{log: log, reconnectPollInterval: 50 * time.Millisecond, reconnectWarnEvery: warnEvery}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
+	synctest.Test(t, func(t *testing.T) {
+		logBuf := &syncBuffer{}
+		log := slog.New(slog.NewTextHandler(logBuf, nil))
+		conn := &fakeConnStatus{connected: true}
+		warnEvery := 1200 * time.Millisecond
+		w := &workflowRuntime{log: log, reconnectPollInterval: 50 * time.Millisecond, reconnectWarnEvery: warnEvery}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { w.reconnectWatchdogWith(ctx, conn); close(done) }()
 
-	conn.set(false, errors.New("handshake failure"))
-	time.Sleep(warnEvery / 2)
-	if strings.Contains(logBuf.String(), "NATS has not reconnected") {
-		t.Fatalf("warned before downtime reached warnEvery: %q", logBuf.String())
-	}
+		conn.set(false, errors.New("handshake failure"))
+		synctest.Sleep(warnEvery / 2)
+		if strings.Contains(logBuf.String(), "NATS has not reconnected") {
+			t.Fatalf("warned before downtime reached warnEvery: %q", logBuf.String())
+		}
 
-	testwait.Eventually(t, "the watchdog warns once downtime reaches warnEvery", func() bool {
-		return strings.Contains(logBuf.String(), "NATS has not reconnected")
+		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
+		if !strings.Contains(logBuf.String(), "NATS has not reconnected") {
+			t.Fatalf("the watchdog did not warn once downtime reached warnEvery: %q", logBuf.String())
+		}
+		cancel()
+		<-done
+
+		msg := logBuf.String()
+		match := reconnectDowntimeRe.FindStringSubmatch(msg)
+		if match == nil {
+			t.Fatalf("warn log = %q, want a parseable downtime=", msg)
+		}
+		downtime, err := time.ParseDuration(match[1])
+		if err != nil {
+			t.Fatalf("parse downtime %q: %v", match[1], err)
+		}
+		if downtime < time.Second {
+			t.Fatalf("first warn's downtime = %v (logged %q), want >= warnEvery (%v) — a downtime this low means it warned near the first poll, not once downtime reached warnEvery", downtime, match[1], warnEvery)
+		}
 	})
-	cancel()
-	<-done
-
-	msg := logBuf.String()
-	match := reconnectDowntimeRe.FindStringSubmatch(msg)
-	if match == nil {
-		t.Fatalf("warn log = %q, want a parseable downtime=", msg)
-	}
-	downtime, err := time.ParseDuration(match[1])
-	if err != nil {
-		t.Fatalf("parse downtime %q: %v", match[1], err)
-	}
-	if downtime < time.Second {
-		t.Fatalf("first warn's downtime = %v (logged %q), want >= warnEvery (%v) — a downtime this low means it warned near the first poll, not once downtime reached warnEvery", downtime, match[1], warnEvery)
-	}
 }

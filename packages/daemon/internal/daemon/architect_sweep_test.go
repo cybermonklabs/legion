@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// entrySweepPasses is the records of a runtime whose entry sweep a test counts (tickEntrySweep):
+// each tick reads the gated roots once (queueOwedDesignNews), after its gate has applied a sweep or
+// none, so each read is one whole pass.
+type entrySweepPasses struct {
+	record.Store
+	passes atomic.Int64
+}
+
+func (s *entrySweepPasses) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	s.passes.Add(1)
+	return s.Store.GatedIssues(ctx, tx, project)
+}
 
 // The runtime's entry sweep reaches a root's own architect: on its own period it applies an
 // intake.EntrySweep, and admission sends the architect of a root standing at admitted the work
@@ -83,8 +97,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 1, sweepProject, log)
+	passes := &entrySweepPasses{Store: tickRecords()}
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
+		pool: pool, records: passes, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
 	}
 	swept := func() (n int) {
@@ -110,8 +125,10 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
-	// Twenty more periods of the sweep.
-	time.Sleep(20 * w.entrySweep)
+	// Twenty more periods of the sweep: twenty-one passes, the first of which may have begun before
+	// this read.
+	seen := passes.passes.Load()
+	testwait.Eventually(t, "twenty more passes of the entry sweep", func() bool { return passes.passes.Load() >= seen+21 })
 	stop()
 	<-done
 	if n := swept(); n != 1 {
