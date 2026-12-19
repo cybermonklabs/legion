@@ -664,7 +664,8 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 	for _, row := range []struct {
 		name              string
 		lateFirst, noMark bool
-		// endState and endReason are k1's published state at H1 at the row's end, once no mark is left.
+		// endState and endReason are k1's published state at H1 at the row's end, once no mark is
+		// left.
 		endState, endReason string
 	}{
 		{"the successor commits first", false, false, "no", "no_result"},

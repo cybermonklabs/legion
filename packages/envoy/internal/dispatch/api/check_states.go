@@ -1109,8 +1109,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// A round with no mark runs only for a state no event published (settleRound), and has no
 		// mark whose delete a successor's settle would refuse; a successor on this release publishes
 		// every such state. Beside, or after a rollback to, a build that withholds the event, a
-		// successor of that build stores its states with no event too, which this check does not tell
-		// from the ones this round read, so a late round's stale state stands until the next mark.
+		// successor of that build stores its states with no event too, which this check does not
+		// tell from the ones this round read, so a late round's stale state stands until the next
+		// mark.
 		unpublished, err := holdsUnpublishedStates(ctx, tx, issue)
 		if err != nil {
 			return nil, err
