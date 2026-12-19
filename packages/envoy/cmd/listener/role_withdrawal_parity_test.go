@@ -151,6 +151,9 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 		}
 	case "held role forward":
 		forwardOnCoreLane(t, rig, item)
+		// A copy the lane's late-site check stores starts the kept drain (lateFrameWithdrawn), whose
+		// forward and cursor writes the row counts only once the drain is idle.
+		rig.idle(rig.cfg(), role)
 	case "kept walk":
 		runKeptRoleDrain(ctx, rig.cfg(), role)
 		rig.idle(rig.cfg(), role)
