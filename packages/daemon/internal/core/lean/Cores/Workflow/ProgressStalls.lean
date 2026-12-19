@@ -247,7 +247,9 @@ def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role :
 def ran (id role claim : String) (place entry : Int64) : Run :=
   { (default : Run) with task := id, place := place, role := role, claim := claim, entry := entry, given := true }
 
-/-! ## The merge at rest on no pull request of its own (row: Merger report with no pull request) -/
+/-! ## The merge at rest on no pull request of its own (the `classification-2026-12-18` row "Merger report with no
+pull request", SHARED, after the cutover: `infra-6532/merger-no-pull-refused` 1921529e,
+`infra-6532/merge-closed-pull` 990193e6) -/
 
 /-- Task `m` of an issue in generation 3 stands idle at its merge, the only step of its line, and has no pull request
 of its own (`pullState` empty); the run of its merger is open at place 1 in the generation. -/

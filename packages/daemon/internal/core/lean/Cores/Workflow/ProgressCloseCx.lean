@@ -107,12 +107,15 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
 
-/-! ## The merge at rest on no pull request of its own (`MergeAtClosedPull`) -/
+/-! ## The merge at rest on no pull request of its own (`MergeAtClosedPull`; the classification's row "Merger report
+with no pull request") -/
 
 /-- The merge at rest is a fixpoint of the close. -/
 theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] [] = mergeAtRest := by decide +kernel
 
-/-- **Stall `MergeAtClosedPull`, at the close** (the classification's row "Merger report with no pull request").
+/-- **Stall `MergeAtClosedPull`, at the close** (the `classification-2026-12-18` row "Merger report with no pull
+request", SHARED, after the cutover: `infra-6532/merger-no-pull-refused` 1921529e, `infra-6532/merge-closed-pull`
+990193e6).
 `mergeAtRest`, the state the merger's report leaves (`Stalls.mergeAtClosedPull_stalls`): `m` idle at its merge, its
 report taken, its own pull request neither open, merged nor closed. The close changes nothing and `m` has no next
 move. -/
