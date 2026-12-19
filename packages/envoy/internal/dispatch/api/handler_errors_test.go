@@ -18,9 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -36,6 +36,7 @@ func captureDebugLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -75,11 +76,16 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 	t.Helper()
 	var lines []string
 	for _, line := range accessLines(t, logged) {
-		if strings.Contains(line, " method="+method+" ") && strings.Contains(line, " route="+route+" ") {
+		if accesslogtest.Field(line, "method") == method && accesslogtest.Field(line, "route") == route {
 			lines = append(lines, line)
 		}
 	}
 	return lines
+}
+
+// oneLineReads reports whether lines is one request line whose status is status.
+func oneLineReads(lines []string, status int) bool {
+	return len(lines) == 1 && accesslogtest.Field(lines[0], "status") == fmt.Sprint(status)
 }
 
 // oneRouteLine is the one request line logged holds for method and route; any other count fails t.
@@ -138,11 +144,10 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	release()
 
 	lines := routeLines(t, logged, http.MethodGet, "/api/v1/search")
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
-		t.Fatalf("request lines %q, want one with status=%d", lines, accesslog.StatusClientClosed)
+	if !oneLineReads(lines, accesslog.StatusClientClosed) {
+		t.Fatalf("request lines %q, want one with status %d", lines, accesslog.StatusClientClosed)
 	}
-	shape, _ := horizontest.Field(lines[0], "search_shape")
-	if _, keyed := horizontest.Field(lines[0], "search_key"); !keyed || shape != "meaning-every" {
+	if accesslogtest.Field(lines[0], "search_key") == "" || accesslogtest.Field(lines[0], "search_shape") != "meaning-every" {
 		t.Errorf("the closed search's line names no search_key or no search_shape=meaning-every: %s", lines[0])
 	}
 	if faults := errorLines(logged); len(faults) != 0 {
@@ -202,8 +207,8 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				if !test.fault {
 					want = accesslog.StatusClientClosed
 				}
-				if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", want)) {
-					t.Errorf("request lines %q, want one with status=%d", lines, want)
+				if lines := accessLines(t, logged); !oneLineReads(lines, want) {
+					t.Errorf("request lines %q, want one with status %d", lines, want)
 				}
 				if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
 					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
@@ -279,9 +284,8 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	if stored != 1 {
 		t.Fatalf("the keyed write stored %d projects, want the 1 it committed", stored)
 	}
-	lines := routeLines(t, logged, http.MethodPost, "/api/v1/projects")
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", http.StatusCreated)) {
-		t.Errorf("request lines %q, want one with the write's status=%d", lines, http.StatusCreated)
+	if lines := routeLines(t, logged, http.MethodPost, "/api/v1/projects"); !oneLineReads(lines, http.StatusCreated) {
+		t.Errorf("request lines %q, want one with the write's status %d", lines, http.StatusCreated)
 	}
 	if faults := errorLines(logged); len(faults) != 0 {
 		t.Errorf("a keyed write its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
@@ -322,7 +326,7 @@ func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 
-			if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], " route=/api/v1/projects ") {
+			if lines := accessLines(t, logged); len(lines) != 1 || accesslogtest.Field(lines[0], "route") != "/api/v1/projects" {
 				t.Fatalf("request lines %q, want the request's one line", lines)
 			}
 			_, failures := handlerErrorLines(logged)

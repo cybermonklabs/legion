@@ -9,17 +9,18 @@
  *  its clock: `curl`, which answers Dispatch's /healthz and the summary from the row's own table
  *  and records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the
  *  row's status and records its arguments; `gcloud`, which answers the `logging read` of the
- *  fleet's announcement with the row's entries, the read of the probe's lines with the row's probe
- *  lines, the probe id its filter names put in each, and the read of the three hours with the row's
- *  people's lines, and records its arguments; `sleep`, which records its argument and returns at
- *  once; and `date`, which answers `date -u +%s` with the row's own now and records its arguments.
- *  Each is a bash function the script's bash imports from its environment (`standInFunctions`), so
- *  the script runs unchanged and calls each by the name it calls the program by. So every time a
- *  row reads is the row's own, PROBE_AT among them, and a row holds the exact line the script
- *  prints; the script's 30 s pauses between reads of the probe's lines cost nothing, and the rows
- *  count them. DISPATCH_URL names a host no row reaches. What this file shares with
- *  `priority-list-production.test.ts`, the stand-in `gh` and the answer to a read of a probe's
- *  lines among it, is `production-look-fixture.ts`'s.
+ *  fleet's announcement with the row's entries, the read of the probe's lines with the entries
+ *  Logging makes of the row's probe lines, the probe id its filter names put in each, and the read
+ *  of the three hours with the entries Logging makes of the row's people's lines, each line text
+ *  or JSON as the server wrote it, and records its arguments; `sleep`, which records its argument
+ *  and returns at once; and `date`, which answers `date -u +%s` with the row's own now and records
+ *  its arguments. Each is a bash function the script's bash imports from its environment
+ *  (`standInFunctions`), so the script runs unchanged and calls each by the name it calls the
+ *  program by. So every time a row reads is the row's own, PROBE_AT among them, and a row holds
+ *  the exact line the script prints; the script's 30 s pauses between reads of the probe's lines
+ *  cost nothing, and the rows count them. DISPATCH_URL names a host no row reaches. What this file
+ *  shares with `priority-list-production.test.ts`, the stand-in `gh` and the answer to a read of a
+ *  probe's lines among it, is `production-look-fixture.ts`'s.
  *
  *  The probe's steps are `e2e/acceptance/lib.sh`'s, which both looks run, and
  *  `priority-list-production.test.ts` holds the rows that test them: an input of an earlier probe
@@ -56,12 +57,16 @@ import {
   dispatchPackage,
   dispatchUrl,
   distinct,
+  type Encoding,
+  encoded,
+  encodings,
   fleetCompare,
   fleetSha,
   gcloudCalls,
   gcloudRecord,
   gh,
   healthz,
+  loggedEntries,
   logReadRefused,
   logReadRefusedReason,
   lookEnv,
@@ -113,12 +118,13 @@ interface Production {
   readonly slowProbe?: boolean;
   /** Whether every read of the summary answers its two counts as text, not numbers. */
   readonly countsAsText?: boolean;
-  /** People's lines: the text `gcloud logging read` answers the read of the three hours, a line
-   *  each. */
+  /** People's lines: the lines the server wrote that `gcloud logging read` answers the read of the
+   *  three hours with, as the entries Logging makes of them (`standInFunctions`). */
   readonly log?: readonly string[];
   /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
-  /** The probe's lines: the text it answers a read of the probe's lines, a line each, `@PROBE@`
+  /** The probe's lines: the lines the server wrote, each text or JSON, that it answers a read of
+   *  the probe's lines with, as the entries Logging makes of them (`loggedEntries`), `@PROBE@`
    *  standing for the probe id. */
   readonly probeLog?: readonly string[];
   /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
@@ -178,10 +184,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `[ "$*" = '-u +%s' ] || { echo "date: the stand-in answers -u +%s alone, not $*" >&2; return 64; }`,
     `echo ${epoch}`,
   ];
-  writeFileSync(
-    join(dir, "probe-log"),
-    (production.probeLog ?? []).map((line) => `${line}\n`).join("")
-  );
+  writeFileSync(join(dir, "probe-log"), `${loggedEntries(production.probeLog ?? [])}\n`);
   return standInFunctions(
     dir,
     { curl, gh: gh(dir, production.compare, [...refuse, ...another]), gcloud, sleep, date },
@@ -238,7 +241,7 @@ function summaryReads(run: Look): number {
 }
 
 /** One access log line (`requestLine`) for a read of the priorities that took `elapsed` ms and
- *  sent `bytes`. */
+ *  sent `bytes`, in `encoding`, text unless given. */
 function accessLine(
   elapsed: number,
   bytes: number,
@@ -246,36 +249,50 @@ function accessLine(
     status = 200,
     method = "GET",
     route = "/api/v1/priorities",
-    agent = '"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"',
-  }: { status?: number; method?: string; route?: string; agent?: string } = {}
+    agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)",
+    encoding = "text",
+  }: { status?: number; method?: string; route?: string; agent?: string; encoding?: Encoding } = {}
 ): string {
-  return requestLine({
-    method,
-    route,
-    path: "/api/v1/priorities",
-    callerKind: "user",
-    caller: "someone@example.com",
-    agent,
-    status,
-    elapsed,
-    bytes,
-  });
+  return requestLine(
+    {
+      method,
+      route,
+      path: "/api/v1/priorities",
+      callerKind: "user",
+      caller: "someone@example.com",
+      agent,
+      status,
+      elapsed,
+      bytes,
+    },
+    encoding
+  );
 }
 
 /** The bytes of a full read and of a summary, as production's lines carry them. */
 const fullBytes = 25550;
 const summaryBytes = 151;
 
-/** A line of the full read, and of a summary a person sent, for each time of `elapsed`. */
-function fullLines(elapsed: readonly number[], bytes = fullBytes): string[] {
-  return elapsed.map((ms) => accessLine(ms, bytes));
+/** A line of the full read, and of a summary a person sent, for each time of `elapsed`, in
+ *  `encoding`. */
+function fullLines(
+  elapsed: readonly number[],
+  bytes = fullBytes,
+  encoding: Encoding = "text"
+): string[] {
+  return elapsed.map((ms) => accessLine(ms, bytes, { encoding }));
 }
-function summaryLines(elapsed: readonly number[], bytes = summaryBytes): string[] {
-  return elapsed.map((ms) => accessLine(ms, bytes));
+function summaryLines(
+  elapsed: readonly number[],
+  bytes = summaryBytes,
+  encoding: Encoding = "text"
+): string[] {
+  return elapsed.map((ms) => accessLine(ms, bytes, { encoding }));
 }
 
 /** One line of the probe's read of the summary that took `elapsed` ms, by the probe `probe`:
- *  `@PROBE@`, the probe id the read of the probe's lines names, unless given. */
+ *  `@PROBE@`, the probe id the read of the probe's lines names, unless given; in `encoding`, text
+ *  unless given. */
 function probeLogLine(
   elapsed: number,
   {
@@ -283,47 +300,57 @@ function probeLogLine(
     method = "GET",
     route = "/api/v1/priorities",
     probe = "@PROBE@",
-  }: { status?: number; method?: string; route?: string; probe?: string } = {}
+    encoding = "text",
+  }: { status?: number; method?: string; route?: string; probe?: string; encoding?: Encoding } = {}
 ): string {
   return accessLine(elapsed, summaryBytes, {
     status,
     method,
     route,
     agent: `priorities-production/${probe}/summary`,
+    encoding,
   });
 }
 
-/** The probe's lines, one for each time of `elapsed`. */
-function probeLogLines(elapsed: readonly number[]): string[] {
-  return elapsed.map((ms) => probeLogLine(ms));
+/** The probe's lines, one for each time of `elapsed`, in `encoding`. */
+function probeLogLines(elapsed: readonly number[], encoding: Encoding = "text"): string[] {
+  return elapsed.map((ms) => probeLogLine(ms, { encoding }));
 }
 
 /** Lines the gcloud filter may hand back of the three hours that are no GET of the route answered
- *  200. Each took 9 s, so counting any of them in the full read changes its verdict. The first four
- *  are lines of the route, which the count of the route's lines holds; the rest are not. */
-const otherLines = [
-  accessLine(9000, 400, { method: "POST", status: 201 }),
-  accessLine(9000, 120, { status: 500 }),
-  accessLine(9000, fullBytes, { status: 304 }),
-  accessLine(9000, summaryBytes, {
-    status: 500,
-    agent: '"probe status=200 elapsed_ms=5 bytes=151 x"',
-  }),
-  accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}" }),
-  accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}/relations" }),
-  'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" route=/api/v1/priorities',
-  "",
-];
+ *  200, the access log's in `encoding`. Each took 9 s, so counting any of them in the full read
+ *  changes its verdict. The first four are lines of the route, which the count of the route's
+ *  lines holds; the rest are not. */
+function otherLinesIn(encoding: Encoding): string[] {
+  return [
+    accessLine(9000, 400, { method: "POST", status: 201, encoding }),
+    accessLine(9000, 120, { status: 500, encoding }),
+    accessLine(9000, fullBytes, { status: 304, encoding }),
+    accessLine(9000, summaryBytes, {
+      status: 500,
+      agent: "probe status=200 elapsed_ms=5 bytes=151 x",
+      encoding,
+    }),
+    accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}", encoding }),
+    accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}/relations", encoding }),
+    'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" route=/api/v1/priorities',
+    "",
+  ];
+}
+const otherLines = otherLinesIn("text");
 
-/** Lines the gcloud filter may hand back of the probe that are no line of its read of the summary.
- *  Each took 9 s and answered 500, so counting any of them changes the summary's verdict. */
-const otherProbeLines = [
-  probeLogLine(9000, { status: 500, route: "/api/v1/priorities/{id}" }),
-  probeLogLine(9000, { status: 500, method: "POST" }),
-  probeLogLine(9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
-  'time=2026-11-25T12:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priorities-production/@PROBE@/summary',
-  "",
-];
+/** Lines the gcloud filter may hand back of the probe that are no line of its read of the summary,
+ *  the access log's in `encoding`. Each took 9 s and answered 500, so counting any of them changes
+ *  the summary's verdict. */
+function otherProbeLinesIn(encoding: Encoding): string[] {
+  return [
+    probeLogLine(9000, { status: 500, route: "/api/v1/priorities/{id}", encoding }),
+    probeLogLine(9000, { status: 500, method: "POST", encoding }),
+    probeLogLine(9000, { status: 500, probe: `${fleetSha}/fedcba9876543210`, encoding }),
+    'time=2026-11-25T12:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priorities-production/@PROBE@/summary',
+    "",
+  ];
+}
 
 /** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
@@ -339,7 +366,7 @@ function verdict(run: Look): string[] {
 /** The `gcloud` arguments of a look at the three hours from `start` to `end`. */
 function logRead(start: string, end: string): string[] {
   return accessLogRead(
-    'textPayload:"route=/api/v1/priorities "',
+    '(textPayload:"route=/api/v1/priorities " OR jsonPayload.route="/api/v1/priorities")',
     `timestamp>="${start}"`,
     `timestamp<"${end}"`
   );
@@ -663,97 +690,102 @@ test(
   rowLimit("short")
 );
 
-test(
-  "a look whose full read and probe are fast prints the two lines the check greps for and exits 0: the full read over people's lines at or above 2,048 bytes, the summary over the probe's 200 lines; its resume sends no read of the summary and reads the same",
-  async () => {
-    const log = [
-      ...otherLines,
-      ...fullLines(distinct.slice(0, 1), 2048),
-      ...fullLines(distinct.slice(1, 199)),
-      ...fullLines(distinct.slice(199), 90614),
-      ...summaryLines(times(27, 90)),
-      ...summaryLines([90], 2047),
-    ];
-    const probeLog = [...otherProbeLines, ...probeLogLines(distinct)];
-    const run = await look("fast", { log, probeLog }, settled);
-    const probe = probeOf(run);
-    const threeHours = [
-      carriesLine,
-      "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 232 lines of route /api/v1/priorities, 228 of them GET answered 200, 0 of those sent by a probe",
-      "the three hours hold 28 summaries that people sent, below 2048 bytes: no verdict reads them",
-      "the full read: p90 180 ms over 200 reads, at most 200 ms",
-      "the full read: smallest 2048 bytes, largest 90614 bytes",
-    ];
-    const probeLines = [
-      `the log holds lines of probe ${probe.id}: 200 of the summary`,
-      "the summary: p90 180 ms over 200 reads, at most 200 ms",
-    ];
-    const logReads = [
-      announcementRead,
-      logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
-      probeLogRead("priorities-production", probe.id, probeAt),
-    ];
-    expect(
-      {
-        code: run.code,
-        grepped: passingLines.map(
-          (line) => run.lines.filter((printed) => line.test(printed)).length
-        ),
-        lines: run.lines,
-        probeCommit: probe.id.slice(0, 40),
-        requests: run.requests,
-        compares: run.gh,
-        logReads: run.gcloud,
-        sleeps: run.sleeps,
-      },
-      said(run)
-    ).toEqual({
-      code: 0,
-      grepped: [1, 1],
-      lines: [
-        ...threeHours,
-        "the summary by curl's clock: p90 40 ms over 200 reads",
-        `PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=none`,
-        ...probeLines,
-      ],
-      probeCommit: fleetSha,
-      requests: [
-        { agent: "", url: healthzUrl },
-        ...times(200, { agent: `priorities-production/${probe.id}/summary`, url: summaryUrl }),
-      ],
-      compares: [fleetCompare],
-      logReads,
-      sleeps: [],
-    });
+for (const [label, encoding] of encodings) {
+  test(
+    `a look whose full read and probe are fast prints the two lines the check greps for and exits 0: the full read over people's lines at or above 2,048 bytes, the summary over the probe's 200 lines; its resume sends no read of the summary and reads the same: ${label}`,
+    async () => {
+      const log = encoded(encoding, (lines) => [
+        ...otherLinesIn(lines),
+        ...fullLines(distinct.slice(0, 1), 2048, lines),
+        ...fullLines(distinct.slice(1, 199), fullBytes, lines),
+        ...fullLines(distinct.slice(199), 90614, lines),
+        ...summaryLines(times(27, 90), summaryBytes, lines),
+        ...summaryLines([90], 2047, lines),
+      ]);
+      const probeLog = encoded(encoding, (lines) => [
+        ...otherProbeLinesIn(lines),
+        ...probeLogLines(distinct, lines),
+      ]);
+      const run = await look(`fast-${encoding}`, { log, probeLog }, settled);
+      const probe = probeOf(run);
+      const threeHours = [
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 232 lines of route /api/v1/priorities, 228 of them GET answered 200, 0 of those sent by a probe",
+        "the three hours hold 28 summaries that people sent, below 2048 bytes: no verdict reads them",
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 2048 bytes, largest 90614 bytes",
+      ];
+      const probeLines = [
+        `the log holds lines of probe ${probe.id}: 200 of the summary`,
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+      ];
+      const logReads = [
+        announcementRead,
+        logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
+        probeLogRead("priorities-production", probe.id, probeAt),
+      ];
+      expect(
+        {
+          code: run.code,
+          grepped: passingLines.map(
+            (line) => run.lines.filter((printed) => line.test(printed)).length
+          ),
+          lines: run.lines,
+          probeCommit: probe.id.slice(0, 40),
+          requests: run.requests,
+          compares: run.gh,
+          logReads: run.gcloud,
+          sleeps: run.sleeps,
+        },
+        said(run)
+      ).toEqual({
+        code: 0,
+        grepped: [1, 1],
+        lines: [
+          ...threeHours,
+          "the summary by curl's clock: p90 40 ms over 200 reads",
+          `PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=none`,
+          ...probeLines,
+        ],
+        probeCommit: fleetSha,
+        requests: [
+          { agent: "", url: healthzUrl },
+          ...times(200, { agent: `priorities-production/${probe.id}/summary`, url: summaryUrl }),
+        ],
+        compares: [fleetCompare],
+        logReads,
+        sleeps: [],
+      });
 
-    const resume = await look(
-      "fast-resume",
-      { sendsNoProbe: true, log, probeLog },
-      { ...settled, PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
-    );
-    expect(
-      {
-        code: resume.code,
-        lines: resume.lines,
-        requests: resume.requests,
-        compares: resume.gh,
-        logReads: resume.gcloud,
-      },
-      said(resume)
-    ).toEqual({
-      code: 0,
-      lines: [
-        ...threeHours,
-        `PROBE_ID given: this look sends nothing and reads back the lines of probe ${probe.id}`,
-        ...probeLines,
-      ],
-      requests: [{ agent: "", url: healthzUrl }],
-      compares: [fleetCompare],
-      logReads,
-    });
-  },
-  rowLimit("short", "short")
-);
+      const resume = await look(
+        `fast-resume-${encoding}`,
+        { sendsNoProbe: true, log, probeLog },
+        { ...settled, PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
+      );
+      expect(
+        {
+          code: resume.code,
+          lines: resume.lines,
+          requests: resume.requests,
+          compares: resume.gh,
+          logReads: resume.gcloud,
+        },
+        said(resume)
+      ).toEqual({
+        code: 0,
+        lines: [
+          ...threeHours,
+          `PROBE_ID given: this look sends nothing and reads back the lines of probe ${probe.id}`,
+          ...probeLines,
+        ],
+        requests: [{ agent: "", url: healthzUrl }],
+        compares: [fleetCompare],
+        logReads,
+      });
+    },
+    rowLimit("short", "short")
+  );
+}
 
 test(
   "people's summaries, below 2,048 bytes, count in no verdict however slow they are",
@@ -792,43 +824,48 @@ test(
   rowLimit("short")
 );
 
-test(
-  "a probe's own lines in the three hours count in neither form, whatever their bytes; a person's user agent that holds the probe's name inside its text counts",
-  async () => {
-    const earlier = `priorities-production/${fleetSha}/fedcba9876543210/summary`;
-    const log = [
-      ...fullLines(times(200, 90)),
-      // An earlier probe's lines, whose user agent the log writes bare, of either form's bytes.
-      ...times(30, accessLine(9000, fullBytes, { agent: earlier })),
-      ...times(30, accessLine(9000, summaryBytes, { agent: earlier })),
-      // A user agent that starts with the probe's name, which the log quotes for its space.
-      accessLine(9000, fullBytes, { agent: `"${earlier} x"` }),
-      // People's user agents, each quoted, that hold the probe's name or its field only inside.
-      accessLine(90, fullBytes, { agent: `"x ${earlier}"` }),
-      accessLine(90, fullBytes, { agent: `"x user_agent=${earlier}"` }),
-      accessLine(90, fullBytes, { agent: '"a\\" user_agent=\\"priorities-production/b"' }),
-    ];
-    const run = await look(
-      "probe-lines-in-full",
-      { log, probeLog: probeLogLines(times(200, 60)) },
-      settled
-    );
-    expect(
-      { code: run.code, lines: run.lines.slice(1, 5), verdict: verdict(run).at(-1) },
-      said(run)
-    ).toEqual({
-      code: 0,
-      lines: [
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 264 lines of route /api/v1/priorities, 264 of them GET answered 200, 61 of those sent by a probe",
-        "the three hours hold 0 summaries that people sent, below 2048 bytes: no verdict reads them",
-        "the full read: p90 90 ms over 203 reads, at most 200 ms",
-        "the full read: smallest 25550 bytes, largest 25550 bytes",
-      ],
-      verdict: "the summary: p90 60 ms over 200 reads, at most 200 ms",
-    });
-  },
-  rowLimit("short")
-);
+for (const [label, encoding] of encodings) {
+  test(
+    `a probe's own lines in the three hours count in neither form, whatever their bytes; a person's user agent that holds the probe's name inside its text counts: ${label}`,
+    async () => {
+      const earlier = `priorities-production/${fleetSha}/fedcba9876543210/summary`;
+      const log = encoded(encoding, (lines) => [
+        ...fullLines(times(200, 90), fullBytes, lines),
+        // An earlier probe's lines, of either form's bytes.
+        ...times(30, accessLine(9000, fullBytes, { agent: earlier, encoding: lines })),
+        ...times(30, accessLine(9000, summaryBytes, { agent: earlier, encoding: lines })),
+        // A user agent that starts with the probe's name, which the text line quotes for its space.
+        accessLine(9000, fullBytes, { agent: `${earlier} x`, encoding: lines }),
+        // People's user agents that hold the probe's name, or its field and quotes, only inside.
+        accessLine(90, fullBytes, { agent: `x ${earlier}`, encoding: lines }),
+        accessLine(90, fullBytes, { agent: `x user_agent=${earlier}`, encoding: lines }),
+        accessLine(90, fullBytes, {
+          agent: 'a" user_agent="priorities-production/b',
+          encoding: lines,
+        }),
+      ]);
+      const run = await look(
+        `probe-lines-in-full-${encoding}`,
+        { log, probeLog: encoded(encoding, (lines) => probeLogLines(times(200, 60), lines)) },
+        settled
+      );
+      expect(
+        { code: run.code, lines: run.lines.slice(1, 5), verdict: verdict(run).at(-1) },
+        said(run)
+      ).toEqual({
+        code: 0,
+        lines: [
+          "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 264 lines of route /api/v1/priorities, 264 of them GET answered 200, 61 of those sent by a probe",
+          "the three hours hold 0 summaries that people sent, below 2048 bytes: no verdict reads them",
+          "the full read: p90 90 ms over 203 reads, at most 200 ms",
+          "the full read: smallest 25550 bytes, largest 25550 bytes",
+        ],
+        verdict: "the summary: p90 60 ms over 200 reads, at most 200 ms",
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "the summary's negative control: probe lines of 250 ms put the summary over 200 ms, and the look fails",

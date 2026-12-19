@@ -1,11 +1,19 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import (
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/metrics"
+)
 
 // serverLiveState holds live socket subscriptions and their test-hook fanout.
 type serverLiveState struct {
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
 	liveSockets liveSocketSet
+	// upgradedLiveSockets counts the GET /ws/live sockets from their upgrade to their close, those
+	// liveSockets refuses (a retired build's, one opened during the shutdown's wait) included while
+	// they wait for the page's close reply: envoy_dispatch_sockets{kind="live"}.
+	upgradedLiveSockets atomic.Int64
 	// agentFrameRelayLatency measures how long a session's published output took to reach the
 	// Dispatch live socket writer.
 	agentFrameRelayLatency *metrics.Histogram

@@ -472,3 +472,22 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantVerdict(t, questionMapRoute, "pass")
 	})
 }
+
+// TestServerLatencyReadsBothFormsOfTheRequestLine: server-latency reads a request line of either
+// form from a step's dispatch.log, passes over the previous-token warning, and names a JSON request
+// line cut short as a malformed request line, which fails the run.
+func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
+	text := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
+	jsonLine := strings.TrimSpace(readTestdata(t, "requestlines/json/question-map.line.json"))
+	warning := `time=2026-12-18T17:42:15Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`
+	log := text + "\n" + jsonLine + "\n" + warning + "\n"
+	args := []string{"--from", "2026-12-03T00:00:00Z", "--routes", routesFile(t, questionMapRoute)}
+	r := serverLatencyOver(t, log, args...)
+	r.wantPass(t)
+	r.wantCells(t, questionMapRoute, map[string]string{"count": "2", "max ms": "82"})
+	if !strings.Contains(r.out, "2 in the window, 0 outside it, 0 malformed; 1 line that are no request line") {
+		t.Errorf("want both lines in the window and the warning passed over:\n%s", r.out)
+	}
+	cut := serverLatencyOver(t, log+jsonLine[:len(jsonLine)/2]+"\n", args...)
+	cut.wantFail(t, "malformed request line 4:")
+}

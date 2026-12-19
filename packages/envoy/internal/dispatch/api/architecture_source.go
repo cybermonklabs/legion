@@ -206,7 +206,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	WriteJSON(w, http.StatusOK, source)
 }
 
@@ -304,7 +304,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	w.WriteHeader(http.StatusNoContent)
 }
 

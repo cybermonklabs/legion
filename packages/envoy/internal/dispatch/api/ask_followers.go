@@ -248,7 +248,7 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	return true
 }
 

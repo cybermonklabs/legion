@@ -173,7 +173,7 @@ func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...mod
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	rig.served.deps.Events.Publish(appended...)
+	rig.served.deps.Events.Publish(rig.served.deps.Events.Now(), appended...)
 }
 
 // subscribed is a socket of alice's page, which names its build as a signed-in page must,
@@ -354,7 +354,7 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	framing.listenStamps(t)
 	framing.delivery.Delivered(events.DeliveredBus, -1, framing.delivery.Now())
 	testwait.Until(t, "the second server to hear the first's probe stamp", func() (int, bool) {
-		committing.served.deps.Events.Publish(model.Event{ID: -1})
+		committing.served.deps.Events.Publish(committing.served.deps.Events.Now(), model.Event{ID: -1})
 		waiting := framing.delivery.Waiting()
 		return waiting, waiting == 0
 	})

@@ -425,3 +425,91 @@ func TestOpenDocsDayReadsTheCapturedLoggingPages(t *testing.T) {
 		t.Errorf("expected error for short view name, got nil")
 	}
 }
+
+// TestOpenDocsReadsBothFormsOfTheSocketLine: open-docs reads a document socket's line in either
+// form, from a raw access log and from Cloud Logging, whose filter takes both forms; a JSON line of
+// another route is no socket.
+func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
+	textLine := `time=2026-12-18T17:42:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-a caller_kind=user caller=person-1 status=101 elapsed_ms=60000`
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("testdata", "requestlines", "json", name+".line.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	jsonRoom := "00000000-0000-4000-8000-000000000001"
+	jsonClose := openDocsTestMustTime(t, "2026-12-18T17:42:23.583981246Z")
+	check := func(t *testing.T, sockets []openDocsSocket) {
+		t.Helper()
+		if len(sockets) != 2 {
+			t.Fatalf("sockets = %+v, want the text line's and the JSON line's", sockets)
+		}
+		var fromJSON *openDocsSocket
+		for i := range sockets {
+			if sockets[i].Room == jsonRoom {
+				fromJSON = &sockets[i]
+			}
+		}
+		if fromJSON == nil || fromJSON.Status != 101 || fromJSON.ElapsedMS != 2078 || !fromJSON.Close.Equal(jsonClose) ||
+			!fromJSON.Open.Equal(jsonClose.Add(-2078*time.Millisecond)) || fromJSON.Caller != "person-1@example.com" {
+			t.Errorf("the JSON line's socket = %+v, want room %s, 101, 2078 ms closing at %s, person-1@example.com", fromJSON, jsonRoom, jsonClose)
+		}
+	}
+
+	t.Run("a raw access log", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dispatch.log")
+		log := textLine + "\n" + read("ws-doc") + "\n" + read("ws-live") + "\n"
+		if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := openDocsReadAccessLogs([]string{"dispatch-pod-a=" + path}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, res.Sockets)
+	})
+
+	t.Run("Cloud Logging", func(t *testing.T) {
+		var envelope []struct {
+			JSONPayload json.RawMessage `json:"jsonPayload"`
+		}
+		b, err := os.ReadFile(filepath.Join("testdata", "requestlines", "json", "ws-doc.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		page, err := json.Marshal(map[string]any{"entries": []map[string]any{
+			{"textPayload": textLine, "timestamp": "2026-12-18T17:42:20.1Z", "resource": map[string]any{"labels": map[string]string{"pod_name": "dispatch-pod-a"}}},
+			{"jsonPayload": envelope[0].JSONPayload, "timestamp": "2026-12-18T17:42:23.583981246Z", "resource": map[string]any{"labels": map[string]string{"pod_name": "dispatch-pod-b"}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var filter string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req openDocsLogListRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			filter = req.Filter
+			_, _ = w.Write(page)
+		}))
+		defer srv.Close()
+		client := &openDocsLoggingClient{API: srv.URL}
+		res, err := client.read(context.Background(), openDocsLogReadParams{
+			Project: "example-project",
+			openDocsLogFilter: openDocsLogFilter{
+				Namespace: "dispatch", Container: "envoy-dispatch",
+				From: openDocsTestMustTime(t, "2026-12-18T17:00:00Z"), To: openDocsTestMustTime(t, "2026-12-18T18:00:00Z"),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, res.Sockets)
+		if want := `(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`; !strings.Contains(filter, want) {
+			t.Errorf("the filter %s has no %s", filter, want)
+		}
+	})
+}

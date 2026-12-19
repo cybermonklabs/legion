@@ -300,7 +300,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func QueueLive(b *pgx.Batch, live *[]Process) {
+func QueueLive(b *store.Batch, live *[]Process) {
 	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
 		read, err := collectLive(rows)
 		*live = read
@@ -403,8 +403,10 @@ type Registration struct {
 	// on its own.
 	mu       sync.Mutex
 	instance Instance
-	// pool is the registry's own pool, which Register opens and Deregister closes.
+	// pool is the registry's own pool, which Register opens and Deregister closes; untrack ends
+	// its count among the store's pools (store.Pool.Track), before the close.
 	pool    *pgxpool.Pool
+	untrack func()
 	stop    context.CancelFunc
 	stopped chan struct{}
 	// lost carries the heartbeat's refusal (Lost); it holds one value and is sent at most once.
@@ -437,8 +439,9 @@ type Registration struct {
 // (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
-// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
+// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], hands it to
+// pool's count of its pools (store.Pool.Track, under store.RegistryPoolName), and Deregister
+// closes it. A heartbeat queued behind requests waiting on a writer's lock can run
 // late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
@@ -462,7 +465,8 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
-	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
+	registration := &Registration{ID: id, instance: instance, pool: own, untrack: pool.Track(store.RegistryPoolName, own),
+		stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
 	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
@@ -791,6 +795,7 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
+	defer r.untrack()
 	if err := deregister(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}

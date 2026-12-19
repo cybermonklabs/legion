@@ -124,6 +124,10 @@ type broadcastRecipient struct {
 type broadcastRead struct {
 	broadcast
 	Recipients []broadcastRecipient `json:"recipients"`
+	// committedAt is the moment the send's commit returned (writeBroadcast), which its events
+	// are published with: the send stores its body's display tree between that commit and its
+	// return. A read leaves it zero.
+	committedAt time.Time
 }
 
 // broadcastExclusion is a session the sender selected that was not sent to, and why.
@@ -244,7 +248,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), created.committedAt, events...)
 	// The send answers as soon as the messages are committed, and delivery runs behind it: a
 	// fan-out to many sessions, each bounded by the listener client's receipt timeout, is too
 	// long to hold an answer for. A single send to one session answers once its own attempt has
@@ -576,6 +580,7 @@ func (s *server) writeBroadcast(
 	if err := tx.Commit(ctx); err != nil {
 		return broadcastRead{}, nil, err
 	}
+	sent.committedAt = s.deps.Events.Now()
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
 	// and all of them share the one row keying on the text alone gives them, in the body mode
 	// every copy and the broadcast itself are read in.

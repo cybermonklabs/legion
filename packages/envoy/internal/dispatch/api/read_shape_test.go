@@ -3,32 +3,23 @@ package api
 import (
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 )
 
-// readShapeField is the read_shape field of an access-log line as the log's text handler writes
-// it: quoted where its value holds `=`, a space or a quote, bare otherwise.
-var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
-// readShapeOf is the read_shape an access-log line names, and whether it names one.
+// readShapeOf is the read_shape an access-log line names, and whether it names one, read by its
+// member name in either form of the line (accesslogtest.Members).
 func readShapeOf(t *testing.T, line string) (string, bool) {
 	t.Helper()
-	match := readShapeField.FindStringSubmatch(line)
-	if match == nil {
-		return "", false
+	for _, member := range accesslogtest.Members(line) {
+		if member[0] == "read_shape" {
+			return member[1], true
+		}
 	}
-	if !strings.HasPrefix(match[1], `"`) {
-		return match[1], true
-	}
-	shape, err := strconv.Unquote(match[1])
-	if err != nil {
-		t.Fatalf("the read_shape of access-log line %q does not unquote: %v", line, err)
-	}
-	return shape, true
+	return "", false
 }
 
 // lastAccessLine is the newest access-log line logged holds, which must be route's: the line of
@@ -40,7 +31,7 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 		t.Fatalf("no access-log line was written for a request of %s", route)
 	}
 	line := lines[len(lines)-1]
-	if !strings.Contains(line, " route="+route+" ") {
+	if accesslogtest.Field(line, "route") != route {
 		t.Fatalf("the newest access-log line is no line of %s: %s", route, line)
 	}
 	return line

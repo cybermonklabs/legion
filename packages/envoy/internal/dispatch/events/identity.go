@@ -36,7 +36,7 @@ func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[
 // that ctx carries, or for the present where it carries none (openedEventIDsQuery), and reads its
 // rows into into, keyed by ask id. The caller sends b under ctx. No ask queues nothing and leaves
 // into as it is, so a caller need not ask whether it has any.
-func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, into map[string]int64) {
+func QueueOpenedEventIDs(ctx context.Context, b *store.Batch, askIDs []string, into map[string]int64) {
 	if len(askIDs) == 0 {
 		return
 	}

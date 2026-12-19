@@ -155,7 +155,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_destination on events`); err != nil {
 		t.Fatalf("let the record write succeed: %v", err)
 	}
-	broker.Publish(model.Event{})
+	broker.Publish(broker.Now(), model.Event{})
 	waitFor(t, "the event published once the store records again", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})

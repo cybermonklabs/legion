@@ -31,6 +31,7 @@ var loadgenCommands = []struct {
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
 	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
+	{"mix-wrap", "Put a redacted stderr line of the JSON form in a redacted entry's envelope", runMixWrap},
 	{"route-census", "Check which workload routes appear in the request log", runRouteCensus},
 	{"seed", "Create projects, issues and comments through the Dispatch API", runSeed},
 	{"seed-refs", "Add production-shaped references to the seed", runSeedRefs},

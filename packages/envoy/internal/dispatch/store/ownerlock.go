@@ -423,10 +423,10 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	if read == nil {
 		rows, err = q.Query(ctx, level.statement, ownerLockArgs(keys)...)
 	} else {
-		batch := &pgx.Batch{}
+		batch := &Batch{}
 		batch.Queue(level.statement, ownerLockArgs(keys)...)
 		batch.Queue(read.sql, read.args...)
-		results = q.SendBatch(ctx, batch)
+		results = batch.Send(ctx, q)
 		rows, err = results.Query()
 	}
 	var held []Owner
@@ -571,14 +571,14 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 		taken = make(map[Owner]bool, len(owners))
 	}
 	if len(locks) > 0 || read != nil {
-		batch := &pgx.Batch{}
+		batch := &Batch{}
 		for _, lock := range locks {
 			batch.Queue(lock.statement, lock.keys)
 		}
 		if read != nil {
 			batch.Queue(read.sql, read.args...)
 		}
-		results := q.SendBatch(ctx, batch)
+		results := batch.Send(ctx, q)
 		for _, lock := range locks {
 			if err := lock.take(results, level, taken); err != nil {
 				results.Close()

@@ -87,8 +87,9 @@ func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLi
 	r.Sockets = append(r.Sockets, sock)
 }
 
-// openDocsLogFilter builds a Cloud Logging filter for Dispatch document-socket lines.
-// Both open-docs-day and open-docs-series reuse it.
+// openDocsLogFilter builds a Cloud Logging filter for Dispatch document-socket lines, in either
+// form of the access line (mix_line.go): the text form's route in textPayload, or the JSON form's
+// route member in jsonPayload. Both open-docs-day and open-docs-series reuse it.
 type openDocsLogFilter struct {
 	Namespace string
 	Container string
@@ -108,7 +109,7 @@ func (f openDocsLogFilter) String() string {
 		parts = append(parts, fmt.Sprintf(`labels."k8s-pod/dispatch-loadtest/run"=%q`, f.RunID))
 	}
 	parts = append(parts,
-		`textPayload:"route=/ws/doc/{room}"`,
+		`(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`,
 		fmt.Sprintf(`timestamp>=%q`, f.From.UTC().Format(time.RFC3339Nano)),
 		fmt.Sprintf(`timestamp<%q`, f.To.UTC().Format(time.RFC3339Nano)),
 	)
@@ -186,10 +187,10 @@ func openDocsParseLogfmt(line string) map[string]string {
 	return fields
 }
 
-// openDocsParseAccessLine parses one Dispatch access-log line. Lines whose route is not
-// /ws/doc/{room} return ok=false with a nil error.
+// openDocsParseAccessLine parses one Dispatch access-log line, in either form. Lines whose route
+// is not /ws/doc/{room} return ok=false with a nil error.
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
-	fields := openDocsParseLogfmt(line)
+	fields := openDocsAccessFields(line)
 	if fields["route"] != openDocsDocRoute {
 		return openDocsSocket{}, false, nil
 	}
@@ -242,6 +243,24 @@ func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, 
 		Open:      lineTime.Add(-time.Duration(elapsedMS) * time.Millisecond),
 		Close:     lineTime,
 	}, true, nil
+}
+
+// openDocsAccessFields is an access line's fields by key: the JSON form's members, a string by its
+// text and any other value by its JSON, and the text form by openDocsParseLogfmt. A line that
+// starts with '{' but is no whole JSON object has none.
+func openDocsAccessFields(line string) map[string]string {
+	if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+		return openDocsParseLogfmt(line)
+	}
+	members, err := parseLineFields(line)
+	if err != nil {
+		return map[string]string{}
+	}
+	fields := make(map[string]string, len(members))
+	for _, m := range members {
+		fields[m.Key] = m.Value
+	}
+	return fields
 }
 
 func openDocsSocketToExtract(s openDocsSocket, rawTS string) openDocsExtractLine {
@@ -374,12 +393,23 @@ type openDocsLogListResponse struct {
 	NextPageToken string             `json:"nextPageToken"`
 }
 
+// openDocsLogEntry is an entry of the access line: textPayload holds the text form and
+// jsonPayload the JSON form's members.
 type openDocsLogEntry struct {
-	TextPayload string `json:"textPayload"`
-	Timestamp   string `json:"timestamp"`
+	TextPayload string          `json:"textPayload"`
+	JSONPayload json.RawMessage `json:"jsonPayload"`
+	Timestamp   string          `json:"timestamp"`
 	Resource    struct {
 		Labels map[string]string `json:"labels"`
 	} `json:"resource"`
+}
+
+// line is the entry's access line as openDocsParseAccessLine reads it.
+func (e openDocsLogEntry) line() string {
+	if len(e.JSONPayload) > 0 {
+		return string(e.JSONPayload)
+	}
+	return e.TextPayload
 }
 
 type openDocsLogDedupKey struct {
@@ -451,7 +481,7 @@ func (c *openDocsLoggingClient) read(ctx context.Context, p openDocsLogReadParam
 
 		for _, entry := range page.Entries {
 			pod := entry.Resource.Labels["pod_name"]
-			sock, ok, err := openDocsParseAccessLine(entry.Timestamp, pod, entry.TextPayload)
+			sock, ok, err := openDocsParseAccessLine(entry.Timestamp, pod, entry.line())
 			if err != nil {
 				return openDocsLineReadResult{}, err
 			}
@@ -465,7 +495,7 @@ func (c *openDocsLoggingClient) read(ctx context.Context, p openDocsLogReadParam
 			key := openDocsLogDedupKey{
 				timestamp: entry.Timestamp,
 				pod:       pod,
-				text:      entry.TextPayload,
+				text:      entry.line(),
 			}
 			_, dup := seen[key]
 			if !dup {
@@ -639,7 +669,8 @@ func openDocsReadAccessLogs(specs []string, keepLines bool) (openDocsLineReadRes
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
 			raw := strings.TrimRight(scanner.Text(), "\r\n")
-			if !strings.Contains(raw, "route="+openDocsDocRoute) {
+			// The route is the pattern itself in either form; a socket's path names its room.
+			if !strings.Contains(raw, openDocsDocRoute) {
 				continue
 			}
 			sock, ok, err := openDocsParseAccessLine("", proc, raw)

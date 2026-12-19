@@ -313,6 +313,7 @@ go_test(
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
         "takeover_resend_test.go",
+        "timed_answer_test.go",
         "update_stream_loss_test.go",
         "window_pin_handshake_test.go",
         "window_request_life_test.go",

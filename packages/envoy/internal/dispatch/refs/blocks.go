@@ -1158,7 +1158,7 @@ func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey s
 // once (api's describedTexts). Once b's results close with no error, *states holds what
 // BlockEmbeddingStates answers; a failure of the read is the error the close answers, worded as
 // BlockEmbeddingStates words it.
-func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string) {
+func QueueBlockEmbeddingStates(b *store.Batch, kind, ownerKey string, states *map[string]string) {
 	b.Queue(blockEmbeddingStatesStatement, kind, ownerKey).Query(func(rows pgx.Rows) error {
 		read, err := scanBlockEmbeddingStates(rows, kind, ownerKey)
 		*states = read

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
@@ -61,7 +62,7 @@ const askRewritesStatement = `
 	where e.payload ? 'rewrite' or r.ask_id is not null`
 
 // queueAskRewrites queues the read of the asks' rewrites in b, into into by ask id.
-func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextRewrite) {
+func queueAskRewrites(b *store.Batch, askIDs []string, into map[string]model.TextRewrite) {
 	if len(askIDs) == 0 {
 		return
 	}

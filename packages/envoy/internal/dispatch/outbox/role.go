@@ -742,11 +742,11 @@ func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
 	return &roleForward{keptFor: role, resolvedAt: resolvedAt}
 }
 
-func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, eventID int64, handed *keptHandovers) <-chan bus.Answer {
 	if f.keptFor != "" {
-		return f.keep(ctx, deps, sender, item, handed)
+		return f.keep(ctx, deps, sender, item, eventID, handed)
 	}
-	return f.forward(deps, sender, item)
+	return f.forward(deps, sender, item, eventID)
 }
 
 // forward is the one request a role destination makes of its holder's agent subject, which the
@@ -789,27 +789,32 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // resolves the holder again, as a stale resolution's does. The copy stored on the previous holder's
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
-func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
+//
+// A forward the stream stored in time is observed as a send of event eventID that reached its
+// role's holder (sendRoleForward), at the moment the bus took the stream's answer, which the answer
+// passes on.
+func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope, eventID int64) <-chan bus.Answer {
 	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
 		age := now.Sub(f.resolvedAt)
-		stale := make(chan error, 1)
-		stale <- fmt.Errorf("forward to %s: %w (resolved %s ago)", f.holder, errStaleRoleResolution, age.Round(time.Second))
-		return stale
+		return failedAnswer(fmt.Errorf("forward to %s: %w (resolved %s ago)", f.holder, errStaleRoleResolution, age.Round(time.Second)))
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	stored := sender.Request(subject, item, bus.RequestOptions{
+	stored := requestAt(deps, sender, subject, item, bus.RequestOptions{
 		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
 		Timeout: roleForwardAckTimeout,
 	})
-	answer := make(chan error, 1)
+	answer := make(chan bus.Answer, 1)
 	go func() {
-		err := <-stored
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
-			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
+		got := <-stored
+		if now := deps.now(); got.Err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+			got.Err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
-		answer <- err
+		if got.Err == nil {
+			deps.observeSend(sendRoleForward, eventID, got.At)
+		}
+		answer <- got
 	}()
 	return answer
 }
@@ -849,17 +854,22 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // a window without waiting for any of them (sendChains), so the wait for the acknowledgement and
 // the handover behind it run on a goroutine of their own, and the record of what those handovers
 // delivered is shared between them (handed, keptHandovers).
-func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+//
+// A copy the stream stored is observed as a send of event eventID kept on the role's kept lane
+// (sendRoleKept), at the moment the bus took the stream's answer, before its handover, whose
+// forward is observed at its own answer (forward); the keep's answer carries the store's moment.
+func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, eventID int64, handed *keptHandovers) <-chan bus.Answer {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
-	answer := make(chan error, 1)
+	stored := publishStoredAt(deps, sender, bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	answer := make(chan bus.Answer, 1)
 	go func() {
-		err := <-stored
-		if err == nil {
-			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
+		got := <-stored
+		if got.Err == nil {
+			deps.observeSend(sendRoleKept, eventID, got.At)
+			got.Err = handOverKept(ctx, deps, sender, f.keptFor, item, eventID, keptAt, handed)
 		}
-		answer <- err
+		answer <- got
 	}()
 	return answer
 }
@@ -977,8 +987,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.
 // A keep the outbox retried stamps the retry's own time, the stream having kept the copy the
 // first publish stored.
-func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
-	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
+func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, eventID int64, keptAt time.Time, handed *keptHandovers) error {
+	err := handOverKeptCopy(ctx, deps, sender, role, item, eventID, keptAt, handed)
 	if err == nil || lostToContextEnd(ctx, err) {
 		return nil
 	}
@@ -1004,7 +1014,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's two.
-func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, eventID int64, keptAt time.Time, handed *keptHandovers) error {
 	if deps.KeptLanes == nil {
 		return nil
 	}
@@ -1022,7 +1032,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
+	if err := (<-handover.forward(deps, sender, item, eventID)).Err; err != nil {
 		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
 	handed.handed(role, handover.holder, seq)

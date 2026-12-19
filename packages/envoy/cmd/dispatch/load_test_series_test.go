@@ -278,7 +278,7 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
 	go func() {
 		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
-			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, shutdownProbes(0), final)
+			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, shutdownProbes(0), nil, final)
 		rig.served <- err
 	}()
 	t.Cleanup(cancel)
@@ -358,7 +358,7 @@ func heardBy(t *testing.T, framing *events.LiveDelivery, committing *events.Brok
 	t.Helper()
 	framing.Delivered(events.DeliveredBus, probe, framing.Now())
 	testwait.Until(t, "the framing process to hear a probe stamp", func() (int, bool) {
-		committing.Publish(model.Event{ID: probe})
+		committing.Publish(committing.Now(), model.Event{ID: probe})
 		waiting := framing.Waiting()
 		return waiting, waiting == 0
 	})
@@ -391,7 +391,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	rig := startStopRig(t, database, registry, framing, nil, func() { close(background) }, nil)
 	rig.cancel()
 	testwait.Receive(t, "the stop's wait for the background work to return", background)
-	broker.Publish(model.Event{ID: id})
+	broker.Publish(broker.Now(), model.Event{ID: id})
 	lines, _ := rig.stopped(t)
 	text := finalText(lines)
 	series := events.LiveDeliveryMetric + `_bucket{path="socket",le="%s"}`
@@ -412,7 +412,7 @@ func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	delivery := events.NewLiveDelivery(registry, deliveries)
 	broker := events.NewBroker()
 	broker.TimeDelivery(delivery)
-	broker.Publish(model.Event{ID: 1}, model.Event{ID: 2})
+	broker.Publish(broker.Now(), model.Event{ID: 1}, model.Event{ID: 2})
 	outboxStopped := make(chan struct{})
 	rig := startStopRig(t, storetest.Open(t), registry, delivery, nil, func() {
 		deliveries.Advance(50 * time.Millisecond)

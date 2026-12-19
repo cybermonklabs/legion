@@ -7,12 +7,13 @@
  *  `priority-list-production.test.ts` does (`production-look-fixture.ts`'s `standInFunctions`):
  *  `curl`, which answers /healthz, the priorities and the issue list and records each request;
  *  `gh`, which answers GitHub's compare; `gcloud`, which answers the read of the fleet's
- *  announcement with the row's entries and each read of the access log with the row's lines, the
- *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
- *  and, where a row names one, `date`, the host's clock. The request the probe must send is the
- *  one the fixture beside the script holds (`priority-page-request.json`), which this file reads
- *  as data (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture
- *  equal to the page's own first-page request. This file imports nothing of the web package. */
+ *  announcement with the row's entries and each read of the access log with the entries Logging
+ *  makes of the row's lines, each text or JSON as the server wrote it, the probe id its filter
+ *  names put in each; `sleep`, which records its argument and returns at once; and, where a row
+ *  names one, `date`, the host's clock. The request the probe must send is the one the fixture
+ *  beside the script holds (`priority-page-request.json`), which this file reads as data
+ *  (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture equal
+ *  to the page's own first-page request. This file imports nothing of the web package. */
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -30,6 +31,9 @@ import {
   dispatchPackage,
   dispatchUrl,
   distinct,
+  type Encoding,
+  encoded,
+  encodings,
   fleetCompare,
   fleetSha,
   gcloudCalls,
@@ -109,7 +113,8 @@ interface Production {
   readonly noIssue?: boolean;
   /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The access log's lines, `@PROBE@` standing for the probe id. */
+  /** The lines the server wrote, each text or JSON, that `gcloud logging read` answers as the
+   *  entries Logging makes of them (`standInFunctions`), `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
   /** Whether each read of the access log is refused. */
   readonly logRefused?: boolean;
@@ -222,7 +227,8 @@ function clock(): { from: number; to: () => number } {
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
-/** An access log line of a read of the probe `probe` that took `elapsed`. */
+/** An access log line of a read of the probe `probe` that took `elapsed`, in `encoding`, text
+ *  unless given. */
 function line(
   elapsed: number,
   {
@@ -230,28 +236,34 @@ function line(
     method = "GET",
     route = "/api/v1/issues",
     probe = "@PROBE@",
-  }: { status?: number; method?: string; route?: string; probe?: string } = {}
+    encoding = "text",
+  }: { status?: number; method?: string; route?: string; probe?: string; encoding?: Encoding } = {}
 ): string {
-  return requestLine({
-    method,
-    route,
-    path: "/api/v1/issues",
-    callerKind: "shared-token",
-    caller: '""',
-    agent: `priority-page-production/${probe}`,
-    status,
-    elapsed,
-    bytes: 48211,
-  });
+  return requestLine(
+    {
+      method,
+      route,
+      path: "/api/v1/issues",
+      callerKind: "shared-token",
+      caller: "",
+      agent: `priority-page-production/${probe}`,
+      status,
+      elapsed,
+      bytes: 48211,
+    },
+    encoding
+  );
 }
 
-/** Lines the gcloud filter may hand back that are no read of the probe's: another route, another
- *  method, another probe, another message. Each is over 200 ms and answered 500, so counting any
- *  of them changes the verdict. */
+/** Lines the gcloud filter may hand back that are no read of the probe's, the access log's in each
+ *  encoding: another route, another method, another probe, another message. Each is over 200 ms
+ *  and answered 500, so counting any of them changes the verdict. */
 const otherLines = [
-  line(9000, { status: 500, route: "/api/v1/issues/{key}" }),
-  line(9000, { status: 500, method: "POST" }),
-  line(9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
+  ...(["text", "json"] as const).flatMap((encoding) => [
+    line(9000, { status: 500, route: "/api/v1/issues/{key}", encoding }),
+    line(9000, { status: 500, method: "POST", encoding }),
+    line(9000, { status: 500, probe: `${fleetSha}/fedcba9876543210`, encoding }),
+  ]),
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priority-page-production/@PROBE@',
 ];
 
@@ -284,10 +296,11 @@ function replaying(ago: number, stopped = "none"): Record<string, string> {
   };
 }
 
-/** The `gcloud logging read` of the probe `probe`'s lines, from `at` to two hours after it. */
+/** The `gcloud logging read` of the probe `probe`'s lines in either encoding, from `at` to two
+ *  hours after it. */
 function probeRead(probe: string, at: string): string[] {
   return accessLogRead(
-    `textPayload:"user_agent=priority-page-production/${probe}"`,
+    `(textPayload:"user_agent=priority-page-production/${probe}" OR jsonPayload.user_agent:"priority-page-production/${probe}")`,
     `timestamp>="${at}"`,
     `timestamp<="${stamp(secondsOf(at) + 7200)}"`
   );
@@ -517,21 +530,26 @@ for (const [label, elapsed, wanted, code] of [
     1,
   ],
 ] as const) {
-  test(
-    label,
-    async () => {
-      const run = await look(
-        `bound ${code}`,
-        { sendsNothing: true, log: elapsed.map((ms) => line(ms)) },
-        replaying(900)
-      );
-      expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
-        code,
-        verdict: [wanted],
-      });
-    },
-    rowLimit("short")
-  );
+  for (const [logLabel, encoding] of encodings) {
+    test(
+      `${label}: ${logLabel}`,
+      async () => {
+        const run = await look(
+          `bound ${code} ${encoding}`,
+          {
+            sendsNothing: true,
+            log: encoded(encoding, (lines) => elapsed.map((ms) => line(ms, { encoding: lines }))),
+          },
+          replaying(900)
+        );
+        expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+          code,
+          verdict: [wanted],
+        });
+      },
+      rowLimit("short")
+    );
+  }
 }
 
 test(
@@ -638,21 +656,26 @@ test(
   rowLimit("short", "short")
 );
 
-test(
-  "a line whose status is not 200 fails the look",
-  async () => {
-    const log = [...distinct.slice(1).map((ms) => line(ms)), line(200, { status: 503 })];
-    const run = await look("status 503", { sendsNothing: true, log }, replaying(900));
-    expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
-      code: 1,
-      verdict: [
-        "the first rows: p90 180 ms over 200 reads, at most 200 ms",
-        "the first rows: 1 of the lines answered a status other than 200 (503)",
-      ],
-    });
-  },
-  rowLimit("short")
-);
+for (const [label, encoding] of encodings) {
+  test(
+    `a line whose status is not 200 fails the look: ${label}`,
+    async () => {
+      const log = encoded(encoding, (lines) => [
+        ...distinct.slice(1).map((ms) => line(ms, { encoding: lines })),
+        line(200, { status: 503, encoding: lines }),
+      ]);
+      const run = await look(`status 503 ${encoding}`, { sendsNothing: true, log }, replaying(900));
+      expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+        code: 1,
+        verdict: [
+          "the first rows: p90 180 ms over 200 reads, at most 200 ms",
+          "the first rows: 1 of the lines answered a status other than 200 (503)",
+        ],
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a first answer that is not 200 cannot be measured, and the probe stops there",
@@ -801,21 +824,31 @@ test(
   rowLimit("short")
 );
 
-test(
-  "a line of the probe that holds no elapsed_ms cannot be measured",
-  async () => {
-    const run = await look(
-      "no elapsed",
-      { sendsNothing: true, log: [line(40).replace(/ elapsed_ms=\d+/, "")] },
-      replaying(600)
-    );
-    expect(
-      { code: run.code, reason: run.stderr.includes("holds no elapsed_ms:") },
-      said(run)
-    ).toEqual({ code: 2, reason: true });
-  },
-  rowLimit("short")
-);
+for (const [encoding, torn, at] of [
+  ["text", line(40).replace(/ elapsed_ms=\d+/, ""), "2026-11-25T09:00:00.000Z"],
+  ["json", line(40, { encoding: "json" }).replace(/,"elapsed_ms":\d+/, ""), "2026-11-25T09:00:00Z"],
+] as const) {
+  test(
+    `a line of the probe that holds no elapsed_ms cannot be measured, and is named by its time: a ${encoding} line`,
+    async () => {
+      const run = await look(
+        `no elapsed ${encoding}`,
+        { sendsNothing: true, log: [torn] },
+        replaying(600)
+      );
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes(
+            `the line of probe ${fleetSha}/0123456789abcdef at ${at} holds no elapsed_ms`
+          ),
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true });
+    },
+    rowLimit("short")
+  );
+}
 
 for (const [label, compare, inputs] of [
   ["a commit that does not carry the merge", "behind", {}],

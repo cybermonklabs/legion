@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -56,20 +57,20 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 	}
 	for _, tc := range []struct {
 		name       string
-		queue      func(batch *pgx.Batch)
+		queue      func(batch *store.Batch)
 		warns      bool
 		afterIsSet bool
 	}{
-		{"queueLocalSetting", func(batch *pgx.Batch) { queueLocalSetting(batch, "work_mem", "8MB") }, false, false},
-		{"control: set local", func(batch *pgx.Batch) { batch.Queue(`set local work_mem = '8MB'`) }, true, false},
-		{"control: a session setting", func(batch *pgx.Batch) { batch.Queue(`select set_config('work_mem', '8MB', false)`) }, false, true},
+		{"queueLocalSetting", func(batch *store.Batch) { queueLocalSetting(batch, "work_mem", "8MB") }, false, false},
+		{"control: set local", func(batch *store.Batch) { batch.Queue(`set local work_mem = '8MB'`) }, true, false},
+		{"control: a session setting", func(batch *store.Batch) { batch.Queue(`select set_config('work_mem', '8MB', false)`) }, false, true},
 	} {
 		takeNotices()
-		batch := &pgx.Batch{}
+		batch := &store.Batch{}
 		tc.queue(batch)
 		var during string
 		batch.Queue(`select current_setting('work_mem')`).QueryRow(func(row pgx.Row) error { return row.Scan(&during) })
-		if err := one.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if err := batch.Send(ctx, one.Pool).Close(); err != nil {
 			t.Fatalf("%s: send the batch: %v", tc.name, err)
 		}
 		after := setting()

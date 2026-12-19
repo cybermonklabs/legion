@@ -659,7 +659,7 @@ func settleDeliveryAttempt[T any](
 	if err := tx.Commit(ctx); err != nil {
 		return zero, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	return attempt, nil
 }
 

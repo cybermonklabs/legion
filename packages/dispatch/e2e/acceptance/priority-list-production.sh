@@ -137,7 +137,8 @@ readonly probe_id probe_at probe_at_s stopped
 probe_sent
 readonly stopped_form
 
-# Fourth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it.
+# Fourth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it, in
+# either form the server wrote them (the JSON line, or the text line of a build before it).
 probe_lines
 
 # Fifth: each form's p90 by the server's clock.

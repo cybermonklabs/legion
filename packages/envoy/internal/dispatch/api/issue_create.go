@@ -694,7 +694,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), ledger.CommittedAt(), *event)
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}

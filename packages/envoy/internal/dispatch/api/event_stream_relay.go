@@ -858,6 +858,7 @@ func (s *server) horizon() *events.Horizon {
 		s.eventHorizon = events.NewHorizon(db)
 		s.eventHorizon.PersistProven()
 		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
+		s.eventHorizon.SetClock(s.deps.HorizonClock)
 	})
 	return s.eventHorizon
 }

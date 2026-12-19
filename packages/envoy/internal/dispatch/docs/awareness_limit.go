@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
@@ -124,17 +126,27 @@ const (
 // see a frame. So Hijack resets the reader onto the filter itself, which holds whichever of the
 // two reads it.
 // logger is the service's (Service.logger), which the filter's lines go to (logTo).
+// sockets, where set, counts the socket from its hijack, the upgrade's, which hijacked records
+// for ServeHTTP to count its close by (DocumentSockets); received, where set, is the socket's
+// connectionState.received, which the filter stamps (awarenessLimitConn.Read).
 type awarenessLimitWriter struct {
 	http.ResponseWriter
-	room   string
-	logger *slog.Logger
-	end    *socketEnd
+	room     string
+	logger   *slog.Logger
+	end      *socketEnd
+	sockets  *atomic.Int64
+	received *time.Time
+	hijacked bool
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
+	}
+	w.hijacked = true
+	if w.sockets != nil {
+		w.sockets.Add(1)
 	}
 	conn = &socketEndConn{Conn: conn, end: w.end}
 	// What the HTTP server read past the request and has not handed on - a client that sent a
@@ -147,6 +159,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		pending = bytes.Clone(head)
 	}
 	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
+	filtered.received = w.received
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
@@ -192,6 +205,9 @@ type awarenessLimitConn struct {
 	// ygo's reader is then part way through that message, so no byte may reach it again, and Read
 	// discards what the page sends until ygo closes the connection.
 	abandoned bool
+	// received, where set, is the socket's connectionState.received: Read stamps it as it hands
+	// ygo the last byte of a message (receive).
+	received *time.Time
 }
 
 // newAwarenessLimitConn is the filter over conn, reading pending - what the upgrade's hijack
@@ -230,8 +246,14 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.completing {
 		if left := int64(c.out.Len()) + c.through; left > 1 {
 			p = p[:min(int64(len(p)), left-1)]
-		} else if err := c.completeMessage(); err != nil {
-			return 0, err
+		} else {
+			if err := c.completeMessage(); err != nil {
+				return 0, err
+			}
+			// completeMessage leaves the message's last byte alone on out.
+			read, err := c.out.Read(p)
+			c.receive()
+			return read, err
 		}
 	}
 	if c.out.Len() > 0 {
@@ -243,6 +265,15 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	read, err := c.src.Read(p)
 	c.through -= int64(read)
 	return read, err
+}
+
+// receive stamps received, where the socket's connectionState is set, with the moment ygo was
+// handed the last byte of a message: the room round trip's start (Service.onPeerUpdate). Read hands
+// gorilla at most one frame each call, so no byte of the next message has reached it by then.
+func (c *awarenessLimitConn) receive() {
+	if c.received != nil {
+		*c.received = time.Now()
+	}
 }
 
 // completeMessage takes the message's last byte and releases it only while the socket is live.

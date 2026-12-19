@@ -394,7 +394,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit edit notice: %w", err)
 	}
-	s.events.Publish(appended)
+	s.events.Publish(s.events.Now(), appended)
 	return true, nil
 }
 

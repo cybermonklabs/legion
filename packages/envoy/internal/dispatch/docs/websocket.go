@@ -34,6 +34,13 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
+	// received is when the socket's awareness filter handed ygo the last byte of the message ygo
+	// is handling now, the zero time before the first (awarenessLimitConn.receive); onPeerUpdate
+	// times the room round trip from it. It takes no lock: the filter's Read and onPeerUpdate
+	// both run on ygo's read loop for this socket, which reads (ws.NextReader, io.ReadAll) and then
+	// handles (handleMessage, which runs awaitPersistence and the hook) one message at a time, so
+	// the next message's stamp comes only once the hook of this one has returned.
+	received time.Time
 }
 
 type connectionContextKey struct{}
@@ -1014,6 +1021,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	// The room round trip runs from the socket's receipt of the update to this hook's return,
+	// observed on ygo's read loop, where both are read: no state of it outlives the hook.
+	applied := false
+	if received := socketReceipt(info.Context); !received.IsZero() {
+		defer func() { s.metered.observeRoundTrip(received, applied) }()
+	}
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
 	}
@@ -1028,6 +1041,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
+	// ygo's own verdict on whether the update stood (its updateStood): a drain the apply check
+	// refused leaves the update applied.
+	applied = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	s.storeParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }

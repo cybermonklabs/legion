@@ -801,27 +801,103 @@ func (r *rhrRun) allowRolePublications() {
 	r.note("the trigger is dropped: the store takes role_holders_publish rows again")
 }
 
-// accessLine is one line of Dispatch's access log.
+// rhrAccess is one line of Dispatch's access log.
 type rhrAccess struct {
 	at                                  time.Time
 	method, route, path, caller, status string
 }
 
-var rhrAccessPattern = regexp.MustCompile(`time=(\S+) level=INFO msg="dispatch: request" method=(\S+) route=(\S+) path=(\S+) caller_kind=\S+ caller=(\S*) .* status=(\d+)`)
+// rhrTextField is one field of slog's text line: its key, and its value, whole where slog quoted it,
+// so a field a quoted value seems to hold is never one of the line's.
+var rhrTextField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
+
+// rhrAccessLine reads line, one line of Dispatch's output, as an access line by its members'
+// names: the JSON object the server writes (logging.NewCloudHandler), or slog's text line, which a
+// build before it wrote and a rollback writes again. It answers false for any other line, and for
+// an access line whose time is not RFC 3339.
+func rhrAccessLine(line string) (rhrAccess, bool) {
+	line = strings.TrimSpace(line)
+	members := map[string]string{}
+	var message string
+	if strings.HasPrefix(line, "{") {
+		var decoded map[string]any
+		if json.Unmarshal([]byte(line), &decoded) != nil {
+			return rhrAccess{}, false
+		}
+		for key, value := range decoded {
+			switch value := value.(type) {
+			case string:
+				members[key] = value
+			case float64:
+				members[key] = strconv.FormatFloat(value, 'f', -1, 64)
+			}
+		}
+		message = members["message"]
+	} else {
+		for _, field := range rhrTextField.FindAllStringSubmatch(line, -1) {
+			value := field[2]
+			if unquoted, err := strconv.Unquote(value); err == nil && strings.HasPrefix(value, `"`) {
+				value = unquoted
+			}
+			members[field[1]] = value
+		}
+		message = members["msg"]
+	}
+	if message != "dispatch: request" {
+		return rhrAccess{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, members["time"])
+	if err != nil {
+		return rhrAccess{}, false
+	}
+	return rhrAccess{at: at, method: members["method"], route: members["route"], path: members["path"],
+		caller: members["caller"], status: members["status"]}, true
+}
+
+// Dispatch writes its access line as one JSON object, and a build before it, which a rollback
+// runs, as slog's text line: rhrAccessLine reads either by its members' names, and no other line.
+func TestRHRAccessLineReadsEitherForm(t *testing.T) {
+	t.Parallel()
+	want := rhrAccess{
+		at:     time.Date(2026, 12, 18, 10, 0, 1, 250_000_000, time.UTC),
+		method: "PUT",
+		route:  "/api/v2/issues/{key}/role-holder-session-set",
+		path:   "/api/v2/issues/ACME-1/role-holder-session-set",
+		caller: "legion-daemon:ACME",
+		status: "200",
+	}
+	for _, row := range []struct{ name, line string }{
+		{"the JSON line", `{"time":"2026-12-18T10:00:01.25Z","severity":"INFO","message":"dispatch: request","method":"PUT","route":"/api/v2/issues/{key}/role-holder-session-set","path":"/api/v2/issues/ACME-1/role-holder-session-set","caller_kind":"session","caller":"legion-daemon:ACME","host":"127.0.0.1:8777","user_agent":"x status=500","status":200,"elapsed_ms":4}` + "\n"},
+		{"the text line", `time=2026-12-18T10:00:01.250Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/role-holder-session-set path=/api/v2/issues/ACME-1/role-holder-session-set caller_kind=session caller=legion-daemon:ACME user_agent="x status=500 path=/x" status=200 elapsed_ms=4` + "\n"},
+	} {
+		got, ok := rhrAccessLine(row.line)
+		if !ok || !got.at.Equal(want.at) || got.method != want.method || got.route != want.route ||
+			got.path != want.path || got.caller != want.caller || got.status != want.status {
+			t.Errorf("%s read as %+v (an access line: %t), want %+v", row.name, got, ok, want)
+		}
+	}
+	for _, line := range []string{
+		`{"time":"2026-12-18T10:00:02Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","method":"PUT"}`,
+		`time=2026-12-18T10:00:02.000Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" method=PUT`,
+		`time=2026-12-18T10:00:02.000Z level=INFO msg="dispatch: listening" user_agent="msg=\"dispatch: request\""`,
+		`{"message":"dispatch: request","time":"yesterday"}`,
+		"not a log line",
+	} {
+		if got, ok := rhrAccessLine(line); ok {
+			t.Errorf("%q read as the access line %+v, want no access line", line, got)
+		}
+	}
+}
 
 // accessLog is every request line Dispatch has logged since at.
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	var out []rhrAccess
 	for line := range strings.Lines(r.dispatch.output.String()) {
-		m := rhrAccessPattern.FindStringSubmatch(line)
-		if m == nil {
+		access, ok := rhrAccessLine(line)
+		if !ok || access.at.Before(since) {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, m[1])
-		if err != nil || at.Before(since) {
-			continue
-		}
-		out = append(out, rhrAccess{at: at, method: m[2], route: m[3], path: m[4], caller: m[5], status: m[6]})
+		out = append(out, access)
 	}
 	return out
 }

@@ -409,7 +409,7 @@ type AskIDs struct {
 //
 // ids holds one entry per ask; no ask queues nothing and leaves ids as it is, so a caller need not
 // ask whether it has any.
-func QueueAskPartIDs(b *pgx.Batch, asks []*model.Ask, ids []AskIDs) {
+func QueueAskPartIDs(b *store.Batch, asks []*model.Ask, ids []AskIDs) {
 	if len(asks) == 0 {
 		return
 	}

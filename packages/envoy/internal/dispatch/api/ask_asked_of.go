@@ -186,6 +186,6 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	return answer, true
 }

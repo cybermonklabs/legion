@@ -115,13 +115,14 @@ func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []a
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
-// in a read-only transaction of its own, which Close ends (cutBatchResults). An empty batch sends
-// nothing, so it goes to pgx as it is and opens no transaction.
+// in a read-only transaction of its own, which Close ends (cutBatchResults), each under the owner
+// ctx carries for it (Batch.Send). An empty batch sends nothing, so it goes to pgx as it is and
+// opens no transaction.
 func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
 	}
-	statements, err := bindBatch(batch, cut)
+	statements, err := bindBatch(batch, queueOwnersOf(ctx, batch), cut)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -207,7 +208,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, t.cut)
+	statements, err := bindBatch(batch, queueOwnersOf(ctx, batch), t.cut)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -231,16 +232,18 @@ func (t *cutTx) Conn() *pgx.Conn {
 }
 
 type cutStatement struct {
-	sql  string
-	args []any
-	fn   func(pgx.BatchResults) error
+	sql   string
+	args  []any
+	fn    func(pgx.BatchResults) error
+	owner queueOwner
 }
 
-// bindBatch is each statement that batch queues, bound to cut (asof.Bind), and leaves the caller's
-// batch as the caller wrote it. Bind's refusal of one statement refuses the batch, before any
-// statement is sent. A batch that begins its own transaction (pgx.Batch.BeginTx) queues a begin
-// first, which Bind refuses.
-func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
+// bindBatch is each statement that batch queues, bound to cut (asof.Bind), with its owner from
+// owners where the batch was sent with them (Batch.Send), and leaves the caller's batch as the
+// caller wrote it. Bind's refusal of one statement refuses the batch, before any statement is
+// sent. A batch that begins its own transaction (pgx.Batch.BeginTx) queues a begin first, which
+// Bind refuses.
+func bindBatch(batch *pgx.Batch, owners []queueOwner, cut asof.Cut) ([]cutStatement, error) {
 	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
 		bound, err := asof.Bind(queued.SQL, cut)
@@ -248,6 +251,9 @@ func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 			return nil, err
 		}
 		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		if owners != nil {
+			statements[index].owner = owners[index]
+		}
 	}
 	return statements, nil
 }
@@ -302,7 +308,7 @@ func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
+	tag, err := b.tx.Exec(withStatementOwner(b.ctx, statement.owner), statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 	}
@@ -314,7 +320,7 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
-	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
+	rows, err := b.tx.Query(withStatementOwner(b.ctx, statement.owner), statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 		return failedRows(err), err

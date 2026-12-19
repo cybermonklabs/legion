@@ -137,7 +137,7 @@ func (w addressingWrites) writeCausing(
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the %s: %v", event.Type, err)
 	}
-	w.broker.Publish(appended)
+	w.broker.Publish(w.broker.Now(), appended)
 	return appended
 }
 

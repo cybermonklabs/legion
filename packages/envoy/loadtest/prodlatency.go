@@ -181,19 +181,7 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	seriesP95 := points[len(points)-1].Value
 
 	lr := &loggingReader{client: &http.Client{Timeout: 2 * time.Minute}, base: *loggingAPI, tokens: tokens, views: []string{*view}, pacing: loggingQuota}
-	var elapsed []int64
-	readErr := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
-		for _, e := range entries {
-			line, ok := parseRequestLine(e.Timestamp, e.TextPayload)
-			if !ok {
-				continue
-			}
-			if classifyRoute(line.Method, line.Route).Family == family {
-				elapsed = append(elapsed, line.ElapsedMS)
-			}
-		}
-		return true
-	})
+	elapsed, readErr := prodLatencyLineElapsed(ctx, lr, family, from, to)
 	if readErr != nil {
 		return fmt.Errorf("the request lines of %s: %w", family, readErr)
 	}
@@ -220,4 +208,21 @@ func agreement(a, b float64) float64 {
 		return 0
 	}
 	return 1 - (hi-min(a, b))/hi
+}
+
+// prodLatencyLineElapsed is the elapsed time, in ms, of each of the family's request lines from
+// from to to, in either form, read by lr. classifyRoute gates each line, since two families can
+// share a pattern under different methods.
+func prodLatencyLineElapsed(ctx context.Context, lr *loggingReader, family routeFamily, from, to time.Time) ([]int64, error) {
+	var elapsed []int64
+	err := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
+		for _, e := range entries {
+			line, ok := parseRequestLine(e.Timestamp, e.line())
+			if ok && classifyRoute(line.Method, line.Route).Family == family {
+				elapsed = append(elapsed, line.ElapsedMS)
+			}
+		}
+		return true
+	})
+	return elapsed, err
 }

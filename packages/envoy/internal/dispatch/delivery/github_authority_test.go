@@ -3,15 +3,18 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
@@ -97,15 +100,36 @@ func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, 
 	}
 }
 
+// invalidatedCounted is how many github_repository.invalidated registry's broker counted as
+// committed (events.CommittedMetric).
+func invalidatedCounted(t *testing.T, registry *metrics.Registry) int64 {
+	t.Helper()
+	prefix := events.CommittedMetric + `{type="` + model.GitHubRepositoryInvalidatedEvent + `"} `
+	for line := range strings.SplitSeq(string(registry.Text(events.CommittedMetric)), "\n") {
+		if value, found := strings.CutPrefix(line, prefix); found {
+			counted, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("the sample %q: %v", line, err)
+			}
+			return counted
+		}
+	}
+	return 0
+}
+
 // A repository event moves the repository's generation once, however often it is delivered, and
 // appends one github_repository.invalidated naming the repository's numeric id, which tells each
-// open page to drop its snippet copies of it; a later event moves the generation again and appends
-// another.
+// open page to drop its snippet copies of it, and which the broker counts once its commit has
+// returned; a later event moves the generation again and appends and counts another. An event
+// whose commit Postgres refuses after its append (a deferred trigger) appends nothing and counts
+// nothing.
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
-	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	broker, registry := events.NewBroker(), metrics.New()
+	broker.Count(registry)
+	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {
 		first.EventID = fmt.Sprintf("new-listener-event-%d", index)
@@ -115,12 +139,38 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
 			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and 1", index, generation, effects, notices)
 		}
+		if counted := invalidatedCounted(t, registry); counted != 1 {
+			t.Fatalf("after delivery %d the broker counted %d committed %s, want the 1 the first delivery committed", index, counted, model.GitHubRepositoryInvalidatedEvent)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		create function refuse_invalidation() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test refuses this event at its commit';
+		end $$;
+		create constraint trigger refuse_invalidation after insert on events
+			deferrable initially deferred for each row when (new.type = '`+model.GitHubRepositoryInvalidatedEvent+`')
+			execute function refuse_invalidation();
+	`); err != nil {
+		t.Fatalf("install the commit's refusal: %v", err)
+	}
+	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); !errors.Is(err, errGitHubAuthorityNotApplied) {
+		t.Fatalf("a delivery whose commit is refused routed %v, want %v", err, errGitHubAuthorityNotApplied)
+	}
+	if counted := invalidatedCounted(t, registry); counted != 1 {
+		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, model.GitHubRepositoryInvalidatedEvent)
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
+		t.Fatalf("remove the commit's refusal: %v", err)
 	}
 	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); err != nil {
 		t.Fatal(err)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
 		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
+	}
+	if counted := invalidatedCounted(t, registry); counted != 2 {
+		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, model.GitHubRepositoryInvalidatedEvent)
 	}
 	var grants int
 	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +

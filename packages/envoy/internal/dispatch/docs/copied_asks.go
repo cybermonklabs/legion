@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -452,12 +453,12 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
-		b := &pgx.Batch{}
+		b := &store.Batch{}
 		for _, document := range documents {
 			queueCopiesOf(b, document, &copies)
 		}
 		ahead.queue(b)
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		if err := b.Send(ctx, tx).Close(); err != nil {
 			return nil, err
 		}
 		ahead.keep()
@@ -515,7 +516,7 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 
 // queueCopiesOf queues copiesOf's read of document in b, which adds what it finds to copies once
 // b has run.
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
+func queueCopiesOf(b *store.Batch, document documentAsks, copies *[]string) {
 	query, args, blocks := copiesStatement(document)
 	if !blocks {
 		return

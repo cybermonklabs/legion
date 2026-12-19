@@ -32,7 +32,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1206,13 +1206,19 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 }
 
 // tryWaitForRequestLine waits under the shared bound for the access log line of a request whose
-// line carries every field. It reports if the server exits first or never writes that line.
+// line carries every one of fields, each a `key=value` pair of one of the line's JSON members, read
+// as text (accesslogtest.Field). The server writes the line off the request's goroutine once the
+// handler has returned (accesslog.Lines), which can be after the client read the answer, so the
+// wait reads the output again until it comes. It reports if the server exits first or never writes
+// that line.
 func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error {
-	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
 	return waitForMemory(p.waitCtx, p.testName, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		for line := range strings.Lines(logged) {
-			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
+		for _, line := range accesslogtest.Lines(logged) {
+			if !slices.ContainsFunc(fields, func(field string) bool {
+				key, value, _ := strings.Cut(field, "=")
+				return accesslogtest.Field(line, key) != value
+			}) {
 				return "", true, nil
 			}
 		}

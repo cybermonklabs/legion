@@ -493,14 +493,11 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			// The batched half queues its statement rather than issuing it on a queryer: the
 			// statement recorded is the one queued, and the batch is sent so Postgres runs it.
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
-				batch := &pgx.Batch{}
+				batch := &store.Batch{}
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				for _, queued := range batch.QueuedQueries {
-					recorder.statements = append(recorder.statements, queued.SQL)
-				}
-				return database.Pool.SendBatch(ctx, batch).Close()
+				return batch.Send(ctx, recordingSender{statements: &recorder.statements, next: database.Pool}).Close()
 			})
 		})
 	}
@@ -753,7 +750,7 @@ var writerSigned = []string{"PreventionRetractions"}
 
 // storeReads is every exported function of this package that reads the store, read out of the
 // package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
-// the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
+// the *store.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
 // or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
 // viewer, and without is the rest, a read of writerSigned among them. A method is named by its
 // receiver's type and its own name.
@@ -782,7 +779,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "store.Queryer", "*pgx.Batch":
+				case "store.Queryer", "*store.Batch":
 					queries = true
 				}
 			}
@@ -822,4 +819,18 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+// recordingSender records the SQL of each statement of a batch it is handed, then sends the batch
+// on next.
+type recordingSender struct {
+	statements *[]string
+	next       store.BatchSender
+}
+
+func (s recordingSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		*s.statements = append(*s.statements, queued.SQL)
+	}
+	return s.next.SendBatch(ctx, batch)
 }

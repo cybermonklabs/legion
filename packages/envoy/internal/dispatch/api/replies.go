@@ -809,10 +809,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		}
 	}
 	if len(issueKeys) != 0 || len(sessions) != 0 {
-		var batch pgx.Batch
+		var batch store.Batch
 		gates := queueApprovalGates(ctx, &batch, issueKeys)
 		titles := delivery.QueueSessionTitles(&batch, sessions)
-		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		if err := batch.Send(ctx, tx).Close(); err != nil {
 			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 		}
 		for index := range rows {
@@ -1126,7 +1126,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), written)
+		s.publish(r.Context(), s.deps.Events.Now(), written)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

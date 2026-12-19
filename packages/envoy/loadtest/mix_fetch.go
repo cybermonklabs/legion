@@ -205,9 +205,9 @@ func (m *mixTallies) estimate(method, pattern string) float64 {
 	return sum
 }
 
-// mixLine is entry's request line, redacted by red.
+// mixLine is entry's request line, in either form, redacted by red.
 func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
-	fields, err := parseLineFields(entry.TextPayload)
+	fields, err := parseLineFields(entry.line())
 	if err != nil {
 		return requestLine{}, err
 	}

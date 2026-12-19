@@ -80,7 +80,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if err := ledger.Commit(ctx); err != nil {
 		return false, err
 	}
-	s.publish(ctx, appendedEvents(created)...)
+	s.publish(ctx, ledger.CommittedAt(), appendedEvents(created)...)
 	s.storeBodyDisplayTrees(ctx, commentID, stored)
 	return true, nil
 }

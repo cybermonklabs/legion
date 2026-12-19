@@ -1230,7 +1230,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(events...)...)
 	// Publishing stores the event's body tree. Store the full body only if the event cut it.
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
@@ -1354,7 +1354,7 @@ type commentReads struct {
 // the aborted transaction's that every statement after it reports.
 func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (commentReads, error) {
 	var reads commentReads
-	b := &pgx.Batch{}
+	b := &store.Batch{}
 	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&reads.createdAt)
 	})
@@ -1367,7 +1367,7 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	if comment.AskID != nil {
 		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
 	}
-	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	if err := b.Send(ctx, tx).Close(); err != nil {
 		return commentReads{}, err
 	}
 	if reads.item.index, err = index.Index(ctx, tx); err != nil {

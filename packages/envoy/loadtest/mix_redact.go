@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
@@ -241,15 +242,98 @@ func (r *redactor) dropOr(placeholder func(string) string, value string) string 
 	return placeholder(value)
 }
 
-// entry is a captured entry redacted for a fixture: its line redacted (fields), its log and its
+// line is a captured line, in either form, redacted for a fixture. A request line's fields are
+// redacted as fields redacts them. Any other line of the JSON form, such as an envelope's, has
+// every string in it, at any depth, but its message, msg and time replaced by the placeholder
+// <member>-redacted, so its member names, its JSON types and its numbers stay as captured.
+func (r *redactor) line(text string) (string, error) {
+	fields, err := parseLineFields(text)
+	if err != nil {
+		return "", err
+	}
+	if len(fields) == 0 || fields[0].Kind == lineText || namesRequestMessage(fields) {
+		return renderLineFields(r.fields(fields)), nil
+	}
+	for i, field := range fields {
+		switch {
+		case field.Key == "message" || field.Key == "msg" || field.Key == "time":
+		case field.Kind == lineJSONString:
+			fields[i].Value = field.Key + "-redacted"
+		default:
+			dec := json.NewDecoder(strings.NewReader(field.Value))
+			dec.UseNumber()
+			var out bytes.Buffer
+			if err := jsonPlaceholders(dec, &out, field.Key); err != nil {
+				return "", fmt.Errorf("the member %s: %w", field.Key, err)
+			}
+			fields[i].Value = out.String()
+		}
+	}
+	return renderLineFields(fields), nil
+}
+
+// jsonPlaceholders copies the next JSON value of dec, a decoder that keeps numbers' text
+// (UseNumber), to out in its own order, with each string in it the placeholder of the member it is
+// of (key), an array's elements being of the array's member.
+func jsonPlaceholders(dec *json.Decoder, out *bytes.Buffer, key string) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch t := token.(type) {
+	case json.Delim:
+		end := byte('}')
+		if t == '[' {
+			end = ']'
+		}
+		out.WriteByte(byte(t))
+		for first := true; dec.More(); first = false {
+			if !first {
+				out.WriteByte(',')
+			}
+			member := key
+			if t == '{' {
+				name, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				member, _ = name.(string)
+				writeJSONString(out, member)
+				out.WriteByte(':')
+			}
+			if err := jsonPlaceholders(dec, out, member); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		out.WriteByte(end)
+	case string:
+		writeJSONString(out, key+"-redacted")
+	case json.Number:
+		out.WriteString(t.String())
+	case bool:
+		out.WriteString(strconv.FormatBool(t))
+	case nil:
+		out.WriteString("null")
+	}
+	return nil
+}
+
+// entry is a captured entry redacted for a fixture: its line redacted (line), its log and its
 // resource renamed to the placeholder project, and every resource label but the namespace and the
 // container dropped.
 func (r *redactor) entry(entry loggingEntry) (loggingEntry, error) {
-	fields, err := parseLineFields(entry.TextPayload)
+	line, err := r.line(entry.line())
 	if err != nil {
 		return loggingEntry{}, err
 	}
-	entry.TextPayload = renderLineFields(r.fields(fields))
+	if len(entry.JSONPayload) > 0 {
+		entry.JSONPayload = json.RawMessage(line)
+	} else {
+		entry.TextPayload = line
+	}
 	if _, log, ok := strings.Cut(entry.LogName, "/logs/"); ok {
 		entry.LogName = "projects/" + redactProject + "/logs/" + log
 	}
@@ -414,16 +498,21 @@ func writeJSONString(out *bytes.Buffer, s string) {
 // runMixRedact is loadgen mix-redact.
 func runMixRedact(args []string) error {
 	fs := newCommandFlagSet("mix-redact", "", "")
-	in := fs.String("in", "", "the captured file: a page of `gcloud logging read --format=json`, or with -answer a `curl -sS -i` answer (required)")
+	in := fs.String("in", "", "the captured file: a page of `gcloud logging read --format=json`, with -line one stderr line of the JSON form, or with -answer a `curl -sS -i` answer (required)")
 	out := fs.String("out", "", "where the redacted fixture is written (required)")
 	entry := fs.Int("entry", 0, "the index of the page's entry the fixture keeps")
+	line := fs.Bool("line", false, "the file is one line of the JSON form as the server wrote it to stderr, written redacted as one line")
 	answer := fs.Bool("answer", false, "the file is an HTTP answer, not a page of request lines")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-redact -in <page.json> [-entry <n>] -out <fixture.json>")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen mix-redact -line -in <line.json> -out <fixture.line.json>")
 		_, _ = fmt.Fprintln(fs.Output(), "       loadgen mix-redact -answer -in <answer.http> -out <fixture.http>")
 		_, _ = fmt.Fprintln(fs.Output(), "Reduces a page of request lines read from the request-log view to one entry and redacts")
 		_, _ = fmt.Fprintln(fs.Output(), "it with mix-fetch's redaction (caller, session ids, address, host and peer to placeholders,")
-		_, _ = fmt.Fprintln(fs.Output(), "keys to FIXT-<n>, ids to placeholder uuids), or redacts a captured HTTP answer the same way.")
+		_, _ = fmt.Fprintln(fs.Output(), "keys to FIXT-<n>, ids to placeholder uuids), in either form; an entry of the JSON form that")
+		_, _ = fmt.Fprintln(fs.Output(), "is no request line keeps its message, msg and time, and every other string becomes")
+		_, _ = fmt.Fprintln(fs.Output(), "<member>-redacted. With -line it redacts one stderr line of the JSON form the same way, and")
+		_, _ = fmt.Fprintln(fs.Output(), "with -answer a captured HTTP answer.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -436,23 +525,37 @@ func runMixRedact(args []string) error {
 		return errors.New("-in is required: the captured file")
 	case *out == "":
 		return errors.New("-out is required: where the fixture is written")
+	case *line && *answer:
+		return errors.New("-line and -answer are two kinds of captured file: give one")
 	}
 	raw, err := os.ReadFile(*in)
 	if err != nil {
 		return err
 	}
-	redacted, err := mixRedact(raw, *answer, *entry)
+	redacted, err := mixRedact(raw, *answer, *line, *entry)
 	if err != nil {
 		return fmt.Errorf("%s: %w", *in, err)
 	}
 	return os.WriteFile(*out, redacted, 0o644)
 }
 
-// mixRedact is the fixture mix-redact writes from raw.
-func mixRedact(raw []byte, answer bool, index int) ([]byte, error) {
+// mixRedact is the fixture mix-redact writes from raw: an HTTP answer (answer), one stderr line of
+// the JSON form (line), else entry index of a page of entries.
+func mixRedact(raw []byte, answer, line bool, index int) ([]byte, error) {
 	r := newRedactor(true)
-	if answer {
+	switch {
+	case answer:
 		return r.answer(raw)
+	case line:
+		text, err := jsonLineOf(raw)
+		if err != nil {
+			return nil, err
+		}
+		redacted, err := r.line(text)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(redacted + "\n"), nil
 	}
 	var page []json.RawMessage
 	if err := json.Unmarshal(raw, &page); err != nil {
@@ -469,6 +572,21 @@ func mixRedact(raw []byte, answer bool, index int) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("entry %d: %w", index, err)
 	}
+	return fixturePage(e)
+}
+
+// jsonLineOf is raw as one line of the JSON form, refused where it is not one.
+func jsonLineOf(raw []byte) (string, error) {
+	text := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(text, "{") || strings.Contains(text, "\n") {
+		return "", errors.New("not one line of the JSON form: one JSON object on one line")
+	}
+	return text, nil
+}
+
+// fixturePage is the one-entry page a fixture holds, in the shape of `gcloud logging read
+// --format=json`.
+func fixturePage(e loggingEntry) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -477,4 +595,89 @@ func mixRedact(raw []byte, answer bool, index int) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// runMixWrap is loadgen mix-wrap.
+func runMixWrap(args []string) error {
+	fs := newCommandFlagSet("mix-wrap", "", "")
+	envelope := fs.String("envelope", "", "a one-entry page of a JSON entry of the server's container, redacted by mix-redact (required)")
+	line := fs.String("line", "", "one stderr line of the JSON form, redacted by mix-redact -line (required)")
+	out := fs.String("out", "", "where the one-entry page is written (required)")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-wrap -envelope <envelope.json> -line <fixture.line.json> -out <fixture.json>")
+		_, _ = fmt.Fprintln(fs.Output(), "Writes the line as Cloud Logging holds it: a one-entry page whose jsonPayload is the line")
+		_, _ = fmt.Fprintln(fs.Output(), "less its severity, whose severity and timestamp are the line's, and whose resource and log")
+		_, _ = fmt.Fprintln(fs.Output(), "name are the envelope's.")
+		fs.PrintDefaults()
+	}
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	switch {
+	case fs.NArg() > 0:
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case *envelope == "":
+		return errors.New("-envelope is required: the entry whose resource and log name the line takes")
+	case *line == "":
+		return errors.New("-line is required: the line to wrap")
+	case *out == "":
+		return errors.New("-out is required: where the page is written")
+	}
+	env, err := os.ReadFile(*envelope)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(*line)
+	if err != nil {
+		return err
+	}
+	wrapped, err := mixWrap(env, raw)
+	if err != nil {
+		return fmt.Errorf("%s in %s: %w", *line, *envelope, err)
+	}
+	return os.WriteFile(*out, wrapped, 0o644)
+}
+
+// mixWrap is line's Cloud Logging form in envelope, a one-entry page: the entry's jsonPayload is
+// the line less its severity, its severity is the line's, as GKE's logging agent moves it, its
+// timestamp is the line's time, which requestLineOf reads before the line's own, and its resource
+// and log name are the envelope's. The envelope's insertId and receiveTimestamp are its own
+// entry's, so the page carries neither.
+func mixWrap(envelope, line []byte) ([]byte, error) {
+	var page []loggingEntry
+	if err := json.Unmarshal(envelope, &page); err != nil {
+		return nil, fmt.Errorf("the envelope is not a JSON page of entries: %w", err)
+	}
+	if len(page) != 1 {
+		return nil, fmt.Errorf("the envelope holds %d entries, not one", len(page))
+	}
+	text, err := jsonLineOf(line)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := parseLineFields(text)
+	if err != nil {
+		return nil, err
+	}
+	e := loggingEntry{LogName: page[0].LogName, Resource: page[0].Resource}
+	payload := make([]lineField, 0, len(fields))
+	var at string
+	for _, field := range fields {
+		switch field.Key {
+		case "severity":
+			e.Severity = field.Value
+			continue
+		case "time":
+			at = field.Value
+		}
+		payload = append(payload, field)
+	}
+	if e.Severity == "" {
+		return nil, errors.New("the line has no severity")
+	}
+	if e.Timestamp, err = time.Parse(time.RFC3339Nano, at); err != nil {
+		return nil, fmt.Errorf("the line's time %q: %w", at, err)
+	}
+	e.JSONPayload = json.RawMessage(renderLineFields(payload))
+	return fixturePage(e)
 }

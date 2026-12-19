@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,9 +23,10 @@ import (
 // when the pod's budget stops covering it).
 //
 // At serving shutdown, Dispatch sets one exit deadline 25 s after shutdown starts, before the
-// HTTP drain. Waits that a stalled NATS write can hold end by that deadline. Dispatch then
-// waits at most 2 s each for the agent-stream connection and the publisher to close, in that
-// order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
+// HTTP drain. Waits that a stalled NATS write can hold end by that deadline, and so does the
+// access line's writer's drain (accessDrainBound). Dispatch then waits at most 2 s each for the
+// agent-stream connection and the publisher to close, in that order, leaving 1 s for process exit.
+// Each close that reaches its bound logs the client name.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second
@@ -132,6 +134,20 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 // included.
 var processStarted = time.Now()
 
+// accessLineCap and accessByteCap bound the queue of the access line's writer (accesslog.Lines):
+// the most lines, and the most bytes of them, it holds while stderr does not take them. A line
+// that would pass either is dropped and counted (envoy_dispatch_access_lines_total).
+const (
+	accessLineCap = 4096
+	accessByteCap = 8 << 20
+)
+
+// accessDrainBound is how long the shutdown's last step gives the access line's writer to write
+// the lines still queued (accesslog.Lines.Close) before it counts the rest abandoned and goes on,
+// whatever stderr does. The drain ends by the exit deadline too, so a shutdown that used its whole
+// budget counts what is queued abandoned at once. A healthy stderr takes the lines at once.
+const accessDrainBound = 5 * time.Second
+
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
 // httpDrain as its drain before the document service and probes timing the health probes that
 // learn whether the database has stopped answering), deregistering it once HTTP has drained. It
@@ -147,12 +163,17 @@ var processStarted = time.Now()
 // queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
 // It is returned to main to bound the CI verify watch's end.
 //
-// final, when it is not nil, is the last step: it runs once shutdown has, told whether the stop
-// was complete (shutdown), and serveUntilStopped returns after it (writeFinalMetrics, under
+// lines is the access line's writer, nil for none. The last step closes it first, within
+// accessDrainBound or by the exit deadline, whichever comes first: it takes no more lines, writes
+// the queued ones, and counts what stderr did not take by then abandoned on /metrics, returning
+// then whatever stderr does. That comes before final, so the access lines of the requests answered
+// during the drain are written ahead of the final metrics lines. final, when it is not nil, is the
+// step after that: it runs once shutdown has and lines is closed, told whether the stop was
+// complete (shutdown), and serveUntilStopped returns after it (writeFinalMetrics, under
 // DISPATCH_FINAL_METRICS_LOG=1).
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
-	final func(complete bool)) (time.Time, error) {
+	lines *accesslog.Lines, final func(complete bool)) (time.Time, error) {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -174,6 +195,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	lines.Close(max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	if final != nil {
 		final(complete)
 	}

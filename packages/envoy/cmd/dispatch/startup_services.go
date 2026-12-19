@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -56,11 +55,19 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
+	// The live delivery timer and the count of committed events are attached where the broker is
+	// made, before the restoration of decided wordings, whose settlements commit and publish during
+	// the boot, and before the boot's owner grant (giveOwnerlessProject), so each of those commits
+	// is stamped and counted too.
+	liveDelivery := events.NewLiveDelivery(startup.met, clock.Real())
+	broker.TimeDelivery(liveDelivery)
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
@@ -83,6 +90,7 @@ func (startup *startupState) prepareServices() {
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
 	startup.broker = broker
+	startup.liveDelivery = liveDelivery
 	startup.documentService = documentService
 	startup.specForm = specForm
 }
@@ -209,11 +217,12 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
+	// The registry /metrics serves (dispatchHandler), which openDatabase built before the store
+	// opened, whether or not NATS is configured: the probe answers from the moment the server
+	// does, and a process with no bus simply leaves the outbox's counter at zero. The API adds the
+	// gauges of the mention sends it holds behind an earlier event to it (api.Deps.Metrics), and
+	// the outbox those of its fallback copies.
+	met := startup.met
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -232,8 +241,8 @@ func (startup *startupState) configureRuntime() {
 	// commits and is stamped, and a frame written then still finds its stamp, until the
 	// shutdown's final step is over.
 	database.Pool.ObserveAcquires(met)
-	liveDelivery := events.NewLiveDelivery(met, clock.Real())
-	broker.TimeDelivery(liveDelivery)
+	database.Pool.ObserveConnections(met)
+	liveDelivery := startup.liveDelivery
 	stamps, stopStamps := context.WithCancel(context.Background())
 	var stamping sync.WaitGroup
 	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
@@ -258,8 +267,6 @@ func (startup *startupState) configureRuntime() {
 	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.met = met
-	startup.liveDelivery = liveDelivery
 	startup.stopCommitStamps = stopCommitStamps
 }
 

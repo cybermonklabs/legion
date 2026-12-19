@@ -348,3 +348,83 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 		t.Fatalf("got %d processes, want 1", len(procs))
 	}
 }
+
+// TestStepReportRecordsTheSampledPeakOfRoomSeries: three scrapes of one process whose room, socket,
+// editor and resident-bytes gauges peak in the middle one, kept as the scraper keeps them (the
+// middle one cut to reducedScrapeSeries), give a report that reads each middle value as a sampled
+// peak, and with the middle scrape lost the larger of the other two. The room-sync sends, summed
+// over their channels, read 0, 50 and 50 at 0, 5 and 10 s: a sampled peak of 10 sends a second,
+// and with the middle scrape lost the one rate left, 5.
+func TestStepReportRecordsTheSampledPeakOfRoomSeries(t *testing.T) {
+	scrape := func(at time.Duration, rooms, live, document, editors, resident, awareness, query float64) processScrape {
+		s := map[string]float64{}
+		httpObs(s, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 10+int(at/time.Second))...)
+		s[roomsMetric] = rooms
+		s[metricKey(socketsMetric, map[string]string{"kind": "live"})] = live
+		s[metricKey(socketsMetric, map[string]string{"kind": "document"})] = document
+		s[documentEditorsMetric] = editors
+		s[roomResidentBytesMetric] = resident
+		s[metricKey(roomSyncSendsMetric, map[string]string{"channel": "dispatch_doc_awareness"})] = awareness
+		s[metricKey(roomSyncSendsMetric, map[string]string{"channel": "dispatch_doc_query"})] = query
+		return processScrape{At: winStart.Add(at), Series: s}
+	}
+	judged := func(t *testing.T, scrapes []processScrape) ([]measure, string) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		scraper := newProcessScraper(nil, nil)
+		scraper.order = []string{"10.0.0.1:8080"}
+		for _, s := range scrapes {
+			scraper.record("10.0.0.1:8080", s)
+		}
+		if err := scraper.writeRecords(filepath.Join(dir, judgeProcessesFile), nil); err != nil {
+			t.Fatal(err)
+		}
+		readAssembledInput(t, dir)
+		in, run, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		measures := runJudgeMeasures(in)
+		return measures, renderReportMarkdown(report{Run: run, Measures: measures})
+	}
+	three := []processScrape{
+		scrape(0, 2, 1, 2, 1, 1000, 0, 0),
+		scrape(5*time.Second, 5, 4, 6, 3, 5000, 30, 20),
+		scrape(10*time.Second, 3, 2, 3, 2, 2000, 30, 20),
+	}
+	lost := slices.Clone(three)
+	lost[1].Series = nil
+	for _, c := range []struct {
+		name     string
+		scrapes  []processScrape
+		rooms    float64
+		live     float64
+		document float64
+		editors  float64
+		resident float64
+		sends    float64
+	}{
+		{"the middle scrape's peak", three, 5, 4, 6, 3, 5000, 10},
+		{"the middle scrape lost", lost, 3, 2, 3, 2, 2000, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			measures, md := judged(t, c.scrapes)
+			for id, want := range map[string]float64{
+				measureRoomsPeak: c.rooms,
+				fmt.Sprintf(measureSocketsPeakFormat, "live"):     c.live,
+				fmt.Sprintf(measureSocketsPeakFormat, "document"): c.document,
+				measureDocumentEditorsPeak:                        c.editors,
+				measureRoomResidentBytesPeak:                      c.resident,
+				measureRoomSyncSendsPeak:                          c.sends,
+			} {
+				m := measureByID(t, measures, id)
+				if m.Gated || m.Value == nil || *m.Value != want || !strings.HasPrefix(m.Reason, "sampled peak") {
+					t.Errorf("%s = %+v (value %v), want an ungated sampled peak of %g", id, m, m.Value, want)
+				}
+				if !strings.Contains(md, "| "+id+" | pass | ") {
+					t.Errorf("REPORT.md has no row of %s:\n%s", id, md)
+				}
+			}
+		})
+	}
+}

@@ -253,7 +253,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), ledger.CommittedAt(), *event)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
@@ -449,7 +449,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), *event)
+		s.publish(r.Context(), ledger.CommittedAt(), *event)
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 		writeCommentBody(w, written)
 		return
@@ -472,7 +472,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), ledger.CommittedAt(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
@@ -712,7 +712,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					return
 				}
 				if orphaned != nil {
-					s.publish(r.Context(), *orphaned)
+					s.publish(r.Context(), ledger.CommittedAt(), *orphaned)
 				}
 				s.writeHandlerError(w, r, markErr)
 				return
@@ -830,7 +830,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(events...)...)
 	if action == "accept" {
 		// The accepted text may have gone the way an edit's can: removed by a concurrent browser
 		// change after this write's version was rendered and before it reached the room, which is

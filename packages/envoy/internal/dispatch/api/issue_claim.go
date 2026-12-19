@@ -497,14 +497,15 @@ type claimChange struct {
 }
 
 // claimApplied is the outcome of one locked attempt: the issue as it stands, whether the Legion
-// daemon owns its status, and the event to publish, which is the zero event when nothing was
-// written.
+// daemon owns its status, the event to publish, which is the zero event when nothing was written,
+// and the moment the attempt's commit returned, which the event is published with.
 type claimApplied struct {
 	issue model.Issue
 	// legionManagedStatus is nil when the walk failed: the claim still stands, so the answer
 	// says nothing rather than losing it (claimWrite).
 	legionManagedStatus *bool
 	event               model.Event
+	committedAt         time.Time
 }
 
 // claimAnswer is what both claim routes write: the issue, flat, with whether the Legion daemon
@@ -697,6 +698,7 @@ func (s *server) claimWrite(
 	if err := tx.Commit(ctx); err != nil {
 		return claimApplied{}, err
 	}
+	applied.committedAt = s.deps.Events.Now()
 	return applied, nil
 }
 
@@ -737,7 +739,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if applied.event.ID != 0 {
-		s.publish(r.Context(), applied.event)
+		s.publish(r.Context(), applied.committedAt, applied.event)
 	}
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -91,7 +92,8 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 // nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
 // what either alone would in any order. That fold is the write's idempotency: it takes no claim of
 // the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
-// writer with no delivery folds in the same way.
+// writer with no delivery folds in the same way. Under the intake, its commit, made only where the
+// fold changed a row, is one sample of the message it handles (projectionCommitted).
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -144,6 +146,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
+	projectionCommitted(ctx, projectionMergedHeadCI, time.Now())
 	return nil
 }
 

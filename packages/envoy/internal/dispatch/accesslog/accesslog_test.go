@@ -3,13 +3,14 @@ package accesslog
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,11 +27,12 @@ import (
 // lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 
-// capture sends the default logger's lines to a buffer for the test's lifetime.
+// capture sends the access line to a buffer for the test's lifetime. The line's output is
+// process-wide (SetOutput), so a test that captures it runs beside no other.
 func capture(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logged := &lockedBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(SetOutput(logged))
 	return logged
 }
 
@@ -52,13 +54,47 @@ func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
 	}
 }
 
+// carries fails t for each want, a `key=value` pair, that the JSON line got does not hold: the
+// member key of the line, read as text (accesslogtest.Field), is value.
 func carries(t *testing.T, got string, want ...string) {
 	t.Helper()
 	for _, w := range want {
-		if !strings.Contains(got, w) {
-			t.Errorf("access-log line %q does not carry %q", got, w)
+		key, value, _ := strings.Cut(w, "=")
+		if field := accesslogtest.Field(got, key); field != value {
+			t.Errorf("access-log line %q has %s = %q, want %q", got, key, field, value)
 		}
 	}
+}
+
+// members is the JSON members of an access-log line, each as encoding/json decodes it.
+func members(t *testing.T, line string) map[string]any {
+	t.Helper()
+	var read map[string]any
+	if err := json.Unmarshal([]byte(line), &read); err != nil {
+		t.Fatalf("access-log line %q is no JSON object: %v", line, err)
+	}
+	return read
+}
+
+// memberOrder is the keys of the JSON object line, in the order the line writes them.
+func memberOrder(t *testing.T, line string) []string {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(line))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		t.Fatalf("access-log line %q does not open an object: %v %v", line, token, err)
+	}
+	var keys []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("access-log line %q: %v", line, err)
+		}
+		keys = append(keys, key.(string))
+		if _, err := decoder.Token(); err != nil {
+			t.Fatalf("access-log line %q: the value of %q: %v", line, key, err)
+		}
+	}
+	return keys
 }
 
 // A handler that panics, as an artifact download aborts with http.ErrAbortHandler when its store
@@ -98,7 +134,7 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	if got := line(t, logged); strings.Contains(got, "aborted") {
+	if got := line(t, logged); strings.Contains(got, `"aborted"`) {
 		t.Fatalf("access-log line %q is marked aborted", got)
 	}
 }
@@ -117,7 +153,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
@@ -199,11 +235,11 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			if marked != test.marked {
 				t.Errorf("MarkClosedByClient = %v, want %v", marked, test.marked)
 			}
-			want := "status=500 "
+			want := "status=500"
 			if test.marked {
-				want = "status=499 "
+				want = "status=499"
 			}
-			carries(t, line(t, logged), " "+want)
+			carries(t, line(t, logged), want)
 			if response.Code != http.StatusInternalServerError {
 				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
 			}
@@ -231,7 +267,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 		{"a dependency's failure", errors.New("the store answered 500"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logged := &lockedBuffer{}
+			logged, access := &lockedBuffer{}, capture(t)
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()
@@ -242,9 +278,9 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 				w.WriteHeader(http.StatusBadGateway)
 				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
-			want, debug := "status=502 ", 0
+			want, debug := "status=502", 0
 			if test.closed {
-				want, debug = "status=499 ", 1
+				want, debug = "status=499", 1
 			}
 			if closed != test.closed {
 				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
@@ -253,7 +289,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 				t.Errorf("MarkedClosedByClient before the mark, after it and on a detached context = %v, %v, %v, want false, %v, false",
 					before, after, detached, test.closed)
 			}
-			carries(t, line(t, logged), " "+want)
+			carries(t, line(t, access), want)
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
 				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
@@ -309,7 +345,7 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 		"personal token":    {first: KindToken, firstID: "ada@example.com", session: true, want: []string{`caller_kind=session`, `credential=token:ada@example.com`}},
 		"service":           {first: KindService, firstID: "system:serviceaccount:ns:sa", session: true, want: []string{`caller_kind=session`, `credential=service:system:serviceaccount:ns:sa`}},
 		"shared token":      {first: KindSharedToken, session: true, want: []string{`caller_kind=session`, `credential=shared-token`}},
-		"token, no session": {first: KindToken, firstID: "ada@example.com", want: []string{`caller_kind=token`, `caller=ada@example.com`}, absent: "credential="},
+		"token, no session": {first: KindToken, firstID: "ada@example.com", want: []string{`caller_kind=token`, `caller=ada@example.com`}, absent: "credential"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := capture(t)
@@ -321,7 +357,7 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			got := line(t, logged)
 			carries(t, got, test.want...)
-			if test.absent != "" && strings.Contains(got, test.absent) {
+			if _, present := members(t, got)[test.absent]; test.absent != "" && present {
 				t.Fatalf("access-log line %q carries %q", got, test.absent)
 			}
 		})
@@ -338,7 +374,7 @@ func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) 
 	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
-	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret `, `address=203.0.113.9`, `peer=192.0.2.1 `, `user_agent=dispatch-cli/1.0`)
+	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
 	for _, forbidden := range []string{"hidden-query", "token=secret"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
@@ -363,7 +399,7 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 			Handler("/api/v1/whoami", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
 				ServeHTTP(httptest.NewRecorder(), request)
 			got := line(t, logged)
-			carries(t, got, ` host=`+row.want+` `)
+			carries(t, got, `host=`+row.want)
 		})
 	}
 }
@@ -387,8 +423,8 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 		t.Fatalf("the refusal answered %d %q, want the 400 it wrote", response.Code, response.Body.String())
 	}
 	got := line(t, logged)
-	carries(t, got, `method=POST`, `route=`+RefusedRoute+` `, `path=/api/v1/issues `, `caller_kind=anonymous`, `host=B.Example.Test:8443 `,
-		`address=127.0.0.1 `, `peer=127.0.0.1 `, `user_agent=dispatch-cli/1.0`, `status=400`, `bytes=7`)
+	carries(t, got, `method=POST`, `route=`+RefusedRoute, `path=/api/v1/issues`, `caller_kind=anonymous`, `host=B.Example.Test:8443`,
+		`address=127.0.0.1`, `peer=127.0.0.1`, `user_agent=dispatch-cli/1.0`, `status=400`, `bytes=7`)
 	if strings.Contains(got, "198.51.100.8") {
 		t.Fatalf("a refused request's line %q names the address its X-Forwarded-For wrote", got)
 	}
@@ -405,8 +441,8 @@ func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 		NoteSearch(Detached(r.Context()), "fedcba9876543210", "keyword")
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search?q=hidden-query", nil))
 	got := line(t, logged)
-	carries(t, got, ` search_key=0123456789abcdef `, ` search_shape=meaning-every+broadened`)
-	for _, forbidden := range []string{"fedcba9876543210", "search_shape=keyword", "hidden-query"} {
+	carries(t, got, `search_key=0123456789abcdef`, `search_shape=meaning-every+broadened`)
+	for _, forbidden := range []string{"fedcba9876543210", "keyword", "hidden-query"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
 		}
@@ -423,13 +459,10 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
-// A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
-// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
-// look still reads that run whole, and before every other field a line may carry. The last noting
-// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
-// read_shape. The shape is written as every other field is: the log's text handler quotes one
-// that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
-// of the query it was read from.
+// A read's line names the form its route noted (NoteReadShape) as its read_shape member. The last
+// noting wins, a noting on a detached context names nothing, and a request nothing was noted on
+// carries no read_shape. The shape is a JSON string whatever it holds, `=`, a space or a quote
+// among them, and the line holds no part of the query it was read from.
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -464,12 +497,12 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
-			if strings.Count(got, "read_shape=") != 1 {
+			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
+			if strings.Count(got, `"read_shape"`) != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
 		})
@@ -507,34 +540,38 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		// before are members the line carries beside the Inbox members, with their values, and want
+		// is the Inbox members it carries; an empty want is none of the five. requestID is whether
+		// it carries a request_id, whose value is fresh.
+		before    []string
+		requestID bool
+		want      string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
-			before: []string{" roster_wait_ms=0 ", " message_id=message-1 ", " envoy_envelope_id=envelope-1 ",
-				" search_key=0123456789abcdef ", " search_shape=keyword ", " search_fallback=keyword-degraded ",
-				" cut=as_of ", " web_build=" + build + " ", " request_id="},
-			want: " inbox_dismissed=0 inbox_state=unread inbox_page=first inbox_gated=0 inbox_quoted=0"},
+			before: []string{"roster_wait_ms=0", "message_id=message-1", "envoy_envelope_id=envelope-1",
+				"search_key=0123456789abcdef", "search_shape=keyword", "search_fallback=keyword-degraded",
+				"cut=as_of", "web_build=" + build},
+			requestID: true,
+			want:      "inbox_dismissed=0 inbox_state=unread inbox_page=first inbox_gated=0 inbox_quoted=0"},
 		{name: "a person's 201, the dismissed count alone", kind: KindUser, status: http.StatusCreated,
 			note: func(ctx context.Context) {
 				NoteFilePickerUpload(ctx, "artifact-1", 2)
 				NoteDirectMessage(ctx, "message-2", true)
 				NoteInboxDismissed(ctx, 3)
 			},
-			before: []string{" roster_wait_ms=0 ", " web_build=" + build + " ", " request_id=",
-				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
-				" dispatch_message_id=message-2 message_source=" + contracts.DispatchLiveViewMessageSource + " "},
-			want: " inbox_dismissed=3"},
+			before: []string{"roster_wait_ms=0", "web_build=" + build,
+				"upload_source=" + contracts.DispatchFilePickerUploadSource, "artifact_id=artifact-1", "artifact_version=2",
+				"dispatch_message_id=message-2", "message_source=" + contracts.DispatchLiveViewMessageSource},
+			requestID: true,
+			want:      "inbox_dismissed=3"},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
 				NoteInboxState(ctx, InboxStateInbox)
 				NoteInboxPage(ctx, InboxPageNext)
 			},
-			before: []string{" roster_wait_ms=0 "},
-			want:   " inbox_state=inbox inbox_page=next"},
+			before: []string{"roster_wait_ms=0"},
+			want:   "inbox_state=inbox inbox_page=next"},
 		{name: "a person's 200, each setter called twice", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) {
 				NoteInboxDismissed(ctx, 4)
@@ -548,7 +585,7 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				NoteInboxGated(ctx, 1)
 				NoteInboxQuoted(ctx, 0)
 			},
-			want: " inbox_dismissed=2 inbox_state=dismissed inbox_page=next inbox_gated=1 inbox_quoted=0"},
+			want: "inbox_dismissed=2 inbox_state=dismissed inbox_page=next inbox_gated=1 inbox_quoted=0"},
 		{name: "a person's 200, nothing set", kind: KindUser, status: http.StatusOK, note: func(context.Context) {}},
 		{name: "a session's 200", kind: KindSession, status: http.StatusOK, note: every},
 		{name: "a personal token's 200", kind: KindToken, status: http.StatusOK, note: every},
@@ -594,22 +631,21 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 			if row.closed {
 				status = StatusClientClosed
 			}
-			carries(t, got, fmt.Sprintf(" status=%d ", status))
+			carries(t, got, fmt.Sprintf("status=%d", status))
 			if row.panics {
-				carries(t, got, " aborted=true")
+				carries(t, got, "aborted=true")
 			}
 			carries(t, got, row.before...)
-			for _, name := range []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"} {
-				want := 0
-				if strings.Contains(row.want, " "+name+"=") {
-					want = 1
-				}
-				if count := strings.Count(got, " "+name+"="); count != want {
-					t.Errorf("access-log line %q names %s %d times, want %d", got, name, count, want)
-				}
+			if row.requestID && accesslogtest.Field(got, "request_id") == "" {
+				t.Errorf("access-log line %q carries no request_id", got)
 			}
-			if row.want != "" && !strings.HasSuffix(got, row.want) {
-				t.Errorf("access-log line %q does not end with the Inbox fields %q", got, row.want)
+			wanted := strings.Fields(row.want)
+			carries(t, got, wanted...)
+			for _, name := range []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"} {
+				named := slices.ContainsFunc(wanted, func(w string) bool { return strings.HasPrefix(w, name+"=") })
+				if present := accesslogtest.Field(got, name) != ""; present != named {
+					t.Errorf("access-log line %q carries %s: %t, want %t", got, name, present, named)
+				}
 			}
 		})
 	}
@@ -691,7 +727,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 			}
 			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if !tt.want {
-				if len(ids) != 0 || strings.Contains(got, " request_id=") {
+				if len(ids) != 0 || accesslogtest.Field(got, "request_id") != "" {
 					t.Fatalf("nonjoining request returned %q or logged a timing ID: %s", ids, got)
 				}
 				return
@@ -714,10 +750,10 @@ func requireBrowserTimingID(t *testing.T, ids []string, logged string) string {
 	if err != nil || id.Version() != 4 || id.String() != ids[0] {
 		t.Fatalf("response timing ID %q is not a canonical v4 UUID", ids[0])
 	}
-	if strings.Count(logged, " request_id=") != 1 {
+	if strings.Count(logged, "request_id") != 1 {
 		t.Fatalf("want one timing ID in the request log: %s", logged)
 	}
-	carries(t, logged, " request_id="+ids[0])
+	carries(t, logged, "request_id="+ids[0])
 	return ids[0]
 }
 
@@ -807,14 +843,14 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 				t.Errorf("response = %d %v, want %d with Link", result.StatusCode, result.Header, tt.status)
 			}
 			got := line(t, logged)
-			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
+			carries(t, got, fmt.Sprintf("status=%d", tt.status))
 			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
 				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
 			}
 			if tt.joined {
 				requireBrowserTimingID(t, ids, got)
-			} else if strings.Contains(got, " request_id=") {
+			} else if accesslogtest.Field(got, "request_id") != "" {
 				t.Fatalf("nonjoining request logged a timing ID: %s", got)
 			}
 		})
@@ -842,7 +878,7 @@ func TestANamedSessionIsClipped(t *testing.T) {
 		Note(r.Context(), KindSession, long)
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	got := line(t, logged)
-	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
+	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes))
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
@@ -903,7 +939,7 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
 	})).ServeHTTP(httptest.NewRecorder(), request)
-	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
+	carries(t, line(t, logged), `user_agent=`+Clip(sent), `caller=`+Clip(sent))
 }
 
 // A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
@@ -920,16 +956,16 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` github_calls=0 web_build=/assets/index-a.js`}},
+			want: []string{`web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` github_calls=0 web_build=/assets/index-b.js`}},
+			want: []string{`web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
-			absent: []string{"web_build=", "index-b"}},
+			absent: []string{`"web_build"`, "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
-			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
-		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
+			want: []string{`web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{`"web_build"`, "hidden-query"}},
 		{name: "a long header", route: "/r", target: "/r", header: long,
-			want: []string{` web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
+			want: []string{`web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
@@ -946,6 +982,189 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A request's line is one JSON object the Cloud Logging handler writes: one line ending in a
+// newline, with message, severity INFO and time in UTC, and neither of slog's own keys for the
+// first two (msg, level).
+func TestTheLineIsOneJSONObjectOfTheCloudHandler(t *testing.T) {
+	logged := capture(t)
+	before := time.Now()
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	after := time.Now()
+	written := logged.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasSuffix(written, "}\n") || !json.Valid([]byte(written)) {
+		t.Fatalf("the request wrote %q, want one JSON object and its newline", written)
+	}
+	got := line(t, logged)
+	read := members(t, got)
+	if read["message"] != Message || read["severity"] != "INFO" {
+		t.Errorf("message and severity = %v and %v, want %q and INFO", read["message"], read["severity"], Message)
+	}
+	for _, slogKey := range []string{"msg", "level"} {
+		if _, present := read[slogKey]; present {
+			t.Errorf("the line carries slog's own %q: %s", slogKey, got)
+		}
+	}
+	stamp, ok := read["time"].(string)
+	if !ok || !strings.HasSuffix(stamp, "Z") {
+		t.Fatalf("time = %v, want RFC 3339 text in UTC", read["time"])
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || at.Before(before) || at.After(after) {
+		t.Errorf("time = %q (%v), want a moment of the request, between %s and %s", stamp, err, before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+// Each member the line writes, with its JSON type: a number for the status, the time it took, the
+// bytes, the four timings, the GitHub calls, the plugin's receipt time, the artifact version and
+// the Inbox counts, true for aborted, and text for the rest. A request that notes nothing writes
+// the 17 fields of every line and no other member, in the order of the table; each request that
+// notes what it can writes the members a line may leave out after them, in the order of the table
+// too. An aborted request leaves out what only a person's answered request carries, so two
+// requests cover them.
+func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
+	const number, text, truth = "number", "text", "true"
+	type member struct{ key, kind string }
+	every := []member{
+		{"method", text}, {"route", text}, {"path", text}, {"caller_kind", text}, {"caller", text},
+		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
+		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
+		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
+	}
+	aborted := append(slices.Clip(every),
+		member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
+		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
+		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
+		member{"cut", text}, member{"web_build", text}, member{"aborted", truth},
+	)
+	answered := append(slices.Clip(every),
+		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
+		member{"artifact_version", number}, member{"dispatch_message_id", text}, member{"message_source", text},
+		member{"inbox_dismissed", number}, member{"inbox_state", text}, member{"inbox_page", text},
+		member{"inbox_gated", number}, member{"inbox_quoted", number},
+	)
+	check := func(t *testing.T, got string, rows []member) {
+		t.Helper()
+		read := members(t, got)
+		order := []string{"time", "severity", "message"}
+		for _, row := range rows {
+			order = append(order, row.key)
+			value, present := read[row.key]
+			if !present {
+				t.Errorf("the line has no member %q: %s", row.key, got)
+				continue
+			}
+			switch row.kind {
+			case number:
+				if _, isNumber := value.(float64); !isNumber {
+					t.Errorf("member %q = %#v, want a number", row.key, value)
+				}
+			case truth:
+				if value != true {
+					t.Errorf("member %q = %#v, want true", row.key, value)
+				}
+			default:
+				if _, isText := value.(string); !isText {
+					t.Errorf("member %q = %#v, want text", row.key, value)
+				}
+			}
+		}
+		if keys := memberOrder(t, got); strings.Join(keys, ",") != strings.Join(order, ",") {
+			t.Errorf("the line's members are %v, want %v: %s", keys, order, got)
+		}
+	}
+	t.Run("a request that notes nothing", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		check(t, line(t, logged), every)
+	})
+	t.Run("an aborted request that notes everything it can", func(t *testing.T) {
+		logged := capture(t)
+		request := httptest.NewRequest(http.MethodGet, "/r", nil)
+		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
+		func() {
+			defer func() { _ = recover() }()
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				NoteDirectSend(r.Context(), "message-1", "envelope-1")
+				NoteDeliveryAccept(r.Context(), "message-1", time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), 12.5)
+				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+				NoteSearchFallback(r.Context(), "keyword")
+				NoteCut(r.Context(), CutFromAsOf)
+				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				_, _ = w.Write([]byte("partial"))
+				panic(http.ErrAbortHandler)
+			})).ServeHTTP(httptest.NewRecorder(), request)
+		}()
+		check(t, line(t, logged), aborted)
+	})
+	t.Run("a person's created request that notes everything it can", func(t *testing.T) {
+		logged := capture(t)
+		const route = "/api/v1/agents/{session_id}/messages"
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/session-0123456789abcdef/messages", nil)
+		request.Header.Set(contracts.DispatchTimingHeader, "1")
+		Handler(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Note(r.Context(), KindUser, "alice")
+			NoteFilePickerUpload(r.Context(), "artifact-1", 3)
+			NoteDirectMessage(r.Context(), "dispatch-message-1", true)
+			NoteInboxDismissed(r.Context(), 2)
+			NoteInboxState(r.Context(), InboxStateUnread)
+			NoteInboxPage(r.Context(), InboxPageFirst)
+			NoteInboxGated(r.Context(), 1)
+			NoteInboxQuoted(r.Context(), 4)
+			w.WriteHeader(http.StatusCreated)
+		})).ServeHTTP(httptest.NewRecorder(), request)
+		check(t, line(t, logged), answered)
+	})
+}
+
+// accesslogtest.Members, which the api tests hold a member to "once" and leave a line's own
+// members out by, reads the line in either form alike: the JSON object the line's output takes and
+// the text line of a logger a handler is given (HandlerOn) give the same members in the same order,
+// past those each form names its own way (time, severity or level, message or msg) and elapsed_ms,
+// which two requests need not share. A key written twice is read twice in either form.
+func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
+	logged, text := capture(t), &lockedBuffer{}
+	noted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindUser, "alice")
+		NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+		w.WriteHeader(http.StatusTeapot)
+	})
+	for _, handler := range []http.Handler{
+		Handler("/api/v1/issues/{key}", noted),
+		HandlerOn("/api/v1/issues/{key}", noted, nil, slog.New(slog.NewTextHandler(text, nil))),
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ACME-1", nil)
+		request.Header.Set("User-Agent", "members test/1")
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	want := [][2]string{
+		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
+		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
+		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"},
+		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
+	}
+	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {
+		read := slices.DeleteFunc(accesslogtest.Members(got), func(member [2]string) bool {
+			return slices.Contains([]string{"time", "severity", "level", "message", "msg", "elapsed_ms"}, member[0])
+		})
+		if !slices.Equal(read, want) {
+			t.Errorf("the %s line %q reads as %q, want %q", form, got, read, want)
+		}
+	}
+	for line, want := range map[string][][2]string{
+		`{"a":"1","a":2}`: {{"a", "1"}, {"a", "2"}},
+		`a=1 a="2 3"`:     {{"a", "1"}, {"a", "2 3"}},
+	} {
+		if read := accesslogtest.Members(line); !slices.Equal(read, want) {
+			t.Errorf("%q reads as %q, want %q", line, read, want)
+		}
 	}
 }
 

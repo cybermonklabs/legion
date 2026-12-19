@@ -1358,8 +1358,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	committedAt := s.events.Now()
 	if published.ID != 0 {
-		s.events.Publish(published)
+		s.events.Publish(committedAt, published)
 	}
 	return true, false, nil
 }

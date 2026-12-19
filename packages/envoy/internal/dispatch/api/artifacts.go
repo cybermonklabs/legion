@@ -1273,7 +1273,7 @@ func (s *server) storeArtifact(
 		// document's ask blocks are indexed and its block ids repaired.
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(published...)...)
 	var blocks *documentBlocks
 	if kind == "doc" {
 		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
@@ -1633,7 +1633,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		unsettled  bool
 	}
 	reads := make([]textRead, len(texts))
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	for index, artifactID := range artifactIDs {
 		if withBlocks {
 			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
@@ -1655,7 +1655,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return nil, err
 	}
 	answers := make([]artifactText, len(texts))
@@ -2232,7 +2232,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), ledger.CommittedAt(), *event)
 	WriteJSON(w, http.StatusCreated, version)
 }
 
@@ -2511,7 +2511,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if edit.Applied > 0 {
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
 	if unchanged == nil {
 		unchanged = []int{}
@@ -2692,7 +2692,7 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // list (applyVersions). No artifact queues nothing and its apply fills nothing. ctx is the read's:
 // a read at a cut reads the open approval requests as they stood then (queueApprovals). A /api/v2
 // read queues each artifact's head in place of its versions (queueArtifactHeads).
-func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+func queueArtifactDetails(ctx context.Context, b *store.Batch, artifacts []*model.Artifact) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
@@ -2712,12 +2712,12 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 // an issue's spec (loadArtifactRow). The batch holds q's connection until its results close, so
 // nothing else reads the database in between.
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, q).Close(); err != nil {
 		return err
 	}
 	apply()
@@ -2781,7 +2781,7 @@ func scanArtifactHeads(rows pgx.Rows, heads map[string]artifactHead) error {
 // keyed by artifact id; no artifact's Versions are read or set. The issue read queues them beside
 // its other reads (readIssueDetails), and a read of its own sends them as a batch of its own
 // (loadArtifactHeads). No artifact queues nothing and its apply fills nothing.
-func queueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]artifactHead) func() {
+func queueArtifactHeads(ctx context.Context, b *store.Batch, artifacts []*model.Artifact, heads map[string]artifactHead) func() {
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactHeadsStatement, ids).Query(func(rows pgx.Rows) error {
 			return scanArtifactHeads(rows, heads)
@@ -2796,12 +2796,12 @@ func queueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Ar
 // transaction (uploadArtifactV2). Each document's approval is filled in place.
 func loadArtifactHeads(ctx context.Context, q queryer, artifacts []*model.Artifact) (map[string]artifactHead, error) {
 	heads := make(map[string]artifactHead, len(artifacts))
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	apply := queueArtifactHeads(ctx, batch, artifacts, heads)
 	if batch.Len() == 0 {
 		return heads, nil
 	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, q).Close(); err != nil {
 		return nil, err
 	}
 	apply()

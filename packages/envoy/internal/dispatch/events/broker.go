@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -12,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // Broker appends owner-scoped events transactionally and fans committed events
@@ -29,6 +32,9 @@ type Broker struct {
 	// delivery is the process's timer of live deliveries (TimeDelivery), nil until one is given:
 	// a broker a test builds times nothing.
 	delivery atomic.Pointer[LiveDelivery]
+	// committed counts every committed event by its type (Count), nil until cmd/dispatch registers
+	// it: a broker a test builds counts nothing.
+	committed atomic.Pointer[metrics.Counter]
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
@@ -789,9 +795,9 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 // SubscriberCount reports the active local fan-out subscriptions.
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-// TimeDelivery has the broker stamp every commit it is handed (Publish) on delivery, the process's
-// one timer of live deliveries, which every reader of the broker then observes its deliveries on
-// (Delivery). cmd/dispatch gives it one before the process serves.
+// TimeDelivery has the broker stamp every commit it is handed (Committed) on delivery, the
+// process's one timer of live deliveries, which every reader of the broker then observes its
+// deliveries on (Delivery). cmd/dispatch gives it one before the process serves.
 func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
 
 // Delivery is the timer of live deliveries TimeDelivery gave the broker, nil when none was given
@@ -803,19 +809,75 @@ func (b *Broker) Delivery() *LiveDelivery {
 	return b.delivery.Load()
 }
 
-// Publish fans committed events out to local subscribers, which the caller does only once the
-// appending transaction has committed: a caller hands every event of one transaction to one call,
-// right after its Commit returned, and that moment is the events' commit time, which the broker
-// stamps and sends to every process (LiveDelivery) when it times deliveries. An overflowed
-// subscriber is dropped and its channel closed (Stream.Publish).
-func (b *Broker) Publish(committed ...model.Event) {
+// Now is the moment on the clock of the broker's timer of live deliveries: what a writer reads on
+// the line after its commit returns and hands to Publish or Committed as its events' commit time.
+// The timer measures each delivery from that stamp to a moment it reads on the same clock, so a
+// clock of the writer's own, which a test can hold apart from the timer's, would put the two ends
+// of one measure on different clocks. It is the zero time for a broker that times nothing.
+func (b *Broker) Now() time.Time { return b.Delivery().Now() }
+
+// CommittedMetric is the counter of the events this process committed, by type.
+const CommittedMetric = "envoy_dispatch_events_committed_total"
+
+// otherEventType is the type label of a committed event whose type is none Dispatch writes
+// (committedTypes), so a type no release names cannot add a series.
+const otherEventType = "other"
+
+// committedTypes is every event type CommittedMetric names, sorted: each type Dispatch's contracts
+// publish (contracts.DispatchEventTypes) and the one it writes for no reader outside the server, a
+// group's change (access.PutGroup, access.DeleteGroup).
+var committedTypes = func() []string {
+	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
+	slices.Sort(types)
+	return types
+}()
+
+// committedType is CommittedMetric's type label of an event of type eventType.
+func committedType(eventType string) string {
+	if _, known := slices.BinarySearch(committedTypes, eventType); known {
+		return eventType
+	}
+	return otherEventType
+}
+
+// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
+// committed from then on (Committed). cmd/dispatch calls it where it gives the broker its timer of
+// live deliveries, before the boot's first commit.
+func (b *Broker) Count(registry *metrics.Registry) {
+	b.committed.Store(registry.NewCounter(CommittedMetric,
+		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
+}
+
+// Committed records the events of one committed write without sending them to the broker's
+// subscribers: it counts each by its type (Count), and stamps at, the moment the write's commit
+// returned (Now), as their commit time on the timer of live deliveries (TimeDelivery), which sends
+// it to every process. Publish calls it for every writer that publishes; a writer whose events
+// reach no subscriber calls it itself once its commit returned: the boot's grant of an ownerless
+// project, whose outbox has not started, and a subscription's removal request, whose removal is the
+// event published later. A relay of another process's events calls neither, so each event is
+// counted once, by the process that committed it.
+func (b *Broker) Committed(at time.Time, committed ...model.Event) {
+	if counter := b.committed.Load(); counter != nil {
+		for _, event := range committed {
+			counter.Inc([2]string{"type", committedType(event.Type)})
+		}
+	}
 	if delivery := b.delivery.Load(); delivery != nil && len(committed) > 0 {
 		ids := make([]int64, len(committed))
 		for index, event := range committed {
 			ids[index] = event.ID
 		}
-		delivery.committed(ids)
+		delivery.committed(at, ids)
 	}
+}
+
+// Publish records committed events (Committed) and fans them out to local subscribers, which the
+// caller does only once the appending transaction has committed: a caller hands every event of one
+// transaction to one call, with at, the moment its Commit returned (Now), read on the line after
+// it, before any work the caller does between its commit and this call. An overflowed subscriber
+// is dropped and its channel closed (Stream.Publish).
+func (b *Broker) Publish(at time.Time, committed ...model.Event) {
+	b.Committed(at, committed...)
 	for _, event := range committed {
 		b.stream.Publish(event)
 	}

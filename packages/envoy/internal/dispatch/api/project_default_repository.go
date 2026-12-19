@@ -85,7 +85,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), s.deps.Events.Now(), *event)
 	WriteJSON(w, http.StatusOK, stored)
 }
 

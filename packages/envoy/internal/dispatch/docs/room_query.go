@@ -175,7 +175,7 @@ type roomMembersRead struct {
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func queueRoomQueryMembers(b *pgx.Batch, room string, checkLock bool, read *roomMembersRead) {
+func queueRoomQueryMembers(b *store.Batch, room string, checkLock bool, read *roomMembersRead) {
 	b.Queue(roomQueryMembersStatement, room, checkLock).QueryRow(func(row pgx.Row) error {
 		var err error
 		*read, err = scanRoomQueryMembers(row)

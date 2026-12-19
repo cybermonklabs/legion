@@ -39,9 +39,9 @@ var mixTestFixtures = []string{
 	"priorities-full", "issue-create", "host-service", "host-tailnet",
 }
 
-// fakeLogging is Cloud Logging's entries:list over the entries it holds: it reads the filter's
-// timestamp bounds and its textPayload substrings, as the view's own query language does for the
-// filters mix-fetch and route-census write, and pages by pageSize, at most maxPage a page.
+// fakeLogging is Cloud Logging's entries:list over the entries it holds: it reads the filter as
+// the view's own query language reads the filters mix-fetch, route-census and prod-latency write
+// (fakeFilter), and pages by pageSize, at most maxPage a page.
 type fakeLogging struct {
 	entries []loggingEntry
 	maxPage int
@@ -52,10 +52,130 @@ type fakeLogging struct {
 	requests int
 }
 
-var (
-	fakeTimeTerm = regexp.MustCompile(`timestamp(>=|<)"([^"]+)"`)
-	fakeTextTerm = regexp.MustCompile(`textPayload:`)
-)
+// fakeFilter is whether an entry matches a filter.
+type fakeFilter func(loggingEntry) bool
+
+// parseFakeFilter reads the part of the query language the harness writes: terms joined by
+// juxtaposition, an AND, and by OR, which binds tighter, and grouped by parentheses. A term is a
+// field, an operator (:, =, >= or <) and a quoted value: a resource term holds every entry, a
+// timestamp term compares the entry's time, textPayload:"s" holds an entry whose textPayload holds
+// s, and jsonPayload.<member>="v" an entry whose jsonPayload's member is the string v or the
+// number v. Any other term is refused, so a filter the fake does not read fails its test.
+func parseFakeFilter(filter string) (fakeFilter, error) {
+	p := &fakeFilterParser{s: filter}
+	f, err := p.and()
+	if err != nil {
+		return nil, err
+	}
+	if p.i != len(p.s) {
+		return nil, fmt.Errorf("the filter has %q past its end", p.s[p.i:])
+	}
+	return f, nil
+}
+
+type fakeFilterParser struct {
+	s string
+	i int
+}
+
+var fakeFieldOp = regexp.MustCompile(`^([A-Za-z_.]+)(:|>=|<|=)`)
+
+func (p *fakeFilterParser) space() {
+	for p.i < len(p.s) && p.s[p.i] == ' ' {
+		p.i++
+	}
+}
+
+// and reads juxtaposed terms up to a ')' or the end.
+func (p *fakeFilterParser) and() (fakeFilter, error) {
+	var all []fakeFilter
+	for p.space(); p.i < len(p.s) && p.s[p.i] != ')'; p.space() {
+		f, err := p.or()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, f)
+	}
+	return func(e loggingEntry) bool {
+		return !slices.ContainsFunc(all, func(f fakeFilter) bool { return !f(e) })
+	}, nil
+}
+
+func (p *fakeFilterParser) or() (fakeFilter, error) {
+	f, err := p.primary()
+	if err != nil {
+		return nil, err
+	}
+	anyOf := []fakeFilter{f}
+	for p.space(); strings.HasPrefix(p.s[p.i:], "OR "); p.space() {
+		p.i += len("OR ")
+		f, err := p.primary()
+		if err != nil {
+			return nil, err
+		}
+		anyOf = append(anyOf, f)
+	}
+	return func(e loggingEntry) bool {
+		return slices.ContainsFunc(anyOf, func(f fakeFilter) bool { return f(e) })
+	}, nil
+}
+
+func (p *fakeFilterParser) primary() (fakeFilter, error) {
+	p.space()
+	if strings.HasPrefix(p.s[p.i:], "(") {
+		p.i++
+		f, err := p.and()
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(p.s[p.i:], ")") {
+			return nil, fmt.Errorf("the filter has an unclosed ( before %q", p.s[p.i:])
+		}
+		p.i++
+		return f, nil
+	}
+	m := fakeFieldOp.FindStringSubmatch(p.s[p.i:])
+	if m == nil {
+		return nil, fmt.Errorf("the filter has no term at %q", p.s[p.i:])
+	}
+	p.i += len(m[0])
+	quoted, err := strconv.QuotedPrefix(p.s[p.i:])
+	if err != nil {
+		return nil, fmt.Errorf("the term %s%s has no quoted value: %w", m[1], m[2], err)
+	}
+	p.i += len(quoted)
+	value, _ := strconv.Unquote(quoted)
+	return fakeTerm(m[1], m[2], value)
+}
+
+func fakeTerm(field, op, value string) (fakeFilter, error) {
+	member, isMember := strings.CutPrefix(field, "jsonPayload.")
+	switch {
+	case strings.HasPrefix(field, "resource.") && op == "=":
+		return func(loggingEntry) bool { return true }, nil
+	case field == "timestamp" && (op == ">=" || op == "<"):
+		at, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			return nil, err
+		}
+		return func(e loggingEntry) bool { return e.Timestamp.Before(at) == (op == "<") }, nil
+	case field == "textPayload" && op == ":":
+		return func(e loggingEntry) bool { return e.TextPayload != "" && strings.Contains(e.TextPayload, value) }, nil
+	case isMember && op == "=":
+		return func(e loggingEntry) bool {
+			var members map[string]json.RawMessage
+			if json.Unmarshal(e.JSONPayload, &members) != nil {
+				return false
+			}
+			var s string
+			if json.Unmarshal(members[member], &s) == nil {
+				return s == value
+			}
+			return string(members[member]) == value
+		}, nil
+	}
+	return nil, fmt.Errorf("the fake reads no term %s%s%q", field, op, value)
+}
 
 func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/v2/entries:list" {
@@ -93,35 +213,14 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "backend error", http.StatusInternalServerError)
 		return
 	}
-	var from, to time.Time
-	for _, m := range fakeTimeTerm.FindAllStringSubmatch(req.Filter, -1) {
-		at, err := time.Parse(time.RFC3339, m[2])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if m[1] == ">=" {
-			from = at
-		} else {
-			to = at
-		}
-	}
-	var texts []string
-	for _, loc := range fakeTextTerm.FindAllStringIndex(req.Filter, -1) {
-		quoted, err := strconv.QuotedPrefix(req.Filter[loc[1]:])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		text, _ := strconv.Unquote(quoted)
-		texts = append(texts, text)
+	match, err := parseFakeFilter(req.Filter)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	var matched []loggingEntry
 	for _, e := range f.entries {
-		if e.Timestamp.Before(from) || !e.Timestamp.Before(to) {
-			continue
-		}
-		if !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(e.TextPayload, text) }) {
+		if match(e) {
 			matched = append(matched, e)
 		}
 	}
@@ -588,5 +687,162 @@ func TestMixFetchCountsEachFormByItsAnswerBytes(t *testing.T) {
 	}
 	if !strings.Contains(run.md, "| GET `/api/v1/priorities` | summary | 1 |") {
 		t.Errorf("MIX-2026-11-30.md lacks the summary form's row")
+	}
+}
+
+// jsonFixture is testdata/requestlines/json/<name>.json's one entry: a JSON line's Cloud Logging
+// form.
+func jsonFixture(t *testing.T, name string) loggingEntry {
+	t.Helper()
+	return mixFixture(t, "json/"+name)
+}
+
+// jsonFixtureLine is testdata/requestlines/json/<name>.line.json: a JSON line as the server wrote it
+// to stderr.
+func jsonFixtureLine(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "requestlines", "json", name+".line.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSuffix(string(b), "\n")
+}
+
+// TestRequestFilterTakesBothForms: the request filter selects a request line in either form and no
+// other line of the container in either form, and a route's clause selects that route's lines in
+// both forms and no other route's.
+func TestRequestFilterTakesBothForms(t *testing.T) {
+	closed := loggingEntry{JSONPayload: json.RawMessage(`{"message":"dispatch: request closed by its client","method":"GET","route":"/api/v1/issues/{key}"}`)}
+	warning := loggingEntry{TextPayload: `time=2026-12-18T17:42:11Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`}
+	for _, c := range []struct {
+		filter, what string
+		entry        loggingEntry
+		want         bool
+	}{
+		{requestFilter, "the text form", mixFixture(t, "issue-read"), true},
+		{requestFilter, "the JSON form", jsonFixture(t, "issue-read"), true},
+		{requestFilter, "the server's JSON line of another message", jsonFixture(t, "envelope-dispatch-rate-reading"), false},
+		{requestFilter, "a text line whose message starts with the request line's", warning, false},
+		{requestFilter, "a JSON line whose message starts with the request line's", closed, false},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's text form", mixFixture(t, "issue-read"), true},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's JSON form", jsonFixture(t, "issue-read"), true},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "a key hole's text form", mixFixture(t, "key-hole"), false},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "a key hole's JSON form", jsonFixture(t, "key-hole"), false},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "an issue create's JSON form", jsonFixture(t, "issue-create"), false},
+		{routeFilter("", "/ws/doc/{room}"), "a mount's text form", mixFixture(t, "ws-doc"), true},
+		{routeFilter("", "/ws/doc/{room}"), "a mount's JSON form", jsonFixture(t, "ws-doc"), true},
+		{routeFilter("", "/ws/doc/{room}"), "another mount's JSON form", jsonFixture(t, "ws-live"), false},
+	} {
+		match, err := parseFakeFilter(requestFilter + " " + c.filter)
+		if err != nil {
+			t.Fatalf("%s: %v", c.filter, err)
+		}
+		if got := match(c.entry); got != c.want {
+			t.Errorf("%s selects %s: %t, want %t", c.filter, c.what, got, c.want)
+		}
+	}
+}
+
+// TestParseRequestLineReadsEachForm: each raw JSON capture parses to the values its README row
+// records, its Cloud Logging form parses to exactly the same request line, and each text fixture
+// keeps its own values. A text fixture and a JSON capture are two requests, so no field is compared
+// between them.
+func TestParseRequestLineReadsEachForm(t *testing.T) {
+	type want struct {
+		method, route, callerKind string
+		status                    int
+		elapsedMS, bytes          int64
+		at                        string
+	}
+	// Read by hand from testdata/requestlines/README.md's rows of the JSON captures.
+	jsonWants := map[string]want{
+		"key-hole":           {"GET", "/api/v1/issues/{key}/events", "shared-token", 200, 7, 2622, "2026-12-18T17:42:12.414101966Z"},
+		"issue-read":         {"GET", "/api/v1/issues/{key}", "shared-token", 200, 113, 2349, "2026-12-18T17:42:11.01618273Z"},
+		"question-map":       {"GET", "/api/v1/references/questions", "user", 200, 82, 67, "2026-12-18T17:42:13.99335638Z"},
+		"events-304":         {"GET", "/api/v1/issues/{key}/events", "user", 304, 2, 0, "2026-12-18T17:42:16.707977262Z"},
+		"answers-poll":       {"GET", "/api/v1/agents/{session_id}/answers", "shared-token", 200, 183, 116, "2026-12-18T17:42:18.593168584Z"},
+		"ws-live":            {"GET", "/ws/live", "user", 101, 2007, 0, "2026-12-18T17:43:35.709362457Z"},
+		"ws-doc":             {"GET", "/ws/doc/{room}", "user", 101, 2078, 0, "2026-12-18T17:42:23.583981246Z"},
+		"status-5xx":         {"GET", "/api/v1/issues/{key}/references", "shared-token", 503, 2024, 135, "2026-12-18T17:42:34.91879045Z"},
+		"status-499":         {"GET", "/api/v1/issues/{key}", "shared-token", 499, 1544, 52, "2026-12-18T17:42:26.888537143Z"},
+		"write-post":         {"POST", "/api/v1/issues/{key}/comments", "session", 201, 387, 651, "2026-12-18T17:42:40.80290986Z"},
+		"search":             {"GET", "/api/v1/search", "shared-token", 200, 821, 2166, "2026-12-18T17:42:43.209243563Z"},
+		"unmatched":          {"GET", "unmatched", "anonymous", 404, 0, 102, "2026-12-18T17:42:44.513529275Z"},
+		"priorities-summary": {"GET", "/api/v1/priorities", "user", 200, 10, 147, "2026-12-18T17:42:45.900590986Z"},
+		"priorities-full":    {"GET", "/api/v1/priorities", "user", 200, 92, 2137, "2026-12-18T17:42:47.586657851Z"},
+		"issue-create":       {"POST", "/api/v1/issues", "session", 201, 2199, 1376, "2026-12-18T17:42:09.204284083Z"},
+		"host-service":       {"GET", "/api/v1/issues/{key}", "shared-token", 200, 291, 1769, "2026-12-18T17:45:14.213648941Z"},
+		"host-tailnet":       {"GET", "/api/v1/issues/{key}", "shared-token", 200, 104, 1769, "2026-12-18T17:45:16.209366144Z"},
+	}
+	// Read by hand from testdata/requestlines/<name>.json, the time its entry's.
+	textWants := map[string]want{
+		"key-hole":           {"GET", "/api/v1/issues/{key}/events", "shared-token", 200, 4, 3757, "2026-11-30T12:00:04.743666309Z"},
+		"issue-read":         {"GET", "/api/v1/issues/{key}", "shared-token", 200, 22, 10954, "2026-11-30T12:00:04.498232969Z"},
+		"question-map":       {"GET", "/api/v1/references/questions", "user", 200, 14, 588, "2026-11-30T12:00:01.63265156Z"},
+		"events-304":         {"GET", "/api/v1/issues/{key}/events", "user", 304, 7, 0, "2026-11-30T12:09:48.629259742Z"},
+		"answers-poll":       {"GET", "/api/v1/agents/{session_id}/answers", "shared-token", 200, 3, 110, "2026-11-30T12:00:04.973860471Z"},
+		"ws-live":            {"GET", "/ws/live", "user", 101, 1454765, 0, "2026-11-30T12:02:59.591456992Z"},
+		"ws-doc":             {"GET", "/ws/doc/{room}", "user", 101, 8927713, 0, "2026-11-30T12:28:04.129195968Z"},
+		"status-5xx":         {"GET", "/api/v1/issues/{key}/references", "shared-token", 503, 2008, 135, "2026-12-01T03:59:49.812568983Z"},
+		"status-499":         {"GET", "/api/v1/agents/{session_id}/answers", "token", 499, 81, 52, "2026-12-01T03:59:53.508193075Z"},
+		"write-post":         {"POST", "/api/v1/issues/{key}/comments", "session", 201, 171, 2115, "2026-11-30T12:09:59.327994645Z"},
+		"search":             {"GET", "/api/v1/search", "shared-token", 200, 14287, 4284, "2026-11-30T12:29:57.679150418Z"},
+		"unmatched":          {"GET", "unmatched", "anonymous", 404, 0, 102, "2026-12-01T03:59:58.508923013Z"},
+		"priorities-summary": {"GET", "/api/v1/priorities", "user", 200, 319, 151, "2026-11-30T12:09:48.044137541Z"},
+		"priorities-full":    {"GET", "/api/v1/priorities", "user", 200, 419, 20751, "2026-11-30T12:07:49.743314321Z"},
+		"issue-create":       {"POST", "/api/v1/issues", "session", 201, 6912, 812, "2026-12-01T03:57:05.207682406Z"},
+		"host-service":       {"GET", "/api/v1/issues/{key}", "shared-token", 200, 927, 21974, "2026-11-30T12:00:04.732920304Z"},
+		"host-tailnet":       {"GET", "/api/v1/issues/{key}", "token", 200, 64, 7530, "2026-11-30T12:00:04.068097077Z"},
+	}
+	hosts := map[string]string{"host-service": "dispatch.svc.example.internal:8766", "host-tailnet": "dispatch.example.internal"}
+	check := func(form, name string, line requestLine, w want) {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339Nano, w.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := want{line.Method, line.Route, line.CallerKind, line.Status, line.ElapsedMS, line.Bytes, line.At.UTC().Format(time.RFC3339Nano)}
+		if got != w || !line.At.Equal(at) {
+			t.Errorf("%s %s: parsed\n %+v\nwant\n %+v", form, name, got, w)
+		}
+		if host, ok := hosts[name]; ok && line.Host != host {
+			t.Errorf("%s %s: host %q, want %q", form, name, line.Host, host)
+		}
+	}
+	if len(jsonWants) != len(mixTestFixtures) || len(textWants) != len(mixTestFixtures) {
+		t.Fatalf("the test holds %d JSON and %d text rows for %d shapes", len(jsonWants), len(textWants), len(mixTestFixtures))
+	}
+	for _, name := range mixTestFixtures {
+		raw := jsonFixtureLine(t, name)
+		fields, err := parseLineFields(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := renderLineFields(fields); got != raw {
+			t.Errorf("%s: the JSON line does not render back as it was read:\n got %s\nwant %s", name, got, raw)
+		}
+		line, ok := parseRequestLine(time.Time{}, raw)
+		if !ok {
+			t.Fatalf("%s: the raw JSON line is no request line: %s", name, raw)
+		}
+		check("the raw JSON line", name, line, jsonWants[name])
+
+		entry := jsonFixture(t, name)
+		fromEntry, ok := parseRequestLine(entry.Timestamp, entry.line())
+		if !ok {
+			t.Fatalf("%s: the Cloud Logging form is no request line", name)
+		}
+		a, b := line, fromEntry
+		a.At, b.At = time.Time{}, time.Time{}
+		if a != b || !line.At.Equal(fromEntry.At) {
+			t.Errorf("%s: the Cloud Logging form parsed\n %+v\nthe raw line\n %+v", name, fromEntry, line)
+		}
+
+		text := mixFixture(t, name)
+		textLine, ok := parseRequestLine(text.Timestamp, text.line())
+		if !ok {
+			t.Fatalf("%s: the text fixture is no request line", name)
+		}
+		check("the text fixture", name, textLine, textWants[name])
 	}
 }

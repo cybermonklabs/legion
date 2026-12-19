@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -391,6 +392,15 @@ func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	}
 }
 
+// SetClock replaces the clock the Horizon reads each observation's moment on, waits between
+// observations on and measures Lag against; a nil c keeps clock.Real. Call it before the Horizon
+// is shared.
+func (h *Horizon) SetClock(c clock.Clock) {
+	if c != nil {
+		h.clock = c
+	}
+}
+
 // Persisted answers the H some process persisted (PersistProven), when it is a value of the event
 // log as it stands now, and 0 when none is. Every event at or below it is final: finality is
 // permanent, whichever process proved it. It runs one statement and waits on no transaction.
@@ -567,6 +577,19 @@ func (h *Horizon) ProvenEvent() (int64, time.Time) {
 	return h.safe, h.safeAt
 }
 
+// Lag is how long the oldest observation H has not yet passed has waited, read on the Horizon's
+// clock, running no observation: 0 when none is pending. Only a later observation proves a pending
+// one, so a caller that reads Lag where no reader observes keeps observing on a cadence of its own
+// (Safe), or a writer that has ended would read as holding for ever.
+func (h *Horizon) Lag() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.pending) == 0 {
+		return 0
+	}
+	return h.clock.Now().Sub(h.pending[0].at)
+}
+
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
@@ -615,12 +638,12 @@ const markSQL = `
 // at 1, and a writer of the new log draws ids at or below Newest after the mark. NewestAt is what
 // tells the two logs apart (WriterFloor).
 func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	var mark Mark
 	var newestAt *time.Time
 	var xidText string
@@ -878,9 +901,9 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), horizonPersistTimeout)
 	defer cancel()
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(persistHorizonSQL, safe, safeAt)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	_, err := results.Exec()
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
@@ -908,13 +931,13 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 // synchronous_commit is off for it alone, since the observer writes nothing a crash could lose,
 // and its commit need not wait for a WAL flush to end its transaction id.
 func (h *Horizon) take(ctx context.Context) (horizonObservation, uint64, error) {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(oldestEventWriterSQL, nil)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	var newest int64
 	var newestAt *time.Time
 	var xidText string

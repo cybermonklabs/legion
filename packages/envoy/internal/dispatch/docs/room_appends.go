@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
@@ -204,9 +203,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	defer release()
 
 	trips := 0
-	send := func(ctx context.Context, batch *pgx.Batch) error {
+	send := func(ctx context.Context, batch *store.Batch) error {
 		trips++
-		return conn.SendBatch(ctx, batch).Close()
+		return batch.Send(ctx, conn).Close()
 	}
 	open := false
 	// land lands credit and the credits of given (UpdateCredit.landed, which lands a credit once).
@@ -233,7 +232,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			if p.beforeAppendRollback != nil {
 				p.beforeAppendRollback(room, conn)
 			}
-			rollback := &pgx.Batch{}
+			rollback := &store.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
 			_ = send(rollbackCtx, rollback)
@@ -250,7 +249,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 
-	opening := &pgx.Batch{}
+	opening := &store.Batch{}
 	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
@@ -278,7 +277,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		// (storedHistoryHolds, INFRA-636). This pipeline reads the gate again under the
 		// checkpoint's ceiling, the history those deletes leave.
 		pruneCeiling = read.pruneCeiling
-		rereading := &pgx.Batch{}
+		rereading := &store.Batch{}
 		gate = queueAppendGate(rereading, room, pruneCeiling)
 		if err := send(ctx, rereading); err != nil {
 			return 0, fmt.Errorf("finish the document's prune: %w", err)
@@ -336,7 +335,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
-	second := &pgx.Batch{}
+	second := &store.Batch{}
 	// A half-done prune's statements go first, so the rows above the ceiling are deleted before
 	// the insert writes rows at the head the ceiling-bounded read gave.
 	if pruneCeiling != nil {
@@ -353,6 +352,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	last := plan.last
 	open, stored = false, int64(last)
+	if plan.announcesChange() {
+		p.countDocumentChange()
+	}
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
 			p.afterAppendCommit(room, persistence.Version(version))

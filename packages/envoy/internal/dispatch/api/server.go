@@ -273,6 +273,11 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// HorizonClock is what the server's events.Horizon reads each observation's moment and its
+	// lag on (events.Horizon.SetClock), and what the 5 s observation that keeps that lag current
+	// ticks on (observeHorizon). Nil is clock.Real(), as a deployment leaves it; a test hands a
+	// clocktest fake, on which every wait of the horizon's Await runs too.
+	HorizonClock clock.Clock
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -870,9 +875,9 @@ type RouteMux interface {
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
+// settled, and until the hub, every live socket (and every subscription it ran), the relay, the
+// horizon's observer (registerInstruments) and the test hooks' listener have ended. Call it only
+// after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -953,11 +958,11 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, and for the comment lists' warm-up, then for every live socket and the
 // subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
+// hub's goroutines, the relay's, the horizon's observer and the test hooks' listener. The
+// detached work comes first because lifetime does not stop a keyed handler or a delivery: a keyed
+// handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a receipt
+// timeout. Queued publishes also have the NATS exit deadline, if supplied; no such deadline
+// changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -966,6 +971,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
+	s.horizonObserver.Wait()
 	s.mentions.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
@@ -1191,6 +1197,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
+	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	s.deliveryHub.series = registerDeliveryHubSeries(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {
@@ -3062,15 +3069,17 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands the events of one committed write to the broker, in one call, which stamps their
-// commit time for live delivery's series (events.Broker.Publish), and then the store of the
-// display trees of the stored texts their payloads carry to the server's background work
-// (storeEventDisplayTrees). ctx is the caller's own: a route's request context, which by here has
-// committed and holds no connection of the pool, or a background writer's. A caller that
-// publishes while its transaction is still open stores nothing, and loses no tree by it: such an
-// event carries a text its own write already stored.
-func (s *server) publish(ctx context.Context, committed ...model.Event) {
-	s.deps.Events.Publish(committed...)
+// publish hands the events of one committed write to the broker, in one call, with at, the moment
+// the write's commit returned (events.Broker.Publish): a caller that committed its transaction
+// itself reads it (events.Broker.Now) on the line after its Commit returned, and one whose
+// transaction a document ledger committed passes the ledger's (docs.Ledger.CommittedAt). It then
+// hands the store of the display trees of the stored texts their payloads carry to the server's
+// background work (storeEventDisplayTrees). ctx is the caller's own: a route's request context,
+// which by here has committed and holds no connection of the pool, or a background writer's. A
+// caller that publishes while its transaction is still open stores nothing, and loses no tree by
+// it: such an event carries a text its own write already stored.
+func (s *server) publish(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.deps.Events.Publish(at, committed...)
 	events.ObserveCommitted(ctx, committed...)
 	s.storeEventDisplayTrees(ctx, committed)
 }

@@ -191,8 +191,8 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range appended {
-		deps.Broker.Publish(event)
+	if len(appended) > 0 {
+		deps.Broker.Publish(deps.Broker.Now(), appended...)
 	}
 	return nil
 }
@@ -398,7 +398,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	type sentKeep struct {
 		held    expiredCopy
 		forward *roleForward
-		answer  <-chan error
+		answer  <-chan bus.Answer
 	}
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
@@ -432,11 +432,11 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
-			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, handed)})
+			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, held.eventID, handed)})
 		}
 	}
 	for _, item := range sent {
-		err := awaitAnswer(ctx, item.answer)
+		err := awaitAnswer(ctx, item.answer).Err
 		verdict := judgeSend(ctx, deps, err, item.forward, "expired copy",
 			"event_id", item.held.eventID, "role", item.held.role, "next_attempt", item.held.attempt+1)
 		switch verdict.outcome {

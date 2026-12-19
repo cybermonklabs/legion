@@ -140,7 +140,7 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 		filter := requestFilter + " " + routeFilter(mount.Method, mount.Pattern) + " " + timeFilter(from, to)
 		err := lr.read(ctx, filter, 1, func(entries []loggingEntry) bool {
 			for _, entry := range entries {
-				line, ok := parseRequestLine(entry.Timestamp, entry.TextPayload)
+				line, ok := parseRequestLine(entry.Timestamp, entry.line())
 				if ok && mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
 					route.Called = true
 				}

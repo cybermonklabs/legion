@@ -14,7 +14,10 @@ import (
 // OwnerGiver gives project key to owner in tx, when the project still has no owner under its owner
 // lock, and records the grant as an operator's grant is recorded: access.GiveOwnerless, which
 // cmd/dispatch hands in (giveOwnerlessProject) with the actor and event broker the grant names.
-type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
+// committed is what runs once tx has committed, on the line after its commit returns, and nil
+// where nothing does: the grant's event is recorded as committed then (events.Broker.Committed),
+// with the moment it reads there.
+type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) (committed func(), err error)
 
 // EnsureProjectOwners holds the boot to "every project has an owner" (R1). The migration that added
 // projects.owner (20261116015736_project_access) gave each project its default assignee as owner
@@ -44,8 +47,16 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 				return err
 			}
 			for _, key := range ownerless {
-				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return give(ctx, tx, key, fallback) }); err != nil {
+				var committed func()
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					var err error
+					committed, err = give(ctx, tx, key, fallback)
+					return err
+				}); err != nil {
 					return fmt.Errorf("give project %s to the person DISPATCH_PROJECT_OWNER_FALLBACK names: %w", key, err)
+				}
+				if committed != nil {
+					committed()
 				}
 			}
 		}

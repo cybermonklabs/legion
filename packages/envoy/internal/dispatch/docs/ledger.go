@@ -73,6 +73,8 @@ type Ledger struct {
 	// (backfillBlockIDs).
 	ownTx  bool
 	events []model.Event
+	// committedAt is the moment the transaction's commit returned (CommittedAt).
+	committedAt time.Time
 	// live holds, per document, the writes this transaction made to it; order is the order it
 	// first wrote them in.
 	live     map[string]*liveWrite
@@ -98,6 +100,9 @@ type Ledger struct {
 	// in the order it first appended to each: what its commit announces to every process, once
 	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
 	announced []ledgerAnnouncement
+	// roomSyncSends is how many notifications to the other processes this transaction sends, by
+	// channel (noteRoomSyncSends), which its commit counts (countRoomSyncSends).
+	roomSyncSends map[string]int
 	// flushes are the room updates this transaction stored ahead of its own appends, one flush
 	// per document (flushThrough), which its commit marks stored.
 	flushes []*RoomFlush
@@ -118,10 +123,10 @@ type Ledger struct {
 	// builds it, on which a write made meanwhile in the ledger's transaction puts its statements
 	// (write). afterWrites are the steps the caller registered to run once that batch has run and
 	// before the commit (AfterWrites), in the order it registered them.
-	queue       []WriteStep
+	queue       []deferredStep
 	sealed      bool
 	batch       *store.WriteBatch
-	afterWrites []WriteStep
+	afterWrites []deferredStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
 	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
 	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
@@ -257,6 +262,15 @@ func (l *Ledger) logger() *slog.Logger {
 // statements queued before it.
 type WriteStep func(b *store.WriteBatch) error
 
+// deferredStep is a WriteStep the ledger runs later, beside the function that deferred it
+// (store.CallerOwner): a statement the step queues through a helper the statement timer skips,
+// such as execStep, is named by that function once the ledger runs the step
+// (store.WriteBatch.RunStep), since none of the step's frames shows it by then.
+type deferredStep struct {
+	run   WriteStep
+	owner uintptr
+}
+
 // ErrQueueSealed refuses a write queued (Queue) or a step registered to follow the write phase
 // (AfterWrites) once the ledger's write phase has begun (Commit) or the ledger was discarded: a
 // queued write would run after statements it was meant to precede, or in no transaction at all,
@@ -276,7 +290,7 @@ func (l *Ledger) Queue(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.queue = append(l.queue, step)
+	l.queue = append(l.queue, deferredStep{run: step, owner: store.CallerOwner()})
 	return nil
 }
 
@@ -300,7 +314,7 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.afterWrites = append(l.afterWrites, step)
+	l.afterWrites = append(l.afterWrites, deferredStep{run: step, owner: store.CallerOwner()})
 	return nil
 }
 
@@ -332,11 +346,11 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 // nothing queues it. Every write a document operation makes goes through it.
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queue = append(ledger.queue, step)
+		ledger.queue = append(ledger.queue, deferredStep{run: step, owner: store.CallerOwner()})
 		return nil
 	}
 	if batch := batchFor(ctx, tx); batch != nil {
-		return step(batch)
+		return batch.RunStep(store.CallerOwner(), step)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -386,7 +400,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	// carries (store.WithRun), and the store's writers that queue on it name what it changed.
 	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
-		if err := step(&batch); err != nil {
+		if err := batch.RunStep(step.owner, step.run); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
 	}
@@ -1036,7 +1050,7 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 // wins, as it would over the tables. Once the write phase has begun no plan runs on this ledger
 // (ErrQueueSealed, queueFor), so a read left untaken is never used. It refuses a ledger no caller
 // joined and a sealed one (ErrQueueSealed).
-func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
+func (l *Ledger) QueueAskReads(b *store.Batch, askID string) error {
 	if l.writer == nil {
 		return errUnjoined
 	}
@@ -1121,6 +1135,8 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
+	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
+	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
 	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
 		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
 		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
@@ -1254,6 +1270,9 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	if hook := l.service.afterCommit.Load(); hook != nil {
+		(*hook)()
+	}
 	l.publish()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
@@ -1263,11 +1282,21 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	return nil
 }
 
+// CommittedAt is the moment the ledger's transaction's commit returned (commitConsuming), on the
+// clock of the broker's timer of live deliveries (events.Broker.Now), and the zero time before it
+// committed: the commit time its own events are published with (publishEvents), and the one a
+// caller whose transaction the ledger committed hands events.Broker.Publish with its events. Such
+// a caller reads no clock of its own, since the ledger does work between its database commit and
+// Commit's return: its room changes, its own events and its version trees.
+func (l *Ledger) CommittedAt() time.Time {
+	return l.committedAt
+}
+
 // publishEvents publishes the events this ledger's document operations appended, in the order
-// they appended them.
+// they appended them, in one call with the moment the transaction committed.
 func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
+	if len(l.events) > 0 {
+		l.service.events.Publish(l.committedAt, l.events...)
 	}
 }
 
@@ -1331,7 +1360,8 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
 	// the instance holding such a cursor is dropped with them.
 	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+	err = l.service.commitConsuming(ctx, l.tx, captures, func(_ error, committedAt time.Time) {
+		l.committedAt = committedAt
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
@@ -1353,6 +1383,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		}
 	}
 	l.noteAppended()
+	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
 	return nil
@@ -1366,7 +1397,9 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	steps := l.afterWrites
 	l.afterWrites = nil
 	for _, step := range steps {
-		if err := store.RunWrite(ctx, l.writer, step); err != nil {
+		if err := store.RunWrite(ctx, l.writer, func(b *store.WriteBatch) error {
+			return b.RunStep(step.owner, step.run)
+		}); err != nil {
 			return err
 		}
 	}
@@ -1389,6 +1422,15 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
+}
+
+// countRoomSyncSends counts the notifications the committed transaction sent to the other
+// processes (noteRoomSyncSends) in the service's counter: Postgres delivered them at the commit.
+func (l *Ledger) countRoomSyncSends() {
+	for channel, sent := range l.roomSyncSends {
+		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
+	}
+	l.roomSyncSends = nil
 }
 
 // takeRoomCursors records on each room instance a write was made on, and on the room instance its
@@ -1475,10 +1517,11 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // stored marked, or it stores them again, and the write's shadow installed, or it stores a class
 // measured without the write (flushThrough). The states are locked in their documents' sorted
 // order, so two transactions versioning the same two documents cannot deadlock. ended runs once
-// the commit returns, with its error and the states still locked; a capture with no state locks
-// nothing. A commit that fails marks nothing: the room's persistence stores the flushed updates
-// later.
-func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
+// the commit returns, with its error, the moment the commit returned on the clock of the broker's
+// timer of live deliveries (events.Broker.Now), which the writer publishes its events with, and the
+// states still locked; a capture with no state locks nothing. A commit that fails marks nothing:
+// the room's persistence stores the flushed updates later.
+func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(err error, committedAt time.Time)) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -1492,6 +1535,7 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 		}
 	}
 	err := tx.Commit(ctx)
+	committedAt := s.events.Now()
 	var unlanded []*UpdateCredit
 	var dropped []*roomShadow
 	if err == nil {
@@ -1509,7 +1553,7 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 		}
 	}
 	if ended != nil {
-		ended(err)
+		ended(err, committedAt)
 	}
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)

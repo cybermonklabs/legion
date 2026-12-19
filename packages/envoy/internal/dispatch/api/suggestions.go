@@ -1270,11 +1270,11 @@ func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	for _, args := range inserts {
 		batch.Queue(relatedCheckInsert, args...)
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1322,7 +1322,7 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 	if len(rows) == 0 {
 		return
 	}
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	for _, r := range rows {
 		batch.Queue(`
 			insert into write_suggestions
@@ -1334,7 +1334,7 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
 		)
 	}
-	results := s.deps.Store.Pool.SendBatch(ctx, batch)
+	results := batch.Send(ctx, s.deps.Store.Pool)
 	for range rows {
 		if _, err := results.Exec(); err != nil {
 			slog.Warn("dispatch: write suggestion not recorded", "error", err)

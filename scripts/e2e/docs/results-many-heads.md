@@ -223,7 +223,7 @@ Cell 6's GitHub counts are recorded and not gated.
 
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
-- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
+- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, [`lib/dispatch-request-line.ts`](lib/dispatch-request-line.md)), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
 
 - `<read>.stdout` and `<read>.stderr`, whole
 

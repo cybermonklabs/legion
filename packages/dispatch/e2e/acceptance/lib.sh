@@ -554,22 +554,61 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, into $work/log (container_log).
+# access_log TERM...: the entries of Dispatch's access log in production's container logs that each
+# TERM of a Logging filter matches as well, as `gcloud logging read` prints them in JSON, into
+# $work/log (container_log). An entry holds the line in either form, since a lookback window can
+# hold both and a rollback writes text again: the JSON object the server writes, which Logging
+# keeps as the entry's jsonPayload, or the text line of slog's text handler, its textPayload. So a
+# TERM names a member in both forms too.
 access_log() {
-  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+  container_log --format=json \
+    '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
 }
 
-# request_fields LINE WHOSE: sets `status` and `elapsed`, the status and the elapsed_ms LINE holds,
-# an access log line of a request with a space before and after it. A line that lacks either ends
-# the run, which cannot measure, on `WHOSE holds no status:LINE` or `WHOSE holds no
-# elapsed_ms:LINE`.
+# access_members: the jq definitions that read an access log line by its members' names.
+# `text_members` is each `key=value` field of a text line, its value text, read whole where slog
+# quoted it (a value that holds a space, a quote or an equals sign), so a field a quoted user agent
+# seems to hold is never one of the line's. `request_line` is the object of a line's members by
+# name, from the JSON object the server writes (its own members, a number kept a number) or from
+# slog's text line (`text_members`), and nothing for a line that is no line of `dispatch: request`.
+# `fields` is the members `$ARGS.positional` names, each as text, empty for a member the line
+# lacks, joined by the unit separator (0x1f).
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+readonly access_members='
+  def text_members:
+    [match("(?:^| )([^ =]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g")
+      | .captures[1].string as $value
+      | {key: .captures[0].string, value: (if $value | startswith("\"") then ($value | try fromjson catch $value) else $value end)}]
+    | from_entries;
+  def request_line:
+    if type == "object" then select(.message == "dispatch: request")
+    elif type == "string" then text_members | select(.msg == "dispatch: request")
+    else empty end;
+  def fields: [$ARGS.positional[] as $name | .[$name] // "" | tostring] | join("\u001f");
+'
+
+# access_fields MEMBER...: for each access log line of $work/log (access_log), the line an entry
+# holds as its jsonPayload or its textPayload, its MEMBERs in that order (`access_members`'
+# `fields`), one line each, into $work/fields. A log jq cannot read ends the look, which cannot
+# measure.
+access_fields() {
+  jq -r "$access_members"'
+    .[]? | (if (.jsonPayload | type) == "object" then .jsonPayload else .textPayload end)
+    | request_line | fields' \
+    "$work/log" --args "$@" >"$work/fields" 2>"$work/jq" ||
+    cannot_measure "the log read holds no entries jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
+}
+
+# request_numbers WHOSE STATUS ELAPSED_MS: sets `status` and `elapsed` to STATUS and ELAPSED_MS, the
+# `status` and `elapsed_ms` members of a request's line (`access_members`), as numbers. A line that
+# lacks either ends the run, which cannot measure, on `WHOSE holds no status` or `WHOSE holds no
+# elapsed_ms`.
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
-request_fields() {
-  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
-  status=$((10#${BASH_REMATCH[1]}))
-  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
-  elapsed=$((10#${BASH_REMATCH[1]}))
+request_numbers() {
+  [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no status"
+  status=$((10#$2))
+  [[ "$3" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no elapsed_ms"
+  elapsed=$((10#$3))
 }
 
 # announcement: the server's newest announcement of a build in production's container logs over
@@ -843,28 +882,26 @@ probe_sent() {
 }
 
 # read_probe_log TERM...: the probe's lines the log holds now, from `access_log` with each TERM:
-# those of GET of `probe_route` whose User-Agent names the probe and one of its forms. For each
-# form it sets `held` (its lines), `over` (those over `bound_ms`), `failed_status` (those whose
-# status is not 200), `statuses` (those statuses) and `values` (each line's elapsed_ms, one a
-# line).
+# those of GET of `probe_route` whose User-Agent is the probe's and names one of its forms, each
+# member read by its name (access_fields) in either form of the line. For each form it sets `held`
+# (its lines), `over` (those over `bound_ms`), `failed_status` (those whose status is not 200),
+# `statuses` (those statuses) and `values` (each line's elapsed_ms, one a line).
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
-  local line form status elapsed names agent_field
-  local -a lines
+  local at method line_route line_agent status elapsed form names agent_pattern
   printf -v names '%s|' "${forms[@]}"
-  agent_field=" user_agent=$agent_prefix/$probe_id/(${names%|}) "
+  agent_pattern="^$agent_prefix/$probe_id/(${names%|})\$"
   access_log "$@"
   declare -gA held=() over=() failed_status=() statuses=() values=()
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *" route=$probe_route "* && "$line" =~ $agent_field ]] || continue
+  access_fields time method route user_agent status elapsed_ms
+  while IFS=$'\x1f' read -r at method line_route line_agent status elapsed; do
+    [[ "$method" == GET && "$line_route" == "$probe_route" && "$line_agent" =~ $agent_pattern ]] ||
+      continue
     form="${BASH_REMATCH[1]}"
-    request_fields "$line" "a line of probe $probe_id"
+    request_numbers "the line of probe $probe_id at ${at:-unknown}" "$status" "$elapsed"
     values[$form]+="$elapsed"$'\n'
     held[$form]=$((held[$form] + 1))
     ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
@@ -872,7 +909,7 @@ read_probe_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done
+  done <"$work/fields"
 }
 
 # probe_complete: whether the log holds as many lines of each form as the probe sent.
@@ -899,17 +936,22 @@ probe_log_wait() {
   done
 }
 
-# probe_lines: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it
-# (read_probe_log), read again every `log_pause_s` for at most `log_pauses` pauses until the log
-# holds every line the probe sent (probe_complete), through `probe_log_wait`. Each form's
-# elapsed_ms go to $work/elapsed-<form>. A log that then holds no line of the probe ends the look,
-# which cannot measure: the probe's User-Agent header did not reach it.
+# probe_lines: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it,
+# in either form the server wrote them (read_probe_log), read again every `log_pause_s` for at most
+# `log_pauses` pauses until the log holds every line the probe sent (probe_complete), through
+# `probe_log_wait`. Each form's elapsed_ms go to $work/elapsed-<form>. A log that then holds no
+# line of the probe ends the look, which cannot measure: the probe's User-Agent header did not
+# reach it.
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 probe_lines() {
   local form total=0 counts='' log_until
   local -a terms
   printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-  terms=("textPayload:\"user_agent=$agent_prefix/$probe_id/\"" "timestamp>=\"$probe_at\"" "$log_until")
+  terms=(
+    "(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
+    "timestamp>=\"$probe_at\""
+    "$log_until"
+  )
   probe_log_wait probe_complete read_probe_log "${terms[@]}"
   for form in "${forms[@]}"; do
     printf '%s' "${values[$form]}" >"$work/elapsed-$form"
@@ -1042,6 +1084,30 @@ paged_line() {
     printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d that answered 200\n' \
       "$1" "$2" "$most_rows"
   fi
+}
+
+# lab_reads LOG: the access log lines of the issue list reads the lab check sent, those of GET
+# /api/v1/issues whose user agent starts with `<agent_prefix>/`, from LOG, the lab server's own
+# stderr, into `$work/reads` as `<agent> <status> <elapsed_ms>`, one a line, in the order the
+# server wrote them, which `load_reads` reads. The server writes each such line as one JSON object
+# (logging.NewCloudHandler) among its other lines, which stay slog text, and a build before it,
+# which a rollback runs, writes it as a text line: each is read by its members' names
+# (`access_members`). A line of such a read that holds no status or elapsed_ms cannot be measured
+# (exit 2). It is kept here, as held_whole_read_line is, so the driver's step runs in a bounded
+# subprocess without its database or server.
+# shellcheck disable=SC2154 # agent_prefix is set by the check that sources this file
+lab_reads() {
+  local at method route agent status elapsed
+  jq -rR "$access_members"'(fromjson? // .) | request_line | fields' "$1" \
+    --args time method route user_agent status elapsed_ms >"$work/fields" 2>"$work/jq" ||
+    cannot_measure "jq read no lines of $1: $(head -c 300 "$work/jq" | tr '\n' ' ')"
+  : >"$work/reads"
+  while IFS=$'\x1f' read -r at method route agent status elapsed; do
+    [[ "$method" == GET && "$route" == /api/v1/issues && "$agent" == "$agent_prefix/"* ]] ||
+      continue
+    request_numbers "the access log line at ${at:-unknown}" "$status" "$elapsed"
+    printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
+  done <"$work/fields"
 }
 
 # load_reads LOAD: the reads load LOAD of the browser run sent (`$work/load.json`'s `sent`, in the

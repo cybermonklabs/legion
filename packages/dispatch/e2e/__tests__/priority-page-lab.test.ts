@@ -26,7 +26,14 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { dispatchPackage, type Printed, printed, said } from "./production-look-fixture";
+import {
+  dispatchPackage,
+  type Encoding,
+  type Printed,
+  printed,
+  requestLine,
+  said,
+} from "./production-look-fixture";
 
 const script = join(dispatchPackage, "e2e/acceptance/priority-page-lab.sh");
 const directories = temporaryDirectories("priority-page-lab");
@@ -374,6 +381,101 @@ test(
   },
   rowLimit("short")
 );
+
+/** A line of the lab server's access log for a read of the issue list by the user agent `agent`,
+ *  in `encoding`, JSON unless given (`requestLine`, whose time is 2026-11-25T09:00:00Z). */
+function labLine(
+  agent: string,
+  status: number,
+  elapsed: number,
+  { method = "GET", encoding = "json" }: { method?: string; encoding?: Encoding } = {}
+): string {
+  return requestLine(
+    {
+      method,
+      route: "/api/v1/issues",
+      path: "/api/v1/issues",
+      callerKind: "shared-token",
+      caller: "",
+      agent,
+      status,
+      elapsed,
+      bytes: 3400,
+    },
+    encoding
+  );
+}
+
+// The lab server writes each access line as one JSON object among its other lines, which stay
+// slog text, and a build before it, which a rollback runs, writes it as a text line. `lab_reads`
+// reads both by their members' names, so neither a user agent that holds the lab's prefix only
+// inside its text nor a field a quoted user agent seems to hold is a lab read's.
+test(
+  "the lab's reads come from the server's own log in both forms of its access line, each member read by its name, among the server's other lines",
+  async () => {
+    const log = [
+      'time=2026-11-25T08:59:59.000Z level=INFO msg="dispatch: listening" address=127.0.0.1:8777',
+      labLine("priority-page-lab/1/0", 200, 12),
+      labLine("priority-page-lab/1/1", 499, 40, { encoding: "text" }),
+      labLine("x priority-page-lab/1/2", 200, 9000),
+      labLine("x user_agent=priority-page-lab/1/3 status=200 elapsed_ms=1", 200, 9000, {
+        encoding: "text",
+      }),
+      labLine("priority-page-lab/setup", 201, 30, { method: "POST" }),
+      labLine("priority-page-lab/parked/1", 200, 55),
+      JSON.stringify({
+        time: "2026-11-25T09:00:07Z",
+        severity: "WARN",
+        message: "dispatch: request used the previous shared token",
+        user_agent: "priority-page-lab/1/4",
+      }),
+      "2026/11/25 09:00:08 http: TLS handshake error from 127.0.0.1:5002: EOF",
+    ];
+    const looked = await libCase(
+      'printf "%s\\n" "$@" >"$work/server.log"; agent_prefix=priority-page-lab; lab_reads "$work/server.log"; cat "$work/reads"',
+      ...log
+    );
+    expect(looked.code, said(looked)).toBe(0);
+    expect(looked.lines).toEqual([
+      "priority-page-lab/1/0 200 12",
+      "priority-page-lab/1/1 499 40",
+      "priority-page-lab/parked/1 200 55",
+    ]);
+  },
+  rowLimit("short")
+);
+
+for (const [encoding, torn, at] of [
+  [
+    "text",
+    labLine("priority-page-lab/2/0", 200, 40, { encoding: "text" }).replace(/ elapsed_ms=\d+/, ""),
+    "2026-11-25T09:00:00.000Z",
+  ],
+  [
+    "json",
+    labLine("priority-page-lab/2/0", 200, 40).replace(/,"elapsed_ms":\d+/, ""),
+    "2026-11-25T09:00:00Z",
+  ],
+] as const) {
+  test(
+    `a lab read's access line that holds no elapsed_ms cannot be measured, and is named by its time: a ${encoding} line`,
+    async () => {
+      const looked = await libCase(
+        'printf "%s\\n" "$1" >"$work/server.log"; agent_prefix=priority-page-lab; lab_reads "$work/server.log"; echo unreached',
+        torn
+      );
+      expect(
+        {
+          code: looked.code,
+          reason: looked.stderr.includes(`the access log line at ${at} holds no elapsed_ms`),
+          lines: looked.lines,
+        },
+        said(looked)
+      ).toEqual({ code: 2, reason: true, lines: [] });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "the listAll timing is information: a run over 1.10 times main's single read prints it and does not fail",

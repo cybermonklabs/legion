@@ -23,16 +23,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// openServerStore opens the server's database (store.Open), applying any test-only pool options
-// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
-// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+// openServerStore opens the server's database (store.Open), timing every statement into met from
+// Open's own first one when met is not nil (store.ObservingStatements), and applying any test-only
+// pool options boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool
+// sizes (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
+// (store.WithMaxConnIdleTime). When neither is set it keeps production's pool sizes and
+// DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
+func openServerStore(ctx context.Context, boot bootConfig, met *metrics.Registry) (*store.Store, error) {
 	var opts []store.OpenOption
+	if met != nil {
+		opts = append(opts, store.ObservingStatements(met))
+	}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
@@ -54,7 +59,11 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	// The registry /metrics serves (dispatchHandler), built before the store opens so the
+	// statement timer observes the boot's own statements: Open's ping, the migration run and the
+	// reads after it.
+	startup.met = metrics.New()
+	database, err := openServerStore(ctx, boot, startup.met)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
