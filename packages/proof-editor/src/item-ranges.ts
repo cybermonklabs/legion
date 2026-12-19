@@ -1,8 +1,8 @@
 /**
- * Yjs items named by id, and their delete by id: the one way the structural carry
- * (./structural-carry-plugin.ts) and the promotion yield (./promotion-yield.ts) delete what another
- * writer wrote. Each caller keeps its own content guard, transaction metadata, history policy and
- * report; this module only finds the items and deletes them.
+ * Yjs items named by id, the structs a delete set names, and their delete by id: the one way the
+ * structural carry (./structural-carry-plugin.ts) and the promotion yield (./promotion-yield.ts)
+ * delete what another writer wrote. Each caller keeps its own content guard, transaction metadata,
+ * history policy and report; this module only finds the items and deletes them.
  */
 
 import * as Y from "yjs";
@@ -16,6 +16,21 @@ export interface ItemId {
 /** `id` as one string, `client:clock`, to key a map or a set by item. */
 export function itemKey({ client, clock }: ItemId): string {
   return `${client}:${clock}`;
+}
+
+/** Hands `visit` each of `structs`, one client's structs, that `ranges`, that client's delete set ranges, name. */
+export function forEachStructIn(
+  structs: Array<Y.Item | Y.GC>,
+  ranges: readonly { readonly clock: number; readonly len: number }[],
+  visit: (struct: Y.Item | Y.GC) => void
+): void {
+  for (const { clock, len } of ranges) {
+    for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
+      const struct = structs[index];
+      if (struct.id.clock >= clock + len) break;
+      visit(struct);
+    }
+  }
 }
 
 /** The items `length` UTF-16 code units long from `id` on, one for an element. */

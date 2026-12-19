@@ -5,14 +5,22 @@ import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
 const PROVIDER = { name: "the provider" };
 const WRITER = 3;
 const PAGE = 4;
+/** The sockets a page's connection opens, as its series names them. */
+const SOCKET = { name: "a socket" };
+const NEXT_SOCKET = { name: "the next socket" };
 
-/** A page's document with its series, and another writer whose typing the page receives. */
+/**
+ * A page's document with its series, which decides what Yjs may collect as the transport has it
+ * decide, and another writer whose typing the page receives.
+ */
 function connection() {
-  const page = new Y.Doc();
+  let mayCollect = () => true;
+  const page = new Y.Doc({ gcFilter: () => mayCollect() });
   page.clientID = PAGE;
   const writer = new Y.Doc();
   writer.clientID = WRITER;
   const series = new AnswerSeries(page, PROVIDER);
+  mayCollect = () => series.mayCollect();
   /** What `writer` types, as the update that brings it to the page. */
   const typed = (text: string): Uint8Array => {
     const from = Y.encodeStateVector(page);
@@ -33,14 +41,20 @@ function connection() {
   /** Hands the page `update` as the provider applies an Update with no series running. */
   const live = (update: Uint8Array): void => message(update);
   const clock = (): number => Y.getState(page.store, WRITER);
-  return { clock, deleted, live, message, page, series, typed };
+  /** Whether the page still holds the content of the writer's item at `at`, which it deleted. */
+  const holds = (at: number): boolean => {
+    const structs = page.store.clients.get(WRITER) ?? [];
+    const item = structs[Y.findIndexSS(structs, at)];
+    return item instanceof Y.Item && item.deleted && !(item.content instanceof Y.ContentDeleted);
+  };
+  return { clock, deleted, holds, live, message, page, series, typed };
 }
 
 describe("a reconnect's answer series", () => {
   test("records what each of its messages deleted, and nothing the page's own transactions deleted", () => {
     const { deleted, live, message, page, series, typed } = connection();
     live(typed("abc"));
-    series.opened();
+    series.opened(SOCKET);
     message(deleted(1));
     expect(series.deleted().map(({ clients }) => [...clients.keys()])).toEqual([[WRITER]]);
     page.getText("t").delete(0, 1);
@@ -52,7 +66,7 @@ describe("a reconnect's answer series", () => {
   test("records what each of its messages added, and nothing of the page's own transactions or of one no message brings", () => {
     const { clock, message, page, series, typed } = connection();
     expect(answerSeriesOf(page)).toBe(series);
-    series.opened();
+    series.opened(SOCKET);
     message(typed("ab"));
     expect(series.addedFrom(WRITER, clock())).toBe(0);
     page.getText("t").insert(0, "own");
@@ -70,7 +84,7 @@ describe("a reconnect's answer series", () => {
     page.on("beforeTransaction", (transaction: Y.Transaction) => {
       carried.push([series.carries(transaction), series.continues(transaction)]);
     });
-    series.opened();
+    series.opened(SOCKET);
     message(typed("ab"));
     message(typed("c"));
     message(typed("d"), true);
@@ -84,25 +98,21 @@ describe("a reconnect's answer series", () => {
     expect(carried.at(-1)).toEqual([false, false]);
   });
 
-  test("ends at a frame of another kind once one of its messages has come, and not before", () => {
+  test("runs no series before the server marks where its answer starts: an Update before the marker is no message of the series, and the series begins at the marker", () => {
     const { clock, message, series, typed } = connection();
-    series.opened();
-    series.otherFrame();
     message(typed("ab"));
-    expect(series.addedFrom(WRITER, clock())).toBe(0);
-    series.otherFrame();
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
-    const after = clock();
+    series.opened(SOCKET);
+    const from = clock();
     message(typed("c"));
-    expect(series.addedFrom(WRITER, clock())).toBe(clock());
-    expect(clock()).toBeGreaterThan(after);
+    expect(series.addedFrom(WRITER, clock())).toBe(from);
   });
 
   test("ends at the page's next SyncStep1, which begins the next series", () => {
     const { clock, message, series, typed } = connection();
-    series.opened();
+    series.opened(SOCKET);
     message(typed("ab"));
-    series.opened();
+    series.opened(SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     const from = clock();
     message(typed("c"));
@@ -113,7 +123,7 @@ describe("a reconnect's answer series", () => {
     const { clock, live, message, page, series, typed } = connection();
     live(typed("ab"));
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
-    series.opened();
+    series.opened(SOCKET);
     message(typed("c"));
     series.closed();
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
@@ -121,22 +131,35 @@ describe("a reconnect's answer series", () => {
     expect(answerSeriesOf(page)).toBeUndefined();
   });
 
+  test("ends at no socket's close but its own: an older socket that closes late, after the next one wrote its SyncStep1, leaves the next one's series running", () => {
+    const { clock, message, series, typed } = connection();
+    series.opened(SOCKET);
+    series.closed();
+    series.opened(NEXT_SOCKET);
+    message(typed("ab"));
+    series.socketClosed(SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(0);
+    series.socketClosed(NEXT_SOCKET);
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(0);
+  });
+
   test("keeps what it recorded when its socket closes before its last part, for the next connection's series alone, which continues it, and drops it at that series' end", () => {
     const { clock, deleted, live, message, page, series, typed } = connection();
     const ends: boolean[] = [];
     series.onEnd((kept) => ends.push(kept));
     live(typed("x"));
-    series.opened();
+    series.opened(SOCKET);
     message(typed("ab"));
     message(deleted(1));
-    series.socketClosed();
+    series.socketClosed(SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     series.closed();
-    series.opened();
+    series.opened(NEXT_SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(1);
     expect(series.deleted()).toHaveLength(1);
-    series.socketClosed();
-    series.opened();
+    series.socketClosed(NEXT_SOCKET);
+    series.opened(SOCKET);
     const continued: boolean[] = [];
     page.on("beforeTransaction", (transaction: Y.Transaction) => {
       continued.push(series.continues(transaction));
@@ -144,20 +167,105 @@ describe("a reconnect's answer series", () => {
     message(typed("c"), true);
     expect(continued).toEqual([true]);
     expect(ends).toEqual([true, true, false]);
-    series.opened();
+    series.opened(SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     expect(series.deleted()).toEqual([]);
   });
 
   test("keeps nothing when its socket closes before any of its messages has been applied", () => {
     const { clock, message, series, typed } = connection();
-    series.opened();
-    series.socketClosed();
-    series.opened();
+    series.opened(SOCKET);
+    series.socketClosed(SOCKET);
+    series.opened(NEXT_SOCKET);
     message(typed("ab"));
     expect(series.addedFrom(WRITER, clock())).toBe(0);
     series.closed();
-    series.opened();
+    series.opened(NEXT_SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
+  });
+
+  /** A series that kept what it recorded at its socket's close: an answer's first message, then the close. */
+  const dropped = () => {
+    const parts = connection();
+    parts.live(parts.typed("x"));
+    parts.series.opened(SOCKET);
+    parts.message(parts.typed("ab"));
+    parts.series.socketClosed(SOCKET);
+    return parts;
+  };
+
+  test("begins the next series with a copy of what it kept, which that series' own messages extend", () => {
+    const { clock, message, series, typed } = dropped();
+    series.opened(NEXT_SOCKET);
+    message(typed("c"));
+    expect(series.addedFrom(WRITER, clock())).toBe(1);
+  });
+
+  test("takes in none of the live Updates that come while what it kept waits for the next answer's marker, nor the page's own transactions: they read on their own, and the next series begins with what the dropped one recorded alone", () => {
+    const { clock, live, page, series, typed } = dropped();
+    const kept = clock();
+    live(typed("c"));
+    page.getText("own").insert(0, "o");
+    const own = Y.getState(page.store, PAGE);
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, kept)).toBe(1);
+    expect(series.addedFrom(WRITER, clock())).toBe(clock());
+    expect(series.addedFrom(PAGE, own)).toBe(own);
+  });
+
+  test("ends the wait at the SyncStep2 of an answer that came with no marker, from a server that writes none, which drops what it kept: a later marked series begins with nothing", () => {
+    const { clock, live, message, series, typed } = dropped();
+    const ends: boolean[] = [];
+    series.onEnd((kept) => ends.push(kept));
+    live(typed("c"));
+    message(typed("d"), true);
+    expect(ends).toEqual([false]);
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(clock());
+  });
+
+  test("keeps the wait across a second drop before any marker, whose socket's close ends nothing: the next marked series begins with what it kept", () => {
+    const { clock, series } = dropped();
+    const kept = clock();
+    series.socketClosed(NEXT_SOCKET);
+    series.opened(SOCKET);
+    expect(series.addedFrom(WRITER, kept)).toBe(1);
+  });
+
+  test("drops what it kept when the page closes, which destroys its connection: a series opened after begins with nothing", () => {
+    const { clock, page, series } = dropped();
+    series.destroy();
+    expect(answerSeriesOf(page)).toBeUndefined();
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(clock());
+  });
+
+  test("keeps what it kept across a socket's open, with no close of the page (a control): the next series begins with it", () => {
+    const { clock, series } = dropped();
+    series.closed();
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(1);
+  });
+
+  test("lets what its messages deleted go once it ends, which a message other than its last keeps until then", () => {
+    const { deleted, holds, live, message, series, typed } = connection();
+    live(typed("abc"));
+    series.opened(SOCKET);
+    message(deleted(1));
+    expect(holds(0)).toBe(true);
+    message(typed("d"), true);
+    expect(holds(0)).toBe(false);
+  });
+
+  test("keeps what its messages deleted past its socket's close, for the next series, which lets it go at its end", () => {
+    const { deleted, holds, live, message, series, typed } = connection();
+    live(typed("abc"));
+    series.opened(SOCKET);
+    message(deleted(1));
+    series.socketClosed(SOCKET);
+    expect(holds(0)).toBe(true);
+    series.opened(NEXT_SOCKET);
+    message(typed("d"), true);
+    expect(holds(0)).toBe(false);
   });
 });

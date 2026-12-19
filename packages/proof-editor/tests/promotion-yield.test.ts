@@ -53,6 +53,7 @@ import {
 } from "./structural-carry-fixture";
 import { placeInCell, tableContext } from "./table-actions";
 import { type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { encodeUpdate, type Struct } from "./ygo-answer";
 
 let schema: Schema;
 let parse: (markdown: string) => Node;
@@ -758,7 +759,7 @@ function writtenRunIds(seed: Uint8Array, update: Uint8Array): { client: number; 
 function writtenAs(update: Uint8Array, from: number, to: number): Uint8Array {
   const { ds, structs } = Y.decodeUpdate(update);
   const moved = (id: Y.ID): Y.ID => (id.client === from ? Y.createID(to, id.clock) : id);
-  const byClient = new Map<number, (Y.Item | Y.GC | Y.Skip)[]>();
+  const byClient = new Map<number, Struct[]>();
   for (const struct of structs) {
     const id = moved(struct.id);
     const rewritten =
@@ -779,28 +780,10 @@ function writtenAs(update: Uint8Array, from: number, to: number): Uint8Array {
     if (listed === undefined) byClient.set(id.client, [rewritten]);
     else listed.push(rewritten);
   }
-  const encoder = new Y.UpdateEncoderV1();
-  encoder.writeLen(byClient.size);
-  for (const [client, written] of [...byClient].sort(([a], [b]) => b - a)) {
-    encoder.writeLen(written.length);
-    encoder.writeClient(client);
-    encoder.writeLen(written[0].id.clock);
-    for (const struct of written) struct.write(encoder, 0);
-  }
-  const deletes = [...ds.clients]
-    .map(([client, ranges]) => [client === from ? to : client, ranges] as const)
-    .sort(([a], [b]) => b - a);
-  encoder.writeLen(deletes.length);
-  for (const [client, ranges] of deletes) {
-    encoder.resetDsCurVal();
-    encoder.writeLen(client);
-    encoder.writeLen(ranges.length);
-    for (const { clock, len } of ranges) {
-      encoder.writeDsClock(clock);
-      encoder.writeDsLen(len);
-    }
-  }
-  return encoder.toUint8Array();
+  return encodeUpdate(
+    byClient,
+    new Map([...ds.clients].map(([client, ranges]) => [client === from ? to : client, ranges]))
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

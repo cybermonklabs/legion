@@ -9,9 +9,9 @@
  */
 
 import * as Y from "yjs";
-import type { AnswerSeries } from "./answer-series";
+import type { AnswerSeriesReader } from "./answer-series";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
+import { forEachStructIn, type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
 import { COLLECTED, type UnitToken, WILDCARD } from "./structural-carry-alignment";
 import {
   type CarriedNode,
@@ -173,7 +173,7 @@ export function blockIdBefore(transaction: Y.Transaction, type: Y.XmlElement): s
  */
 export function seriesView(
   transaction: Y.Transaction,
-  series: AnswerSeries,
+  series: AnswerSeriesReader,
   own: ReadonlySet<number>
 ): Y.Transaction | undefined {
   let beforeState: Map<number, number> | undefined;
@@ -192,22 +192,37 @@ export function seriesView(
   });
 }
 
-/**
- * `transaction` as the planner reads it. Where it applies a message of a reconnect's state answer
- * and the series so far deletes an element, visible before the series, whose live twin a message
- * of the series wrote a block id on, it reads as the whole answer in one frame would
- * (`seriesView`), so a copy or a delete an earlier message brought reads as its own, and the
- * copy's writer as the replacer. Every other transaction reads as it is.
- */
+/** How the carry reads a transaction, which may apply a message of a reconnect's state answer. */
+export interface AnswerReading {
+  /** Whether the transaction applies a message of the connection's answer series. */
+  readonly inSeries: boolean;
+  /**
+   * The series so far in one frame (`seriesView`), where the transaction applies a message of it
+   * after an earlier one added a struct of another writer or deleted anything; else the
+   * transaction itself.
+   */
+  readonly view: Y.Transaction;
+  /**
+   * Whether the planner reads `view`, the whole answer so far, in place of the transaction: the
+   * series so far deletes an element, visible before the series, whose live twin a message of the
+   * series wrote a block id on, so a copy or a delete an earlier message brought reads as the
+   * message's own, and the copy's writer as the replacer.
+   */
+  readonly whole: boolean;
+}
+
+/** `transaction` as the carry reads it, with what `series`, where given, recorded of its answer. */
 export function answerReading(
   transaction: Y.Transaction,
-  series: AnswerSeries | undefined,
+  series: AnswerSeriesReader | undefined,
   own: ReadonlySet<number>
-): Y.Transaction {
-  if (series === undefined || !series.carries(transaction)) return transaction;
-  const answer = seriesView(transaction, series, own);
-  if (answer === undefined || answer.beforeState === transaction.beforeState) return transaction;
-  return replacesWithAnswerTwin(answer) ? answer : transaction;
+): AnswerReading {
+  if (series === undefined || !series.carries(transaction)) {
+    return { inSeries: false, view: transaction, whole: false };
+  }
+  const view = seriesView(transaction, series, own) ?? transaction;
+  const whole = view.beforeState !== transaction.beforeState && replacesWithAnswerTwin(view);
+  return { inSeries: true, view, whole };
 }
 
 /**
@@ -224,14 +239,10 @@ export function forEachDeletedStruct(
     const ranges = deleteSet.clients.get(client);
     const structs = doc.store.clients.get(client);
     if (ranges === undefined || structs === undefined) continue;
-    for (const { clock, len } of ranges) {
-      for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
-        const struct = structs[index];
-        if (struct.id.clock >= clock + len) break;
-        carryWork.walked += 1;
-        visit(struct);
-      }
-    }
+    forEachStructIn(structs, ranges, (struct) => {
+      carryWork.walked += 1;
+      visit(struct);
+    });
   }
 }
 

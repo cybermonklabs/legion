@@ -529,6 +529,14 @@ export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
  *  Generated into Go as `contracts.DocumentUpdateRefusedMessagePrefix`. */
 export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:";
 
+/** The whole payload of the Hocuspocus stateless message the server writes first in its answer to
+ *  a page's SyncStep1, in the same write as the answer's parts, so no frame comes between it and
+ *  the answer's first part: a page starts the answer's series at it, and reads live frames before
+ *  it as live. A page compares the payload whole. It does not start with
+ *  `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`, so a page that reads only refusals ignores it.
+ *  Generated into Go as `contracts.DocumentAnswerStartMessage`. */
+export const DOCUMENT_ANSWER_START_MESSAGE = "dispatch.answer_start";
+
 /**
  * The close code the document websocket (`/ws/doc/{room}`) is to refuse with when the memory
  * budget over the documents it holds open is full and no room can be closed: a browser asking for

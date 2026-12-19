@@ -10,11 +10,11 @@
  * of the same Yjs and Hocuspocus.
  */
 
-import { readVarUint } from "lib0/decoding";
+import { MessageType } from "@hocuspocus/provider";
+import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 
-export { MessageType } from "@hocuspocus/provider";
-export { Y };
+export { MessageType, Y };
 
 /**
  * The attributes the editor derives from the document rather than takes from a person, by the node
@@ -81,4 +81,49 @@ export function readField(decoder) {
     throw new RangeError("truncated document sync frame");
   }
   return decoder.arr.subarray(start, decoder.pos);
+}
+
+/**
+ * Reads a Hocuspocus document frame's prefix, its document name and its message type: answers
+ * that type and a decoder at what follows it. Throws on a frame too short for it.
+ *
+ * @param {Uint8Array} frame
+ * @returns {{ readonly decoder: import("lib0/decoding").Decoder; readonly type: number }}
+ */
+export function readFrame(frame) {
+  const decoder = createDecoder(frame);
+  readField(decoder); // the document name
+  return { decoder, type: readVarUint(decoder) };
+}
+
+/**
+ * The y-protocols sync message a document frame carries, or undefined for a frame of another type
+ * or one that does not read.
+ *
+ * @param {Uint8Array} frame
+ * @returns {number | undefined}
+ */
+export function syncMessageOf(frame) {
+  try {
+    const { decoder, type } = readFrame(frame);
+    return type === MessageType.Sync ? readVarUint(decoder) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The payload of a Hocuspocus Stateless message a document frame carries, or undefined for a frame
+ * of another type or one that does not read.
+ *
+ * @param {Uint8Array} frame
+ * @returns {string | undefined}
+ */
+export function statelessMessageOf(frame) {
+  try {
+    const { decoder, type } = readFrame(frame);
+    return type === MessageType.Stateless ? readVarString(decoder) : undefined;
+  } catch {
+    return undefined;
+  }
 }

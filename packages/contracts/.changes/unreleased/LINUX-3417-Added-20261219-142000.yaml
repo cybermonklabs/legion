@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `@legion/contracts/dispatch-api-limits` exports `DOCUMENT_ANSWER_START_MESSAGE`, the Hocuspocus
+  stateless message the Dispatch server sends first in each answer to a browser's sync request, so
+  the browser can tell the answer's parts from the room's live updates that arrive before it. It is
+  generated into Go as `contracts.DocumentAnswerStartMessage`. It is a whole payload compared
+  exactly, and it does not begin with `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`.
+time: 2026-12-19T14:20:00Z
+custom:
+  Issue: LINUX-3417

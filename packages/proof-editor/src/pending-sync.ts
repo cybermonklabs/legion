@@ -1,5 +1,5 @@
 import { MessageType } from "@hocuspocus/provider";
-import { createDecoder, readVarUint } from "lib0/decoding";
+import { readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeUint8Array, writeVarUint8Array } from "lib0/encoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
@@ -18,7 +18,7 @@ import {
   type RowWriter,
   takeRecoveriesInMemory,
 } from "./pending-edits";
-import { changesOnlyDerived, readField } from "./sync-wire";
+import { changesOnlyDerived, readField, readFrame } from "./sync-wire";
 
 export interface PendingState {
   /** Rows this document holds across every tab in this browser that this page can send: rows of
@@ -1166,9 +1166,8 @@ export function startPendingSync({
         return;
       }
       try {
-        const decoder = createDecoder(frame);
-        readField(decoder); // the document name
-        if (readVarUint(decoder) !== MessageType.Sync) {
+        const { decoder, type } = readFrame(frame);
+        if (type !== MessageType.Sync) {
           return;
         }
         switch (readVarUint(decoder)) {
@@ -1191,9 +1190,8 @@ export function startPendingSync({
         return frame;
       }
       try {
-        const decoder = createDecoder(frame);
-        readField(decoder); // the document name
-        if (readVarUint(decoder) !== MessageType.Sync) {
+        const { decoder, type } = readFrame(frame);
+        if (type !== MessageType.Sync) {
           return frame;
         }
         const kind = readVarUint(decoder);
@@ -1225,9 +1223,8 @@ export function startPendingSync({
       }
       let applied: boolean;
       try {
-        const decoder = createDecoder(frame);
-        readField(decoder); // the document name
-        if (readVarUint(decoder) !== MessageType.SyncStatus) {
+        const { decoder, type } = readFrame(frame);
+        if (type !== MessageType.SyncStatus) {
           return;
         }
         // The server writes the flag as a VarUint: 1 applied, 0 not applied.

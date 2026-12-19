@@ -8,16 +8,16 @@
  * the connection's `doc` and `awareness`.
  */
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
+  DOCUMENT_ANSWER_START_MESSAGE,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { createDecoder, readVarUint } from "lib0/decoding";
 import type { Awareness } from "y-protocols/awareness";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import { Doc } from "yjs";
@@ -31,7 +31,7 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "./pending-sync";
-import { readField } from "./sync-wire";
+import { statelessMessageOf, syncMessageOf } from "./sync-wire";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -132,6 +132,27 @@ export interface DocumentConnectionOptions {
 }
 
 /**
+ * Reads `frame`, which `socket` brought, for the connection's answer series, before the provider
+ * applies it: a sync Update or SyncStep2 is a message of the series that runs, if one does, and a
+ * SyncStep2 with none running ends the wait of a kept set; the server's answer-start marker begins
+ * a series. The server writes the marker and the answer's parts in one write, so nothing comes
+ * between them; a live Update before the marker runs in no series, and any other frame is no
+ * message of one.
+ */
+export function readAnswerFrame(
+  series: AnswerSeries | undefined,
+  frame: Uint8Array,
+  socket: unknown
+): void {
+  const kind = syncMessageOf(frame);
+  if (kind === messageYjsUpdate || kind === messageYjsSyncStep2) {
+    series?.arriving(kind === messageYjsSyncStep2);
+  } else if (statelessMessageOf(frame) === DOCUMENT_ANSWER_START_MESSAGE) {
+    series?.opened(socket);
+  }
+}
+
+/**
  * The seed of the server's refusal message, the payload after
  * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, each refused
  * Yjs client at its smallest refused clock. A payload that is no such array, or names no pair, is
@@ -168,17 +189,6 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
     event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
     event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
   );
-}
-
-/** The y-protocols sync message a document frame carries, or undefined for any other frame. */
-function syncMessageOf(frame: Uint8Array): number | undefined {
-  try {
-    const decoder = createDecoder(frame);
-    readField(decoder); // the document name
-    return readVarUint(decoder) === MessageType.Sync ? readVarUint(decoder) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -230,7 +240,7 @@ export function createDocumentConnection({
         series?.closed();
       });
       this.addEventListener("close", (event) => {
-        series?.socketClosed();
+        series?.socketClosed(this);
         if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.
@@ -252,7 +262,8 @@ export function createDocumentConnection({
       }
       super.send(outgoing);
       sync?.frameWritten(outgoing);
-      if (syncMessageOf(outgoing) === messageYjsSyncStep1) series?.opened();
+      // A series ends at the page's next SyncStep1; the next one starts at its answer's marker.
+      if (syncMessageOf(outgoing) === messageYjsSyncStep1) series?.closed();
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
@@ -357,16 +368,10 @@ export function createDocumentConnection({
     // The provider hands this hook each message before it applies it, in the order they came.
     onMessage: ({ event }) => {
       if (!(event.data instanceof ArrayBuffer)) {
-        series?.otherFrame();
         return;
       }
       const frame = new Uint8Array(event.data);
-      const kind = syncMessageOf(frame);
-      if (kind === messageYjsUpdate || kind === messageYjsSyncStep2) {
-        series?.arriving(kind === messageYjsSyncStep2);
-      } else {
-        series?.otherFrame();
-      }
+      readAnswerFrame(series, frame, event.target);
       void sync?.frameReceived(frame);
     },
     // The server sends its refusal message before its SyncStatus(0) and its close.

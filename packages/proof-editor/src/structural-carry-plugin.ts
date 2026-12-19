@@ -29,7 +29,7 @@ import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-import { type AnswerSeries, answerSeriesOf } from "./answer-series";
+import { type AnswerSeriesReader, answerSeriesOf } from "./answer-series";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
@@ -39,7 +39,7 @@ import { planCarry } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog } from "./structural-carry-log";
 import { PendingMoveStore } from "./structural-carry-pending";
-import { answerReading, seriesView } from "./structural-carry-read";
+import { type AnswerReading, answerReading } from "./structural-carry-read";
 import type {
   AttributeCarry,
   CarriedNode,
@@ -189,9 +189,11 @@ export class StructuralCarry {
   /** What the store parked as each remote transaction began, for the relay-race guard. */
   private readonly parked = new WeakMap<Y.Transaction, Parked>();
   /**
-   * The messages of the connection's answer series whose record the log holds back, as the series
-   * so far in one frame, and whether the log has recorded the running series once already.
+   * The connection's answer series, read once: the connection makes it before the editor. Then
+   * the messages of it whose record the log holds back, as the series so far in one frame, and
+   * whether the log has recorded the running series once already.
    */
+  private readonly series: AnswerSeriesReader | undefined;
   private held: Y.Transaction | undefined;
   private seriesRecorded = false;
   private readonly endsListening: (() => void) | undefined;
@@ -217,7 +219,8 @@ export class StructuralCarry {
     this.marker = shared.marker;
     doc.on("beforeTransaction", this.beforeTransaction);
     doc.on("afterTransaction", this.afterTransaction);
-    this.endsListening = answerSeriesOf(doc)?.onEnd(this.seriesEnded);
+    this.series = answerSeriesOf(doc);
+    this.endsListening = this.series?.onEnd(this.seriesEnded);
   }
 
   /**
@@ -327,10 +330,10 @@ export class StructuralCarry {
    */
   private read(transaction: Y.Transaction): void {
     this.promotions.onTransaction(transaction);
-    const series = transaction.local ? undefined : answerSeriesOf(this.doc);
+    const series = transaction.local ? undefined : this.series;
     const reading = answerReading(transaction, series, this.ownClients);
     try {
-      if (!transaction.local) this.carry(transaction, reading);
+      if (!transaction.local) this.carry(transaction, reading.whole ? reading.view : transaction);
     } finally {
       this.record(transaction, reading, series);
     }
@@ -339,35 +342,35 @@ export class StructuralCarry {
   /**
    * Hands the log `transaction`. The log reads a reconnect's state answer cut into messages as one
    * frame, as the plan reads it: it holds back the record of each message of the series
-   * (`AnswerSeries.holdsRecord`) until the plan reads one with the series (`reading`), the last
-   * part comes, or the series ends (`seriesEnded`), and then records them once, as the series so
-   * far (`seriesView`). A socket's close that keeps the series' set for the next connection's
-   * series is no end here: the log holds on until that series reads or ends. The series' later
-   * messages, and the page's own transactions at any time, record as they come.
+   * (`AnswerSeriesReader.holdsRecord`) until the plan reads one as the whole series
+   * (`AnswerReading.whole`), the last part comes, or the series ends (`seriesEnded`), and then
+   * records them once, as the series so far (`AnswerReading.view`). A socket's close that keeps
+   * the series' set for the next connection's series is no end here: the log holds on until that
+   * series reads or ends. The series' later messages, and the page's own transactions at any time,
+   * record as they come.
    */
   private record(
     transaction: Y.Transaction,
-    reading: Y.Transaction,
-    series: AnswerSeries | undefined
+    reading: AnswerReading,
+    series: AnswerSeriesReader | undefined
   ): void {
     const excluded = transaction.local ? excludedItems(transaction) : [];
-    const running = series?.carries(transaction) === true && !this.seriesRecorded;
-    if (running && reading === transaction && series.holdsRecord(transaction)) {
-      this.held = seriesView(transaction, series, this.ownClients) ?? transaction;
+    if (series === undefined || !reading.inSeries || this.seriesRecorded) {
+      this.log.record(transaction, excluded, this.unwrittenDeletes());
       return;
     }
-    if (running && this.held !== undefined) {
-      const whole =
-        reading !== transaction
-          ? reading
-          : (seriesView(transaction, series, this.ownClients) ?? transaction);
-      this.held = undefined;
-      this.seriesRecorded = true;
-      this.log.record(whole, excluded, this.unwrittenDeletes());
+    if (!reading.whole && series.holdsRecord(transaction)) {
+      this.held = reading.view;
       return;
     }
-    if (running && reading !== transaction) this.seriesRecorded = true;
-    this.log.record(transaction, excluded, this.unwrittenDeletes());
+    const held = this.held;
+    this.held = undefined;
+    if (held !== undefined || reading.whole) this.seriesRecorded = true;
+    this.log.record(
+      held === undefined ? transaction : reading.view,
+      excluded,
+      this.unwrittenDeletes()
+    );
   }
 
   /**

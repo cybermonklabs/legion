@@ -58,6 +58,7 @@ import {
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  DOCUMENT_ANSWER_START_MESSAGE,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -1042,6 +1043,13 @@ const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAG
 // smallest refused clock. Older pages ignore it. Generated from
 // DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
 const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
+
+// DocumentAnswerStartMessage is the whole payload of the Hocuspocus stateless message the server
+// writes first in its answer to a page's SyncStep1, in the same write as the answer's parts, so no
+// frame comes between it and the answer's first part: the page starts the answer's series at it.
+// It does not start with DocumentUpdateRefusedMessagePrefix. Generated from
+// DOCUMENT_ANSWER_START_MESSAGE in packages/contracts.
+const DocumentAnswerStartMessage = ${JSON.stringify(DOCUMENT_ANSWER_START_MESSAGE)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider

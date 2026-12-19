@@ -752,6 +752,13 @@ const DocumentClientIdMessagePrefix = "dispatch.client_id:"
 // DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
 const DocumentUpdateRefusedMessagePrefix = "dispatch.update_refused:"
 
+// DocumentAnswerStartMessage is the whole payload of the Hocuspocus stateless message the server
+// writes first in its answer to a page's SyncStep1, in the same write as the answer's parts, so no
+// frame comes between it and the answer's first part: the page starts the answer's series at it.
+// It does not start with DocumentUpdateRefusedMessagePrefix. Generated from
+// DOCUMENT_ANSWER_START_MESSAGE in packages/contracts.
+const DocumentAnswerStartMessage = "dispatch.answer_start"
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
 // reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
