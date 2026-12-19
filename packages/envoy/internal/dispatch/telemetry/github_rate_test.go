@@ -24,13 +24,14 @@ var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 // first, sent as the lane's publish sends it, on the notification stream with its message id as
 // Nats-Msg-Id: a publish of the same id at once is a duplicate the stream drops, since its
 // duplicate window covers every message it keeps. The copy the store takes again is built anew,
-// with a new event_id, and published with no message id, as a copy the stream delivers again
-// reaches the store, so the two copies differ in every byte but their id and payload. The case's
-// second message goes on its scope's retired subject alone, notifications.ci.<scope>.<id>.github_rate
-// on the CI stream: events.bus holds it, and events.github_rate does not. Controls: with the
-// table's merges stopped, it holds a row of each copy, so a key that kept copies apart would read
-// two rows where FINAL reads one; and the table's view with its stream and subject set to the
-// retired lane makes a row of the retired message, so its absence is the view's rule.
+// with a new event_id, and published with no message id once the store has written the first, as
+// a copy the stream delivers again reaches the store in a later insert, so the two copies differ
+// in every byte but their id and payload. The case's second message goes on its scope's retired
+// subject alone, notifications.ci.<scope>.<id>.github_rate on the CI stream: events.bus holds it,
+// and events.github_rate does not. Controls: with the table's merges stopped, it holds a row of
+// each copy, so a key that kept copies apart would read two rows where FINAL reads one; and the
+// table's view with its stream and subject set to the retired lane makes a row of the retired
+// message, so its absence is the view's rule.
 func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *testing.T) {
 	store := migratedStore(t)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -73,6 +74,7 @@ func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *
 		}
 	}
 	t.Logf("%s: published on %s, and again at once, which the stream's %s duplicate window dropped", id, subject, window)
+	store.Settle(t)
 	againSubject, again, againID := build(loaded.Publishes[0])
 	if againSubject != subject || againID != id || string(again) == string(first) {
 		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, againID, string(again) == string(first))
