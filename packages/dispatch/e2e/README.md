@@ -326,6 +326,14 @@ Each row writes the timeline to `define-timeline.json` and a screenshot of the p
 It attaches both by path, so a passing row keeps them as a failing one does; the timeline includes a loading-only popover or late-change cards when an outcome fails.
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.
 
+`e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
+Its rows are never retried: three controls, Rewrite with a live asking session that answers its side question once the card shows the rewrite, Rewrite with a session the fake Envoy reads unresponsive, and Define.
+One control holds every read that can carry the words back by the bar and 5 s more, and passes only when its press shows its words and misses that bar; one draws words into a hidden element and shows them 400 ms later, and passes only when the measure counts them from the frame that shows them; one runs the live-session row with a first Rewrite whose stand-in answer stalls past its 2 s limit, and passes only when that press is recorded as timed out and the row measures the next one (it needs the stand-in, so it is skipped with a model group of the caller's own).
+Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
+With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
+Run it from this package with `bun run build:contracts && bun run build:web && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
+`e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
+
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
 project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
@@ -369,6 +377,10 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+
+A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+disk (e2e/browser-profiles.ts says why).
 
 ```bash
 cd packages/dispatch
@@ -628,7 +640,7 @@ The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of th
 The 250 ms watchdog margins are Playwright's time to report, not bounds, so no `ClickBounds` changes them.
 
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
-Its rows run them on shorter bounds of the same order (`fast`: 2 s clicks and judgment, 3 s probes, 0.25 s state reads, the 1 s probe window and a 6 s deadline), so each meets the failure a bound ends in seconds rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
+Its rows run them on shorter bounds (`fast`): a tenth to a twentieth of the suite's for the clicks, judgment, probes, state reads and deadline (1 s clicks, 0.75 s judgment, 1.5 s probes, 0.1 s state reads and a 3.1 s deadline), and half its probe window (0.5 s). Each renderer hold or delay a row writes is reckoned from those bounds, so each row meets the failure a bound ends in a second or two rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
 From the repository root, build the prerequisites, then run that file:
 
 ```bash
@@ -799,6 +811,10 @@ find "$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption" -name '*.json' -exec \
 It checks both issues' payloads through the real events API, then reads each issue's Activity rows and pins both events through their Pin buttons.
 The margin's Pinned tab exercises `PinnedTab` → `EventBody` → `eventDescription`; Activity uses `activityDescription`, so the row reaches both existing renderers without a new page.
 It checks the PR, both issue keys and source on old and new events, and the full trailer on new events, and saves `departed-activity.png`, `reached-activity.png`, `departed-pinned.png` and `reached-pinned.png` under `testInfo.outputPath()`.
+
+An attribution reason quotes the deciding input, so Markdown punctuation and reference-looking text remain literal characters.
+The recording contract follows `attribution-move-reason` in `packages/contracts/src/dispatch-reading-surfaces.ts` and exempts only that event's top-level `payload.reason`, not its other Markdown fields or nested reasons.
+
 The row has no `@pr` tag; select it explicitly:
 
 ```bash
