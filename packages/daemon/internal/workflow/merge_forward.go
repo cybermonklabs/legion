@@ -156,8 +156,13 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // round. Other phases keep an ask their role still owes. Without an owed ask, a move into merging
 // (record.StandsIn) asks the merger about a recorded conflict, and an ask made at the
 // implementation step, which covers that step alone, is asked again where the task now stands. An
-// outstanding ask carried to another phase is reconsidered with no fresh rules.
+// outstanding ask carried to another phase is reconsidered with no fresh rules. It reads the runs
+// the move's start left (holdStartedWorker), so where the fact holds a start of s's issue for the
+// workflow core, which makes it only at the fact's settle, it waits for that start (afterStarts).
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	if afterStarts(ctx, s.issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.mergeForwardOnEntry(ctx, tx, s) }) {
+		return nil
+	}
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
 	pr, err := e.scopePullRequest(ctx, tx, s)

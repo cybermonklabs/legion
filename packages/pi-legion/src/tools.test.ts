@@ -94,6 +94,18 @@ const noBranchHead = async (): Promise<string> => {
 const CLAIM_SECRET = fixtureSecret("claim");
 const DISPATCH_TOKEN = fixtureSecret("dispatch");
 
+/** The controller's session, and the credential its state reads present: the controller's claim
+ * and its registration's secret. */
+const CONTROLLER_READER = {
+  claimToken: "legion-legion-controller",
+  secret: fixtureSecret("ctl"),
+};
+const CONTROLLER_SESSION: LegionToolSession = {
+  kind: "controller",
+  sessionID: "ses_controller",
+  reader: CONTROLLER_READER,
+};
+
 /** A claim's session on LEGION-208: a root architect's, a sub-architect's (its issue is not its
  * tree), or a phase worker's by role. */
 function claimSession(role: LegionRole, issue = "LEGION-208"): LegionToolSession {
@@ -153,8 +165,8 @@ function recordingDaemon(options: {
       calls.push(["grant", input]);
       return { grantId: "grant-208", expiresAt: "2099-01-01T00:00:00Z" };
     },
-    state: async () => {
-      calls.push(["state", undefined]);
+    state: async (reader: object) => {
+      calls.push(["state", reader]);
       return options.state ?? { issues: {} };
     },
     record: async (issue: string, reading?: { readonly claim?: string }) => {
@@ -235,7 +247,7 @@ const EVERY_SESSION: readonly LegionToolSession[] = [
   ...(["planner", "implementer", "tester", "reviewer", "merger"] as const).map((role) =>
     claimSession(role)
   ),
-  { kind: "controller", sessionID: "ses_controller" },
+  CONTROLLER_SESSION,
 ];
 
 const toolFor = (active: LegionToolSession) =>
@@ -2342,7 +2354,9 @@ test("submit_review posts the review through the daemon and answers its id and h
   const answer = { reviewId: 3021984, head: TIP };
   const { calls, daemon } = recordingDaemon({ answers: { reviewSubmit: answer } });
   const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }];
-  const result = await defectTool(daemon, claimSession("reviewer"), { LEGION_REVIEW_HEAD: TIP }).execute(
+  const result = await defectTool(daemon, claimSession("reviewer"), {
+    LEGION_REVIEW_HEAD: TIP,
+  }).execute(
     "",
     {
       op: "submit_review",
@@ -2386,7 +2400,11 @@ const DEFECT_REPORT = {
 } as const;
 
 /** The tool over `daemon` for `active`, refusing to tell the session of an update's answer. */
-const defectTool = (daemon: () => LegionDaemonClient, active: LegionToolSession, env?: NodeJS.ProcessEnv) =>
+const defectTool = (
+  daemon: () => LegionDaemonClient,
+  active: LegionToolSession,
+  env?: NodeJS.ProcessEnv
+) =>
   createLegionTool({
     pi,
     daemon,
@@ -3583,7 +3601,7 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
     dispatch: noDispatch,
-    session: () => ({ kind: "controller", sessionID: "ses_controller" }),
+    session: () => CONTROLLER_SESSION,
   });
 }
 
@@ -3637,7 +3655,8 @@ test("the controller reads the state without a grant and sets an issue's status 
       text: expect.stringContaining("\nissues 1\nLEGION-208 held in_progress\n  hold escalated"),
     },
   ]);
-  expect(calls).toEqual([["state", undefined]]);
+  // The read presents the controller's own credential (contract entry 20261130025255).
+  expect(calls).toEqual([["state", CONTROLLER_READER]]);
   expect(minted).toEqual([]);
 
   // The status write names the last_seq of the reading it was decided on, which the request
@@ -4220,7 +4239,7 @@ test("read_build says the daemon stated no contract, and belongs to the controll
   // The controller holds a claim like any other role, and it is the session that compares two
   // contract numbers when a roll goes wrong (dispatch://INFRA-2694). It reaches no claim grant,
   // so its answer comes from the controller's own branch of the tool.
-  const controller = toolFor({ kind: "controller", sessionID: "ses_controller" });
+  const controller = toolFor(CONTROLLER_SESSION);
   await expect(
     controller.execute("", { op: "read_build" }, undefined, undefined, context("ses_controller"))
   ).resolves.toMatchObject({

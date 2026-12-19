@@ -9,7 +9,7 @@ import (
 )
 
 func TestMergeBotRuntimeControlAnchorsOccurExactlyOnce(t *testing.T) {
-	root := runtimeSource(t)
+	root := runtimeFiles()
 	if len(runtimeControls) == 0 {
 		t.Fatal("runtime control registry is empty")
 	}

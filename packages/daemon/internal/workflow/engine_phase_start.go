@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // followsSignOff takes what the task's move into to finds of the owner's sign-off
@@ -44,7 +44,7 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 		return err
 	}
 	issue, generation := s.issue.Key, s.issue.Generation
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		e.log.Warn(UnprovedStartLine, "issue", issue, "generation", generation, "claim", string(merger), "reason", reason,
 			"sinceBoot", e.unprovedStarts.Add(1))
 	})
@@ -293,7 +293,15 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
+//
+// The check reads the record as the move's start leaves it. A start the fact hands the workflow core
+// (handOff) is made, or held on the core's wait for its agent, only at the fact's settle
+// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
+// read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
+		return nil
+	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
 	if err != nil {
 		return err

@@ -476,16 +476,17 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   have mOwed : ∀ o : Owed, (o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role) = true →
       o.task = T'.id := fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1
   -- a merge the move takes
-  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working) = true
+  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = true
   · obtain ⟨hs, -⟩ := hTake hh' hc' ha hb htk
     subst hs
     exact entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap
       (notRunning _ verifying_ne_running)
-  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working) = false := by simpa using htk
+  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
+    simpa using htk
   -- a merge already made into the issue's base
-  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && working.pullRequest.state == PullRequestMerged &&
-      working.pullRequest.mergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
+      waiting.pullMergedIntoIssueBase) = true
   · obtain ⟨hs, -⟩ := hBase hh' hc' ha hb htk' hmb
     subst hs
     refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
@@ -493,8 +494,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     rintro ⟨-, -, -, -, -, hm, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
     exact hm (by rw [hwstep]; exact hmb.1.1)
-  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && working.pullRequest.state == PullRequestMerged &&
-      working.pullRequest.mergedIntoIssueBase) = false := by simpa using hmb
+  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
+      waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start owed at once
   obtain ⟨hs, -⟩ := hReady hh' hc' ha hb htk' hmb'
   have hSarch : S.ownArchitect = B.s.ownArchitect := by rw [hs]

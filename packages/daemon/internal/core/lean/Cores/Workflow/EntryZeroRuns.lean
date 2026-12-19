@@ -10,9 +10,11 @@ contract of 2026-12-17 11:08Z instead: the loader reads an entry-0 run as its pl
 run of that task, place and role in the generation, and where a later run of the same task, place and role stands, the
 later run is current. LEGION ruled at 12:11Z on how: (1) the loader reads an entry-0 run only at the place its task
 stands; (2) of an entry-0 run and a run of a positive entry of one task, place and role, the loader gives the later
-alone, by the runs' start, so `State.runs` never holds both. Today's loader keeps no entry-0 run of `EntryRuns`
-(`corerun/workflowcore/load.go:489`, and `record.Postgres.EntryRuns` reads `entry > 0`), so a passed task whose only
-run in the generation has entry 0 reads as having none, and the settle returns it (`unreadable`, 06:33Z).
+alone, by the runs' start, so `State.runs` never holds both. The loader keeps the contract
+(`corerun/workflowcore/load.go`, `Core.runs`): beside the runs of `record.Postgres.EntryRuns`, which reads `entry > 0`,
+it reads each entry-0 run that is the latest run of the place its task stands at, in place of an earlier run of the
+same task, place and role. A loader that dropped such a run would read a passed task whose only run in the generation
+has entry 0 as having none, and the settle would return it (`unreadable`, 06:33Z).
 
 The copy reads a place's current run as the run of the highest entry there, the first in `State.runs`' order among runs
 of one entry (`entryRun`, `latestRunAt`, `lastRunOfRole`). That names the loader's current run where the contract holds:
@@ -52,9 +54,10 @@ Where else the copy reads an entry as above 0, and what an entry-0 current run d
   stood together, and a retro report of entry 0 was judged at implementing and refused. (1) reads no entry-0 run at a
   place its task left but the report's own, so they no longer stand together.
 - Rule 8 (`EntryDiffers`, `HANDOFF_STALE_ENTRY`) compares the report's entry with the current run's only where both are
-  above 0, as Go's `record.EntriesDiffer` does for the completion route's entry fence (`intake.EntryFence`), the owed
-  answer and the workflow. So where an entry-0 run is the later, current run, a report of the earlier run's positive
-  entry is not fenced, and a report that names no entry (entry 0) is not fenced against a run of a positive entry.
+  above 0, as the Go core's rule 8 does, and as Go's `record.EntriesDiffer` does for the owed answer
+  (`record.PhaseOwed`), the daemon's wakes and the completion route's merger exception. So where an entry-0 run is the
+  later, current run, a report of the earlier run's positive entry is not fenced, and a report that names no entry
+  (entry 0) is not fenced against a run of a positive entry.
   Rule 8 stands as it is (LEGION 13:10Z): a report naming a positive entry older than an entry-0 current run, reachable
   only after a retro after a close, is taken, a known limit (`Witnesses/EntryZeroRuns.lean`,
   `stale_entry_beside_entry_zero_taken`), which becomes its own change across the shared `EntriesDiffer` only if

@@ -391,9 +391,11 @@ type Store interface {
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
 	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
-	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. It refuses a
-	// record that a list read or a row read made, which loads none of that memory
-	// (PullRequest.SettledHeads).
+	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. A record that does
+	// not say merged, written onto a row that merged, writes nothing: GitHub merges a pull request
+	// once, so it was read before the merge. A merged record written onto a row that merged keeps
+	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
+	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
@@ -895,7 +897,8 @@ type Store interface {
 	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
 	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
 	// issue past the reading takes it. A row another transaction commits while the insert waits on
-	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	// it holds the reading as well, and is answered as it stands. tx runs at read committed
+	// (intake.WriteOwnStatus names it): at repeatable read that insert fails to serialize instead.
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
 	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
 	// once its write is known never to land, so no event of it comes: Dispatch refused that very

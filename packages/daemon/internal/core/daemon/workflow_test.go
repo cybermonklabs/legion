@@ -134,9 +134,9 @@ func TestStepWorkflow(t *testing.T) {
 			if f.Part == daemon.PartWorkflow && f.Issue != wfIssue {
 				t.Fatalf("the core's effect %+v names issue %q, want %q", f, f.Issue, wfIssue)
 			}
-			if f.Part == daemon.PartWorkflow && coreEffects[slices.IndexFunc(coreEffects, func(c workflow.Effect) bool {
+			if f.Part == daemon.PartWorkflow && !reflect.DeepEqual(coreEffects[slices.IndexFunc(coreEffects, func(c workflow.Effect) bool {
 				return c.ID == f.Workflow.ID
-			})] != f.Workflow {
+			})], f.Workflow) {
 				t.Fatalf("the core's effect %+v passed changed", f.Workflow)
 			}
 		}
@@ -309,7 +309,7 @@ func TestStepWorkflow(t *testing.T) {
 		s := wfOpened(l, wfAt(1, wfLine()))
 		for _, e := range []daemon.WorkflowEvent{
 			daemon.WorkflowCoreEvent("LEG-404", workflow.NewReport(5_000, wfReport(workflow.Implementer, "", `{}`))),
-			{Part: "a part no rule names", Issue: wfIssue, Workflow: workflow.NewRestart(5_000)},
+			{Part: "a part no rule names", Issue: wfIssue, Workflow: workflow.NewDelivered(5_000, 1)},
 		} {
 			next, effects := daemon.StepWorkflow(l, s, e)
 			if effects != nil || !reflect.DeepEqual(next, s) {

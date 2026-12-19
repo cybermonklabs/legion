@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -97,8 +99,8 @@ type fleetRig struct {
 	t *testing.T
 	// ctx is the rig's own calls' context — its sweeps, ticks and reads — with a
 	// hold mark of its own, as the orphan sweep's goroutine has in production
-	// (store.ForConcurrentWorker(s.supervisor.ctx)), so the pool refuses one of those calls a
-	// second connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)), so the pool refuses one of those calls a
+	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
 	// (TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -131,14 +133,32 @@ type fleetRig struct {
 // dependency set after the rig is built reaches none of its machines.
 type fleetWiring func(sup *supervisor)
 
-// adoptingAsTheDaemonDoes wires the App identity per role the daemon gives its supervisor
-// (daemon_supervision.go), under which a phase task's send adopts the working copy an issue's roles
-// share (supervise's adopts). It stands in for the one adoptIdentity mints, named for the role's
-// App.
-func adoptingAsTheDaemonDoes(sup *supervisor) {
+// adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
+// for the working copy an issue's roles share (daemon_supervision.go): an App identity per role,
+// under which a phase task's send adopts that working copy first (supervise's adopts), and the
+// daemon's own answer to which claim of an issue is in a turn (claimInTurn), which holds such a
+// send while another role works there. The identity stands in for the one adoptIdentity mints,
+// named for the role's App, as newIssueRig's is.
+//
+// It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
+// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
+// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
+// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
+func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 	}
+	sup.deps.IssueInTurn = sup.claimInTurn
+}
+
+// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
+// and the background read (claimBackgroundWork) over each launch's report in the store the
+// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
+// reads the store of the supervisor that restart builds.
+func adoptingAsTheDaemonDoes(sup *supervisor) {
+	adoptingWithNoBackgroundRead(sup)
+	sup.deps.ClaimActivity = sup.store.ClaimActivity
+	sup.deps.IssueBackgroundWork = sup.claimBackgroundWork
 }
 
 func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
@@ -199,11 +219,12 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
 		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
 		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
 		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
-		Worker: store.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if wire != nil {
 		wire(sup)
@@ -222,7 +243,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		conns.Register(token, workers[token])
 	}
 	records := record.NewStore()
-	rig := &fleetRig{t: t, ctx: store.ForConcurrentWorker(ctx), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
+	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
 		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
 	rig.s = &supervision{
@@ -230,6 +251,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
 		runtime: rt, supervisor: sup,
+		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
@@ -280,11 +302,11 @@ func (r *fleetRig) tick() {
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
 // Handle while the runtime holds its Resume — with a hold mark of its own
-// (store.ForConcurrentWorker), as each of production's goroutines takes. On r.ctx the two would
+// (pg.Worker), as each of production's goroutines takes. On r.ctx the two would
 // share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
-// next read a connection the read does not hold (store.ErrNestedAcquire).
+// next read a connection the read does not hold (poolguard.ErrNestedAcquire).
 func (r *fleetRig) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The fleet rig's own context carries a hold mark, so the pool refuses a second connection to a
@@ -317,9 +339,9 @@ func TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) 
 		what string
 		ctx  context.Context
 	}{{"the rig's own read", rig.ctx}, {"a read on the restarted supervisor's context, a machine goroutine's with no Deps.Worker", rig.sup.ctx}} {
-		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so no test of this rig can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if rig.sup.deps.Worker == nil {
@@ -384,6 +406,7 @@ func (r *fleetRig) restart() *fleetRig {
 		noPod: maps.Clone(r.noPod), wire: r.wire}
 	next.s = &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
+		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
@@ -806,30 +829,27 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 
 // The round serves a worker on the plugin contract it registered with, whatever this daemon's own
 // is: the whole point of the round is that the process pushes its work before it is replaced, and
-// it cannot push without the daemon it already speaks to (api's staleClaim). The worker here has
-// registered on the contract before this daemon's and not yet said it is ready, the one live state
-// in which a stale claim is refused with no round open: one that is ready, idle or in a turn is
-// served until its next task relaunches it. So with no round open its completion is refused the
-// stale-caller 409 — the negative control — and the round is what turns that refusal into the 200
-// a completion needs.
+// it cannot push without the daemon it already speaks to (api's staleClaim). With no round open
+// the same claim is refused the stale-caller 409 — the negative control — and the round is what
+// turns that refusal into the 200 a completion needs.
 func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	// The planner's process registered on the contract before this daemon's, which is what a
-	// deployment's own release leaves running until each pod is replaced, and had not said it is
-	// ready when this daemon started over it.
-	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
-	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
-	if err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
-		t.Fatalf("record the planner registered on the previous contract: %v", err)
+	before := rig.claimOf(fleetIssueB, claim.RolePlanner)
+	m, ok := rig.sup.Machine(before.Token)
+	if !ok {
+		t.Fatalf("%s's planner is not supervised", fleetIssueB)
 	}
-	rig = rig.restart()
-	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.State != supervise.StateRegistered || c.PluginContract != api.DaemonAPIVersion()-1 {
-		t.Fatalf("the planner is %s at contract %d after the restart, want registered at %d: this case proves nothing",
-			c.State, c.PluginContract, api.DaemonAPIVersion()-1)
+	// The planner's process registered on the contract before this daemon's, which is what a
+	// deployment's own release leaves running until each pod is replaced.
+	if err := m.Handle(rig.ctx, supervise.RequestRegister{
+		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
+		CapabilityHash: []byte("previous-contract"), PluginContract: api.DaemonAPIVersion() - 1,
+	}); err != nil {
+		t.Fatalf("register the planner on the previous contract: %v", err)
 	}
 
 	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned")
@@ -857,22 +877,27 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
 }
 
-// An update round's asks adopt nothing, so none of them moves the working copy under another
-// role's turn. Every role of an issue works one jj workspace, and a task that adopts it snapshots
-// that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@` under whoever
-// is working there, so the daemon adopts only for a task that names a phase (supervise's adopts).
-// A round's ask is no task at all: the sweep publishes it to each role's own Envoy topic
-// (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process and adopts
-// nothing, whoever is in a turn. So with the implementer in the turn of its own phase task, the
-// architect and the planner record the round and are sent nothing, and the end of the
+// An update round's asks adopt nothing, so none of them waits on another role's turn or moves the
+// working copy under one. Every role of an issue works one jj workspace, and a task that adopts it
+// snapshots that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@`
+// under whoever is working there, so the daemon adopts only for a task that names a phase and
+// holds such a task while another claim of the issue is in a turn (supervise's adopts
+// and sendPending). A round's ask is no task at all: the sweep publishes it to each role's own
+// Envoy topic (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process
+// and adopts nothing, whoever is in a turn. So with the implementer in the turn of its own phase
+// task, the architect and the planner record the round and are sent nothing, and the end of the
 // implementer's turn queues nothing for the round either, with no adoption beyond the one its
 // phase task made.
 //
 // The releases those projects' daemons ran, from before cybermonklabs/legion#2539, adopted before
-// every send, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and LINUX-1498 each
-// recorded: a round opened while the implementer was mid-turn, and the other roles' asks adopted
-// the working copy under that turn (dispatch://INFRA-2695). The rig is wired as the daemon wires
-// its supervisor (adoptingAsTheDaemonDoes).
+// every send and held none, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and
+// LINUX-1498 each recorded: a round opened while the implementer was mid-turn, and the other
+// roles' asks adopted the working copy under that turn (dispatch://INFRA-2695). The rig is wired
+// as the daemon wires its supervisor (adoptingAsTheDaemonDoes), so who is in a turn is the
+// daemon's own answer (claimInTurn), read from the machines the round posts to, and so is which
+// claim's background work holds a phase task (claimBackgroundWork), read from the rig's store. No
+// role has reported background work or taken a turn when the implementer's task goes, so that read
+// holds nothing, and no task follows the implementer's turn for the grace its end gets to hold.
 func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newWiredFleetRig(t, adoptingAsTheDaemonDoes,
@@ -883,7 +908,8 @@ func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testi
 	others := []claim.Role{claim.RoleArchitect, claim.RolePlanner}
 
 	// The implementer is in the turn of its own phase task, as it is while it writes the plan's
-	// work. That task adopts the working copy under the implementer's App. It is handed to the
+	// work. That task adopts the working copy under the implementer's App, and it is the one task
+	// here that may: no other claim of the issue was in a turn when it went. It is handed to the
 	// machine directly as setup, since the rig runs no outbox; what the test checks, the round's
 	// asks, the real sweep builds.
 	const phaseTask = "outbox:1"
@@ -929,8 +955,9 @@ func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testi
 	}
 
 	// The turn ends as Oh My Pi reports it, through the inbox the worker's stream feeds: the
-	// agent_end, and behind it the result of the prompt whose turn it was, which retires the phase
-	// task. Nothing of the round takes the slot that frees.
+	// agent_end, which the daemon tells the issue's other claims of (wakeIssue), and behind it the
+	// result of the prompt whose turn it was, which retires the phase task. Nothing of the round
+	// takes the slot that frees.
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
 	rig.sup.post(implementer, supervise.StreamPromptResult{Claim: implementer, DeliveryID: phaseTask, AgentInvoked: true})
 	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {

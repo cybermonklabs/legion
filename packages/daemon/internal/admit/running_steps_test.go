@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -35,7 +36,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -331,6 +332,14 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // claim starts nothing.
 func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
+	// The workflow core decides every start of a step (INFRA-3570 S2), and it models one step at a
+	// task's place: under its input contract no task's place holds a join, since plan.Refusals
+	// refuses every join of steps, and the core's line has no Together. A start of a join's later
+	// step is handed to the core at a place its task does not stand at, and the core makes nothing
+	// of it, so this test of a joined plan the daemon cannot register is off until the change that
+	// turns joins back on gives the core's busy read LineStep.Together and Task.JoinReported (CHECK's
+	// S2 Go note, §1.4 (a)).
+	t.Skip("joins are outside the S2 core's input contract: plan.Refusals refuses every join (INFRA-3570 S2)")
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()

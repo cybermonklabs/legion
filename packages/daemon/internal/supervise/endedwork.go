@@ -32,8 +32,6 @@ import (
 //   - A death the runtime read a plain cause of (Death), of a claim holding a task: recordEnd
 //     records it whatever it cut off, untold, so the role's next task says what killed the
 //     process (dispatch://INFRA-1117 R9).
-//   - A stale-plugin relaunch (endStalePlugin) of a claim holding a task: recordEnd records it
-//     whatever it ended, untold, so the task the replacement is sent says why its process changed.
 //   - An end from outside the pod (FromOutside, markFromOutside) and a displacement (Displaced,
 //     markDisplaced, but not over an end already decided): each leaves a record of its launch's
 //     end typed as its judgement, so every later report of the launch reads that judgement
@@ -146,10 +144,9 @@ type EndedWork struct {
 	// false death's marks go with it. Where the read puts back an earlier launch's record
 	// (Earlier), it puts SentAgain on that record, and restores that end's marks to its task only
 	// where the take-back saved them (TookBackEarlierTask), so the sent-again sentence follows
-	// that end's words where that end still tells. The mark goes with the task's id wherever a
-	// prompt of the task comes to nothing and the task goes back to waiting under a new id
-	// (takeBackPending), as the telling of a record does (moveTelling), and wherever a send
-	// rewrites the task under a new id for the news it carries (rewritePending), so a provider
+	// that end's words where that end still tells. The mark names the task's id, which the task
+	// keeps wherever a prompt of it comes to nothing and it goes back to waiting (takeBackPending)
+	// and wherever a send rewrites it for the news it carries (rewritePending), so a provider
 	// error's retry, the send after a busy answer and the send of the task as the record reads now
 	// carry the sentence too. A later death keeps it, since that death can be false as well: the
 	// record that death writes carries it (recordEnd), the judgement that types a record leaves it
@@ -160,11 +157,12 @@ type EndedWork struct {
 	// in the claim's JSON with the rest of the record, and an earlier daemon reading the row
 	// passes over the key, so a rollback loses the sentence alone.
 	SentAgain string `json:"sentAgain,omitempty"`
-	// TookBack is the id the take-back of a death died judged gave the task it took back
-	// (interrupted), written on that death's record where it keeps an earlier launch's (Earlier).
+	// TookBack is the id of the task the take-back of a death died judged took back (interrupted),
+	// written on that death's record where it keeps an earlier launch's (Earlier) and only where
+	// that take-back's write landed.
 	// Such a record can say the task's turn was cut off where either end cut it (joined), and the
 	// task can carry the marks of the earlier end's take-back whether that end is told or not, so
-	// neither says which end took the task back; the id does, on the daemon that judged the death
+	// neither says which end took the task back; this does, on the daemon that judged the death
 	// and after a restart, for a verdict that finds the process running (reportedProcess). A
 	// record of a death that keeps no earlier one says it by its turn, the task's mark and the
 	// task's confirmation (TaskTurn, Delivery.Interrupted, Delivery.ConfirmedAt): a take-back that
@@ -177,8 +175,8 @@ type EndedWork struct {
 	// interrupted by Earlier, and the daemon that took it back had taken no clean result of the
 	// prompt the take-back replaced (interrupted, Machine.ranTask): a turn that ran that prompt to
 	// its result was not interrupted. ranTask is memory only, so after a restart between that
-	// result and the take-back the flag is set, as for a result the take-back makes stale, and the
-	// task sent again tells that end again with its interruption. TaskTurn alone does not
+	// result and the take-back the flag is set, and the task sent again tells that end again with
+	// its interruption. TaskTurn alone does not
 	// identify the delivery: a newer task can replace the interrupted task while the earlier
 	// record stands. A running read uses this flag to restore the earlier marks only on the same
 	// task. It is stored in the claim's JSON; an earlier daemon ignores it.
@@ -200,7 +198,7 @@ type EndedWork struct {
 	// (dispatch://INFRA-1117 R9), and nothing of the false death: a task the take-back sent again
 	// goes behind it (Delivery.message). Put back told, it keeps the id of the confirmation that
 	// told it, so where the take-back was refused, that prompt's result that takes the task back,
-	// a provider error or one that ran no turn, takes the telling back too (moveTelling), and the
+	// a provider error or one that ran no turn, takes the telling back too (untellBy), and the
 	// retry tells it again in its own sentence, as with no false death; a task sent again tells
 	// nothing of it. Only a record of the claim's launch is read for it, so the record kept here
 	// keeps no Earlier of its own, and a claim handed out of the machine holds a copy of it (clone,
@@ -495,9 +493,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
 // process ran at a head the record had left (endReviewTurn): that turn may have been a request the
 // process could not read, and the record's sentence is what prompts the next process to do it at
-// the recorded head (queueRelaunch). So does a stale-plugin relaunch of a claim holding a task
-// (endStalePlugin): the record goes in front of that task, telling the replacement why its
-// process changed. A record still untold is replaced as the union of the two (joined).
+// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
+// (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
@@ -593,7 +590,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := cause == endReviewTurn || ((ended.Death != "" || cause == endStalePlugin) && HoldsTask(m.claim.Pending))
+	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}
@@ -628,11 +625,11 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 // record its end before they take its task back (died, recordDisplaced). Each takes a confirmed
 // task back whatever the claim's state — died and endedFromOutside at once, displaced first thing
 // in its replacement (replaceProcess, replaceNow) — so the task is marked here as taken by this
-// decision (Machine.cutTurnOf), under the id it still holds, and the record says its turn was cut
-// off as the record of a let-go that follows its take-back says it. The take-back then moves the
-// mark to the id it gives the task (interrupted), and letGo clears it with the process. A
-// take-back the store refuses leaves the mark on the task it left confirmed, which no later
-// let-go of this process reads while the record of this launch stands (EndedWork.Generation);
+// decision (Machine.cutTurnOf), and the record says its turn was cut off as the record of a let-go
+// that follows its take-back says it. The take-back keeps the mark on the task's id (interrupted),
+// and letGo clears it with the process. A take-back the store refuses leaves the mark on the task
+// it left confirmed, which no later let-go of this process reads while the record of this launch
+// stands (EndedWork.Generation);
 // a verdict that finds the process running, after which a later end records afresh
 // (EndedWork.Outlived), clears the mark with the judgement it ends (reportedProcess).
 // death, fromOutside, displaced and died are recordEnd's.

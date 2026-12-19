@@ -29,6 +29,56 @@ func onMainWords(task string, failed []string) string {
 		"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded.", task, failed)
 }
 
+// ownOnMainWords is the words of a refused failure that would send back task, whose own pull request
+// merged to main (ownOnMainFailure, LEGION 2026-12-17 22:52Z).
+func ownOnMainWords(task string) string {
+	return fmt.Sprintf("task %s's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. "+
+		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
+}
+
+// failureOnMainWords is the words told the reviewer of task where a review of the pull request pull
+// at head requested changes and every task the review fails, failed, is on main by its own pull
+// request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)).
+func failureOnMainWords(pull, head, task string, failed []string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, task, failed)
+}
+
+// linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull
+// request pull at head requested changes and task's own pull request holds no decision of the round,
+// so the request names no task (LEGION 2026-12-17 22:48Z, (iv)).
+func linkedUndecidedWords(pull, head, task string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and task %s's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. "+
+		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)
+}
+
+// closedPullRequestWords is the words of the refusal of task's completion on a pull request closed
+// without merging, pr the closed pull request as the state holds it: the route's words, with the
+// reason.
+func closedPullRequestWords(task string, pr PullRequest) string {
+	return fmt.Sprintf("pull request %s of task %s is closed without merging, so this completion cannot move the task; nothing was recorded. "+
+		"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.",
+		prName(pr.Repo, pr.Number), task)
+}
+
+// mergedAtAnotherHeadWords is the words of the refusal of task's completion at commit on a pull
+// request merged at another head, pr the merged pull request as the state holds it: they name the
+// merged head.
+func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
+	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
+		"If %s holds your work, complete again with a report whose head is %s; otherwise your architect decides this issue's phase.",
+		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head)
+}
+
+// settledPullRequestWords is the words of implementsOnSettledPullRequest's refusal of task's
+// completion at commit.
+func settledPullRequestWords(task, commit string, pr PullRequest) string {
+	if pr.State == PullRequestClosed {
+		return closedPullRequestWords(task, pr)
+	}
+	return mergedAtAnotherHeadWords(task, commit, pr)
+}
+
 func inputHeadWords(input, issue, verdict, head, source, task string) string {
 	return fmt.Sprintf("Task %s of %s %s attestation at head %s (implementation head %s). Task %s needs its work. "+
 		"Your step and session are unchanged. Decide when to take this head. Preserve your own commits.", input, issue, verdict, head, source, task)

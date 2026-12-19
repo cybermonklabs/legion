@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,11 +26,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_workflowcore_test", m.Run)) }
+// workflowcoreTestParallelism is how many of this package's tests run at once when the command line
+// names no -parallel. Each test clones a database of its own (newRig, testpg.ClonePool) and opens
+// pools on it, and go test's default of GOMAXPROCS would run every one of them at once: hundreds on
+// a dev box, which opens more connections than a test server allows (SQLSTATE 53300, too many
+// clients) and, beside the other packages of a whole run, more shared memory than its /dev/shm
+// holds. Four is the CI runner's own count, the one the module's other database packages hold
+// (internal/workflow's workflowTestParallelism among them).
+//
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+const workflowcoreTestParallelism = 4
+
+// TestMain sets this package's default -parallel (workflowcoreTestParallelism) and drops the
+// migrated template newRig clones its databases from (testpg.Main).
+func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(workflowcoreTestParallelism)); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+}
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default
 // plan (the task default on today's steps: planner, implementer, tester, reviewer, the owner's
@@ -39,8 +62,12 @@ const issueKey = "LEGION-208"
 var epoch = time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)
 
 type rig struct {
-	t     *testing.T
-	pool  *pgxpool.Pool
+	t    *testing.T
+	pool *pgxpool.Pool
+	// facts is pool through the daemon's counted hand-out (testpg.Counted): a fact's lock needs a
+	// connection counted in facts (#9158), so each runner and each transaction that applies a fact
+	// takes it. Seeding and the outbox's own writes take no fact lock and read pool itself.
+	facts store.TxPool
 	clock *clocktest.Fake
 	// reads is each pull request whose merge state the rig's engines asked GitHub for.
 	reads chan engine.PullRequestKey
@@ -55,7 +82,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: testpg.Counted(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).
@@ -115,7 +142,7 @@ func (r *rig) adapter() workflowcore.Core {
 
 // runner is a new runner of a new adapter on the rig's clock.
 func (r *rig) runner() *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	return workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
+	return workflowcore.Runner(r.facts, r.adapter()).WithClock(r.clock)
 }
 
 func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.WorkflowEffect] {

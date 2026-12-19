@@ -34,7 +34,7 @@ func endStepClaims(effects []workflow.Effect) []string {
 
 // A settle before a start ends every open run of the place starting again, whatever its generation.
 func TestSettleStartEndsEveryRunOfTheStartingPlace(t *testing.T) {
-	next, effects := workflow.Step(gen0SettleState(0), workflow.NewSettleStart(300, "a", 1))
+	next, effects := workflow.Step(gen0SettleState(0), workflow.NewSettleStartAgain(300, "a", 1, 0, ""))
 	claims := endStepClaims(effects)
 	if len(claims) != 2 || len(next.OpenRuns) != 0 {
 		t.Fatalf("generation 0: end_step claims = %v, open runs left = %+v; want both runs ended and none left; effects = %+v",
@@ -44,7 +44,7 @@ func TestSettleStartEndsEveryRunOfTheStartingPlace(t *testing.T) {
 
 // The same runs at generation 1, where no end_step of the pass can be read as a move's.
 func TestSettleStartEndsEveryRunOfTheStartingPlaceAtGenerationOne(t *testing.T) {
-	next, effects := workflow.Step(gen0SettleState(1), workflow.NewSettleStart(300, "a", 1))
+	next, effects := workflow.Step(gen0SettleState(1), workflow.NewSettleStartAgain(300, "a", 1, 0, ""))
 	claims := endStepClaims(effects)
 	if len(claims) != 2 || len(next.OpenRuns) != 0 {
 		t.Fatalf("control: end_step claims = %v, open runs left = %+v; effects = %+v", claims, next.OpenRuns, effects)

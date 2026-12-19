@@ -299,7 +299,7 @@ type leftConn struct {
 	onPrompt func()
 }
 
-func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.mu.Lock()
 	hook := c.onPrompt
 	c.onPrompt = nil
@@ -844,7 +844,7 @@ func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 // role's read_record reads the body: plain JSON. It is nil where the record names none.
 func (r *leftRig) claimLeft(key string) map[string]any {
 	r.t.Helper()
-	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, "")
+	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, leftOperatorToken)
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("the record of %s = %d, want 200; body %s", key, recorder.Code, recorder.Body)
 	}
