@@ -82,8 +82,14 @@ oci.pull(
 use_repo(
     oci,
     "ci_busybox",
+    "ci_busybox_linux_amd64",
+    "ci_busybox_linux_arm64_v8",
     "ci_nats_2_10",
+    "ci_nats_2_10_linux_amd64",
+    "ci_nats_2_10_linux_arm64_v8",
     "ci_pgvector_textsearch",
+    "ci_pgvector_textsearch_linux_amd64",
+    "ci_pgvector_textsearch_linux_arm64",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
