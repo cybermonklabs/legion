@@ -90,9 +90,6 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
-// resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
-// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
