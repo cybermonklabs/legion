@@ -3515,14 +3515,20 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	} else {
 		trace := searchTraceOf(ctx)
 		open := trace.statementStep()
-		exact := min(bound, s.exactReadBound(parameters))
-		response, err = s.runKeywordPass(ctx, parameters, statement, exact,
-			searchKeywordRead{step: searchStepBM25Read, read: readBM25})
-		if deadline, ok := ctx.Deadline(); ok {
-			bound = min(bound, time.Until(deadline))
+		capped := parameters.engine != nil && parameters.engine.writesPhrase
+		if !capped {
+			exact := min(bound, s.exactReadBound(parameters))
+			response, err = s.runKeywordPass(ctx, parameters, statement, exact,
+				searchKeywordRead{step: searchStepBM25Read, read: readBM25})
+			if deadline, ok := ctx.Deadline(); ok {
+				bound = min(bound, time.Until(deadline))
+			}
+			capped = searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond
+			if capped {
+				trace.reopenStatement(open)
+			}
 		}
-		if searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond {
-			trace.reopenStatement(open)
+		if capped {
 			response, err = s.runKeywordPass(ctx, parameters, statement, bound,
 				searchKeywordRead{step: searchStepBM25Capped, read: readCappedBM25})
 		}
