@@ -1182,6 +1182,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseActs": [
         "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressCloseAvail": [
         "Cores.Workflow.C5",
@@ -1227,6 +1228,7 @@ MODULES = {
         "Cores.Workflow.ProgressCloseSettle",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWhole",
+        "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",

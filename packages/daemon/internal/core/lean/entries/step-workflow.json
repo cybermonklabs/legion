@@ -6333,9 +6333,24 @@
       "test": "TestLean_Progress_Close_ActsControl_midU_acts"
     },
     {
+      "name": "Workflow.Progress.Close.ActsControl.postU_acts",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_postU_acts"
+    },
+    {
+      "name": "Workflow.Progress.Close.ActsControl.closeU_ok",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_closeU_ok"
+    },
+    {
       "name": "Workflow.Progress.Close.ActsControl.no_acts_release",
       "module": "Cores.Workflow.ProgressCloseActs",
       "test": "TestLean_Progress_Close_ActsControl_no_acts_release"
+    },
+    {
+      "name": "Workflow.Progress.Close.ActsControl.between_acts",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_between_acts"
     },
     {
       "name": "Workflow.Progress.Close.ActsControl.acts_hold",
@@ -6343,9 +6358,19 @@
       "test": "TestLean_Progress_Close_ActsControl_acts_hold"
     },
     {
+      "name": "Workflow.Progress.Close.ActsControl.acts_unoccupied",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_acts_unoccupied"
+    },
+    {
       "name": "Workflow.Progress.Close.ActsControl.acts_held_move",
       "module": "Cores.Workflow.ProgressCloseActs",
       "test": "TestLean_Progress_Close_ActsControl_acts_held_move"
+    },
+    {
+      "name": "Workflow.Progress.Close.ActsControl.acts_progress",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_acts_progress"
     },
     {
       "name": "Workflow.Progress.Close.agentAvailable_frame",
@@ -7163,6 +7188,11 @@
       "test": "TestLean_Progress_startReady_releases"
     },
     {
+      "name": "Workflow.Progress.startReadyJoin_releases",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_startReadyJoin_releases"
+    },
+    {
       "name": "Workflow.Progress.engineMove_releases",
       "module": "Cores.Workflow.ProgressRelease",
       "test": "TestLean_Progress_engineMove_releases"
@@ -7451,6 +7481,16 @@
       "name": "Workflow.Progress.actsL_of_actsOK",
       "module": "Cores.Workflow.ProgressStated",
       "test": "TestLean_Progress_actsL_of_actsOK"
+    },
+    {
+      "name": "Workflow.Progress.actsThen_of_actsThenL",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_actsThen_of_actsThenL"
+    },
+    {
+      "name": "Workflow.Progress.actsThenL_of_actsThen",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_actsThenL_of_actsThen"
     },
     {
       "name": "Workflow.Progress.factActs_of_L",
