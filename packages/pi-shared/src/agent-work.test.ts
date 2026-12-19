@@ -797,6 +797,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
         ...Array.from({ length: 4_095 }, (_, index) => ({ call: `J${index}`, job: `j${index}` })),
       ],
       calls: { A: undefined, B: "completed" },
+      listed: { A: [["c1"], []], B: [["c1"], ["c1"]] },
     },
   ],
 ];
@@ -958,5 +959,18 @@ describe("the status and end of a call's result", () => {
       "incomplete",
       "incomplete",
     ]);
+  });
+
+  test("a subagent's card reads a call with no result to it as its page does, incomplete once the subagent ended, though the work the call started completed", () => {
+    const work = new AgentWork<Facts>();
+    work.child("c1", "K", () => ({ title: "nested" }), { at: 1 });
+    work.ended("c1", { at: 2, state: "completed" });
+    expect(work.callStatus("K")).toBe("completed");
+    expect([
+      cardCallStatus(work, "K", "in_progress", false, true),
+      cardCallStatus(work, "K", undefined, false, true),
+      cardCallStatus(work, "K", "in_progress", false, false),
+      cardCallStatus(work, "K", "completed", true, true),
+    ]).toEqual(["incomplete", "incomplete", "in_progress", "completed"]);
   });
 });

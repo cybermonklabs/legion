@@ -45,11 +45,12 @@ export function settledCallStatus(
 }
 
 /**
- * The status a subagent's card gives one of the subagent's own calls, as its page gives it: the
- * status of the work the call started, else `own`, the call's own (`AgentWork.result`), and
- * `incomplete` in place of an open status where no result answered the call (`answered`) and the
- * subagent has ended (`childEnded`, `settledCallStatus`). `work` is what the subagent's own records
- * say of the work its calls started.
+ * The status a subagent's card gives one of the subagent's own calls, as its page gives it: where a
+ * result answered the call (`answered`), the status of the work the call started, else `own`, the
+ * call's own (`AgentWork.result`); where none did, `own`, read as a call with no result
+ * (`settledCallStatus`), `incomplete` in place of an open status once the subagent has ended
+ * (`childEnded`), as the call that never returned reads on the page. `work` is what the subagent's
+ * own records say of the work its calls started.
  */
 export function cardCallStatus<T>(
   work: AgentWork<T>,
@@ -58,11 +59,7 @@ export function cardCallStatus<T>(
   answered: boolean,
   childEnded: boolean
 ): AgentStreamToolStatus | undefined {
-  const status =
-    own === undefined
-      ? work.callStatus(toolCallId)
-      : work.result(toolCallId, { status: own }).status;
-  return settledCallStatus(status, childEnded && !answered);
+  return answered ? (work.callStatus(toolCallId) ?? own) : settledCallStatus(own, childEnded);
 }
 
 /** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
@@ -153,6 +150,11 @@ function ends(work: Work, end: AgentWorkEnd): boolean {
   );
 }
 
+/** The key of the call `toolCallId` that a resume moved the child `id` away from (`#movedAway`). */
+function movedKey(toolCallId: string, id: string): string {
+  return JSON.stringify([toolCallId, id]);
+}
+
 /**
  * The state of one session's work, derived in this one place from the lifecycle events its
  * runtime's adapter reads from the runtime's records. Work is anything that can outlive its call's
@@ -185,6 +187,10 @@ export class AgentWork<T> {
   readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
   /** Each call the current event moved a child's run away from (`resumed`). */
   readonly #relisted = new Set<string>();
+  /** Each call a resume moved a child's run away from, with that child (`movedKey`), the newest
+   *  `REMEMBERED`: kept apart from the call's own record, which the module lets go of past its
+   *  bound while the call's result can still be drawn. */
+  readonly #movedAway = new Set<string>();
   readonly #limit: number;
   readonly #forget: AgentWorkOptions<T>["forget"];
   readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
@@ -372,14 +378,10 @@ export class AgentWork<T> {
    * The ids of `children`, the children the result of the call `toolCallId` names, that the result
    * lists: each but one whose run that call ran and a later call resumed (`resumed`), whose card
    * now draws that later run, under the call that resumed it. A call that only links children
-   * (`linked`) lists every one, and so does a call whose child the module no longer knows by id.
+   * (`linked`) lists every one.
    */
   listedChildren(toolCallId: string, children: readonly string[]): string[] {
-    const ran = this.#calls.get(toolCallId)?.ends;
-    return children.filter((id) => {
-      const under = this.#work(id)?.toolCallId;
-      return ran?.has(id) !== true || under === undefined || under === toolCallId;
-    });
+    return children.filter((id) => !this.#movedAway.has(movedKey(toolCallId, id)));
   }
 
   /**
@@ -404,6 +406,11 @@ export class AgentWork<T> {
     const before = this.#calls.get(work.toolCallId);
     if (before !== undefined) before.held -= 1;
     this.#relisted.add(work.toolCallId);
+    this.#movedAway.add(movedKey(work.toolCallId, id));
+    if (this.#movedAway.size > REMEMBERED) {
+      const oldest = this.#movedAway.values().next().value;
+      if (oldest !== undefined) this.#movedAway.delete(oldest);
+    }
     work.toolCallId = toolCallId;
     work.startedAt = at;
     this.#add(work);
@@ -453,6 +460,7 @@ export class AgentWork<T> {
     this.#calls.clear();
     this.#owned.clear();
     this.#touched.clear();
+    this.#movedAway.clear();
     this.#omitted = 0;
     this.#runningOmitted = 0;
     this.#goneAt = undefined;
