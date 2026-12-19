@@ -194,7 +194,10 @@ let noFixes: string[] = [];
 let noFixesGrouped: string[] = [];
 let noCounts: string[] = [];
 const read = fakeDispatchRead(script, dir, [project, key]);
-async function render(plans: ProjectPlans): Promise<string[]> {
+/** `dispatch plans` of `plans`, as the fake's plans route answers it. The fake holds a route's
+ *  answer to the /api/v1 document, which declares what this tree's Dispatch answers, so an
+ *  `older` Dispatch's answer goes through the fake's handler, which holds no answer to it. */
+async function render(plans: ProjectPlans, older = false): Promise<string[]> {
   const rendered = await executeDispatchTool({
     tool: "dispatch_plans",
     args: { project, since: "1970-01-01T00:00:00Z" },
@@ -206,8 +209,11 @@ async function render(plans: ProjectPlans): Promise<string[]> {
     exec: async (file, argv) => {
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
-    fetchImpl: fakeDispatchFetch({ routes: { [`/api/v1/projects/${project}/plans`]: plans } })
-      .fetchImpl,
+    fetchImpl: fakeDispatchFetch(
+      older
+        ? { handler: () => Response.json(plans) }
+        : { routes: { [`/api/v1/projects/${project}/plans`]: plans } }
+    ).fetchImpl,
   });
   return rendered.text.split("\n");
 }
@@ -215,9 +221,9 @@ beforeAll(async () => {
   [whole, grouped, noFixes, noFixesGrouped, noCounts] = await Promise.all([
     render(answer),
     render(groupedAnswer),
-    render(beforeFixes(answer)),
-    render(beforeFixes(groupedAnswer)),
-    render(beforeCounts(answer)),
+    render(beforeFixes(answer), true),
+    render(beforeFixes(groupedAnswer), true),
+    render(beforeCounts(answer), true),
   ]);
   line42 = whole.find((line) => line.startsWith(`${key} `)) ?? "";
 });

@@ -13,8 +13,6 @@
 // packages/daemon/docker/worker.Dockerfile), so such an import still builds there.
 package httpoutage
 
-import "net/http"
-
 // Is reports whether status is a server that could not answer the request now: any 5xx, a 408
 // and a 429. The set is closed: every other status is the server's answer, whatever its body
 // says, which asking again repeats. A 501 and a 505 are in it though RFC 9110 lets a server send
@@ -22,6 +20,5 @@ import "net/http"
 // of the server sends either, and each reader's retry is bounded. A reader whose own contract
 // says otherwise for one of them says so where it reads it.
 func Is(status int) bool {
-	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout ||
-		status == http.StatusTooManyRequests
+	return status >= 500 || status == 408 || status == 429
 }

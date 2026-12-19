@@ -68,11 +68,12 @@ So a role's rows read `unchecked` from its ready until its first idle measuremen
 A check that fails, throws or runs past its budget is a failing row carrying the reason, never a stopped session, and the daemon normalises what arrives (a live row the session left out reads `not
 reported by this session`, a name the table has no live row for is dropped, a detail is one line with every credential it quotes redacted, cut at 1024 bytes) and never refuses a ready for what it reports.
 The state route requires a valid daemon credential.
-The extension still cleans each detail before it sends the report, and the daemon cleans each report it reads from the store at boot.
-The cleaning covers the fixed list of shapes in `packages/contracts/fixtures/capability-redaction.json` and nothing else:
+The daemon cleans each detail it takes, and each report it reads from the store at boot; the extension sends each detail as its check found it.
+The cleaning covers the fixed list of shapes in `packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json` and nothing else:
 after a `Bearer` or an API-key label the word up to the next whitespace or quote is masked, whatever its shape, except a trailing run of backslashes, closing brackets and `,;:.!?`, which stays outside the word where only whitespace, a quote or the line's end follows it;
 such a run that any other character follows is masked with the word;
 a secret that no named pattern marks, such as a positional argument (`mysql -p hunter2`, `curl -u user:pw`), is not masked.
+Beside that table, `capability-redaction-branches.json` holds the upstream text each check quotes, and `capability-redaction-long-inputs.json` long details that hold no credential, each with what the daemon cleans it to.
 A boot's ready and the ready after a regained Envoy role carry no report at all, and the controller measures nothing and sends none.
 Each row's check, and the fact a passing one reports:
 

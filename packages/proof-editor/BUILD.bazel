@@ -16,6 +16,7 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "//:contracts_generation_inputs",
         "//:biome_config",
         "//:bun.lock",
         "//:package.json",
@@ -30,17 +31,25 @@ bun_test(
         "//patches:tree",
     ],
     git_index = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# tsconfig.json, which takes src/, tests/ and scripts/).
+# Job test-arm64: the package's typecheck (`bun run typecheck`: the root contract command, then tsc
+# over tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

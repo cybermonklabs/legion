@@ -20,7 +20,7 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
 - A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, and for `signin-scopes` contracts and cipher-client first.
-  It runs neither the dashboard's bundle build nor, for `signin-scopes`, contracts' `gen:go` and the Go builds after it.
+  It runs neither the dashboard's bundle build nor, for `signin-scopes`, a Go build: its root contract command reuses the generation action's outputs.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 

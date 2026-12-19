@@ -33,8 +33,9 @@ type jsonShape struct {
 	exclusiveMinimum *float64
 }
 
-// dispatchShapes is the schema's $defs: event, messageDelivery, commentDelivery, messagePayload and
-// commentPayload.
+// dispatchShapes is the schema's $defs, each named after the zod schema it is rendered from:
+// DispatchEvent, DispatchTargetedMessageDelivery, DispatchTargetedCommentDelivery,
+// DispatchTargetedMessagePayload and DispatchTargetedCommentPayload.
 var dispatchShapes = mustDispatchShapes(dispatchFrameSchemaJSON)
 
 func mustDispatchShapes(text string) map[string]*jsonShape {
@@ -45,7 +46,13 @@ func mustDispatchShapes(text string) map[string]*jsonShape {
 		panic(fmt.Sprintf("contracts: the Dispatch frame schema does not read: %v", err))
 	}
 	shapes := map[string]*jsonShape{}
-	for _, name := range []string{"event", "messageDelivery", "commentDelivery", "messagePayload", "commentPayload"} {
+	for _, name := range []string{
+		"DispatchEvent",
+		"DispatchTargetedMessageDelivery",
+		"DispatchTargetedCommentDelivery",
+		"DispatchTargetedMessagePayload",
+		"DispatchTargetedCommentPayload",
+	} {
 		raw, ok := document.Defs[name]
 		if !ok {
 			panic("contracts: the Dispatch frame schema has no $defs." + name)
@@ -258,19 +265,19 @@ func DispatchPayloadIsEvent(payload []byte) bool {
 		return false
 	}
 	if _, targeted := frame["delivery"]; !targeted {
-		return dispatchShapes["event"].holds(value)
+		return dispatchShapes["DispatchEvent"].holds(value)
 	}
 	event, eventIsObject := frame["event"].(map[string]any)
-	if !eventIsObject || !dispatchShapes["event"].holds(event) {
+	if !eventIsObject || !dispatchShapes["DispatchEvent"].holds(event) {
 		return false
 	}
-	comment := dispatchShapes["commentDelivery"].holds(frame["delivery"])
-	message := !comment && dispatchShapes["messageDelivery"].holds(frame["delivery"])
+	comment := dispatchShapes["DispatchTargetedCommentDelivery"].holds(frame["delivery"])
+	message := !comment && dispatchShapes["DispatchTargetedMessageDelivery"].holds(frame["delivery"])
 	switch event["type"] {
 	case "message.created":
-		return message && dispatchShapes["messagePayload"].holds(event["payload"])
+		return message && dispatchShapes["DispatchTargetedMessagePayload"].holds(event["payload"])
 	case "comment.created":
-		return comment && dispatchShapes["commentPayload"].holds(event["payload"])
+		return comment && dispatchShapes["DispatchTargetedCommentPayload"].holds(event["payload"])
 	}
 	return false
 }

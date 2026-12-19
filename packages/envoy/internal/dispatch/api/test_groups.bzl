@@ -284,7 +284,6 @@ NO_DATABASE = [
     "TestTheClientLiveFixturesAreFramesTheSocketReads",
     "TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest",
     "TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone",
-    "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites",
     "TestTheContractRequiresTheRoleAndTheSessionOfEachHolder",
     "TestTheCountLabelGuardSeesALabelOutOfPlace",
     "TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound",

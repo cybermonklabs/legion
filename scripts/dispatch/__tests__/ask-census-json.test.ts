@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Actor } from "@legion/contracts/dispatch-api";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import type { Actor } from "../../../packages/contracts/src/dispatch-api";
 import {
   applyCodes,
   type CensusAsk,

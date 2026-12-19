@@ -1,4 +1,4 @@
-import type { MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotStagingsV2 } from "@legion/contracts/generated/dispatch-api-v2";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";

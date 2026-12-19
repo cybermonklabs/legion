@@ -1,0 +1,60 @@
+{
+  "//": "R44 (dispatch://INFRA-6472/spec#b-same-output): each old copy this directory holds, by its row of the Verification table \"Same output (R44)\", its path at the merge base and its symbol, with its line range for a part of a function and, where the move renamed it, its name and file here. oldreaders_test.go holds them, moved unchanged. readers_test.go is row 10d's comparison test, over testdata/capability-redaction.json, the merge base's packages/contracts/fixtures/capability-redaction.json kept as its data; cleandetail_test.go is row 10a's Go side, whose old copy is in packages/pi-legion/src/sameoutput.",
+  "merge_base": "f038551e7c3440bf5c3a087b4471834a6b65f95a",
+  "comparison": [
+    { "file": "readers_test.go", "row": "10d" },
+    { "file": "cleandetail_test.go", "row": "10a" }
+  ],
+  "rows": [
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/capabilities/capabilities_test.go",
+      "symbol": "readFixture"
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/capabilities/capabilities_test.go",
+      "symbol": "redactionCase"
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/capabilities/capabilities_test.go",
+      "symbol": "TestNormalizeCleansEachDetailAsTheSharedFixtureSays",
+      "lines": "276-279",
+      "renamed": {
+        "name": "redactionPatterns",
+        "file": "packages/daemon/internal/capabilities/sameoutput/oldreaders_test.go"
+      }
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/capabilities/capabilities_test.go",
+      "symbol": "TestRedactCredentialsReachesAFixedPointWithinItsBound",
+      "lines": "298-301",
+      "renamed": {
+        "name": "redactionPatterns",
+        "file": "packages/daemon/internal/capabilities/sameoutput/oldreaders_test.go"
+      }
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/capabilities/capabilities_test.go",
+      "symbol": "TestCleanDetailKeepsWhatCameBeforeTheCutAndIsIdempotent",
+      "lines": "348-351",
+      "renamed": {
+        "name": "redactionPatterns",
+        "file": "packages/daemon/internal/capabilities/sameoutput/oldreaders_test.go"
+      }
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/daemon/capability_reports_test.go",
+      "symbol": "redactionBranch"
+    },
+    {
+      "row": "10d",
+      "path": "packages/daemon/internal/daemon/capability_reports_test.go",
+      "symbol": "redactionBranches"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotShadowV2 } from "@legion/contracts/generated/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";

@@ -26,17 +26,22 @@
 #     page: it prints no receipt line and writes no receipt file;
 #   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
 #     print no receipt and create no file.
+# The receipt rules apply to both generations, so each case uses a legacy manifest and a
+# registered-generation manifest. Real Bun evaluates the probe so its source need not be copied.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly here
+# The manifest probe runs real Bun; only installs and builds are stand-ins.
+bun="$(command -v bun)"
+readonly bun
 # mktemp on a line of its own, so that set -e ends the script if it fails: inside the `cd` below,
 # its failure would leave `cd ""`, which stays in the current directory, for the trap to delete.
 work="$(mktemp -d)"
 # The physical path: the script names <dir> by its physical path (pwd -P) in its receipt.
 work="$(cd "$work" && pwd -P)"
-readonly work
-trap 'rm -rf "$work"' EXIT
+readonly scratch=$work
+trap 'rm -rf "$scratch"' EXIT
 
 # Bazel gives this harness an undeclared outputs directory of its own: the runs below use only
 # their own fixture paths, or no ambient output directory.
@@ -53,6 +58,7 @@ mkdir -p "$fx/packages/envoy/scripts" "$fx/packages/contracts" "$fx/packages/dis
   "$fx/packages/envoy-client/scripts" "$dispatch_dir/pmdoc/testdata/corpus" \
   "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata"
 cp "$here/build-dispatch-build.sh" "$fx/packages/envoy/scripts/build-dispatch-build.sh"
+printf '{"scripts":{}}\n' >"$fx/package.json"
 printf '{}\n' >"$fx/packages/contracts/package.json"
 printf '{}\n' >"$fx/packages/dispatch/package.json"
 printf '# A corpus document\n' >"$dispatch_dir/pmdoc/testdata/corpus/one.md"
@@ -69,12 +75,15 @@ fixture_git init -q -b main
 fixture_git add -A
 fixture_git commit -q -m fixture
 fixture_git tag legion-envoy-v30.11.0
-sha="$(fixture_git rev-parse HEAD)"
-readonly sha
 
+bin="$work/bin"
+readonly bin
 mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == -e ]]; then
+  exec "$RECEIPT_TEST_BUN" "$@"
+fi
 case "$*" in
 'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
 'run build:web')
@@ -117,7 +126,7 @@ chmod +x "$work/bin/bun" "$work/bin/go"
 run() {
   local name=$1 outputs=$2
   shift 2
-  local environment=("PATH=$work/bin:$PATH")
+  local environment=("PATH=$bin:$PATH" "RECEIPT_TEST_BUN=$bun")
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0
@@ -179,7 +188,13 @@ receipt_refused() {
   ! printed_receipt "$1" || fail "the run printed a line of a receipt" "$1"
 }
 
-readonly out="$work/out"
+check_receipts() {
+local work=$1 sha
+sha="$(fixture_git rev-parse HEAD)"
+readonly work sha
+mkdir -p "$work"
+
+local -r out="$work/out"
 printf 'not a directory\n' >"$work/a-file"
 
 # --- --resolve builds nothing, so it has no receipt to print or write. ---
@@ -350,3 +365,10 @@ printf 'PASS: a --receipt with no value exits 2 with the usage, printing no rece
 run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
 usage_refused receipt-empty "--receipt ''"
 printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"
+}
+
+check_receipts "$work/legacy"
+printf '{"scripts":{"contracts":"bun scripts/contracts.ts"}}\n' >"$fx/package.json"
+fixture_git add package.json
+fixture_git commit -q -m 'registered contract generation'
+check_receipts "$work/registered"

@@ -95,7 +95,9 @@
 #        does not load, such as one that imports a name the base does not export, so that no test
 #        or hook of it ran, is BUILD-FAILED; an import of a package that is not installed is
 #        NO-TEST. A pass with no failure is GREEN; skips or todos alone, and "matched 0 tests", are
-#        NO-TEST.
+#        NO-TEST. Before the runs, a base whose root package.json has the `contracts` script runs
+#        `bun run contracts` at its top, once, since its bunfig.toml files refuse a run without the
+#        contract files that command writes; a run of it that fails makes the line NO-TEST.
 #   e2e  <dir> is the e2e script, a .sh file of the checkout, and the third field is one case, or
 #        several with commas between them. The run, at the top of the worktree, is
 #          <NAME>_E2E_CASES=<cases> bash <script>
@@ -599,6 +601,28 @@ check_line_driver() {
   result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
 }
 
+# write_base_contracts: at a base whose root package.json has the `contracts` script, that command,
+# once, before the line's bun runs, since that base's bunfig.toml files name a preload that refuses
+# missing or stale contract files (its docs/contracts.md). It runs offline, with no switch of
+# toolchain, and with the base's own Go workspace: the caller's GOWORK names another tree's. A run
+# that fails sets result to NO-TEST naming it, since no test of the base could run. A base with no
+# root package.json, or none with that script, runs nothing here.
+write_base_contracts() {
+  [[ -f ${wt}/package.json ]] || return 0
+  run_in "$wt" bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 10)'
+  case $status in
+  0) ;;
+  10) return 0 ;;
+  *)
+    result="NO-TEST"$'\t'"the base's package.json could not be read for its contracts script (bun exited $status): $(last_lines)"
+    return 0
+    ;;
+  esac
+  run_logged "$wt" env -u GOWORK GOPROXY=off GOTOOLCHAIN=local bun run contracts
+  ((status == 0)) ||
+    result="NO-TEST"$'\t'"the base's contract files could not be written (bun run contracts exited $status): $(last_lines)"
+}
+
 # bun_verdict <exit status>: "<VERDICT><tab><what decided it>" for a bun test run of one file, read
 # from bun's summary. A failed test counts once in "fail"; a file that does not load, once in "fail"
 # and once in "error"; a failed hook, once in "fail", as a test named (unnamed). Every failure but a
@@ -805,15 +829,18 @@ for i in "${!kinds[@]}"; do
       echo "   exit $status" >&2
       ;;
     bun)
-      read -r -a bun_files <<<"${bun_tests[i]}"
-      for bun_file in "${bun_files[@]}"; do
-        run_logged "${wt}/${dir}" bun test --no-install "$bun_file" -t "$test"
-        file_result="$(bun_verdict "$status")"
-        if ((${#bun_files[@]} > 1)); then
-          file_result="${file_result%%$'\t'*}"$'\t'"${dir}/${bun_file#./}: ${file_result#*$'\t'}"
-        fi
-        result="$(most_red "$result" "$file_result")"
-      done
+      write_base_contracts
+      if [[ -z $result ]]; then
+        read -r -a bun_files <<<"${bun_tests[i]}"
+        for bun_file in "${bun_files[@]}"; do
+          run_logged "${wt}/${dir}" bun test --no-install "$bun_file" -t "$test"
+          file_result="$(bun_verdict "$status")"
+          if ((${#bun_files[@]} > 1)); then
+            file_result="${file_result%%$'\t'*}"$'\t'"${dir}/${bun_file#./}: ${file_result#*$'\t'}"
+          fi
+          result="$(most_red "$result" "$file_result")"
+        done
+      fi
       ;;
     e2e)
       for driver in "${drivers[@]}"; do

@@ -7,7 +7,7 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 
 ## Rules
 
-- Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
+- Generated Go files (`*generated.go`) follow `docs/contracts.md` at the repository root.
 
 - Check a change to a package that `infra/` imports in `infra/` too, since `infra/` builds apart from this module (`ARCHITECTURE.md`, "The infrastructure module").
 

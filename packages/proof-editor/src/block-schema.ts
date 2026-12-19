@@ -1,3 +1,4 @@
+import { PARENT_ATTRIBUTE } from "@legion/contracts";
 import type {
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -6,8 +7,7 @@ import type {
   BlockSchema,
   BlockSchemaElement,
   BlockTypeSchema,
-} from "@legion/contracts";
-import { PARENT_ATTRIBUTE } from "@legion/contracts";
+} from "@legion/contracts/generated/block-schema";
 import {
   type DOMOutputSpec,
   DOMParser,

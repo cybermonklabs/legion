@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
+import type { WhoamiAgent, WhoamiUser } from "../generated/dispatch-api-v1/index";
 
 /**
  * The signed-in viewer: who Dispatch resolves a request to, and the per-viewer state the

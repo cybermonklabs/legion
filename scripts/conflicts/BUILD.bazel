@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 
 # Job test-arm64: the conflict measurement script's test (`bun test --timeout 100000
 # scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
@@ -6,6 +6,7 @@ bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "--timeout",
         "100000",
@@ -14,10 +15,14 @@ bun_test(
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
-    ),
+    ) + ["//:contracts_generation_inputs"],
     deadline = 3600,
     directory = "",
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings

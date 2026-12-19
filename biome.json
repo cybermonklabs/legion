@@ -23,7 +23,8 @@
       "!!packages/contracts/fixtures/live",
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
-      "!!packages/contracts/schemas/dispatch-frame.schema.json",
+      "!!packages/contracts/generated",
+      "!!packages/contracts/generated/**/*",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
@@ -59,6 +60,9 @@
       "!!docs/research/internet-of-cognition/evidence",
       "!!.legion",
       "!!packages/proof-editor/copies",
+      "!!packages/pi-legion/src/sameoutput/clean-detail-inputs.json",
+      "!!packages/pi-legion/src/sameoutput/clean-detail-answers.json",
+      "!!packages/envoy/internal/dispatch/openapifiles/sameoutput/testdata/generated-documents.json",
       "!!packages/claude-envoy/skills"
     ]
   },
@@ -82,6 +86,7 @@
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!scripts/contracts/testdata/**",
       "!packages/envoy/internal/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/internal/githubtest/testdata/app-closed-event.json",
       "!packages/envoy/internal/githubtest/testdata/check-suites-recorded.json",

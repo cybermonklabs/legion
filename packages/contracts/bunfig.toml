@@ -1,3 +1,4 @@
 [test]
-# Each test starts with no secret held (`@legion/contracts/held-secrets`).
-preload = ["./src/held-secrets-test-preload.ts"]
+# packages/contracts/generated is present and fresh (docs/contracts.md), and each test starts with
+# no secret held (`@legion/contracts/held-secrets`).
+preload = ["./scripts/stamp-preload.ts", "./src/held-secrets-test-preload.ts"]

@@ -15,6 +15,7 @@ _SAME_TEST_SCRIPT = same_test_script(
 # and the lock community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
     "//:bun.lock",
+    "//:contracts_generation_inputs",
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
@@ -42,6 +43,10 @@ bun_test(
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
@@ -55,15 +60,23 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: the root contract command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

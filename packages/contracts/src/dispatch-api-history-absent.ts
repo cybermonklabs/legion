@@ -126,7 +126,7 @@ function listOf<const Rule extends HistoricalTreeMemberRule>(rule: Rule, shape: 
 /**
  * Every member of every object of the answer, keyed by the Go type that writes the object, with
  * its class (`HISTORICAL_TREE_MEMBER_CLASSES`) and, for one that may be unknown or is excluded,
- * why: the one inventory of the answer. `bun run gen:go` writes it into the api package's tests
+ * why: the one inventory of the answer. `bun run contracts` writes it into the api package's tests
  * (`historicalTreeShapes`), which hold the Go types to it. Where an object shows whether a member
  * applies, `classIn` decides the member's class there.
  */

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { GraphNode } from "./dispatch-api.generated";
+import type { GraphNode } from "../generated/dispatch-api-v1/index";
 import { ActorSchema, DisplayTreeSchema } from "./dispatch-api-core";
 import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools";
 
@@ -7,7 +7,7 @@ import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools";
  * The issue tree of one view at a stored version of the view's document, as
  * `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical tree
  * contract. This module and `dispatch-api-history-absent.ts` are its one definition. `bun run
- * gen:go` writes its constants and its inventory of the answer's members into Go, and
+ * contracts` writes its constants and its inventory of the answer's members into Go, and
  * `TestHistoricalTreeFieldInventory` holds Go's `displaymodel.HistoricalIssueTreeRead` to that inventory
  * and writes the Go encoding of five example answers into `fixtures/historical-tree/`.
  *

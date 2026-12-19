@@ -117,7 +117,9 @@ linters:
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -235,7 +237,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -323,7 +327,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -404,7 +410,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -485,7 +493,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -548,7 +558,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -629,7 +641,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -736,7 +750,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -806,7 +822,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -907,7 +925,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1016,7 +1036,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1106,7 +1128,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1216,7 +1240,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1411,7 +1437,9 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - github.com/sjawhar/envoy/internal/dispatch/api$
-            - github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - github.com/sjawhar/envoy/cmd/dispatch$
             - github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1588,7 +1616,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1761,7 +1791,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -1834,7 +1866,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -2025,7 +2059,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -2137,7 +2173,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -2212,7 +2250,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -2326,7 +2366,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
@@ -2831,6 +2873,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - pkg: github.com/sjawhar/envoy/ciphertest$
             - pkg: github.com/sjawhar/envoy/clitest$
+            - pkg: github.com/sjawhar/envoy/contracttest$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/fixturedoc$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/fixturedoc/cmd/emit$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/replayfixture$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/replayfixture/cmd/record$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$

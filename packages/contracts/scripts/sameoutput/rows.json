@@ -1,0 +1,27 @@
+{
+  "//": "R44: each old copy this directory holds, by its row of the Verification table \"Same output (R44)\", its path at the merge base and its symbol. openapi-files.ts holds them, moved unchanged from f6e969538d9747d457ad3cf40e39593b7e7e07c6; openapi-files.test.ts is the TypeScript side of row N-7112-4's comparison.",
+  "merge_base": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+  "comparison": [{ "file": "openapi-files.test.ts", "row": "N-7112-4" }],
+  "rows": [
+    {
+      "row": "N-7112-4",
+      "path": "packages/contracts/scripts/openapi-files.ts",
+      "symbol": "object"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/contracts/scripts/openapi-files.ts",
+      "symbol": "ordered"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/contracts/scripts/openapi-files.ts",
+      "symbol": "openAPISource"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/contracts/scripts/openapi-files.ts",
+      "symbol": "assembleOpenAPI"
+    }
+  ]
+}

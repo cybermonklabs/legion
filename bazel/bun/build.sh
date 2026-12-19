@@ -3,12 +3,14 @@
 # target declares and copies the directory the script writes into the target's output directory.
 #
 # Usage (the rule writes it):
-#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files>
+#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files> [<contracts>]
 # <bun> is the pinned Bun; <bun-checkout.sh> and <install.tar> the declared install's publisher
 # and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
 # <directory> the one, from the root, the script runs in; <out_dir> the directory, from
 # <directory>, the script writes; <output> the declared directory it goes to; <files> a file
-# listing every declared input, one path from the execution root a line.
+# listing every declared input, one path from the execution root a line; <contracts>, when the
+# target names one, the generation action's tree (//packages/contracts:generated), whose files go
+# onto the copy's root under their paths, writable, before the script runs.
 #
 # The script runs on the Bun runtime (`bun --bun run`), and `node` on PATH is the same Bun, as in
 # the image build of the web app (packages/envoy/docker/Dockerfile builds it in the oven/bun image,
@@ -27,6 +29,7 @@ script=$5
 out_dir=$6
 output=$PWD/$7
 files=$8
+contracts=${9:+$PWD/$9}
 
 work=$(mktemp -d "$PWD/bun-build.XXXXXX")
 # A package can ship a directory without its write bit, which rm needs to empty it.
@@ -34,6 +37,10 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+if [ -n "$contracts" ]; then
+  cp -RL "$contracts/." "$ws/"
+  (cd "$contracts" && find . -mindepth 1 -print0) | (cd "$ws" && xargs -0 chmod u+w)
+fi
 
 bash "$publisher" publish "$install" "$ws"
 

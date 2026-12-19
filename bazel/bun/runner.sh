@@ -39,6 +39,11 @@
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
 #                         inside the repository's root, which a store outside the copy is not
+#   --contracts-tree PATH copy the shared generation action's outputs into the runtime copy
+#   --sources PATH        populate an action's copy from this tab-separated exec-path/relative-path
+#                         manifest instead of a runfiles tree
+#   --contracts-output PATH publish the registered outputs and stamp as this action's tree
+#   --dispatch-bin PATH   reuse Bazel's Dispatch binary when generation leaves its Go inputs unchanged
 #   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
 #                         files are each at their path from the root: copy them onto the copy's
 #                         root, in place of the directory itself, before the install and
@@ -63,6 +68,11 @@ checkout=false
 git_index=
 runfile_kinds=
 store_in_copy=false
+sources_manifest=
+contracts_tree_rloc=
+contracts_tree=
+contracts_output=
+dispatch_bin=
 output_files=()
 overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -95,6 +105,10 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       runfile_kinds=$TEST_SRCDIR/$1
       ;;
     --store-in-copy) store_in_copy=true ;;
+    --sources) shift; sources_manifest="$TEST_SRCDIR/$1" ;;
+    --contracts-tree) shift; contracts_tree_rloc="$1"; contracts_tree="$TEST_SRCDIR/$1" ;;
+    --contracts-output) shift; contracts_output="$TEST_SRCDIR/$1" ;;
+    --dispatch-bin) shift; dispatch_bin="$TEST_SRCDIR/$1" ;;
     --overlay)
       [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
       shift
@@ -131,55 +145,71 @@ if [ "$checkout" = true ]; then
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  # These declared runfiles are read through TEST_SRCDIR, not from the copy: copying them into the
-  # synthetic Git tree makes every tree_key hash their large contents. Each must be a file an
-  # action wrote, by the kind Bazel gave it (--runfile-kinds), whatever the runfiles tree makes of
-  # it: a source file, which leaving it out would hide from the copy, is refused.
-  excludes=()
-  runfile_only=()
-  while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
-  declare -A kind_of=()
-  if [ "${#runfile_only[@]}" -gt 0 ]; then
-    [ -n "$runfile_kinds" ] || { echo "runner.sh: ${runfile_only[*]} name runfile-only files, and no --runfile-kinds says what kind each is" >&2; exit 2; }
-    [ -f "$runfile_kinds" ] || { echo "runner.sh: --runfile-kinds: no list at $runfile_kinds" >&2; exit 2; }
-    while IFS=$'\t' read -r path kind; do kind_of[$path]=$kind; done < "$runfile_kinds"
-  fi
-  for name in "${runfile_only[@]}"; do
-    value=${!name:-}
-    case "$value" in
-      _main/*)
-        relative=${value#_main/}
-        if [[ -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
-          echo "runner.sh: invalid $name runfile path: $value" >&2
-          exit 2
-        fi
-        case ${kind_of[$value]:-} in
-          generated) ;;
-          source)
-            echo "runner.sh: $name names $relative, a source file the copy would then not hold" >&2
-            exit 2
-            ;;
-          *)
-            echo "runner.sh: $name names $relative, which --runfile-kinds does not list, so whether it is a source file is not known" >&2
-            exit 2
-            ;;
-        esac
-        excludes+=("--exclude=./$relative")
-        ;;
-    esac
-  done
-  for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
-  if [ "${#excludes[@]}" = 0 ]; then
-    cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  if [ -n "$sources_manifest" ]; then
+    while IFS=$'\t' read -r source path; do
+      mkdir -p "$ws/$(dirname "$path")"
+      cp -L "$TEST_SRCDIR/$source" "$ws/$path"
+    done < "$sources_manifest"
   else
-    tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
-      tar -C "$ws" -xf -
+    # These declared runfiles are read through TEST_SRCDIR, not from the copy: copying them into the
+    # synthetic Git tree makes every tree_key hash their large contents. Each must be a file an
+    # action wrote, by the kind Bazel gave it (--runfile-kinds), whatever the runfiles tree makes of
+    # it: a source file, which leaving it out would hide from the copy, is refused.
+    excludes=()
+    runfile_only=()
+    while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
+    declare -A kind_of=()
+    if [ "${#runfile_only[@]}" -gt 0 ]; then
+      [ -n "$runfile_kinds" ] || { echo "runner.sh: ${runfile_only[*]} name runfile-only files, and no --runfile-kinds says what kind each is" >&2; exit 2; }
+      [ -f "$runfile_kinds" ] || { echo "runner.sh: --runfile-kinds: no list at $runfile_kinds" >&2; exit 2; }
+      while IFS=$'\t' read -r path kind; do kind_of[$path]=$kind; done < "$runfile_kinds"
+    fi
+    for name in "${runfile_only[@]}"; do
+      value=${!name:-}
+      case "$value" in
+        _main/*)
+          relative=${value#_main/}
+          if [[ -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
+            echo "runner.sh: invalid $name runfile path: $value" >&2
+            exit 2
+          fi
+          case ${kind_of[$value]:-} in
+            generated) ;;
+            source)
+              echo "runner.sh: $name names $relative, a source file the copy would then not hold" >&2
+              exit 2
+              ;;
+            *)
+              echo "runner.sh: $name names $relative, which --runfile-kinds does not list, so whether it is a source file is not known" >&2
+              exit 2
+              ;;
+          esac
+          excludes+=("--exclude=./$relative")
+          ;;
+      esac
+    done
+    for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+    if [ "${#excludes[@]}" = 0 ]; then
+      cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+    else
+      tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
+        tar -C "$ws" -xf -
+    fi
+    # A build output is read-only: the copies take default modes, and -f replaces a read-only file
+    # the copy holds already, so the steps after this one can write beside them.
+    for relative in "${overlays[@]}"; do
+      cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
+    done
   fi
-  # A build output is read-only: the copies take default modes, and -f replaces a read-only file
-  # the copy holds already, so the steps after this one can write beside them.
-  for relative in "${overlays[@]}"; do
-    cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
-  done
+  if [ -n "$contracts_tree" ]; then
+    cp -RL "$contracts_tree/." "$ws/"
+    (cd "$ws" && (cd "$contracts_tree" && find . -mindepth 1 -print0) | xargs -0 chmod u+w)
+    tree_in_ws="$ws/${contracts_tree_rloc#_main/}"
+    if [ "$contracts_tree_rloc" != "${contracts_tree_rloc#_main/}" ] && [ -e "$tree_in_ws" ]; then
+      chmod -R u+w "$tree_in_ws"
+      rm -rf -- "$tree_in_ws"
+    fi
+  fi
 fi
 
 if [ -n "$git_index" ]; then
@@ -217,6 +247,17 @@ if [ "$deps_manifest" != - ]; then
     mkdir -p "$ws/$workspace"
     cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
   done < "$deps/workspaces.txt"
+fi
+
+# The generation action also works outside CI, where no cache paths have been exported.
+# Capture the host's defaults before replacing HOME, rather than compile Go cold in this copy.
+if [ -n "$contracts_output" ] && command -v go >/dev/null 2>&1; then
+  if [ -z "${GOCACHE:-}" ] && gocache=$(go env GOCACHE 2>/dev/null) && [ -n "$gocache" ]; then
+    export GOCACHE="$gocache"
+  fi
+  if [ -z "${GOMODCACHE:-}" ] && gomodcache=$(go env GOMODCACHE 2>/dev/null) && [ -n "$gomodcache" ]; then
+    export GOMODCACHE="$gomodcache"
+  fi
 fi
 
 export HOME="$TEST_TMPDIR/home"
@@ -266,8 +307,29 @@ if [ "$junit" = true ]; then
 fi
 
 cd "$ws/$directory"
+if [ -n "$dispatch_bin" ]; then
+  export CONTRACTS_DISPATCH_BIN="$dispatch_bin"
+fi
 status=0
 "${command[@]}" || status=$?
+
+if [ "$status" -eq 0 ] && [ -n "$contracts_output" ]; then
+  BUN_RUNNER_WORKSPACE="$ws" BUN_RUNNER_CONTRACTS_OUTPUT="$contracts_output" "$bun" --eval '
+    const { cpSync, mkdirSync } = require("node:fs");
+    const { dirname, join } = require("node:path");
+    const root = process.env.BUN_RUNNER_WORKSPACE;
+    const out = process.env.BUN_RUNNER_CONTRACTS_OUTPUT;
+    const { loadRegister } = await import(join(root, "packages/contracts/scripts/contracts-register.ts"));
+    const { STAMP } = await import(join(root, "packages/contracts/scripts/contracts-stamp.ts"));
+    const paths = new Set([STAMP, ...loadRegister(root).flatMap(entry =>
+      entry.steps.flatMap(step => step.outputs.map(output => output.path)))]);
+    for (const path of paths) {
+      const target = join(out, path);
+      mkdirSync(dirname(target), { recursive: true });
+      cpSync(join(root, path), target);
+    }
+  '
+fi
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?

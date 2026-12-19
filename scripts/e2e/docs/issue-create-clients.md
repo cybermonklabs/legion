@@ -34,8 +34,8 @@ It reuses that compiled driver and producer for the baseline and all eight indep
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
 The registration's 45-minute outer limit permits twice the 1350-second elapsed time of one complete off-pod run; its timed stages totaled 1323 seconds.
-That run passed the baseline and all eight controls.
-This is one observation, not a percentile or a GitHub-hosted measurement.
+That run passed the baseline and all eight controls under the earlier script, whose private control copy generated its contract files with `gen-api.ts` and `gen:go` rather than the root `bun run contracts`.
+This is one observation of that earlier script, not a measurement of the current script, a percentile or a GitHub-hosted measurement.
 Before nesting the work and Go test directories, the launcher creates one short mode-0700 browser temporary directory directly below its original `TMPDIR`.
 It passes this path through the private proof input and overrides `TMPDIR` only in Chromium's child environment, keeping Chromium's Unix socket path short.
 The driver and CLI keep their existing private `HOME` and `TMPDIR`.
@@ -48,6 +48,8 @@ No container, deployed service or private credential is needed.
 That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
 `BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
+In that copy, the root `bun run contracts` writes the generated contract files before the first control.
+After the `signin-scopes` patch it runs again, so the changed `DISPATCH_SIGN_IN_SCOPES` reaches the generated Go constant `contracts.DispatchSignInScopes` (`packages/envoy/internal/contracts/generated.go`) that the mutant broker and Dispatch compile, and it runs once more after that patch is reversed.
 `--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
 
 ## Previous released CLI

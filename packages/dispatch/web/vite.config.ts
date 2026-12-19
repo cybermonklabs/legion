@@ -12,6 +12,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { contractsFreshPlugin } from "../../contracts/scripts/contracts-stamp";
 import { precompressAssets } from "./src/precompressed-assets";
 
 /**
@@ -231,7 +232,17 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
+  plugins: [
+    // Fails the build before it reads a module when packages/contracts/generated is missing or
+    // stale, naming `bun run contracts` and each path that differs (docs/contracts.md).
+    contractsFreshPlugin(repoRoot),
+    react(),
+    tailwindcss(),
+    notices.page,
+    hiddenSourceMaps,
+    precompressedAssets,
+    rumSDK,
+  ],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: {

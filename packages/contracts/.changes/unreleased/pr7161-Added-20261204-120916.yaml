@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `bun run contracts` at the repository root regenerates the contracts declared in
+  `contracts/register/` in dependency order. `bun run contracts:check` regenerates them in
+  isolation and names stale tracked outputs, missing inputs, unpinned generators and outputs
+  absent from the register. The Go emitter compiles against regenerated Go through an overlay,
+  so a stale checked-in copy cannot hide drift. Use these commands instead of `check:go` and
+  the removed API layout-adoption script.
+time: 2026-12-04T12:09:16Z
+custom:
+  Issue: pr7161

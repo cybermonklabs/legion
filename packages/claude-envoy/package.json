@@ -30,14 +30,14 @@
   ],
   "scripts": {
     "channel": "bun bin/envoy-channel.ts",
-    "verify-build": "bash scripts/verify-build.sh",
+    "verify-build": "bun run --cwd ../.. contracts && bash scripts/verify-build.sh",
     "prepack": "bash scripts/pack-skills.sh",
     "postpack": "bash scripts/pack-skills.sh --restore",
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun run --cwd ../.. contracts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:alone",
-    "test:main": "bun test --parallel=4 --timeout=150000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns tests/open-asks-hook.test.ts --path-ignore-patterns tests/answers-claude.test.ts --path-ignore-patterns tests/legion-phase-hook-claude.test.ts --path-ignore-patterns tests/stop-open-asks-claude.test.ts --path-ignore-patterns tests/codex-real.test.ts",
-    "test:alone": "bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/open-asks-hook.test.ts tests/answers-claude.test.ts tests/legion-phase-hook-claude.test.ts tests/stop-open-asks-claude.test.ts tests/codex-real.test.ts",
-    "test:stall": "bun test --timeout=730000 --preload @legion/test-fixtures/row-deadline tests/envoy-channel-stall.test.ts",
+    "test:main": "bun run --cwd ../.. contracts && bun test --parallel=4 --timeout=150000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns tests/open-asks-hook.test.ts --path-ignore-patterns tests/answers-claude.test.ts --path-ignore-patterns tests/legion-phase-hook-claude.test.ts --path-ignore-patterns tests/stop-open-asks-claude.test.ts --path-ignore-patterns tests/codex-real.test.ts",
+    "test:alone": "bun run --cwd ../.. contracts && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/open-asks-hook.test.ts tests/answers-claude.test.ts tests/legion-phase-hook-claude.test.ts tests/stop-open-asks-claude.test.ts tests/codex-real.test.ts",
+    "test:stall": "bun run --cwd ../.. contracts && bun test --timeout=730000 --preload @legion/test-fixtures/row-deadline tests/envoy-channel-stall.test.ts",
     "lint": "bunx biome check src/ hooks/ scripts/"
   },
   "devDependencies": {

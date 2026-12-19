@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { NO_LIVE_SESSION, RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import {
-  NO_LIVE_SESSION,
-  RECEIPT_TIMEOUT_CAUSE,
-} from "../../../packages/contracts/src/dispatch-api.ts";
 import {
   describeCause,
   type Judged,

@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  `docs/contracts.md`, "Integer bounds and null lists", says that a writer sends an empty list as
+  `[]` and that a list a released writer can send as `null` keeps `null` in its schema and its
+  generated types. One case table, read by a Go test and by a TypeScript test, holds that rule and
+  the int64 bound on the fixture contract: the generated check takes `[]`, takes `null` only where
+  the schema allows it, and the report fails an int64 member with no maximum at or below
+  9007199254740991.
+  The fixture-text storage helper of the comparison test
+  `packages/pi-legion/src/sameoutput/clean-detail.test.ts` moved unchanged from
+  `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`.
+  The comparison test `packages/contracts/scripts/sameoutput/openapi-files.test.ts` of the
+  retained OpenAPI assembler reads the fixed boundary cases and 1,000 more documents generated
+  from seed 6472, the inputs the Go comparison writes.
+  Search tool descriptions explain OR alternatives and distinguish keyword rules from meaning matches at a past time.
+  No-hit guidance distinguishes plain any-word queries from required-term and phrase queries.
+  The instruction not to repeat a search after a server failure is unchanged.
+  The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
+  removes the routes and emitted document.
+  The Dispatch tool register names `dispatch_tool_dispatch_followers_generated.go` as an output of `gen-go-dispatch-tools`.
+  `scripts/e2e/issue-create-clients.sh` runs the root `bun run contracts` in its private control
+  copy before the controls, after the `signin-scopes` patch and after that patch is reversed, where
+  it ran `gen-api.ts` and the removed `gen:go` script.
+  The tool register owns the merge-bot shadow Go output.
+  The archived-build receipt checks cover both registered contract generation and older
+  release manifests. Bazel contract procedures and writer-cache guidance live
+  with their canonical contract and cache documentation.
+  The tool register includes the reopen-comment, accept-suggestion, reject-suggestion and
+  artifact-rename Go outputs in both its generation command and output inventory.
+time: 2026-12-11T09:38:33Z
+custom:
+  Issue: contracts-command

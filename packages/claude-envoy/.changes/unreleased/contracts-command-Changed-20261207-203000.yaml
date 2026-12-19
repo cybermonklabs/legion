@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `bun run verify-build <tar>` runs `bun run contracts` at the repository root before
+  `scripts/verify-build.sh`, as the package's `typecheck` and `test` do. So the two builds read
+  the generated contract files of the tree they build, in a fresh checkout too, and never a
+  missing or stale copy. The command writes every output the register names: it rewrites a
+  committed Go file that differs from its render, as any run of it does. The script's two builds,
+  its check and its pack still write no file of the checkout.
+time: 2026-12-07T20:30:00Z
+custom:
+  Issue: contracts-command

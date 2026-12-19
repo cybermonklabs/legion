@@ -10,13 +10,40 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // Every subpath the dashboard or the proof editor imports must be one of that script's entries:
 // one it does not build fails every browser shard on a missing `dist/<subpath>.js`, which a new
 // import of `@legion/contracts/http-status` once did. This reads every import of the package in
-// both trees, runs `build:dispatch` into a directory of its own, and requires each import's file.
+// both trees, resolves each through the exports as Node does (a generated module through the one
+// `./generated/*` entry), runs `build:dispatch` into a directory of its own, and requires each
+// import's file.
 
 const contracts = fileURLToPath(new URL("../../../contracts/", import.meta.url));
 const importers = ["../../", "../../../proof-editor/"].map((tree) =>
   fileURLToPath(new URL(tree, import.meta.url))
 );
 const scratch = temporaryDirectories("contracts-build-entries");
+
+type ExportEntry = { default: string };
+
+/** The entry Node resolves `subpath` to: the entry of that key, else the entry of the pattern key
+ * with the longest part before its `*` that `subpath` matches, its `default` with `*` replaced by
+ * what `subpath` holds there (the resolution of the Node.js documentation, "Subpath patterns"). */
+function resolveExport(
+  exports: Record<string, ExportEntry>,
+  subpath: string
+): ExportEntry | undefined {
+  const own = exports[subpath];
+  if (own !== undefined) return own;
+  let best: { base: string; entry: ExportEntry; match: string } | undefined;
+  for (const [key, entry] of Object.entries(exports)) {
+    const star = key.indexOf("*");
+    if (star === -1) continue;
+    const base = key.slice(0, star);
+    const trailer = key.slice(star + 1);
+    if (!subpath.startsWith(base) || subpath === base) continue;
+    if (trailer !== "" && !(subpath.endsWith(trailer) && subpath.length >= key.length)) continue;
+    if (best !== undefined && best.base.length >= base.length) continue;
+    best = { base, entry, match: subpath.slice(base.length, subpath.length - trailer.length) };
+  }
+  return best && { default: best.entry.default.replaceAll("*", best.match) };
+}
 
 /** A module specifier of the package in an import, an export or a dynamic import. */
 const specifier = /\b(?:from|import)\s*\(?\s*["']@legion\/contracts(?:\/([^"']+))?["']/g;
@@ -39,16 +66,22 @@ test(
   "build:dispatch writes the file of every contracts subpath the dashboard and the proof editor import",
   async () => {
     const manifest = JSON.parse(readFileSync(`${contracts}package.json`, "utf8")) as {
-      exports: Record<string, { default: string }>;
+      exports: Record<string, ExportEntry>;
     };
     const imported = [...new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]))].sort();
     expect(imported).toContain(".");
-    const unexported = imported.filter((subpath) => manifest.exports[subpath] === undefined);
+    const resolved = imported.map((subpath) => ({
+      subpath,
+      entry: resolveExport(manifest.exports, subpath),
+    }));
+    const unexported = resolved
+      .filter(({ entry }) => entry === undefined)
+      .map(({ subpath }) => subpath);
     expect(unexported).toEqual([]);
 
     const written = new Set(await buildInto(contracts, "build:dispatch", scratch()));
-    const missing = imported
-      .map((subpath) => ({ subpath, file: underDist(manifest.exports[subpath].default) }))
+    const missing = resolved
+      .map(({ subpath, entry }) => ({ subpath, file: underDist(entry?.default ?? "") }))
       .filter(({ file }) => !written.has(file));
     expect(missing).toEqual([]);
   },

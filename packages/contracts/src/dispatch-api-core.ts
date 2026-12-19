@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { WriteRecipients } from "./dispatch-api.generated";
+import type { WriteRecipients } from "../generated/dispatch-api-v1/index";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";

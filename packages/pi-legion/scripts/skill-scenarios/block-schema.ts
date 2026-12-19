@@ -13,7 +13,7 @@
  * case's parser, which installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the
  * pointer check reads (block-pointers.ts).
  */
-import type { BlockAttributeScope } from "@legion/contracts";
+import type { BlockAttributeScope } from "@legion/contracts/generated/block-schema";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";

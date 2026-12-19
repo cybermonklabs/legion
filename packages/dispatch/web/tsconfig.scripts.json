@@ -5,13 +5,18 @@
   "compilerOptions": {
     "composite": true,
     "emitDeclarationOnly": true,
-    // vite.config.ts imports the repository's scripts/third-party-notices.ts by relative path,
-    // and a composite program refuses a file outside its rootDir (TS6059) or outside its list
-    // (TS6307), so the root is the repository's and `files` lists that one file.
+    // vite.config.ts imports the repository's scripts/third-party-notices.ts and
+    // packages/contracts/scripts/contracts-stamp.ts, which imports contracts-register.ts beside it,
+    // by relative path, and a composite program refuses a file outside its rootDir (TS6059) or
+    // outside its list (TS6307), so the root is the repository's and `files` lists those files.
     "rootDir": "../../..",
     "outDir": "../.tsbuild/scripts"
   },
-  "files": ["../../../scripts/third-party-notices.ts"],
+  "files": [
+    "../../../scripts/third-party-notices.ts",
+    "../../contracts/scripts/contracts-stamp.ts",
+    "../../contracts/scripts/contracts-register.ts"
+  ],
   // Both extensions in each scripts directory, so a .tsx file there is in a program too.
   "include": [
     "scripts/**/*.ts",

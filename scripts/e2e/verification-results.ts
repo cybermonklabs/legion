@@ -52,10 +52,8 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssueSummaryPage,
 } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { connect } from "nats";
-// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
-// it here. The type import above is erased before the driver runs.
-import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
 import {
   awaitDeliveryIntake,
   type DispatchRun,

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The targeted BTW test observes its own connection and waits for Dispatch confirmation before checking delivery completion, while another session answers a frame concurrently.
+time: 2026-12-13T09:00:54Z
+custom:
+    Issue: contracts-command

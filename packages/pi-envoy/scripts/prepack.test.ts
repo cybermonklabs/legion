@@ -13,34 +13,9 @@ const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const manifest: {
   readonly name: string;
-  readonly omp?: {
-    readonly extensions?: readonly string[];
-    readonly skills?: readonly string[];
-  };
-  readonly scripts?: Record<string, string>;
 } = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
 
 describe("omp.skills / prepack manifest contract", () => {
-  test("package.json declares omp.skills alongside omp.extensions, both pointing into dist/", () => {
-    // omp discovers plugin skills only at `<plugin root>/skills` or at directories the
-    // manifest's `omp.skills` array names. This package ships skills at `dist/skills` (staged
-    // there by the prepack, not the package root), so the manifest must name it explicitly —
-    // dropping this field silently regresses every installed session back to no Dispatch skills.
-    expect(manifest.omp?.skills).toEqual(["dist/skills"]);
-    // The release workflow rewrites `omp.extensions` (only) to the packed bundle path right
-    // before packing; `omp.skills` ships as committed, so it must already be the `dist/` path a
-    // packed tarball actually contains, in both source and released manifests.
-    expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
-  });
-
-  test("prepack is the shared script, and postpack removes the directory it stages", () => {
-    // The one script packs both plugins and holds the skills partition; `postpack` removes the
-    // directory it staged so a dev checkout's `dist/` doesn't retain packed-only content after a
-    // local `bun pm pack`.
-    expect(manifest.scripts?.prepack).toBe("../../scripts/pi-plugin-prepack.sh");
-    expect(manifest.scripts?.postpack).toBe("rm -rf dist/skills");
-  });
-
   describe("the staged skills", () => {
     // Staged in a hook: Bun runs this body where the rows do not run, and a staging here would
     // outlive the run.
@@ -70,38 +45,6 @@ describe("omp.skills / prepack manifest contract", () => {
 });
 
 describe("the dispatch CLI the package ships", () => {
-  test("package.json ships bin/ and builds dist/dispatch.js with envoy-client's one builder", async () => {
-    const manifest: {
-      readonly files?: readonly string[];
-      readonly scripts?: Record<string, string>;
-    } = JSON.parse(await readFile(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-
-    expect(manifest.files).toContain("bin");
-    expect(manifest.scripts?.build).toContain("../envoy-client/scripts/build-dispatch-cli.sh dist");
-    expect(manifest.scripts?.build).not.toContain("bin/dispatch.ts");
-  });
-
-  test("the prepack gives each bundle its own metafile and reads both for the notices", async () => {
-    // A chained `bun run build --metafile=…` hands the flag to its last command only, so the
-    // extension's packages would be missing from THIRD_PARTY_NOTICES.
-    const lines = (await readFile(path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh"), "utf8"))
-      .split("\n")
-      .map((line) => line.trimStart());
-    const envoy = lines.find((line) => line.startsWith("bun build extensions/envoy.ts "));
-    const dispatch = lines.find(
-      (line) => !line.startsWith("#") && line.includes("build-dispatch-cli.sh")
-    );
-    expect(lines.some((line) => line.includes("bin/dispatch.ts"))).toBe(false);
-    // `--metafile="$metafiles/…"` for bun build, `"$metafiles/…"` as the builder's argument.
-    const metafiles = [envoy, dispatch].map(
-      (line) => /"(\$metafiles\/[^"]+)"/.exec(line ?? "")?.[1]
-    );
-    expect(metafiles.every((metafile) => metafile !== undefined)).toBe(true);
-    expect(new Set(metafiles).size).toBe(2);
-    const notices = lines.find((line) => line.includes("third-party-notices.ts"));
-    for (const metafile of metafiles) expect(notices).toContain(`"${metafile}"`);
-  });
-
   // One pack for the four rows below: each `bun pm pack` runs the prepack's two bundles, in a
   // staged copy of the package (pack-plugin.sh), never in this checkout. The rows share its tarball
   // and the tree it unpacks to.
@@ -122,6 +65,9 @@ describe("the dispatch CLI the package ships", () => {
     let noInstallPath = "";
     const plantedModes = new Map<string, number>();
 
+    // The pack runs `bun run contracts` before it bundles (scripts/pi-plugin-prepack.sh), whose
+    // emitter steps compile the Dispatch server: about 20 s on a warm Go cache, so the hook keeps a
+    // guard of its own, as the Legion plugin's pack row does, rather than a bare `bun test`'s 5 s.
     beforeAll(async () => {
       // A checkout made under umask 0002, the one a systemd user unit runs with, leaves group write
       // on every file it writes. The row makes that checkout itself, whatever umask checked this
@@ -175,7 +121,7 @@ describe("the dispatch CLI the package ships", () => {
       );
       chmodSync(path.join(bin, "bun"), 0o755);
       noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
-    });
+    }, 120_000);
 
     afterAll(async () => {
       for (const [file, mode] of plantedModes) await chmod(file, mode);

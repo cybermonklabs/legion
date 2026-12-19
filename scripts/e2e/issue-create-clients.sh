@@ -5,7 +5,9 @@
 # and loopback PostgreSQL with pgvector, with a login that creates and drops databases.
 # The previous packaged CLI is pinned and integrity-checked, not rebuilt from checkout sources.
 # Each real-process case keeps the receiver proof's 12m bound. The 45m outer limit allows
-# twice one complete off-pod run's 1350s (1323s in timed stages), not a hosted-runner percentile.
+# twice one complete off-pod run's 1350s (1323s in timed stages), measured while the control
+# copy still ran gen-api.ts and gen:go instead of the root `bun run contracts`; it is not a
+# measurement of this script or a hosted-runner percentile.
 # BASE_BIN, DISPATCH_BIN, BROKER_BIN, WEB_DIST, CHROMIUM and RELEASED_CLI_TGZ may supply inputs.
 # --baseline-only is a measurement aid, never the complete approved check.
 set -eu
@@ -199,7 +201,7 @@ mkdir "$work/source" || fail 'create private control source tree'
 # Same private-copy convention as issue-create-receiver.sh. No mutation edits the checkout.
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
 (cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
-(cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
+(cd "$work/source" && timed control-contracts bun run contracts) || fail 'generate private control contract outputs'
 for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-clients-$control.patch
@@ -210,7 +212,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   cli_root=$root
   case "$control" in
     signin-scopes)
-      (cd "$work/source/packages/contracts" && timed "$control-generate" bun run gen:go) || fail 'generate mutated scope contract'
+      (cd "$work/source" && timed "$control-generate" bun run contracts) || fail 'generate mutated scope contract'
       (cd "$work/source/packages/contracts" && timed "$control-contracts-types" bunx tsc --noEmit) || fail 'mutant contracts did not typecheck'
       (cd "$work/source/packages/cipher-client" && timed "$control-cipher-types" bunx tsc --noEmit) || fail 'mutant cipher-client did not typecheck'
       broker=$work/bin/broker-$control
@@ -234,7 +236,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   timed "$control-live" run_case "$control" "$binary" "$broker" "$web" "$cli_root" || status=$?
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'restore control source'
   if [ "$control" = signin-scopes ]; then
-    (cd "$work/source/packages/contracts" && bun run gen:go) || fail 'restore generated scope contract'
+    (cd "$work/source" && bun run contracts) || fail 'restore generated scope contract'
   fi
   print_log "$evidence/$control.log"
   [ "$status" -ne 0 ] || fail 'mutation passed the real-process/browser proof'

@@ -1,4 +1,9 @@
-import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
+import type {
+  AskThread,
+  IssueAskRow,
+  MyReplyRow,
+  MyReplySession,
+} from "../generated/dispatch-api-v1/index";
 import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
 
 /**

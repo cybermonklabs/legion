@@ -15,17 +15,17 @@ import tempfile
 
 BUILD = Path(__file__).with_name("BUILD.bazel")
 GENERATED = (
-    "schemas/dispatch-openapi.json",
-    "schemas/dispatch-openapi-v2.json",
-    "src/dispatch-api.generated.ts",
-    "src/dispatch-api-v2.generated.ts",
+    "generated/stamp.json",
+    "generated/dispatch-api-v1/openapi.json",
+    "generated/dispatch-api-v1/index.ts",
+    "generated/dispatch-api-v2/types.ts",
     "dist/index.js",
 )
-SCHEMAS = ("schemas/dispatch-openapi/metadata.json", "schemas/dispatch-openapi-v2/metadata.json")
+SCHEMAS = ("schemas/envelope.schema.json", "schemas/block-schema.schema.json")
 SOURCE = "src/dispatch-api.ts"
 TARGETS = (
-    "bun_test", "typecheck", "build", "check_go", "srcs", "all_files",
-    "context_files", "files_all", "files_src_dispatch_apiany_ts", "api_documents",
+    "bun_test", "typecheck_files", "build", "srcs", "all_files",
+    "context_files", "files_all", "files_src_dispatch_apiany_ts",
 )
 
 
@@ -68,21 +68,24 @@ def main():
         package.mkdir(parents=True)
         (package / "BUILD.bazel").write_bytes(args.build.read_bytes())
         (root / "WORKSPACE").write_text('workspace(name = "glob_control")\n')
-        for directory in ("bazel/bun", "bazel/go"):
+        for directory in ("bazel/bun", "bazel/go", "bazel/sh"):
             (root / directory).mkdir(parents=True)
             (root / directory / "BUILD.bazel").write_text("")
         (root / "bazel/go/defs.bzl").write_text('CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]\n')
-        (root / "bazel/bun/defs.bzl").write_text('''API_GENERATED = ""
-def _local(items):
+        local = '''def _local(items):
     return [item for item in items if not item.startswith("//")]
-def bun_test(name, srcs, data = [], **kwargs):
+'''
+        (root / "bazel/bun/defs.bzl").write_text(local + '''def bun_test(name, srcs, data = [], **kwargs):
     native.filegroup(name = name, srcs = _local(srcs + data))
 def bun_script_test(name, data = [], **kwargs):
     native.filegroup(name = name, srcs = _local(data))
-def bun_output(name, srcs, **kwargs):
+def contracts_generation(name, srcs, **kwargs):
     native.filegroup(name = name, srcs = _local(srcs))
 ''')
-        for path in (*SCHEMAS, SOURCE, "scripts/gen-api.ts", "scripts/openapi-files.ts"):
+        (root / "bazel/sh/defs.bzl").write_text(local + '''def step_test(name, command, data = [], **kwargs):
+    native.filegroup(name = name, srcs = _local(data))
+''')
+        for path in (*SCHEMAS, SOURCE, "scripts/gen-api.ts", "scripts/gen-go.ts"):
             put(root, path, "original\n")
         output_root = Path(tmp) / "bazel-output"
         try:
@@ -93,8 +96,8 @@ def bun_output(name, srcs, **kwargs):
             for target in TARGETS:
                 assert before[target] == after[target], f"{target} changed: {before[target] ^ after[target]}"
                 assert not set(GENERATED) & after[target], f"{target} includes generated output"
-            schema_targets = ("bun_test", "typecheck", "build", "check_go", "all_files", "context_files", "files_all", "api_documents")
-            source_targets = ("bun_test", "typecheck", "build", "check_go", "srcs", "all_files", "context_files", "files_all", "files_src_dispatch_apiany_ts")
+            schema_targets = ("bun_test", "typecheck_files", "build", "all_files", "context_files", "files_all")
+            source_targets = ("bun_test", "typecheck_files", "build", "srcs", "all_files", "context_files", "files_all", "files_src_dispatch_apiany_ts")
             for path, targets in [(schema, schema_targets) for schema in SCHEMAS] + [(SOURCE, source_targets)]:
                 for target in targets:
                     assert path in after[target], f"{target} lost {path}"

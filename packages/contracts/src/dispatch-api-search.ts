@@ -1,4 +1,4 @@
-import type { SearchResponse } from "./dispatch-api.generated";
+import type { SearchResponse } from "../generated/dispatch-api-v1/index";
 import type { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 
 /**

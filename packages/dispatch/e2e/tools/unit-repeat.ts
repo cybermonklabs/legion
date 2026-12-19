@@ -58,13 +58,14 @@
  *  tool adds e2e/tools/unit-repeat-progress.ts to the lane's preloads, which writes to
  *  `<out>/progress.jsonl` where each test file is: which run of it, which row of that run. On a
  *  stop while Bun runs the tool reads that file first, then passes the signal on to Bun. Once Bun
- *  has ended, it runs each running file alone under the seed to read its rows' names, and writes
- *  the report as for any run. The report names each test file a worker was in: the file, its
- *  run, the row of that run by its place in the seed's order and its name, how long since that
- *  file's last event, and the command that runs the file again in that order. A stop that comes
- *  after Bun has ended by itself, while the tool writes its report, is named in the report too,
- *  beside every result Bun wrote. The tool listens for both signals until its report is written,
- *  so a stop never ends it with no report.
+ *  has ended, it runs each running file alone under the seed to read its rows' names, with the
+ *  lane's own `bun test` command and not the preparation its script runs first, which the leg's
+ *  own run made (`testCommandOf`), and writes the report as for any run. The report names each
+ *  test file a worker was in: the file, its run, the row of that run by its place in the seed's
+ *  order and its name, how long since that file's last event, and the command that runs the file
+ *  again in that order. A stop that comes after Bun has ended by itself, while the tool writes
+ *  its report, is named in the report too, beside every result Bun wrote. The tool listens for
+ *  both signals until its report is written, so a stop never ends it with no report.
  *
  *  A file that cannot end in time. Bun runs every run of a test file one after another, in the
  *  one worker that loaded it, so a file whose one run takes long holds its worker for that run
@@ -100,7 +101,10 @@
  *  write - is a bad command line too, refused before Bun starts, and so is a nonempty value of
  *  a bound's variable or `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is no whole number of
  *  milliseconds of at least 1, and so is a `--deadline` that is no whole number of seconds of
- *  at least 1.
+ *  at least 1, or a lane whose script gives no `bun test` command a names run can run
+ *  (`testCommandOf`). e2e/__tests__/unit-repeat-names.test.ts checks the command a names run
+ *  runs, and runs real Bun over a stopped leg whose names run runs no preparation of its lane's
+ *  script.
  */
 import {
   appendFileSync,
@@ -145,6 +149,71 @@ const packageDirectory = fileURLToPath(new URL("../..", import.meta.url));
 /** The preload that writes where each test file is, which a stop reads. */
 const progressPreload = fileURLToPath(new URL("./unit-repeat-progress.ts", import.meta.url));
 
+/** What a lane's script may run before its one `bun test`, and a names run (`rowNamesOf`) does
+ *  not run again: `bun run --cwd ../.. contracts`, which writes every output of the contract
+ *  register at the repository root, and `bun run build:contracts`, which runs that command and
+ *  then builds contracts' dist/. The leg's own run of the script made them before its `bun test`
+ *  began, and a names run reads them as that `bun test` did. They are the texts
+ *  .github/scripts/bun_test_run.py takes off a script it wraps (CONTRACTS_PREFIX, BUILD_PREFIX),
+ *  for the same reason: what they make was made in a step before. */
+const PREPARATIONS = ["bun run --cwd ../.. contracts && ", "bun run build:contracts && "];
+/** One `bun test` command whose words hold no text a shell reads, as bun_test_run.py's
+ *  ONE_BUN_TEST reads one. */
+const ONE_BUN_TEST = /^bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'"\\]+)*$/;
+/** A `bun run` of another script of the package with words added, as test:web:cold runs
+ *  test:web: bun adds the words to the end of that script, its `bun test`. */
+const ANOTHER_SCRIPT =
+  /^bun[ \t]+run[ \t]+([^\s;&|<>()`$'"\\-][^\s;&|<>()`$'"\\]*)((?:[ \t]+[^\s;&|<>()`$'"\\]+)*)$/;
+
+/** The text of the script `name` in `scripts`, with no space or tab at either end, or undefined
+ *  where there is no such script. */
+function scriptText(scripts: Readonly<Record<string, unknown>>, name: string): string | undefined {
+  const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+  return typeof text === "string" ? text.replace(/^[ \t]+|[ \t]+$/g, "") : undefined;
+}
+
+/** The words of `text`'s one `bun test`, alone or after one of PREPARATIONS, or undefined where
+ *  `text` is neither. */
+function preparedTest(text: string): string[] | undefined {
+  const preparation = PREPARATIONS.find((each) => text.startsWith(each));
+  const test = preparation === undefined ? text : text.slice(preparation.length);
+  return ONE_BUN_TEST.test(test) ? test.split(/[ \t]+/) : undefined;
+}
+
+/** The words a names run starts its `bun test` with, or why there are none. */
+export type TestCommand = { readonly words: readonly string[] } | { readonly problem: string };
+
+/** The command a names run of `lane` runs, from `scripts`, its package.json's: the words of the
+ *  one `bun test` the lane's script runs, after the preparation it runs first (PREPARATIONS). For
+ *  a script that runs another script of the package with words added (ANOTHER_SCRIPT), they are
+ *  that script's `bun test` words and then the added ones, as `bun run` gives them to it. Or why
+ *  the script is none of those. A names run starts these words through `bun run`, which runs a
+ *  package binary in the environment it gives a script (the package's node_modules/.bin
+ *  directories on PATH, and its npm_ variables), so it runs the lane's `bun test` with the
+ *  lane's flags and preloads, and none of its preparation. */
+export function testCommandOf(scripts: Readonly<Record<string, unknown>>, lane: Lane): TestCommand {
+  const { script } = lanes[lane];
+  const text = scriptText(scripts, script);
+  if (text === undefined) {
+    return { problem: `package.json has no script ${JSON.stringify(script)}` };
+  }
+  const own = preparedTest(text);
+  if (own !== undefined) return { words: own };
+  const through = ANOTHER_SCRIPT.exec(text);
+  const other = through === null ? undefined : scriptText(scripts, through[1]);
+  const words = other === undefined ? undefined : preparedTest(other);
+  if (through !== null && words !== undefined) {
+    return { words: [...words, ...through[2].split(/[ \t]+/).filter((word) => word !== "")] };
+  }
+  const after = PREPARATIONS.map((each) => JSON.stringify(each.trim())).join(" or ");
+  return {
+    problem:
+      `the script ${JSON.stringify(script)} is ${JSON.stringify(text)}, not one \`bun test\` ` +
+      `command, alone or after ${after}, nor a \`bun run\` of another script of the package that ` +
+      "is one, with words added: a names run runs that `bun test` alone",
+  };
+}
+
 /** The largest seed Bun 1.4.4 accepts. Its `--seed` takes a decimal number from 0 to 2^32 - 1. */
 const MAX_SEED = 2 ** 32 - 1;
 const DEFAULT_RERUNS = 20;
@@ -168,7 +237,8 @@ const MEMORY_SAMPLE_MS = 5_000;
  *  stopped before its lane ended:
  *  - Bun ended 86 to 966 ms after the stop. 3 x 966 ms is 2.9 s, and the grace is 10 s.
  *  - 31 names runs, 3 or 4 at once in each leg, took 57 ms to 4,178 ms. 3 x 4,178 ms is 12.5 s,
- *    and the bound is 20 s.
+ *    and the bound is 20 s. They ran no preparation before the lane's `bun test`, since the
+ *    lanes' scripts then had none, and a names run still runs none (`testCommandOf`).
  *  Together they keep the report inside the 60 s that the step's `timeout --kill-after` gives the
  *  tool after the stop. .github/ci-notes/dispatch-unit-repeat.md ("The two bounds of a stop")
  *  gives every reading. A caller sets either bound with its variable, a whole number of
@@ -1853,18 +1923,21 @@ function killGroup(leader: number): void {
 }
 
 /** The names of `file`'s rows, in the order Bun runs them under `seed`: one run of the file alone
- *  through the lane's script, in which the progress preload fails every row in its first
- *  `beforeEach`, before the row's body, so a row that hung runs no code of its own here. Bun runs
- *  a file's rows in an order that depends only on the seed and the file, the same on every rerun,
- *  so the names of this one run are the names of every run of the leg's. Bun prints each failed
- *  row on stderr, under its file's heading, as the row fails. The tool needs the first `wanted`
- *  of them, so it ends the run once it has read that many: the rest of the file, its hooks
- *  included, can take as long as it likes, or hang. The run runs the file's own code and hooks,
- *  so it runs in a process group of its own, which the tool kills whole once it has read the
- *  names it needs, when `boundMs` passes if it has not, and again once the run has ended, so that
- *  no process of it outlives the report. */
+ *  through `command`, the lane's own `bun test` (`testCommandOf`), which `bun run` starts with
+ *  the lane's flags and preloads, in the environment it gives a script, and without the
+ *  preparation the lane's script runs first: the leg's own run made it, and each names run that
+ *  made it again would spend its bound on it, several at once. In that run the progress preload
+ *  fails every row in its first `beforeEach`, before the row's body, so a row that hung runs no
+ *  code of its own here. Bun runs a file's rows in an order that depends only on the seed and
+ *  the file, the same on every rerun, so the names of this one run are the names of every run of
+ *  the leg's. Bun prints each failed row on stderr, under its file's heading, as the row fails.
+ *  The tool needs the first `wanted` of them, so it ends the run once it has read that many: the
+ *  rest of the file, its hooks included, can take as long as it likes, or hang. The run runs the
+ *  file's own code and hooks, so it runs in a process group of its own, which the tool kills
+ *  whole once it has read the names it needs, when `boundMs` passes if it has not, and again
+ *  once the run has ended, so that no process of it outlives the report. */
 async function rowNamesOf(
-  script: string,
+  command: readonly string[],
   file: string,
   seed: number,
   wanted: number,
@@ -1879,7 +1952,7 @@ async function rowNamesOf(
   );
   const started = performance.now();
   const child = Bun.spawn(
-    [process.execPath, "run", script, file, `--seed=${seed}`, "--preload", progressPreload],
+    [process.execPath, "run", ...command, file, `--seed=${seed}`, "--preload", progressPreload],
     {
       cwd: packageDirectory,
       detached: true,
@@ -2025,9 +2098,28 @@ function boundMs(bound: {
     : `${bound.variable} is a whole number of milliseconds, at least 1, not ${JSON.stringify(text)}`;
 }
 
+/** The command a names run of `lane` runs (`testCommandOf`), from this package's package.json, or
+ *  the problem with it, a package.json that cannot be read among them. */
+function namesCommand(lane: Lane): TestCommand {
+  const path = join(packageDirectory, "package.json");
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    return { problem: `${path} cannot be read: ${errorText(error)}` };
+  }
+  const scripts =
+    typeof manifest === "object" && manifest !== null && "scripts" in manifest
+      ? manifest.scripts
+      : null;
+  const table = typeof scripts === "object" && scripts !== null ? scripts : {};
+  return testCommandOf(Object.fromEntries(Object.entries(table)), lane);
+}
+
 /** Runs the lane once with `options` and writes its report. Answers the exit status: 2, with
- *  nothing run, where `options.out` cannot be the output directory, or where a bound's or the
- *  projection's variable holds no whole number of milliseconds, as for any bad command line.
+ *  nothing run, where `options.out` cannot be the output directory, a bound's or the projection's
+ *  variable holds no whole number of milliseconds, or the lane's script gives no command a names
+ *  run can run (`namesCommand`), as for any bad command line.
  *  `target` is the path the lane tests, its whole directory unless a caller names a narrower one:
  *  that is how a smoke run drives the real path over one file, in a pod where a whole lane may
  *  not run. */
@@ -2041,6 +2133,8 @@ export async function runLane(
   const namesBoundMs = boundMs(stopBounds.names);
   if (typeof graceMs === "string") return refuse(graceMs);
   if (typeof namesBoundMs === "string") return refuse(namesBoundMs);
+  const namesRun = namesCommand(lane);
+  if ("problem" in namesRun) return refuse(namesRun.problem);
   const projectionMs = boundMs(projectionCheck);
   if (typeof projectionMs === "string") return refuse(projectionMs);
   const out = resolve(options.out);
@@ -2246,7 +2340,7 @@ export async function runLane(
     const reads = await Promise.all(
       [...toRead].map(
         async ([file, wanted]) =>
-          [file, await rowNamesOf(script, file, seed, wanted, namesBoundMs)] as const
+          [file, await rowNamesOf(namesRun.words, file, seed, wanted, namesBoundMs)] as const
       )
     );
     const names = Object.fromEntries(reads.map(([file, read]) => [file, read.names]));

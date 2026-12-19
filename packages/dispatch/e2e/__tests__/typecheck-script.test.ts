@@ -11,10 +11,10 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // through a linked workspace package (`@legion/contracts` serves its `src/*.ts`) or through
 // `paths` is none of those, so a build over the `.tsbuild/` an earlier run left would pass a
 // change there unchecked. The row runs the package's real script, read from its manifest, in a
-// scratch tree laid out so that the script runs unchanged: a stand-in of `gen-api.ts` that does
-// nothing, a solution of one composite program that imports a linked package serving its `.ts`
-// source, and the compiler this package resolves, linked where `bunx tsc` finds it first, so
-// nothing is installed and nothing is fetched.
+// scratch tree laid out so that the script runs unchanged: a stand-in of the root `contracts`
+// command that does nothing, a solution of one composite program that imports a linked package
+// serving its `.ts` source, and the compiler this package resolves, linked where `bunx tsc` finds
+// it first, so nothing is installed and nothing is fetched.
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const scratch = temporaryDirectories("typecheck-script");
@@ -51,7 +51,15 @@ function link(target: string, path: string): void {
 function layOut(root: string, script: string): { dispatch: string; library: string } {
   const dispatch = join(root, "packages/dispatch");
   const lib = join(root, "packages/lib");
-  write(join(root, "packages/contracts/scripts/gen-api.ts"), "export {};\n");
+  write(
+    join(root, "package.json"),
+    JSON.stringify({
+      name: "scratch",
+      private: true,
+      scripts: { contracts: "bun scripts/contracts.ts" },
+    })
+  );
+  write(join(root, "scripts/contracts.ts"), "export {};\n");
   write(join(lib, "index.ts"), "export const x: number = 1;\n");
   write(
     join(lib, "package.json"),

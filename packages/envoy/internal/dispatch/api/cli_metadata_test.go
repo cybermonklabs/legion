@@ -245,7 +245,7 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 
 // mountedCLIFixtureRows mounts rows that give the emitter each extension shape, including an
 // undecoded route and both variants of one command. The paths match operations the TypeScript
-// test can annotate in the committed document.
+// test can annotate in the generated /api/v2 document.
 func mountedCLIFixtureRows() []apiRoute {
 	shape := routeShape{Status: http.StatusNoContent}
 	check := []dataCheck{{"author only", cliInput{partPath, "id"}, apicode.NotAuthor.Name()}}

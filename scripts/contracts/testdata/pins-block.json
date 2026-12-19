@@ -1,0 +1,24 @@
+{
+	"Module": {
+		"Path": "example.invalid/contract-pins"
+	},
+	"Go": "1.27.3",
+	"Require": [
+		{
+			"Path": "github.com/oapi-codegen/oapi-codegen/v2",
+			"Version": "v2.9.0"
+		},
+		{
+			"Path": "example.invalid/other",
+			"Version": "v1.0.0"
+		}
+	],
+	"Tool": [
+		{
+			"Path": "github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen"
+		},
+		{
+			"Path": "example.invalid/other/cmd/tool"
+		}
+	]
+}

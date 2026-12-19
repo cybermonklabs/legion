@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
@@ -17,6 +17,7 @@ _PACKAGE = glob(
 # manifest (scripts/daemon-contract.sh, over contracts' daemon-api fixtures); the sources it
 # bundles.
 _PACK_DATA = _PACKAGE + [
+    "//:contracts_generation_inputs",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
@@ -156,6 +157,9 @@ _RIG_DATA = _PLUGIN_DATA + [
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
+    # src/sameoutput/clean-detail.test.ts reads the old redaction fixture the daemon's sameoutput
+    # test keeps (KEPT_FIXTURE).
+    "//packages/daemon/internal/capabilities/sameoutput:testdata/capability-redaction.json",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
@@ -318,6 +322,7 @@ _ROW_PROGRAMS_ENV = dict(
 # service, a nats-server with no JetStream as CI's job service was, which the panes' Envoy
 # extension and the relay rows read as LEGION_TEST_NATS_URL. Its inputs leave out the daemon's and
 # Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
+# The public script prepares the registered contracts after the copied index has been committed.
 bun_test(
     name = "bun_test_plugin",
     timeout = "eternal",
@@ -340,9 +345,8 @@ bun_test(
 # `bun run test:main` over _GO_TESTS, as bun_test_plugin runs its own, in a copy that holds no other
 # test file. The same run refreshes the copy's timings, which the runner keeps as an undeclared
 # output for updating the committed entries. scripts/skill-scenarios/controller-p0.test.ts reads
-# both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
-# install's postinstall assembles from the committed entries, so the copy holds them
-# (API_GENERATED); the commit leaves them out, as git ignores both.
+# both generated Dispatch OpenAPI documents, which test:main's `bun run contracts` finds fresh in
+# the tree //packages/contracts:generated places in the copy.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
 # the four rows of extensions/controller-start-omp-records.test.ts and
@@ -367,7 +371,6 @@ bun_test(
     ),
     git_index = True,
     output_files = ["test-timings.json"],
-    overlay = API_GENERATED,
     script = "test:main",
     services = [
         "nats",
@@ -389,13 +392,12 @@ bun_test(
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\n" + GENERATE_CONTRACTS + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
-    overlay = API_GENERATED,
     script = None,
     services = [
         "nats_jetstream",
@@ -413,7 +415,7 @@ bun_test(
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\n" + GENERATE_CONTRACTS + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
     data = _RIG_DATA + [
         ":repository_parsers",
@@ -428,7 +430,6 @@ bun_test(
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
     git_index = True,
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -442,12 +443,11 @@ bun_test(
 bun_test(
     name = "bun_test_external",
     srcs = _EXTERNAL_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\n" + GENERATE_CONTRACTS + "\n",
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
     git_index = True,
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "no-sandbox",
@@ -490,13 +490,17 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: the root contract command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         # replay-writes.test.ts imports this schema during the typecheck.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -505,9 +509,14 @@ bun_script_test(
 bun_test(
     name = "bun_test_skills_guard",
     srcs = ["src/skills-guard.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The test-arm64 leg retains //packages/pi-legion:pack's tarball in its undeclared outputs.
@@ -519,6 +528,10 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -574,6 +587,18 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "src/sameoutput/clean-detail-answers.json",
+        "src/sameoutput/clean-detail-inputs.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
+    ],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

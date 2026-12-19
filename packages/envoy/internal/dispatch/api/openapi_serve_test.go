@@ -47,8 +47,8 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				}
 				var wantHooks []string
 				if mounted.hooks {
-					if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), committedOpenAPIOf(t, apiV2)) {
-						t.Fatal("served bytes with hooks differ from the emitter or the committed v2 document")
+					if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), writtenOpenAPIOf(t, apiV2)) {
+						t.Fatal("served bytes with hooks differ from the emitter or the written v2 document")
 					}
 					wantHooks = testHookNamesAt(apiV2)
 				}

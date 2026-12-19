@@ -1,0 +1,1803 @@
+{
+  "rule": "capability-redaction-patterns",
+  "source": "packages/daemon/internal/capabilities/capabilities.go#cleanDetail",
+  "cases": [
+    {
+      "name": "url-userinfo: a user and a password",
+      "input": {
+        "pattern": "url-userinfo",
+        "detail": {
+          "parts": ["fetch failed: https", "://user:hunter2@mcp.example/sse (HTTP 401)"]
+        }
+      },
+      "want": "fetch failed: https://***@mcp.example/sse (HTTP 401)"
+    },
+    {
+      "name": "url-userinfo: a user alone",
+      "input": {
+        "pattern": "url-userinfo",
+        "detail": "clone of https://oauth2token@git.example/acme/widgets.git refused"
+      },
+      "want": "clone of https://***@git.example/acme/widgets.git refused"
+    },
+    {
+      "name": "url-userinfo: a password holding an at sign",
+      "input": {
+        "pattern": "url-userinfo",
+        "detail": "dial postgres://legion:p@ss@db.example:5432/legion: refused"
+      },
+      "want": "dial postgres://***@db.example:5432/legion: refused"
+    },
+    {
+      "name": "url-userinfo: a scheme glued to the digits before it",
+      "input": {
+        "pattern": "url-userinfo",
+        "detail": "retry 1https://user:hunter2@mcp.example/sse failed"
+      },
+      "want": "retry 1https://***@mcp.example/sse failed"
+    },
+    {
+      "name": "query-credential: every credential parameter in any case, and no parameter that only ends in one's name",
+      "input": {
+        "pattern": "query-credential",
+        "detail": {
+          "parts": [
+            "GET https://api.example/v1/search?q=jj&token=t0k&Key=k3y&secret=s3c&password=pw&ACCESS",
+            "_TOKEN=at&refresh_token=rt&id_token=it&api_key=ak&apikey=ak2&client_secret=cs&sig=s1g&X-Amz-Security-Token=st&X-Amz-Signature=as&page_token=next: 401"
+          ]
+        }
+      },
+      "want": "GET https://api.example/v1/search?q=jj&token=***&Key=***&secret=***&password=***&ACCESS_TOKEN=***&refresh_token=***&id_token=***&api_key=***&apikey=***&client_secret=***&sig=***&X-Amz-Security-Token=***&X-Amz-Signature=***&page_token=next: 401"
+    },
+    {
+      "name": "query-credential: more credential parameters, camelCase among them",
+      "input": {
+        "pattern": "query-credential",
+        "detail": "GET https://git.example/api/v4/projects?private_token=pt&auth_token=at2&accessToken=ct&Signature=sg&X-Goog-Signature=gs&page=2: 401"
+      },
+      "want": "GET https://git.example/api/v4/projects?private_token=***&auth_token=***&accessToken=***&Signature=***&X-Goog-Signature=***&page=2: 401"
+    },
+    {
+      "name": "query-credential: a value up to the quote that closes its URL",
+      "input": {
+        "pattern": "query-credential",
+        "detail": "connect \"https://mcp.example/sse?token=abc123\" failed"
+      },
+      "want": "connect \"https://mcp.example/sse?token=***\" failed"
+    },
+    {
+      "name": "connection-string-password: an unquoted password",
+      "input": {
+        "pattern": "connection-string-password",
+        "detail": "connect host=db.example user=legion password=pgSecret123 dbname=legion: refused"
+      },
+      "want": "connect host=db.example user=legion password=*** dbname=legion: refused"
+    },
+    {
+      "name": "connection-string-password: a quoted password, its quotes kept",
+      "input": {
+        "pattern": "connection-string-password",
+        "detail": "connect host=db.example password='pg secret' dbname=legion: refused"
+      },
+      "want": "connect host=db.example password='***' dbname=legion: refused"
+    },
+    {
+      "name": "connection-string-password: a quoted password with a comma glued to its closing quote",
+      "input": {
+        "pattern": "connection-string-password",
+        "detail": "connect(host='db', password='hunter2', port=5432)"
+      },
+      "want": "connect(host='db', password='***', port=5432)"
+    },
+    {
+      "name": "connection-string-password: a quoted password holding an escaped quote",
+      "input": {
+        "pattern": "connection-string-password",
+        "detail": "connect host=db password='pg\\'secret' dbname=legion"
+      },
+      "want": "connect host=db password='***' dbname=legion"
+    },
+    {
+      "name": "connection-string-password: a quoted password never closed, to the end of the detail",
+      "input": {
+        "pattern": "connection-string-password",
+        "detail": "connect host=db password='pgsecret dbname=legion"
+      },
+      "want": "connect host=db password='***"
+    },
+    {
+      "name": "authorization-header: a bearer credential, up to the parenthesis that closes it",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": {
+          "parts": [
+            "request failed (Authorization: B",
+            "earer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsZWdpb24ifQ.c2ln)"
+          ]
+        }
+      },
+      "want": "request failed (Authorization: Bearer ***)"
+    },
+    {
+      "name": "authorization-header: a bearer credential, up to the parenthesis that closes it, with a colon and text after the parenthesis kept",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "upstream said (Authorization: Bearer x): 401 invalid token"
+      },
+      "want": "upstream said (Authorization: Bearer ***): 401 invalid token"
+    },
+    {
+      "name": "authorization-header: a bearer credential, up to the parenthesis that closes it, with a comma and text after the parenthesis kept",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "request failed (Authorization: Bearer abc123secret), retrying"
+      },
+      "want": "request failed (Authorization: Bearer ***), retrying"
+    },
+    {
+      "name": "authorization-header: a bearer credential, up to the parenthesis that closes it, with a space and text after the parenthesis kept",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "upstream said (Authorization: Bearer x) 401 invalid token"
+      },
+      "want": "upstream said (Authorization: Bearer ***) 401 invalid token"
+    },
+    {
+      "name": "authorization-header: an unquoted value, to the end of the detail",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "authorization: token 0123abcd rejected"
+      },
+      "want": "authorization: token ***"
+    },
+    {
+      "name": "authorization-header: a quoted basic credential",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "headers {\"Authorization\":\"Basic dXNlcjpwYXNz\"}"
+      },
+      "want": "headers {\"Authorization\":\"Basic ***\"}"
+    },
+    {
+      "name": "authorization-header: a proxy credential with no scheme",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "Proxy-Authorization: c2VjcmV0 refused"
+      },
+      "want": "Proxy-Authorization: ***"
+    },
+    {
+      "name": "authorization-header: an unlisted scheme (Bot)",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "Authorization: Bot kagiSecret123"
+      },
+      "want": "Authorization: ***"
+    },
+    {
+      "name": "authorization-header: an unlisted scheme (SSWS)",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "okta: 401 (Authorization: SSWS 00abcSecretToken)"
+      },
+      "want": "okta: 401 (Authorization: ***)"
+    },
+    {
+      "name": "authorization-header: an unlisted scheme, quoted (Key)",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "{\"authorization\":\"Key abc123secret\",\"accept\":\"*/*\"}"
+      },
+      "want": "{\"authorization\":\"***\",\"accept\":\"*/*\"}"
+    },
+    {
+      "name": "authorization-header: an AWS signature, every parameter of it",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": {
+          "parts": [
+            "Authorization: AWS4-HMAC-SHA256 Credential=A",
+            "KIAIOSFODNN7EXAMPLE/20261011/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024"
+          ]
+        }
+      },
+      "want": "Authorization: ***"
+    },
+    {
+      "name": "authorization-header: a quoted credential after a listed scheme",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "Authorization: Bearer \"abc123secret\""
+      },
+      "want": "Authorization: Bearer ***"
+    },
+    {
+      "name": "authorization-header: a header map as Go prints it",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "map[Accept:[*/*] Authorization:[Basic dXNlcjpwYXNz]]"
+      },
+      "want": "map[Accept:[*/*] Authorization:[Basic ***]]"
+    },
+    {
+      "name": "authorization-header: an escaped JSON header",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "body {\\\"Authorization\\\":\\\"Basic dXNlcjpwYXNz\\\"}"
+      },
+      "want": "body {\\\"Authorization\\\":\\\"Basic ***\\\"}"
+    },
+    {
+      "name": "authorization-header: an escaped quote inside a quoted value",
+      "input": {
+        "pattern": "authorization-header",
+        "detail": "{\"Authorization\":\"Digest username=\\\"bob\\\", response=\\\"6629fae49393a05397450978507c4ef1\\\"\"}"
+      },
+      "want": "{\"Authorization\":\"Digest ***\"}"
+    },
+    {
+      "name": "api-key-header: an x-api-key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-api-key: abc123secret rejected"
+      },
+      "want": "x-api-key: *** rejected"
+    },
+    {
+      "name": "api-key-header: an x-goog-api-key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-goog-api-key: gkSecret123 rejected"
+      },
+      "want": "x-goog-api-key: *** rejected"
+    },
+    {
+      "name": "api-key-header: an api-key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: azureSecret123 rejected"
+      },
+      "want": "api-key: *** rejected"
+    },
+    {
+      "name": "api-key-header: an Ocp-Apim-Subscription-Key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "Ocp-Apim-Subscription-Key: 0123abcdSecret rejected"
+      },
+      "want": "Ocp-Apim-Subscription-Key: *** rejected"
+    },
+    {
+      "name": "api-key-header: a Datadog application key in its dd-application-key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "datadog: 403 with dd-application-key: EXAMPLE-not-a-real-application-key-0000 rejected"
+      },
+      "want": "datadog: 403 with dd-application-key: *** rejected"
+    },
+    {
+      "name": "api-key-header: an X-Subscription-Token header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "X-Subscription-Token: braveSecret123 rejected"
+      },
+      "want": "X-Subscription-Token: *** rejected"
+    },
+    {
+      "name": "api-key-header: an escaped JSON x-api-key header",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "{\\\"x-api-key\\\":\\\"jsonSecret123\\\"}"
+      },
+      "want": "{\\\"x-api-key\\\":\\\"***\\\"}"
+    },
+    {
+      "name": "api-key-header: a URL after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://u:SECRET@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an api-key label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://u:SECRET"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign and a path after an api-key label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: https://u:SECRET/x"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign and a query after an api-key label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://u:SECRET?q=1"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an api-key label, its scheme glued to an underscore, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: _http://u:SECRET"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: the colon of the sentence after an api-key value, left outside the word",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "said api-key: abc123: why"
+      },
+      "want": "said api-key: ***: why"
+    },
+    {
+      "name": "api-key-header: a URL after an api-key label followed by a full stop, the full stop left outside the word",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://h/x?q=1. done"
+      },
+      "want": "api-key: ***. done"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an api-key label, masked whole as the word it is, an at sign after a tab left as it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": {
+          "parts": ["api-key: http", "://u:SECRET\t@h"]
+        }
+      },
+      "want": "api-key: *** @h"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an api-key label, masked whole as the word it is, an at sign after a space left as it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://u:SECRET @h"
+      },
+      "want": "api-key: *** @h"
+    },
+    {
+      "name": "api-key-header: a URL with a numeric port after an api-key label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "api-key: http://h:8080/x"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an X-Subscription-Token label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: http://u:SECRET"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign and a path after an X-Subscription-Token label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: https://u:SECRET/x"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign and a query after an X-Subscription-Token label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: http://u:SECRET?q=1"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an X-Subscription-Token label, its scheme glued to an underscore, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: _http://u:SECRET"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an X-Subscription-Token label, masked whole as the word it is, an at sign after a tab left as it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": {
+          "parts": ["x-subscription-token: http", "://u:SECRET\t@h"]
+        }
+      },
+      "want": "x-subscription-token: *** @h"
+    },
+    {
+      "name": "api-key-header: a URL with no at sign after an X-Subscription-Token label, masked whole as the word it is, an at sign after a space left as it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: http://u:SECRET @h"
+      },
+      "want": "x-subscription-token: *** @h"
+    },
+    {
+      "name": "api-key-header: a URL with a numeric port after an X-Subscription-Token label, masked whole as the word it is",
+      "input": {
+        "pattern": "api-key-header",
+        "detail": "x-subscription-token: http://h:8080/x"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "json-member: an api_key member",
+      "input": {
+        "pattern": "json-member",
+        "detail": "{\"api_key\":\"jsonSecret123\",\"model\":\"x\"}"
+      },
+      "want": "{\"api_key\":\"***\",\"model\":\"x\"}"
+    },
+    {
+      "name": "json-member: an access_token member",
+      "input": {
+        "pattern": "json-member",
+        "detail": "{\"access_token\":\"atSecret123\",\"token_type\":\"bearer\"}"
+      },
+      "want": "{\"access_token\":\"***\",\"token_type\":\"bearer\"}"
+    },
+    {
+      "name": "json-member: an escaped JSON member",
+      "input": {
+        "pattern": "json-member",
+        "detail": "{\\\"api_key\\\":\\\"jsonSecret123\\\"}"
+      },
+      "want": "{\\\"api_key\\\":\\\"***\\\"}"
+    },
+    {
+      "name": "bearer: a bearer credential outside a header",
+      "input": {
+        "pattern": "bearer",
+        "detail": "401 from mcp.example: invalid Bearer abc.def-ghi_jkl"
+      },
+      "want": "401 from mcp.example: invalid Bearer ***"
+    },
+    {
+      "name": "bearer: a URL after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer http://u:SECRET@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a URL with no at sign after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer http://u:SECRET"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a URL with no at sign and a path after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer https://u:SECRET/x"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a URL with no at sign and a query after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer http://u:SECRET?q=1"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a URL with no at sign after the label, its scheme glued to an underscore, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer _http://u:SECRET"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a URL with no at sign after the label, masked whole as the word it is, an at sign after a tab left as it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": {
+          "parts": ["Bearer http", "://u:SECRET\t@h"]
+        }
+      },
+      "want": "Bearer *** @h"
+    },
+    {
+      "name": "bearer: a URL with no at sign after the label, masked whole as the word it is, an at sign after a space left as it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer http://u:SECRET @h"
+      },
+      "want": "Bearer *** @h"
+    },
+    {
+      "name": "bearer: a URL with a numeric port after the label, masked whole as the word it is",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer http://h:8080/x"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a closing bracket and a dot inside the word, masked with the rest of it",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer ab).SECRET"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a closing bracket, a dot and another closing bracket inside the word, masked with the rest of it",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer ab).)SECRET"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "bearer: a closing bracket glued to a JSON-escaped newline and more text, masked with the word to the next whitespace",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer x)\\n401 invalid token"
+      },
+      "want": "Bearer *** invalid token"
+    },
+    {
+      "name": "bearer: the comma of the sentence after a bearer token, left outside the word",
+      "input": {
+        "pattern": "bearer",
+        "detail": "request failed with Bearer abc123, retrying"
+      },
+      "want": "request failed with Bearer ***, retrying"
+    },
+    {
+      "name": "bearer: a semicolon, a question mark and an exclamation mark after a bearer token, each left outside the word",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer abc; Bearer def? Bearer ghi!"
+      },
+      "want": "Bearer ***; Bearer ***? Bearer ***!"
+    },
+    {
+      "name": "bearer: a colon inside the word, followed by more of it, masked with the rest of the word",
+      "input": {
+        "pattern": "bearer",
+        "detail": "Bearer user:SECRET"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "github-token: a personal access token (ghp_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "github-token: an OAuth token (gho_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": ["token g", "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token gho_*** expired"
+    },
+    {
+      "name": "github-token: a legacy installation token (ghs_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": ["token g", "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token ghs_*** expired"
+    },
+    {
+      "name": "github-token: a stateless installation token (ghs_<app id>_<JWT>)",
+      "input": {
+        "pattern": "github-token",
+        "detail": "token ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpbnN0YWxsYXRpb25faWQiOjF9.c2lnbmF0dXJlX3BhcnQ-x_y expired"
+      },
+      "want": "token ghs_*** expired"
+    },
+    {
+      "name": "github-token: a user-to-server token (ghu_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": ["token g", "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token ghu_*** expired"
+    },
+    {
+      "name": "github-token: a refresh token (ghr_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": ["token g", "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token ghr_*** expired"
+    },
+    {
+      "name": "github-token: a fine-grained personal access token (github_pat_)",
+      "input": {
+        "pattern": "github-token",
+        "detail": {
+          "parts": [
+            "token g",
+            "ithub_pat_11EXAMPLE0123456789abcd_EXAMPLEtoken0123456789abcdefghijklmnopqrstuvwxyz expired"
+          ]
+        }
+      },
+      "want": "token github_pat_*** expired"
+    },
+    {
+      "name": "jwt: a bare JWT, such as a projected ServiceAccount token",
+      "input": {
+        "pattern": "jwt",
+        "detail": {
+          "parts": [
+            "token e",
+            "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.c2lnbmF0dXJlX3BhcnQ expired"
+          ]
+        }
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "jwt: a JWT right after a colon",
+      "input": {
+        "pattern": "jwt",
+        "detail": {
+          "parts": [
+            "kubectl: invalid token:e",
+            "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl"
+          ]
+        }
+      },
+      "want": "kubectl: invalid token:***"
+    },
+    {
+      "name": "jwt: a JWT after a percent-encoded quote",
+      "input": {
+        "pattern": "jwt",
+        "detail": "redirect=%22eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl%22 refused"
+      },
+      "want": "redirect=%22***%22 refused"
+    },
+    {
+      "name": "jwt: a JWT in a percent-encoded query",
+      "input": {
+        "pattern": "jwt",
+        "detail": "next=https%3A%2F%2Fapp.example%2Fcb%3Ftoken%3DeyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl failed"
+      },
+      "want": "next=https%3A%2F%2Fapp.example%2Fcb%3Ftoken%3D*** failed"
+    },
+    {
+      "name": "jwt: a JWT in a percent-encoded Authorization header",
+      "input": {
+        "pattern": "jwt",
+        "detail": "header=Authorization%3A%20Bearer%20eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl"
+      },
+      "want": "header=Authorization%3A%20Bearer%20***"
+    },
+    {
+      "name": "jwt: a JWT after a JSON-escaped quote",
+      "input": {
+        "pattern": "jwt",
+        "detail": "{\\u0022token\\u0022:\\u0022eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl\\u0022}"
+      },
+      "want": "{\\u0022token\\u0022:\\u0022***\\u0022}"
+    },
+    {
+      "name": "prefixed-token: a model provider key (sk-)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": {
+          "parts": ["401 invalid api key s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
+        }
+      },
+      "want": "401 invalid api key sk-***"
+    },
+    {
+      "name": "prefixed-token: a Dispatch agent token (dsp_)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": "dispatch: token dsp_EXAMPLEtoken0123456789abcdefghijklmnopqrstu revoked"
+      },
+      "want": "dispatch: token dsp_*** revoked"
+    },
+    {
+      "name": "prefixed-token: a Datadog Service Access Token (ddsat_)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": "dispatch: 401 for ddsat_EXAMPLE-not-a-real-token-00000000 revoked"
+      },
+      "want": "dispatch: 401 for ddsat_*** revoked"
+    },
+    {
+      "name": "prefixed-token: a Datadog Personal Access Token (ddpat_)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": "datadog: 401 for ddpat_EXAMPLE_not-a-real-token-0000000 expired"
+      },
+      "want": "datadog: 401 for ddpat_*** expired"
+    },
+    {
+      "name": "prefixed-token: a Datadog application key (ddapp_)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": "datadog: 403 for ddapp_EXAMPLE_not-a-real-app-key-000000 revoked"
+      },
+      "want": "datadog: 403 for ddapp_*** revoked"
+    },
+    {
+      "name": "prefixed-token: a Google OAuth access token (ya29.)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": {
+          "parts": ["google: 401 for y", "a29.a0AfH6SMBexampleToken0123456789abc"]
+        }
+      },
+      "want": "google: 401 for ya29.***"
+    },
+    {
+      "name": "prefixed-token: a Slack token (xoxb-)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": {
+          "parts": ["slack: invalid_auth (x", "oxb-EXAMPLE-not-a-real-token-0000)"]
+        }
+      },
+      "want": "slack: invalid_auth (xoxb-***)"
+    },
+    {
+      "name": "prefixed-token: a GitLab personal access token (glpat-)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": {
+          "parts": ["gitlab: 401 for g", "lpat-EXAMPLEtoken0123456789ab"]
+        }
+      },
+      "want": "gitlab: 401 for glpat-***"
+    },
+    {
+      "name": "prefixed-token: an npm token (npm_)",
+      "input": {
+        "pattern": "prefixed-token",
+        "detail": "npm ERR! 401 token npm_EXAMPLEtoken0123456789abcdefghijklmnop"
+      },
+      "want": "npm ERR! 401 token npm_***"
+    },
+    {
+      "name": "google-api-key: a Google API key (AIza)",
+      "input": {
+        "pattern": "google-api-key",
+        "detail": {
+          "parts": ["maps: key A", "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"]
+        }
+      },
+      "want": "maps: key AIza*** is invalid"
+    },
+    {
+      "name": "aws-access-key-id: a long-term key id (AKIA)",
+      "input": {
+        "pattern": "aws-access-key-id",
+        "detail": {
+          "parts": ["AccessDenied: A", "KIAIOSFODNN7EXAMPLE is not authorized"]
+        }
+      },
+      "want": "AccessDenied: AKIA*** is not authorized"
+    },
+    {
+      "name": "aws-access-key-id: a temporary key id (ASIA)",
+      "input": {
+        "pattern": "aws-access-key-id",
+        "detail": {
+          "parts": ["session A", "SIAIOSFODNN7EXAMPLE expired"]
+        }
+      },
+      "want": "session ASIA*** expired"
+    },
+    {
+      "name": "cleanup: a header split by whitespace and control characters",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "request failed\nAuthorization:\u000bBearer\u001babc.def"
+      },
+      "want": "request failed Authorization: Bearer ***"
+    },
+    {
+      "name": "cleanup: a C0 control character inside a credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "GET https://api.example/v1?token=ab\u001bcd failed"
+      },
+      "want": "GET https://api.example/v1?token=*** failed"
+    },
+    {
+      "name": "cleanup: a C1 control character inside a credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "GET https://api.example/v1?key=ab\u009ccd&q=1 failed"
+      },
+      "want": "GET https://api.example/v1?key=***&q=1 failed"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside a credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "GET https://api.example/v1?key=ab\u009bcd&q=1 failed"
+      },
+      "want": "GET https://api.example/v1?key=***&q=1 failed"
+    },
+    {
+      "name": "cleanup: a Unicode space and a next line, each a delimiter",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401:\u0085invalid Bearer\u2003abc123 for mcp.example"
+      },
+      "want": "401: invalid Bearer *** for mcp.example"
+    },
+    {
+      "name": "cleanup: a JWT right after a control character, which the second pass finds",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token\u001beyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token in an ANSI colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[1mghp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a JWT in an ANSI colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[31meyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl\u001b[0m expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: an AWS key id in an ANSI colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "AccessDenied: \u001b[33mAKIAIOSFODNN7EXAMPLE\u001b[0m is not authorized"
+      },
+      "want": "AccessDenied: AKIA*** is not authorized"
+    },
+    {
+      "name": "cleanup: a colour reset inside an AWS key id",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "AccessDenied: AKIAIOSFOD\u001b[0mNN7EXAMPLE is not authorized"
+      },
+      "want": "AccessDenied: AKIA*** is not authorized"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside an AWS key id",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "session ASIAIOSFOD\u009bNN7EXAMPLE expired"
+      },
+      "want": "session ASIA*** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token in the C1 form of a colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u009b1mghp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a bearer credential after a colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401: Bearer \u001b[1mabc123secret\u001b[0m"
+      },
+      "want": "401: Bearer ***"
+    },
+    {
+      "name": "cleanup: an x-api-key value after a colour sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-api-key: \u001b[33mabc123secret\u001b[0m rejected"
+      },
+      "want": "x-api-key: *** rejected"
+    },
+    {
+      "name": "cleanup: a GitHub token right after an unterminated ESC [, which reads as a sequence ending in its first letter",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["token \u001b[g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token hp_*** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token right after an unterminated C1 sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token hp_*** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": [
+            "token \u001b[e",
+            "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+          ]
+        }
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after an unterminated ESC [, with a C1 sequence introducer inside it",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0\u009bZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after an unterminated ESC [, with a C1 sequence introducer right before a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ\u009b.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after a replacement character, with a C1 control in its second segment",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \ufffdeyJhbGciOiJSUzI1NiJ9.eyJzdWIiOi\u0090JzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after a replacement character, with a BEL in its third segment",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \ufffdeyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbm\u0007F0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after an unterminated ESC [, with a C1 sequence introducer in its first segment",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[eyJhbGci\u009bOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a JWT right after ESC [5@, with a C1 sequence introducer in its first segment",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[5@eyJhbGci\u009bOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: an AWS key id right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["AccessDenied: \u001b[A", "KIAIOSFODNN7EXAMPLE is not authorized"]
+        }
+      },
+      "want": "AccessDenied: KIA*** is not authorized"
+    },
+    {
+      "name": "cleanup: a provider key right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["401 invalid api key \u001b[s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
+        }
+      },
+      "want": "401 invalid api key k-***"
+    },
+    {
+      "name": "cleanup: a GitHub token after an unterminated ESC [ with a parameter and a space",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["token \u001b[0 g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
+        }
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: an Authorization header right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "req \u001b[ Authorization: Basic dXNlcjpwYXNz"
+      },
+      "want": "req Authorization: Basic ***"
+    },
+    {
+      "name": "cleanup: a quoted bearer credential right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "\u001b[\"Bearer abcdefSecret\"]"
+      },
+      "want": "earer ***\"]"
+    },
+    {
+      "name": "cleanup: a query credential right after an unterminated ESC [",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "GET /x\u001b[?token=qSecret123 401"
+      },
+      "want": "GET /x oken=*** 401"
+    },
+    {
+      "name": "cleanup: a GitHub token glued to an ESC [ parameter",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[1ghp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+      },
+      "want": "token hp_*** expired"
+    },
+    {
+      "name": "cleanup: a bearer credential glued to an ESC [ parameter",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401: \u001b[0Bearer abc123secret"
+      },
+      "want": "401: earer ***"
+    },
+    {
+      "name": "cleanup: a JWT glued to an ESC [ parameter",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[1eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token right after an erase-line sequence",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[Kghp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token as grep --color=always prints it",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token \u001b[01;31m\u001b[Kghp_\u001b[m\u001b[KEXAMPLEtoken0123456789abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a GitHub token grep coloured in the middle",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123456789\u001b[01;31m\u001b[Kabcdefghijklmn\u001b[m\u001b[K expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: an AWS key id grep coloured on its prefix",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "id \u001b[01;31m\u001b[KAKIA\u001b[m\u001b[KIOSFODNN7EXAMPLE x"
+      },
+      "want": "id AKIA*** x"
+    },
+    {
+      "name": "cleanup: an AWS key id grep coloured in the middle",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "AccessDenied: AKIAIOSF\u001b[01;31m\u001b[KODNN7\u001b[m\u001b[KEXAMPLE is not authorized"
+      },
+      "want": "AccessDenied: AKIA*** is not authorized"
+    },
+    {
+      "name": "cleanup: a colour sequence inside a GitHub token, early",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ghp_EXAMPLEtok\u001b[1men0123456789abcdefghijk"
+      },
+      "want": "ghp_***"
+    },
+    {
+      "name": "cleanup: a colour reset inside a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123456789abcd\u001b[0mefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a colour sequence with several parameters inside a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123456789abcdef\u001b[38;5;196mghijklmn\u001b[0m expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a control sequence ending in a non-letter inside a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123456789\u001b[5@abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a control sequence ending in a tilde inside a bearer credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401: Bearer abc123\u001b[1~secretTail rejected"
+      },
+      "want": "401: Bearer *** rejected"
+    },
+    {
+      "name": "cleanup: a colour reset right after a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"]
+        }
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a colour reset inside a JWT's signature",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbm\u001b[0mF0dXJlSECRET expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a colour sequence inside a bearer credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401: Bearer abc123\u001b[1msecretTail rejected"
+      },
+      "want": "401: Bearer *** rejected"
+    },
+    {
+      "name": "cleanup: a colour sequence inside an x-api-key value",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-api-key: abc123\u001b[1msecretTail rejected"
+      },
+      "want": "x-api-key: *** rejected"
+    },
+    {
+      "name": "cleanup: a colour reset inside a provider key",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": ["key s", "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"]
+        }
+      },
+      "want": "key sk-***"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside a bearer credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "401 invalid Bearer abc123\u009bsecret456"
+      },
+      "want": "401 invalid Bearer ***"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123456789abcdef\u009bghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a replacement character, as an invalid UTF-8 byte decodes, inside a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtoken0123\ufffd456789abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside a JWT",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIi\u009bOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+      },
+      "want": "token *** expired"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer early in a GitHub token",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "token ghp_EXAMPLEtok\u009ben0123456789abcdefghijklmn expired"
+      },
+      "want": "token ghp_*** expired"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer before digits inside a provider key, each digit counted",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "key sk-EXAMPLEkey01\u009b23456789abcdef end"
+      },
+      "want": "key sk-*** end"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer early in a bearer credential",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer abc\u009bdefSecret0123 end"
+      },
+      "want": "Bearer *** end"
+    },
+    {
+      "name": "cleanup: a C1 sequence introducer inside a Google API key",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "maps AIzaSyEXAMPLEkey01\u009b23456789abcdefghijklm x"
+      },
+      "want": "maps AIza*** x"
+    },
+    {
+      "name": "cleanup: a C1 colour sequence between an Authorization label and its value",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Authorization:\u009b1mBearer abcSecret"
+      },
+      "want": "Authorization:***"
+    },
+    {
+      "name": "cleanup: rules that run until nothing changes: a userinfo the Authorization rule opens",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "http://Authorization:a/b)@h"
+      },
+      "want": "http://***@h"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer _http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a letter and an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer x_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a tilde",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer ~http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a slash",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer /http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an equals sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer =http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an asterisk",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer *http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a plus sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer +http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer .http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a hyphen",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer -http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after a bearer label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a digit",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "Bearer 1http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "Bearer ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: _http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a digit",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: 1http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a plus sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: +http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a letter and an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: x_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a tilde",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: ~http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a slash",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: /http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an equals sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: =http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an asterisk",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: *http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: .http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an api-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a hyphen",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "api-key: -http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "api-key: ***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a letter and an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=x_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a tilde",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=~http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a slash",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=/http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an equals sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key==http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an asterisk",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=*http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a plus sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=+http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=.http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a hyphen",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=-http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an application-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a digit",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "application-key=1http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "application-key=***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: _http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a letter and an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: x_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a tilde",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: ~http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a slash",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: /http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an equals sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: =http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an asterisk",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: *http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a plus sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: +http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: .http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a hyphen",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: -http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an ocp-apim-subscription-key label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a digit",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "ocp-apim-subscription-key: 1http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "ocp-apim-subscription-key: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: _http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a letter and an underscore",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: x_http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a tilde",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: ~http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a slash",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: /http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an equals sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: =http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to an asterisk",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: *http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a plus sign",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: +http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a dot",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: .http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a hyphen",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: -http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: after an x-subscription-token label, a URL a control character parts from its at sign, masked whole as the word it is, its scheme glued to a digit",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "x-subscription-token: 1http://u:SECRET\u0007Authorization:a b)@h"
+      },
+      "want": "x-subscription-token: ***"
+    },
+    {
+      "name": "cleanup: a token the cut at 1024 bytes would have halved, redacted before the cut",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": [" g", "hs_EXAMPLEtoken0123456789abcdefghijklmn"]
+        },
+        "pad": 1000
+      },
+      "want": " ghs_***"
+    },
+    {
+      "name": "cleanup: a cut at 1024 bytes on a character boundary",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "\u20ac",
+        "pad": 1022
+      },
+      "want": ""
+    },
+    {
+      "name": "cleanup: a header label the cut leaves without its value, dropped back to the label",
+      "input": {
+        "pattern": "cleanup",
+        "detail": {
+          "parts": [" Authorization: B", "earer abcdefghijklmnopqrstuvwxyz0123456789"]
+        },
+        "pad": 1000
+      },
+      "want": " Authorization:"
+    },
+    {
+      "name": "cleanup: a redacted query value the cut leaves partial, dropped",
+      "input": {
+        "pattern": "cleanup",
+        "detail": " ?token=abcdef",
+        "pad": 1014
+      },
+      "want": ""
+    },
+    {
+      "name": "cleanup: a cut right after a space, without the space",
+      "input": {
+        "pattern": "cleanup",
+        "detail": " bbbb",
+        "pad": 1023
+      },
+      "want": ""
+    },
+    {
+      "name": "cleanup: a quoted password before the cut, kept with the text after it",
+      "input": {
+        "pattern": "cleanup",
+        "detail": " connect(password='x') bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "pad": 980
+      },
+      "want": " connect(password='***') bbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "cleanup: a userinfo the Authorization rule opens, before the cut, kept with the words after it",
+      "input": {
+        "pattern": "cleanup",
+        "detail": " http://Authorization:a/b)@h word word word word word",
+        "pad": 1000
+      },
+      "want": " http://***@h word word"
+    },
+    {
+      "name": "cleanup: one word the cut leaves partial, trimmed by characters, never to nothing",
+      "input": {
+        "pattern": "cleanup",
+        "detail": "?token=abcdef",
+        "pad": 1015
+      },
+      "want": "?token="
+    },
+    {
+      "name": "none: a detail quoting no credential",
+      "input": {
+        "pattern": "none",
+        "detail": "gh viewer login: legion-implementer[bot]; connected: alpha (.omp/mcp.json)"
+      },
+      "want": "gh viewer login: legion-implementer[bot]; connected: alpha (.omp/mcp.json)"
+    },
+    {
+      "name": "none: a missed github row naming the step legion gh was in",
+      "input": {
+        "pattern": "none",
+        "detail": "did not finish within 8 s; at visibility, 6120 ms after legion gh started"
+      },
+      "want": "did not finish within 8 s; at visibility, 6120 ms after legion gh started"
+    }
+  ]
+}

@@ -1,9 +1,4 @@
-import type {
-  Actor,
-  Ask,
-  AskOption,
-  DispatchEvent,
-} from "../../../packages/contracts/src/dispatch-api";
+import type { Actor, Ask, AskOption, DispatchEvent } from "@legion/contracts/dispatch-api";
 import fixtureJson from "../__fixtures__/ask-census.json";
 import type { CensusAsk, CensusEvent } from "../ask-census.ts";
 

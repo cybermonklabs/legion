@@ -24,7 +24,7 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 """
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
@@ -172,9 +172,9 @@ _control_patch = rule(
 def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
     """A TypeScript control: its patch applied to a bun_script_test's copy, and the mutant checked.
 
-    The test's copy holds contracts' generated API modules (API_GENERATED, its overlay), and its
-    `before` script applies the patch with `patch --batch --forward --fuzz=0 -p1`, failing with the
-    control's name where it does not apply.
+    The test's `before` script runs `bun run contracts`, which finds the tree of
+    //packages/contracts:generated fresh in the copy, then applies the patch with
+    `patch --batch --forward --fuzz=0 -p1`, failing with the control's name where it does not apply.
     The apply line and the `name`_patch target, which the inventory reads, are both written from
     the one `patch` here, so a test cannot carry a patch the inventory counts and apply another.
 
@@ -192,12 +192,14 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
         fail("ts_control_test %s: patch %s must be a file of this package, named by its path from it" % (name, patch))
     bun_script_test(
         name = name,
-        before = """patch --batch --forward --fuzz=0 -p1 < {path} ||
+        before = GENERATE_CONTRACTS + """
+patch --batch --forward --fuzz=0 -p1 < {path} ||
   {{ echo 'control {control}: the patch does not apply' >&2; exit 1; }}
 """.format(path = native.package_name() + "/" + patch, control = patch.split("/")[-1].removesuffix(".patch")) + checks,
-        overlay = API_GENERATED,
         command = command,
-        data = [driver, patch] + data,
+        data = [driver, patch, "//:contracts_generation_inputs"] + data,
+        # The contracts command reads the host's Go, as every reader of the registered contracts does.
+        tags = {tag: None for tag in kwargs.pop("tags", []) + ["no-sandbox", "requires-network"]}.keys(),
         **kwargs
     )
     _control_patch(

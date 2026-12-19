@@ -1,0 +1,75 @@
+{
+  "rule": "answer-route",
+  "source": "packages/test-fixtures/src/contracts.ts#routeOf",
+  "cases": [
+    {
+      "name": "a parameter takes one segment",
+      "input": {
+        "paths": { "/things": ["post"], "/things/{id}": ["get", "delete"] },
+        "method": "GET",
+        "path": "/things/first"
+      },
+      "want": "/things/{id}"
+    },
+    {
+      "name": "a literal template before a parameterized one",
+      "input": {
+        "paths": { "/things/{id}": ["get"], "/things/latest": ["get"] },
+        "method": "GET",
+        "path": "/things/latest"
+      },
+      "want": "/things/latest"
+    },
+    {
+      "name": "the literal segment at the first difference decides",
+      "input": {
+        "paths": { "/{kind}/latest/note": ["get"], "/things/{id}/note": ["get"] },
+        "method": "GET",
+        "path": "/things/latest/note"
+      },
+      "want": "/things/{id}/note"
+    },
+    {
+      "name": "a template that does not declare the method is passed over",
+      "input": {
+        "paths": { "/things/{id}": ["delete"], "/things/latest": ["get"] },
+        "method": "DELETE",
+        "path": "/things/latest"
+      },
+      "want": "/things/{id}"
+    },
+    {
+      "name": "a method is read whatever its case",
+      "input": { "paths": { "/things/{id}": ["get"] }, "method": "get", "path": "/things/first" },
+      "want": "/things/{id}"
+    },
+    {
+      "name": "a query is no part of the path",
+      "input": {
+        "paths": { "/things/{id}": ["get"] },
+        "method": "GET",
+        "path": "/things/first?view=full"
+      },
+      "want": "/things/{id}"
+    },
+    {
+      "name": "a parameter takes no empty segment",
+      "input": { "paths": { "/things/{id}": ["get"] }, "method": "GET", "path": "/things/" },
+      "want": null
+    },
+    {
+      "name": "a path of more segments than any template is on none",
+      "input": {
+        "paths": { "/things/{id}": ["get"] },
+        "method": "GET",
+        "path": "/things/first/extra"
+      },
+      "want": null
+    },
+    {
+      "name": "a method no template declares is on none",
+      "input": { "paths": { "/things/{id}": ["get"] }, "method": "PUT", "path": "/things/first" },
+      "want": null
+    }
+  ]
+}

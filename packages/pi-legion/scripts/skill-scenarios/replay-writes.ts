@@ -7,8 +7,8 @@
  * writes is the case's capture, which holds only reads at the case's cut.
  *
  * The routes answered (`#route`), each with the status and the shape its route
- * declares (packages/contracts/schemas/dispatch-openapi.json, which `envoy-dispatch openapi
- * --check` keeps equal to the Go route table) and the members the CLI's client reads of it
+ * declares (packages/contracts/generated/dispatch-api-v1/openapi.json, which `bun run contracts`
+ * writes from the Go route table) and the members the CLI's client reads of it
  * (`WRITE_ROWS`, packages/envoy-client/src/dispatch-write-rows.ts). They are the routes the
  * write commands of the owners' real planning turns send (dispatch artifact, doc-edit, comment,
  * issue, issue-update, request-approval and claim):

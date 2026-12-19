@@ -90,8 +90,8 @@ const HEAD_ANSWERS = {
   ),
 };
 const HEAD_SCHEMA = {
-  v1: json<OpenApiDocument>("../../../../contracts/schemas/dispatch-openapi.json"),
-  v2: json<OpenApiDocument>("../../../../contracts/schemas/dispatch-openapi-v2.json"),
+  v1: json<OpenApiDocument>("../../../../contracts/generated/dispatch-api-v1/openapi.json"),
+  v2: json<OpenApiDocument>("../../../../contracts/generated/dispatch-api-v2/openapi.json"),
 };
 /** Where each read keeps its rows. */
 const ROWS = { v1: "rows", v2: "items" } as const;
