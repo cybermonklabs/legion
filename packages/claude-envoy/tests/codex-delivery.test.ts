@@ -43,6 +43,12 @@ function waitingLines(directory: string): number {
   }
 }
 
+/** The rollout a test's hook is handed for the session of the inbox `directory`
+ *  (`transcript_path`): none is written, so a record binds to its first byte. */
+function rolloutOf(directory: string): string {
+  return join(directory, "rollout.jsonl")
+}
+
 /**
  * Waits until a line waits in `directory`'s inbox, the point a write made during a turn reaches
  * once its file is in place. A fixed sleep stood here, and under load the file was not in place by
@@ -257,16 +263,14 @@ describe("the Codex inbox", () => {
     const second = { content: "second", dispatchMessageId: "m-2" }
     const third = { content: "third", eventId: "ev-3" }
     for (const item of [first, second, third]) await putInbox(directory, item)
-    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
-      first,
-      second,
-      third,
-    ])
+    expect(
+      (await takeInbox(directory, "hook", undefined, false, rolloutOf(directory))).map(
+        ({ item }) => item,
+      ),
+    ).toEqual([first, second, third])
     const deliveries = inboxDeliveries(directory)
     expect(deliveries.context(inboxContext([first, second, third]))).toEqual([first, second, third])
-    for (const name of readdirSync(join(directory, "contexts"))) {
-      rmSync(join(directory, "contexts", name))
-    }
+    rmSync(join(directory, "contexts"), { recursive: true })
     expect(deliveries.context(inboxContext([first, second, third]))).toEqual([first, second, third])
     expect(deliveries.context(inboxContext([second, third]))).toEqual([second, third])
     expect(deliveries.context(inboxContext([first, third]))).toBeUndefined()
@@ -278,7 +282,7 @@ describe("a SessionStart context", () => {
   test("one under Codex's cap is handed whole and recorded as the plugin's own", async () => {
     const directory = inbox()
     const text = "Dispatch notes for this session."
-    expect(await startContext(directory, text)).toBe(text)
+    expect(await startContext(directory, text, rolloutOf(directory))).toBe(text)
     expect(inboxDeliveries(directory).context(text)).toBe("start")
     expect(waitingLines(directory)).toBe(0)
   })
@@ -290,7 +294,7 @@ describe("a SessionStart context", () => {
     const lines = Array.from({ length: 400 }, (_, index) => `- ask ${index}: Ship it? ✓ «done»`)
     const text = lines.join("\n")
     expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
-    const context = await startContext(directory, text)
+    const context = await startContext(directory, text, rolloutOf(directory))
     expect(Buffer.byteLength(context)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
     expect(inboxDeliveries(directory).context(context)).toBe("start")
     // A server that binds keeps the line: no Envoy frame sends it again.
@@ -309,7 +313,7 @@ describe("a SessionStart context", () => {
     writeFileSync(join(directory, "contexts"), "not a directory")
     const text = Array.from({ length: 2_000 }, (_, index) => `- ask ${index}`).join("\n")
     expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
-    const context = await startContext(directory, text)
+    const context = await startContext(directory, text, rolloutOf(directory))
     expect(Buffer.byteLength(context)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
     const rest = await takeInbox(directory, "server")
     expect(
@@ -390,23 +394,32 @@ describe("a SessionStart context", () => {
       return output
     }
     try {
+      // The rollout the session has written before its start context, which binds its record.
+      const rollout = rolloutOf(home)
+      writeFileSync(rollout, `${"x".repeat(99)}\n`)
       const start = (
-        await run("codex-hook.ts", ["session-start"], { cwd: home, session_id: "s-1" })
+        await run("codex-hook.ts", ["session-start"], {
+          cwd: home,
+          session_id: "s-1",
+          transcript_path: rollout,
+        })
       ).trim()
       expect(Buffer.byteLength(start)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
       const session = codexInboxDirectory(pluginData, "s-1")
-      expect(inboxDeliveries(session).context(start)).toBe("start")
+      expect(inboxDeliveries(session).context(start, 0)).toBeUndefined()
+      expect(inboxDeliveries(session).context(start, 100)).toBe("start")
       const prompt = JSON.parse(
         await run("codex-tool-hook.ts", [], {
           hook_event_name: "UserPromptSubmit",
           prompt: "next",
           session_id: "s-1",
+          transcript_path: rollout,
         }),
       )
       expect(prompt.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit")
       const rest: string = prompt.hookSpecificOutput.additionalContext
       expect(Buffer.byteLength(rest)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
-      expect(inboxDeliveries(session).context(rest)).toMatchObject([{ start: true }])
+      expect(inboxDeliveries(session).context(rest, 100)).toMatchObject([{ start: true }])
       for (const question of questions) expect(`${start}\n${rest}`).toContain(question)
       expect(waitingLines(session)).toBe(0)
     } finally {

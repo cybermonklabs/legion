@@ -115,6 +115,7 @@ class RolloutChanged extends Error {}
 /** Whether an event of each kind draws a row, by itself or as an item of a person's message, or
  *  holds the record of a call that a row is drawn with. */
 const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
+  agent: false,
   assistant: true,
   "attachment-notes": true,
   event: true,
@@ -488,12 +489,13 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     rollout = new CodexRollout(path, deliveries, warn)
     stream.attachRollout(rollout)
   }
-  const childRead = transcriptReader()
   const children = new Map<string, TranscriptFollower>()
   const follow = (live: CodexAgentStream, thread: string): void => {
     if (children.has(thread)) return
     const childPath = childRollout(path, thread)
     if (childPath === undefined) return
+    // A reader of its own: it reads the child's history from where the child's own starts.
+    const childRead = transcriptReader()
     const child = followTranscript(
       childPath,
       (line) => {

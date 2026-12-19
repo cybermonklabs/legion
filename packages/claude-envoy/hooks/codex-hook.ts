@@ -119,7 +119,11 @@ async function sessionStart(raw: unknown): Promise<void> {
     let context = text
     if (text !== "" && pluginData !== undefined) {
       try {
-        context = await startContext(codexInboxDirectory(pluginData, input.session_id), text)
+        context = await startContext(
+          codexInboxDirectory(pluginData, input.session_id),
+          text,
+          input.transcript_path ?? undefined,
+        )
       } catch (error) {
         process.stderr.write(
           `envoy: this session's start context was not recorded — ${messageFor(error)}\n`,

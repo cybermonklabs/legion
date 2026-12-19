@@ -10,6 +10,7 @@ import {
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
 import {
   codexCallFields,
+  codexClearWords,
   codexCreatedTask,
   codexCursorBody,
   codexItemFailed,
@@ -81,16 +82,19 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * and each child's own rollout. A record of the call that started a child only links the child to
  * that call, with its task and its name: a `spawn_agent` call's (`CollabAgentToolCall`), a
  * multi-agent V2 `spawn_agent` call's activity (`SubAgentActivity` `started`), or the record of a
- * task tool's `create_thread` call, which names the task it created. A child's state, outcome and
- * times come from its lifecycle records, never from the call that started it: a later `wait` or
- * `close_agent` call's record and a `wait_agent` call's output, which report each child's state
- * and the words it ended with; a V2 activity that its turn completed or was interrupted; and the
- * child's own rollout, which says when each of its turns starts and ends and gives its calls, its
- * latest words and its count of calls. A record older than the one that gave a child its state
- * changes nothing. A linked child with none of those yet is pending. A child takes a later task
- * in a turn of its own, so a turn that starts again reads running again. A child no record of
- * which was written since this process began to follow the session (`since`), and that no record
- * ended, ran in a process that has ended, so it reads incomplete.
+ * task tool's `create_thread` call, which names the task it created. A V2 child's task is
+ * ciphertext, so it is named by its place in the session's tree of agents, which its activity
+ * holds in the clear, and by the nickname its own rollout's `session_meta` gives. A child's state,
+ * outcome and times come from its lifecycle records, never from the call that started it: a later
+ * `wait` or `close_agent` call's record and a `wait_agent` call's output, which report each child's
+ * state and the words it ended with; a V2 activity that its turn completed or was interrupted; and
+ * the child's own history in its rollout (`transcriptReader`, which reads no line of the parent's
+ * history a forked child copies), which says when each of its turns starts and ends and gives its
+ * calls, its latest words and its count of calls. A record older than the one that gave a child
+ * its state changes nothing. A linked child with none of those yet is pending. A child takes a
+ * later task in a turn of its own, so a turn that starts again reads running again. A child no
+ * record of which was written since this process began to follow the session (`since`), and that
+ * no record ended, ran in a process that has ended, so it reads incomplete.
  */
 export class CodexSubagents {
   readonly #since: number
@@ -131,9 +135,9 @@ export class CodexSubagents {
       let child = this.#children.get(item.thread)
       let changed = false
       if (child === undefined && item.activity === "started") {
-        child = this.#start(item.thread, event.id, callTask(call) ?? item.path ?? item.thread, at)
+        // A V2 spawn's task is ciphertext; the activity names the child's place in the clear.
+        child = this.#start(item.thread, event.id, item.path ?? callTask(call) ?? item.thread, at)
         if (child === undefined) return false
-        if (item.path !== undefined) child.agent = capLine(item.path)
         changed = true
       }
       if (child === undefined) return false
@@ -158,7 +162,12 @@ export class CodexSubagents {
     for (const agent of item.agents) {
       let child = this.#children.get(agent.thread)
       if (child === undefined && item.tool === "spawn_agent") {
-        child = this.#start(agent.thread, event.id, item.prompt ?? agent.thread, at)
+        child = this.#start(
+          agent.thread,
+          event.id,
+          codexClearWords(item.prompt) ?? agent.thread,
+          at,
+        )
         changed = child !== undefined || changed
       }
       if (child === undefined) continue
@@ -220,6 +229,10 @@ export class CodexSubagents {
     if ("at" in event) this.#touch(child, dated(event.at))
     const touched = following || child.live !== wasLive
     switch (event.kind) {
+      case "agent":
+        if (child.agent !== undefined) return touched
+        child.agent = capLine(event.nickname)
+        return true
       case "turn-started":
         return this.#become(child, "running", dated(event.at)) || touched
       case "turn-ended":

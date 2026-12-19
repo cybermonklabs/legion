@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
@@ -56,21 +56,26 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
 })
 
 // In a Codex session the skill is one of the plugin's own SessionStart contexts: it is recorded in
-// the session's inbox, so the live view shows it as the plugin's hook's rather than under a label.
+// the session's inbox, bound to the rollout the hook is handed, so the live view shows it as the
+// plugin's hook's rather than under a label.
 test("under Codex, records the skill's context in the session's inbox as the plugin's own", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-codex-"))
   try {
     const pluginData = join(home, "plugin-data")
+    const rollout = join(home, "rollout.jsonl")
+    await writeFile(rollout, `${"x".repeat(99)}\n`)
     const result = await runHook(
       { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, PLUGIN_DATA: pluginData, ...withDispatch },
-      sessionStart,
+      { ...sessionStart, transcript_path: rollout },
       "dispatch-first --host codex",
     )
 
     expect(result.exitCode).toBe(0)
     const context: string = JSON.parse(result.stdout).hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    expect(inboxDeliveries(codexInboxDirectory(pluginData, "s-1")).context(context)).toBe("start")
+    const inbox = codexInboxDirectory(pluginData, "s-1")
+    expect(inboxDeliveries(inbox).context(context, 0)).toBeUndefined()
+    expect(inboxDeliveries(inbox).context(context, 100)).toBe("start")
   } finally {
     await rm(home, { recursive: true, force: true })
   }

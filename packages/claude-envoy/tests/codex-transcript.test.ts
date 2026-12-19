@@ -465,11 +465,21 @@ describe("transcriptReader", () => {
   })
 })
 
+/** The rollout a test's hook is handed for the session of the inbox `directory`
+ *  (`transcript_path`): none is written, so a record binds to its first byte. */
+function rolloutOf(directory: string): string {
+  return join(directory, "rollout.jsonl")
+}
+
 /** The text of the hook context that took `items` out of the inbox `directory`, as the
  *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
   for (const item of items) await putInbox(directory, item)
-  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+  return inboxContext(
+    (await takeInbox(directory, "hook", undefined, false, rolloutOf(directory))).map(
+      ({ item }) => item,
+    ),
+  )
 }
 
 /** When the plugin started handing `codex queue` a message in the tests that queue one. */
@@ -562,9 +572,9 @@ describe("the sender of a row this plugin delivered", () => {
   test("the plugin's SessionStart contexts, and the later line that carries the rest of one, show as its hook's", async () => {
     const inbox = inboxes()
     const short = "This Codex session reaches Dispatch through the `dispatch` tool."
-    expect(await startContext(inbox, short)).toBe(short)
+    expect(await startContext(inbox, short, rolloutOf(inbox))).toBe(short)
     const long = Array.from({ length: 2_000 }, (_, index) => `- ask ${index}`).join("\n")
-    const start = await startContext(inbox, long)
+    const start = await startContext(inbox, long, rolloutOf(inbox))
     const [rest] = await takeInbox(inbox, "server")
     if (rest === undefined) throw new Error("no later line holds the rest")
     const restId = queueClientId(QUEUED_AT + 40)
@@ -579,6 +589,67 @@ describe("the sender of a row this plugin delivered", () => {
     ])
     expect(read(userMessageLine("rest", rest.item.content, restId))).toEqual([
       { at, content: rest.item.content, id: "rest", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  // A record names only the context it was written for: the first of its words at or after the
+  // byte the rollout ended at when the hook wrote it. An older plugin's context of the same words,
+  // earlier in the rollout, keeps no record of this plugin's.
+  test("a context of the same words as one this plugin's hook recorded, written before the record, shows under the label", async () => {
+    const inbox = inboxes()
+    const rollout = join(inboxes(), "rollout.jsonl")
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    const card = { content: "envoy:\n  from: peer\n  message: hello", eventId: "card-hook" }
+    const older = [hookLine(short), hookLine(inboxContext([card]))].join("\n")
+    writeFileSync(rollout, `${older}\n`)
+    const after = Buffer.byteLength(older) + 1
+    expect(await startContext(inbox, short, rollout)).toBe(short)
+    await putInbox(inbox, card)
+    const context = inboxContext(
+      (await takeInbox(inbox, "hook", undefined, false, rollout)).map(({ item }) => item),
+    )
+    rmSync(join(inbox, "taken"), { recursive: true })
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(short), 0)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(context), Buffer.byteLength(hookLine(short)) + 1)).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(short), after)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+    expect(read(hookLine(context), after + Buffer.byteLength(hookLine(short)) + 1)).toMatchObject([
+      { card: true, content: "hello", id: "hook:0", kind: "event" },
+    ])
+    // Each record names one context: a later one of the same words keeps none.
+    const later = after + 2 * (Buffer.byteLength(hookLine(short)) + 1)
+    expect(read(hookLine(short), later)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    // A history page reads a line again, and gets the answer the live view got.
+    expect(read(hookLine(short), after)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  // A hook handed no rollout (`transcript_path` null, as for an ephemeral thread) has nothing to
+  // bind its record to, so it keeps none, and the context still goes out.
+  test("a context whose hook was handed no rollout keeps no record, and shows under the label", async () => {
+    const inbox = inboxes()
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    expect(await startContext(inbox, short)).toBe(short)
+    await putInbox(inbox, { content: "Mid-turn words", eventId: "ev" })
+    const context = inboxContext((await takeInbox(inbox, "hook")).map(({ item }) => item))
+    rmSync(join(inbox, "taken"), { recursive: true })
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(short), 0)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(context), 100)).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
     ])
   })
 

@@ -1,6 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
@@ -18,6 +26,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { createCodexDelivery } from "../src/codex/codex-delivery"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
@@ -37,6 +46,7 @@ import { FakeNats } from "./channel-session-harness"
 // The reader and stream under test: this checkout's, or those of the checkout that
 // CODEX_KIND_BASELINE_ROOT names (./codex-kinds-host).
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const SESSION = "codex-conversation-kinds"
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
@@ -746,11 +756,21 @@ async function rowsFor(
 /** A session's inbox for one test, and what it keeps of the deliveries made into it. */
 const inboxes = temporaryDirectories("codex-kinds-inbox")
 
+/** The rollout a test's hook is handed for the session of the inbox `directory`
+ *  (`transcript_path`): none is written, so a record binds to its first byte. */
+function rolloutOf(directory: string): string {
+  return join(directory, "rollout.jsonl")
+}
+
 /** The text of the hook context that took `items` out of the inbox `directory`, as the
  *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
   for (const item of items) await putInbox(directory, item)
-  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+  return inboxContext(
+    (await takeInbox(directory, "hook", undefined, false, rolloutOf(directory))).map(
+      ({ item }) => item,
+    ),
+  )
 }
 
 /** A version-7 client id made at `ms`, as the plugin and `codex queue` make the one of a line
@@ -778,7 +798,7 @@ function queuedMessage(directory: string, id: string, words: string, item: Codex
 const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
 beforeAll(async () => {
   const start = rollout.find((line) => line.payload.id === "session-start")?.payload.content[0]
-  if ((await startContext(kindsInbox, start?.text ?? "")) !== start?.text)
+  if ((await startContext(kindsInbox, start?.text ?? "", rolloutOf(kindsInbox))) !== start?.text)
     throw new Error("the SessionStart context is not the rollout's")
   const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
   const context = await hookContext(kindsInbox, [
@@ -2539,14 +2559,9 @@ test("shows a whole Envoy card block queued while no record of following covers 
   ])
 })
 
-/** The message rows, by Dispatch tag, id and parts, of one hook context that took `items` out of
- *  the inbox `delivering`, read with what the session's inbox `reading` kept. */
-async function hookRows(
-  items: readonly CodexInboxItem[],
-  delivering: string = inboxes(),
-  reading: string = delivering,
-) {
-  const context = await hookContext(delivering, items)
+/** The message rows, by Dispatch tag, id and parts, of the hook context `context`, read with what
+ *  the session's inbox `reading` kept. */
+async function contextRows(context: string, reading: string) {
   const frames = await rowsFor(
     [developerContext("wrapper", "hooks.additional_context", context)],
     inboxDeliveries(reading),
@@ -2562,6 +2577,16 @@ async function hookRows(
         ]
       : [],
   )
+}
+
+/** The message rows of one hook context that took `items` out of the inbox `delivering`, read
+ *  with what the session's inbox `reading` kept. */
+async function hookRows(
+  items: readonly CodexInboxItem[],
+  delivering: string = inboxes(),
+  reading: string = delivering,
+) {
+  return contextRows(await hookContext(delivering, items), reading)
 }
 
 // The inbox keeps each message the hook delivered whole, so a person's message holds every word
@@ -2618,6 +2643,162 @@ test("shows two Sends one hook context delivered as two rows, though the first q
       parts: [{ type: "text", text: "Second." }],
     },
   ])
+})
+
+/** One hook context of `main`'s plugin that carried an agent's card and then a person's Dispatch
+ *  message, and the files its hook left in `taken/`, each made by that plugin's own code
+ *  (`fixtures/codex/main-hook-context`). */
+const MAIN_CONTEXT = join(FIXTURES, "main-hook-context")
+const BOTH_SESSION = "01a1d759-0000-7000-8000-0000000c0de5"
+const BOTH_PEER = "01a1d759-1111-7000-8000-00000000a6e7"
+const BOTH_MESSAGE = "01a1d759-2222-7000-8000-00000000d15c"
+const BOTH_WORDS = "Hold the merge until the release notes are in."
+
+/** The rows a context that carried the agent's card and then the person's message shows, each
+ *  under its own sender. */
+const BOTH_ROWS = [
+  {
+    dispatchMessageId: undefined,
+    id: "e:wrapper:0",
+    parts: [
+      {
+        type: "text" as const,
+        text: `Envoy message from ${BOTH_PEER} (Reviewer)${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
+      { type: "text" as const, text: "Build 41 is green; merge it when you are ready." },
+    ],
+  },
+  {
+    dispatchMessageId: BOTH_MESSAGE,
+    id: "wrapper:1",
+    parts: [{ type: "text" as const, text: BOTH_WORDS }],
+  },
+]
+
+test("shows one hook context of main's plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by main's taken files", async () => {
+  const inbox = inboxes()
+  cpSync(join(MAIN_CONTEXT, "taken"), join(inbox, "taken"), { recursive: true })
+  expect(await contextRows(readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8"), inbox)).toEqual(
+    BOTH_ROWS,
+  )
+})
+
+/**
+ * The context this checkout's plugin writes for an agent's card and then a person's Dispatch
+ * message that its delivery put into the inbox while the turn ran, which its `PostToolUse` hook,
+ * run as Codex runs it, took into one context; and the inbox, which keeps the hook's record of the
+ * context and the files it took.
+ */
+async function headContext(): Promise<{ readonly context: string; readonly inbox: string }> {
+  const pluginData = inboxes()
+  const inbox = codexInboxDirectory(pluginData, BOTH_SESSION)
+  const delivery = createCodexDelivery({
+    sessionId: () => BOTH_SESSION,
+    inboxDirectory: (sessionId) => codexInboxDirectory(pluginData, sessionId),
+    queue: () => Promise.reject(new Error("the turn runs on, so nothing is queued")),
+    warn: () => undefined,
+    pollMs: 20,
+  })
+  try {
+    delivery.turnStarted()
+    const waiting = (count: number): Promise<boolean> =>
+      until(`${count} lines waiting`, () =>
+        existsSync(join(inbox, "waiting")) && readdirSync(join(inbox, "waiting")).length === count
+          ? true
+          : undefined,
+      )
+    const writes = [
+      delivery.deliver({
+        content: renderInbound(
+          JSON.stringify({
+            dedupe_key: `agent.${BOTH_SESSION}.evt-agent-card`,
+            event_id: "evt-agent-card",
+            issued_at: 1_794_614_400_000,
+            payload: "Build 41 is green; merge it when you are ready.",
+            payload_summary: "Build 41 is green; merge it when you are ready.",
+            sender: { session_id: BOTH_PEER, title: "Reviewer" },
+            source: "agent",
+            source_event_id: "src-agent-card",
+            source_session: BOTH_PEER,
+            topic: `notifications.agent.${BOTH_SESSION}`,
+            trace_id: "trace-agent-card",
+          }),
+          BOTH_SESSION,
+        ).content,
+        eventId: "evt-agent-card",
+      }),
+    ]
+    await waiting(1)
+    writes.push(
+      delivery.deliver({
+        content: BOTH_WORDS,
+        dispatchMessageId: BOTH_MESSAGE,
+        eventId: "evt-person-message",
+        take: { messageId: BOTH_MESSAGE, sessionId: BOTH_SESSION },
+      }),
+    )
+    await waiting(2)
+    const hook = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")],
+      {
+        env: { ...NO_TRANSPILER_CACHE, PATH: process.env["PATH"] ?? "", PLUGIN_DATA: pluginData },
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            hook_event_name: "PostToolUse",
+            session_id: BOTH_SESSION,
+            transcript_path: rolloutOf(inbox),
+          }),
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [printed, errors, exited] = await Promise.all([
+      new Response(hook.stdout).text(),
+      new Response(hook.stderr).text(),
+      hook.exited,
+    ])
+    if (exited !== 0 || errors !== "") throw new Error(`the hook failed: ${errors}`)
+    await Promise.all(writes)
+    return { context: JSON.parse(printed).hookSpecificOutput.additionalContext, inbox }
+  } finally {
+    await delivery.stop()
+  }
+}
+
+// The hook's record alone names the messages: with no taken file to name them, a record that does
+// not would leave the context under the label.
+test("shows one hook context of this plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the hook's record alone", async () => {
+  const { context, inbox } = await headContext()
+  rmSync(join(inbox, "taken"), { recursive: true })
+  expect(await contextRows(context, inbox)).toEqual(BOTH_ROWS)
+})
+
+// With no record, the context's words cannot tell what the plugin delivered from words a hook, a
+// person or another session wrote that read the same.
+test("shows one hook context that carried an agent's card and a person's Dispatch message whole, under the label of no recorded sender, once every record of it is removed", async () => {
+  const { context, inbox } = await headContext()
+  rmSync(join(inbox, "taken"), { recursive: true })
+  rmSync(join(inbox, "contexts"), { recursive: true })
+  const main = readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8")
+  for (const [words, reading] of [
+    [context, inbox],
+    [main, inboxes()],
+  ] as const) {
+    expect(await contextRows(words, reading)).toEqual([
+      {
+        dispatchMessageId: undefined,
+        id: "e:wrapper",
+        parts: [
+          {
+            type: "text",
+            text: `senders not recorded: a hook, a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          },
+          { type: "text", text: words },
+        ],
+      },
+    ])
+  }
 })
 
 test("shows an Envoy message the hook delivered that reads as no card under Envoy, apart from the Send before it", async () => {
@@ -2848,14 +3029,14 @@ const lastCalls = (frames: readonly RowFrame[]) =>
 
 /**
  * A watched host that began to follow the session at `now`, fed the rollout lines `parent` in
- * order, and the rollout lines `child` of the subagent `thread` as the rollout's follower hands
- * them on (`followRollout`): from its first line once the parent's line at `linkedAt` names the
- * child, then each before the parent's next line by its time.
+ * order, and the lines of the subagent `thread`'s rollout at `child` as the rollout's follower
+ * hands them on (`followRollout`): from its first line once the parent's line at `linkedAt` names
+ * the child, then each before the parent's next line by its time, read by a reader of its own.
  */
 async function hostFor(
   parent: readonly string[],
   linkedAt: number,
-  child: readonly string[],
+  child: string,
   thread: string,
   now?: number,
 ) {
@@ -2863,81 +3044,203 @@ async function hostFor(
   await host.watch()
   const read = transcriptReader(NO_DELIVERIES)
   const childRead = transcriptReader(NO_DELIVERIES)
+  const childLines = readFileSync(child, "utf8").trimEnd().split("\n")
   const time = (raw: string | undefined): number =>
     raw === undefined ? Number.POSITIVE_INFINITY : Date.parse(JSON.parse(raw).timestamp)
   let next = 0
   for (const [index, raw] of parent.entries()) {
     for (const event of read(raw)) host.stream.event(event)
     if (index < linkedAt) continue
-    for (; next < child.length && time(child[next]) < time(parent[index + 1]); next += 1) {
-      for (const event of childRead(child[next] ?? "")) {
-        host.stream.childEvent?.(thread, `${thread}.jsonl`, event)
+    for (
+      ;
+      next < childLines.length && time(childLines[next]) < time(parent[index + 1]);
+      next += 1
+    ) {
+      for (const event of childRead(childLines[next] ?? "")) {
+        host.stream.childEvent?.(thread, child, event)
       }
     }
   }
   return host
 }
 
-/** A recorded Codex 0.171.0 terminal session with multi-agent V2 on (`multi_agent_version`
- *  `v2`, its tools declared on its line 3). */
-const V2_SESSION = fixtureLines("smoke", "rollout-0.171.0-tui.jsonl")
-/** A multi-agent V2 subagent's turn after it, and the subagent's own rollout, both built from
- *  Codex 0.171.0's source, as no recorded session holds one: each tool's call and output, the
- *  `SubAgentActivity` record it leaves (core/src/tools/handlers/multi_agents_v2/spawn.rs:162-174,
- *  message_tool.rs:86-98, interrupt_agent.rs:62-74), a V2 `wait_agent`'s record and output
- *  (wait.rs:72-123), and the record that the subagent's turn completed
- *  (core/src/agent/control/completion.rs:51-83). */
-const V2_SUBAGENT_TURN = fixtureLines("rollout-0.171.0-v2-source-shape.jsonl")
-const V2_CHILD = fixtureLines("rollout-0.171.0-v2-source-shape-child.jsonl")
-const V2_THREAD = "01a24e2d-1111-7222-8333-944455556666"
-const V2_TASK = "Count the lines of notes.txt and report only the number."
-/** A time of the V2 subagent's turn, `t` milliseconds after it starts. */
-const v2At = (t: number): number => 1_796_607_900_000 + t
+/** The answer the subagent page `transcript` names gets, asked of the session on `nats` on `inbox`. */
+async function childPageOf(
+  nats: FakeNats,
+  transcript: string | undefined,
+  inbox: string,
+): Promise<AgentStreamHistoryPage> {
+  if (transcript === undefined) throw new Error("the subagent has no page of its own")
+  nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(historyRequest(transcript)), inbox)
+  return JSON.parse(await until(`the answer on ${inbox}`, () => nats.repliesOn(inbox)[0]))
+}
 
-test("follows a multi-agent V2 subagent from its activity records: started links it to its spawn call, its own rollout runs and ends its turns, an interrupt ends it, and no record draws a row", async () => {
-  const parent = [...V2_SESSION, ...V2_SUBAGENT_TURN]
-  const linkedAt = V2_SESSION.length + 2
-  const host = await hostFor(parent, linkedAt, V2_CHILD, V2_THREAD)
+/** A recorded Codex 0.171.0 terminal session with multi-agent V2 on, on a gpt-6 model, whose
+ *  model sets V2 (`multi_agent_version` `v2`, its tools declared on its line 3). */
+const V2_TERMINAL = fixtureLines("smoke", "rollout-0.171.0-tui.jsonl")
+/** A recorded Codex 0.171.0 terminal session on gpt-5.5 with `[features] multi_agent_v2 = true`,
+ *  whose one turn starts a subagent with `spawn_agent` and waits for it with `wait_agent`, and
+ *  that subagent's own rollout, a fork of the session's history: run
+ *  `linux-2501-v2rec-1b48d3f9-fbfd6a` at cybermonklabs/legion 1b48d3f9, its working directory
+ *  read as `/work/proj` and its Codex home as `/codex-home`. */
+const V2_SESSION = fixtureLines("rollout-0.171.0-v2.jsonl")
+const V2_CHILD = join(FIXTURES, "rollout-0.171.0-v2-child.jsonl")
+const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
+const V2_SPAWN = "call_6dsVbCnsZAk9199AjqNiT0ho"
+
+test("follows a recorded multi-agent V2 subagent from its activity records: started links it to its spawn call, its own turn runs and ends it, and no record draws a row", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
   try {
     const frames = rowFrames(host.frames())
     const calls = lastCalls(frames)
-    expect(calls.get("spawn_agent")).toMatchObject({
-      kind: "subagent",
-      title: V2_TASK,
-      view: { kind: "subagent", tasks: [{ title: V2_TASK }] },
-    })
-    expect(calls.get("followup_task")).toMatchObject({
-      kind: "subagent",
-      title: "Now count the words of notes.txt.",
-    })
-    expect(calls.get("interrupt_agent")).toMatchObject({
-      kind: "subagent",
-      title: "/root/count_lines",
-    })
     expect(calls.get("wait_agent")).toMatchObject({ kind: "subagent" })
-    expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
-    expect(resultsOf(frames).find((result) => result.toolCallId === "call_v2_spawn")).toMatchObject(
-      { status: "completed", view: { kind: "subagent", children: [V2_THREAD] } },
-    )
+    expect(resultsOf(frames).find((result) => result.toolCallId === V2_SPAWN)).toMatchObject({
+      status: "completed",
+      view: { kind: "subagent", children: [V2_THREAD] },
+    })
     const ids = frames.map((frame) =>
       frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
     )
     expect(ids.filter((id) => id.includes("subagent-completed"))).toEqual([])
     const lists = subagentLists(host.frames())
-    expect(stateRuns(lists)).toEqual(["pending", "running", "completed", "running", "incomplete"])
     expect(minted(lists.at(-1))).toEqual([
       {
         activity: "2",
-        agent: "/root/count_lines",
-        endedAt: v2At(7_100),
+        agent: "Mill",
+        endedAt: Date.parse("2026-12-19T00:25:56.624Z"),
         id: V2_THREAD,
-        startedAt: v2At(1_500),
-        state: "incomplete",
-        title: V2_TASK,
-        toolCallId: "call_v2_spawn",
-        toolCount: 0,
+        recentCalls: [
+          {
+            kind: "execute",
+            status: "completed",
+            title: "wc -l < notes.txt",
+            toolName: "exec_command",
+          },
+        ],
+        startedAt: Date.parse("2026-12-19T00:25:47.629Z"),
+        state: "completed",
+        title: "/root/line_counter",
+        toolCallId: V2_SPAWN,
+        toolCount: 1,
         transcript: "minted",
       },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// Codex 0.171.0 has the Responses API encrypt a V2 `spawn_agent`'s message
+// (core/src/tools/handlers/multi_agents_spec.rs:656), so the recorded call holds the task as a
+// `gAAAA…` token: the call and its subagent are named by what Codex records in the clear.
+test("names a recorded V2 spawn and its subagent by their task's name, place and nickname, never by the encrypted task", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
+  try {
+    const spawn = lastCalls(rowFrames(host.frames())).get("spawn_agent")
+    expect(spawn).toMatchObject({
+      kind: "subagent",
+      title: "line_counter",
+      view: { kind: "subagent", tasks: [{ title: "line_counter" }] },
+    })
+    expect(JSON.stringify([spawn?.title, spawn?.view])).not.toContain("gAAAA")
+    const lists = subagentLists(host.frames())
+    expect(lists.length).toBeGreaterThan(0)
+    expect(JSON.stringify(lists)).not.toContain("gAAAA")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// The recorded subagent forks the session's whole history: its lines 2-14 come before the first
+// ordinal of its own history its `session_meta` names (`subagent_history_start_ordinal` 14), a copy
+// of the session's records up to the spawn, that copied turn's end (line 12) and two developer
+// messages.
+test("reads a recorded forked V2 subagent from its own history: no copied turn or its end runs or ends it, and its page holds only its own rows", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
+  try {
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
+    const page = await childPageOf(host.nats, lists.at(-1)?.[0]?.transcript, "_INBOX.v2-child")
+    expect(
+      rowFrames(page.frames).map((frame) =>
+        frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+      ),
+    ).toEqual([
+      // One row for each of the two context items of the child's first developer message.
+      "e:msg_01a28bb0-c572-7a41-9ee4-56c8b2e957dc:0",
+      "e:msg_01a28bb0-c572-7a41-9ee4-56c8b2e957dc:1",
+      "e:amsg_01a28bb0-c578-7463-b95e-4519a561e86a",
+      "fc_0045fba7a34038f0016b25cf0d69e087d18c1080075b75ff92",
+      "t:call_pM4Gg5OIIEaRni54oYBo38Mj",
+      "msg_0045fba7a34038f0016b25cf0f0f8487d191d11a5cbaf17983",
+    ])
+    expect(JSON.stringify(page)).not.toContain("gAAAA")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// The recording called only `spawn_agent` and `wait_agent`: the other V2 tools and the
+// `interacted` and `interrupted` activities are built from Codex 0.171.0's source
+// (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98, interrupt_agent.rs:62-74), each
+// message as the ciphertext a V2 tool's message is.
+test("titles the V2 tools a recording did not call by what they hold in the clear, and ends a subagent they interrupt", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const sealed = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
+    const activity = (id: string, kind: string): object => ({
+      type: "event_msg",
+      payload: {
+        item: {
+          agent_path: "/root/worker",
+          agent_thread_id: V2_THREAD,
+          id,
+          kind,
+          type: "SubAgentActivity",
+        },
+        type: "item_completed",
+      },
+    })
+    const v2Call = (id: string, name: string, args: object): object => ({
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify(args),
+        call_id: `call_${id}`,
+        id: `fc_${id}`,
+        name,
+        namespace: "collaboration",
+        type: "function_call",
+      },
+    })
+    for (const line of [
+      v2Call("spawn", "spawn_agent", { message: sealed, task_name: "worker" }),
+      activity("call_spawn", "started"),
+      v2Call("followup", "followup_task", { message: sealed, target: "/root/worker" }),
+      activity("call_followup", "interacted"),
+      v2Call("message", "send_message", { message: sealed, target: "/root/worker" }),
+      v2Call("interrupt", "interrupt_agent", { target: "/root/worker" }),
+      activity("call_interrupt", "interrupted"),
+      v2Call("list", "list_agents", {}),
+    ]) {
+      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
+        host.stream.event(event)
+      }
+    }
+    const calls = lastCalls(rowFrames(host.frames()))
+    expect(calls.get("followup_task")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+    expect(calls.get("send_message")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+    expect(calls.get("interrupt_agent")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+    expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
+    expect(
+      JSON.stringify([...calls.values()].map((call) => [call.title, call.view])),
+    ).not.toContain("gAAAA")
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({ state: "incomplete", title: "/root/worker" }),
     ])
   } finally {
     host.stream.stop()
@@ -2948,7 +3251,7 @@ test("follows a multi-agent V2 subagent from its activity records: started links
 // Line 4 of the recorded V2 session: the model's base prompt, which Codex 0.171.0 records as the
 // first developer item of a window with incremental tools.
 test("shows a recorded 0.171.0 model.base_instructions item as the instructions changing, with none of its words", async () => {
-  const frames = await rowsFor(V2_SESSION.slice(3, 4).map((raw) => JSON.parse(raw)))
+  const frames = await rowsFor(V2_TERMINAL.slice(3, 4).map((raw) => JSON.parse(raw)))
   expect(shownRows(frames)).toEqual([
     {
       id: "e:msg_01a24e2c-9594-7013-a50a-6b199885f912",
@@ -2968,7 +3271,12 @@ const TASK_ROLLOUT = fixtureLines("rollout-0.171.0-tasks-child.jsonl")
 const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
 
 test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call", async () => {
-  const host = await hostFor(TASK_TURN, 3, TASK_ROLLOUT, TASK_THREAD)
+  const host = await hostFor(
+    TASK_TURN,
+    3,
+    join(FIXTURES, "rollout-0.171.0-tasks-child.jsonl"),
+    TASK_THREAD,
+  )
   try {
     const frames = rowFrames(host.frames())
     const calls = lastCalls(frames)

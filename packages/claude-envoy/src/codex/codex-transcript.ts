@@ -66,6 +66,9 @@ export type CodexTranscriptEvent =
       readonly kind: "history"
       readonly paginated: boolean
     }
+  /** The nickname Codex gave the subagent whose rollout this is (`session_meta`
+   *  `agent_nickname`). */
+  | { readonly kind: "agent"; readonly nickname: string }
   | {
       readonly kind: "settings"
       readonly model: string
@@ -1221,13 +1224,14 @@ function permissionsPaths(words: string): string[] {
  *    instructions shows the model's name alone (`modelInstructionsRow`).
  *  - A developer item is a hook's context or Codex instructions, except the marker of an
  *    interrupted turn, which is named by its kind as its user item is. A hook's context that the
- *    session's inbox handed Codex shows each message the inbox kept of it (`hookEvents`), and one
- *    of the plugin's SessionStart hooks shows whole as that hook's. A hook's context no record
- *    names shows whole under `HOOK_SENDERS_NOT_RECORDED`, and, on a rollout whose items carry no
- *    kind, any developer item no record names under `DEVELOPER_SENDERS_NOT_RECORDED`. A user item
- *    is named by its kind, or, where Codex wrote none or `unknown` (a hook prompt in 0.154.0), by
- *    Codex's own text matchers. Every row of a message carries the local paths its permissions
- *    item (`permissionsPaths`) and its environment and AGENTS.md items (`contextPaths`) name.
+ *    session's inbox handed Codex, named by the record bound to the line's byte `start`, shows
+ *    each message the inbox kept of it (`hookEvents`), and one of the plugin's SessionStart hooks
+ *    shows whole as that hook's. A hook's context no record names shows whole under
+ *    `HOOK_SENDERS_NOT_RECORDED`, and, on a rollout whose items carry no kind, any developer item
+ *    no record names under `DEVELOPER_SENDERS_NOT_RECORDED`. A user item is named by its kind, or,
+ *    where Codex wrote none or `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers.
+ *    Every row of a message carries the local paths its permissions item (`permissionsPaths`) and
+ *    its environment and AGENTS.md items (`contextPaths`) name.
  *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
 function contextEvents(
   role: "developer" | "user",
@@ -1236,6 +1240,7 @@ function contextEvents(
   id: string,
   at: number,
   deliveries: CodexDeliveries,
+  start: number | undefined,
 ): CodexTranscriptEvent[] {
   const items: readonly unknown[] =
     typeof content === "string" ? [{ text: content }] : Array.isArray(content) ? content : []
@@ -1277,7 +1282,7 @@ function contextEvents(
       // The hook's context goes in under its own kind, and under none on an older rollout.
       const delivered =
         kind === "hooks.additional_context" || kind === undefined
-          ? deliveries.context(words)
+          ? deliveries.context(words, start)
           : undefined
       if (delivered === "start") {
         return [{ at, content: words, id: itemId, kind: "event", origin: PLUGIN_HOOK }]
@@ -1320,27 +1325,49 @@ function contextEvents(
  * byte of the rollout it starts at where the caller knows it, which the records an earlier release
  * kept need (`CodexDeliveries.queued`), so a reader of the same deliveries reads the same rows from
  * a line live, after a restart and for a history page.
+ *
+ * A subagent forked from its parent's history keeps a copy of that history after its own
+ * `session_meta`, which names the first ordinal of its own (`subagent_history_start_ordinal`,
+ * protocol/src/protocol.rs:3589-3594 at rust-v0.171.0): the reader reads no line before that one
+ * as the subagent's, as Codex projects none of them into the subagent's turns.
  */
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string, start?: number) => CodexTranscriptEvent[] {
-  return (raw, start) => lineEvents(raw, deliveries, start)
+  let first = true
+  let ownFrom: number | undefined
+  return (raw, start) => {
+    const line = parsedLine(raw)
+    if (line === undefined) return []
+    if (first) {
+      first = false
+      if (line["type"] === "session_meta") {
+        ownFrom = finite(record(line["payload"])?.["subagent_history_start_ordinal"])
+      }
+    } else if (ownFrom !== undefined) {
+      const ordinal = finite(line["ordinal"])
+      if (ordinal !== undefined && ordinal < ownFrom) return []
+    }
+    return lineEvents(raw, line, deliveries, start)
+  }
+}
+
+function parsedLine(raw: string): Json | undefined {
+  try {
+    return record(JSON.parse(raw))
+  } catch {
+    return undefined
+  }
 }
 
 function lineEvents(
   raw: string,
+  line: Json,
   deliveries: CodexDeliveries,
   start: number | undefined,
 ): CodexTranscriptEvent[] {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return []
-  }
-  const line = record(parsed)
-  const payload = record(line?.["payload"])
-  if (line === undefined || payload === undefined) return []
+  const payload = record(line["payload"])
+  if (payload === undefined) return []
   const at = lineTime(line)
   // No process-local counter or clock enters an identity, including on old, unnumbered rollouts.
   let entryId = text(payload["id"])
@@ -1365,11 +1392,15 @@ function lineEvents(
   ]
   const kind = text(payload["type"])
   switch (line["type"]) {
-    case "session_meta":
+    case "session_meta": {
+      const spawned = record(record(record(payload["source"])?.["subagent"])?.["thread_spawn"])
+      const nickname = text(payload["agent_nickname"]) ?? text(spawned?.["agent_nickname"])
       return [
         { kind: "paths", values: [payload["cwd"]] },
         { kind: "history", paginated: payload["history_mode"] === "paginated" },
+        ...(nickname === undefined ? [] : [{ kind: "agent" as const, nickname }]),
       ]
+    }
     case "event_msg": {
       if (kind === "task_started") {
         const turnId = text(payload["turn_id"])
@@ -1459,7 +1490,7 @@ function lineEvents(
         const kinds = contentKinds(payload)
         const role = payload["role"]
         if (role === "developer" || role === "user") {
-          return contextEvents(role, payload["content"], kinds, id(), at, deliveries)
+          return contextEvents(role, payload["content"], kinds, id(), at, deliveries, start)
         }
         if (role !== "assistant") return []
         const words = contentText(payload["content"])

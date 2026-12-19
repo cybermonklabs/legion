@@ -471,13 +471,16 @@ async function dispatchFirst(raw: unknown): Promise<void> {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
   }
   const context = readDispatchFirstContext(dispatchFirstSkillFile(join(pluginRoot, "skills")))
-  const session =
-    typeof raw === "object" && raw !== null && "session_id" in raw ? raw.session_id : undefined
+  const fields: Record<string, unknown> = typeof raw === "object" && raw !== null ? { ...raw } : {}
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: input.hook_event_name,
-        additionalContext: await hostContext(session, context),
+        additionalContext: await hostContext(
+          fields["session_id"],
+          fields["transcript_path"],
+          context,
+        ),
       },
     }),
   )
@@ -485,15 +488,19 @@ async function dispatchFirst(raw: unknown): Promise<void> {
 
 /**
  * The context a start hook hands its host for `text`. Under Codex it is recorded in the session's
- * inbox as this plugin's own and kept under Codex's cap, the rest reaching the session as a later
- * line (`startContext`), so the session's live view names it; under Claude Code, and where the
- * record cannot be kept, it is `text`.
+ * inbox as this plugin's own, bound to the session's rollout `rollout`, and kept under Codex's
+ * cap, the rest reaching the session as a later line (`startContext`), so the session's live view
+ * names it; under Claude Code, and where the record cannot be kept, it is `text`.
  */
-async function hostContext(sessionId: unknown, text: string): Promise<string> {
+async function hostContext(sessionId: unknown, rollout: unknown, text: string): Promise<string> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (HOST !== "codex" || pluginData === undefined || typeof sessionId !== "string") return text
   try {
-    return await startContext(codexInboxDirectory(pluginData, sessionId), text)
+    return await startContext(
+      codexInboxDirectory(pluginData, sessionId),
+      text,
+      typeof rollout === "string" ? rollout : undefined,
+    )
   } catch (error) {
     warnOnStderr(`this session's start context was not recorded — ${messageFor(error)}`)
     return text
@@ -800,7 +807,12 @@ async function answers(text: string): Promise<never> {
   const startedAt = Date.now() - performance.now()
   let printed: number | null = null
   try {
-    const input = AnswersInput.parse(JSON.parse(text))
+    const raw: unknown = JSON.parse(text)
+    const input = AnswersInput.parse(raw)
+    const rollout =
+      typeof raw === "object" && raw !== null && "transcript_path" in raw
+        ? raw.transcript_path
+        : undefined
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
       input.cwd ?? process.cwd(),
@@ -819,7 +831,7 @@ async function answers(text: string): Promise<never> {
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: input.hook_event_name,
-            additionalContext: await hostContext(input.session_id, message),
+            additionalContext: await hostContext(input.session_id, rollout, message),
           },
         }),
       )

@@ -209,6 +209,17 @@ function words(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined
 }
 
+/** A value the Responses API returns encrypted, as a Fernet token (`gAAAA…`): Codex 0.171.0 has
+ *  it encrypt the `message` of the multi-agent V2 tools `spawn_agent`, `send_message` and
+ *  `followup_task` (core/src/tools/handlers/multi_agents_spec.rs:217, :250, :656). */
+const CIPHERTEXT = /^gAAAA[A-Za-z0-9_-]+=*$/
+
+/** `value` as words, where it holds words and is no ciphertext. */
+export function codexClearWords(value: unknown): string | undefined {
+  const said = words(value)
+  return said === undefined || CIPHERTEXT.test(said.trim()) ? undefined : said
+}
+
 function capLine(value: string): string {
   return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars)
 }
@@ -468,16 +479,19 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
     }
     // A task a subagent is handed: a new one's (`spawn_agent`, either version) or a later one's
     // (`followup_task`), each in its `message` (core/src/tools/handlers/multi_agents_spec.rs at
-    // rust-v0.171.0).
+    // rust-v0.171.0). A multi-agent V2 tool's message is ciphertext, so a V2 call is named by what
+    // it holds in the clear: a new subagent's `task_name`, else the `target` it writes to.
     case "spawn_agent":
     case "followup_task": {
-      const message = words(args["message"])
-      return message === undefined ? {} : subagentTask(message)
+      const task = codexClearWords(args["message"]) ?? words(args["task_name"])
+      if (task !== undefined) return subagentTask(task)
+      const target = words(args["target"])
+      return target === undefined ? {} : { title: firstLine(target) }
     }
     case "send_message":
     case "send_input": {
-      const message = words(args["message"])
-      return message === undefined ? {} : { title: firstLine(message) }
+      const said = codexClearWords(args["message"]) ?? words(args["target"]) ?? words(args["id"])
+      return said === undefined ? {} : { title: firstLine(said) }
     }
     case "interrupt_agent":
     case "close_agent":
@@ -521,10 +535,10 @@ function fromItem(item: CodexToolItem): Described {
     }
     case "image-view":
       return { title: item.path, view: { kind: "read", path: capLine(item.path) } }
-    case "collab":
-      return item.tool === "spawn_agent" && item.prompt !== undefined
-        ? subagentTask(item.prompt)
-        : {}
+    case "collab": {
+      const prompt = codexClearWords(item.prompt)
+      return item.tool === "spawn_agent" && prompt !== undefined ? subagentTask(prompt) : {}
+    }
     case "mcp":
     case "dynamic": {
       const args = fields(item.arguments)

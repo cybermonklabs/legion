@@ -1,13 +1,17 @@
 kind: Fixed
 body: |-
   The Codex live view follows multi-agent V2 subagents from Codex's activity records, and the
-  terminal's `create_thread` tasks, as subagents with their own state. It titles MCP and task-tool
-  calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows nested
-  MCP, client tool, web search, picture and sleep calls. A running command stays in progress until
-  Codex records its end, and a new turn marks the earlier turn's open calls incomplete. A queued
-  line is named only when its words match the record kept for its client id, a spill file's path
-  is hidden only once the plugin's own file confirms it, and a SessionStart line whose queueing
-  fails waits to be queued again.
+  terminal's `create_thread` tasks, as subagents with their own state. A V2 subagent is named by its
+  place in the agent tree and its nickname, never by the task Codex keeps encrypted, and a forked
+  subagent is read from its own history, not the parent's turns its file copies. It titles MCP and
+  task-tool calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows
+  nested MCP, client tool, web search, picture and sleep calls. A running command stays in
+  progress until Codex records its end, and a new turn marks the earlier turn's open calls
+  incomplete. A queued line is named only when its words match the record kept for its client id,
+  a spill file's path is hidden only once the plugin's own file confirms it, and a SessionStart
+  line whose queueing fails waits to be queued again. A hook context's record names only the
+  context it was written for, so a context with the same words that an older plugin wrote earlier
+  shows under "senders not recorded"; a record an earlier release wrote names no context.
 time: 2026-12-18T23:35:00Z
 custom:
   Issue: LINUX-2501

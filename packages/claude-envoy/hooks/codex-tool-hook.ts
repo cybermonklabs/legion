@@ -39,6 +39,7 @@ async function postToolUse(text: string): Promise<void> {
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
     prompt,
+    typeof fields["transcript_path"] === "string" ? fields["transcript_path"] : undefined,
   )
   if (taken.length === 0) return
   await Bun.write(

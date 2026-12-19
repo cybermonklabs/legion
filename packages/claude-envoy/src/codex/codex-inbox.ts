@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { comparableLines } from "@legion/contracts/dispatch-text-rules"
 import { writeAtomicStateFile } from "../session-state"
@@ -25,8 +25,9 @@ import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./co
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
  * `taken/` holds what the hook took and `queued/` what the server queued. `contexts/` holds each
- * context this plugin's hooks handed Codex, by the digest of its text, `sent/` each line the server
- * queued, by the client id it gave the line, and `following/` when the server followed the session
+ * context this plugin's hooks handed Codex, by the digest of its text and the byte its rollout
+ * ended at when the hook wrote it, `sent/` each line the server queued, by the client id it gave
+ * the line, and `following/` when the server followed the session
  * (`inboxDeliveries`); they are kept and removed together.
  */
 export interface CodexInboxItem {
@@ -159,13 +160,15 @@ export const HOOK_CONTEXT_MAX_BYTES = 10_000
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
  * that many bytes, and leaves it and every later one waiting, in order, for the queue at the
  * turn's end, which takes a message of any length. With `startLinesOnly`, it takes only the lines
- * a SessionStart hook left (`startContext`).
+ * a SessionStart hook left (`startContext`). The hook's record of the context it takes them into
+ * is bound to the session's rollout `rollout` (`recordContext`).
  */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
   startLinesOnly = false,
+  rollout?: string,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -217,10 +220,8 @@ export async function takeInbox(
     // messages are taken whether or not the record is kept: a context with no record shows as
     // one row of the hook's, and the messages still reach the model.
     try {
-      await recordContext(
-        directory,
-        taken.map(({ item }) => item),
-      )
+      const items = taken.map(({ item }) => item)
+      await recordContext(directory, inboxContext(items), { items }, rollout)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       process.stderr.write(`envoy: codex inbox: a hook context's record was not kept: ${reason}\n`)
@@ -277,16 +278,21 @@ function cutAt(text: string, budget: number): { readonly start: string; readonly
 /**
  * The context a SessionStart hook of this plugin hands Codex for the session of the inbox
  * `directory`, whose whole text is `text`, recorded as this plugin's own (`inboxDeliveries`) before
- * the hook prints it. Past `HOOK_CONTEXT_MAX_BYTES` it is the start of `text` that fits, cut at a
- * line, with a line saying the rest follows. The rest waits here as lines that each fit whole in
- * one hook's context, which the next `UserPromptSubmit` or `PostToolUse` hook puts into the
- * session, as many as fit at each, and which the server queues at a turn's end with every other.
+ * the hook prints it, bound to the session's rollout `rollout` (`recordContext`). Past
+ * `HOOK_CONTEXT_MAX_BYTES` it is the start of `text` that fits, cut at a line, with a line saying
+ * the rest follows. The rest waits here as lines that each fit whole in one hook's context, which
+ * the next `UserPromptSubmit` or `PostToolUse` hook puts into the session, as many as fit at each,
+ * and which the server queues at a turn's end with every other.
  *
  * A rest that cannot be put here throws, with none of its lines left waiting, so the hook hands
  * Codex the whole text, which Codex keeps in a file the model can read. A record that cannot be
  * kept does not: the cut context still goes out, and its row names no sender.
  */
-export async function startContext(directory: string, text: string): Promise<string> {
+export async function startContext(
+  directory: string,
+  text: string,
+  rollout?: string,
+): Promise<string> {
   let context = text
   if (Buffer.byteLength(text) > HOOK_CONTEXT_MAX_BYTES) {
     const first = cutAt(text, HOOK_CONTEXT_MAX_BYTES - Buffer.byteLength(START_CONTINUED))
@@ -311,10 +317,7 @@ export async function startContext(directory: string, text: string): Promise<str
     context = `${first.start}${START_CONTINUED}`
   }
   try {
-    await writeAtomicStateFile(
-      join(directory, "contexts", `${digestOf(context)}.json`),
-      JSON.stringify({ start: true }),
-    )
+    await recordContext(directory, context, { start: true }, rollout)
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     process.stderr.write(`envoy: codex inbox: a start context's record was not kept: ${reason}\n`)
@@ -345,8 +348,9 @@ export type CodexHookContext = readonly CodexInboxItem[] | "start"
  * Dispatch item's line, a hook context's header, and none of the evidence kept here.
  */
 export interface CodexDeliveries {
-  /** The hook context `text`, where this plugin's hooks wrote it, else undefined. */
-  context(text: string): CodexHookContext | undefined
+  /** The hook context `text`, which starts at byte `start` of the rollout where the reader knows
+   *  it, where this plugin's hooks wrote it, else undefined. */
+  context(text: string, start?: number): CodexHookContext | undefined
   /** Whose message the user message `text`, with the client id `clientId`, which starts at byte
    *  `start` of the rollout where the reader knows it, is, and the take its row records, where
    *  this plugin queued it; `QUEUED_UNDER_REUSED_ID` where this plugin's record under that client
@@ -399,12 +403,29 @@ function writeRecord(file: string, value: unknown): void {
   renameSync(temporary, file)
 }
 
-/** Keeps the messages `items` that one hook context handed Codex, as `inboxContext` wrote them,
- *  under the digest of that text. Two contexts of the same text hold the same messages. */
-async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
+/**
+ * Keeps `value`, what the hook context `text` carries, in the inbox `directory`, bound to that
+ * context: under the digest of `text` and the byte the session's rollout `rollout` ends at before
+ * the hook prints the context, so Codex writes the context at or after that byte. A hook handed no
+ * rollout keeps nothing, since a record bound to no byte would name every context of its words.
+ */
+async function recordContext(
+  directory: string,
+  text: string,
+  value: { readonly items: readonly CodexInboxItem[] } | { readonly start: true },
+  rollout: string | undefined,
+): Promise<void> {
+  if (rollout === undefined) return
+  let end = 0
+  try {
+    end = (await stat(rollout)).size
+  } catch (error) {
+    // A rollout Codex has not written yet holds no byte before the context.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+  }
   await writeAtomicStateFile(
-    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
-    JSON.stringify({ items }),
+    join(directory, "contexts", digestOf(text), `${end}-${randomBytes(4).toString("hex")}.json`),
+    JSON.stringify(value),
   )
 }
 
@@ -520,9 +541,14 @@ export function uuidV7Time(id: string): number | undefined {
  *   gets the answer it got the first time. That release kept the take of a person's Send and of a
  *   card carrying a Dispatch message, not which of the two it queued, so the row is the person's
  *   message, tagged with it.
- * - A hook context is named by its record under the digest of its text; else, where it opens as
- *   `inboxContext` writes, by the run of `taken/` files, in their order, whose context
- *   `inboxContext` would write is that text, as an earlier release's hook left them.
+ * - A hook context is named by a record of its text that this plugin's hook bound to it: each
+ *   record names the first context of its words that starts at or after the byte the rollout
+ *   ended at when the hook wrote it, so the reader of a rollout asks of each context in order,
+ *   with the byte it starts at, a context asked of again gets the answer it got the first time,
+ *   and a context of the same words that another plugin wrote before the record keeps none. A
+ *   reader that knows no byte reads the first record of the text. Else, where it opens as
+ *   `inboxContext` writes, a context is named by the run of `taken/` files, in their order, whose
+ *   context `inboxContext` would write is that text, as an earlier release's hook left them.
  * - The session was followed at a time where a record of following covers it: one with an end
  *   until that end, one with none while its process runs, which only `running` tells.
  * - A text ends with a spilled file's line where that file is one `fitArgument` wrote under the
@@ -581,13 +607,47 @@ export function inboxDeliveries(
     }
     return undefined
   }
-  return {
-    context(text) {
-      const kept = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))
-      if (kept?.["start"] === true) return "start"
+  const claimed = new Set<string>()
+  const answered = new Map<string, CodexHookContext | undefined>()
+  const recorded = (text: string, start: number | undefined): CodexHookContext | undefined => {
+    const folder = join(directory, "contexts", digestOf(text))
+    let names: string[]
+    try {
+      names = readdirSync(folder).filter((name) => name.endsWith(".json"))
+    } catch {
+      return undefined
+    }
+    const records = names
+      .map((name) => ({ from: Number.parseInt(name, 10), name }))
+      .filter(({ from }) => Number.isSafeInteger(from) && from >= 0)
+      .sort((left, right) => left.from - right.from)
+    for (const { from, name } of records) {
+      if (start !== undefined && from > start) break
+      const file = join(folder, name)
+      if (start !== undefined && claimed.has(file)) continue
+      const kept = record(readRecord(file))
       const items = inboxItems(kept?.["items"])
-      if (items !== undefined && inboxContext(items) === text) return items
-      return text.startsWith(INBOX_CONTEXT_HEADER) ? takenRun(text) : undefined
+      const named =
+        kept?.["start"] === true
+          ? "start"
+          : items !== undefined && inboxContext(items) === text
+            ? items
+            : undefined
+      if (named === undefined) continue
+      if (start !== undefined) claimed.add(file)
+      return named
+    }
+    return undefined
+  }
+  return {
+    context(text, start) {
+      const key = start === undefined ? undefined : `${start}:${digestOf(text)}`
+      if (key !== undefined && answered.has(key)) return answered.get(key)
+      const named =
+        recorded(text, start) ??
+        (text.startsWith(INBOX_CONTEXT_HEADER) ? takenRun(text) : undefined)
+      if (key !== undefined) answered.set(key, named)
+      return named
     },
     queued(text, clientId, start) {
       const made = clientId === undefined ? undefined : uuidV7Time(clientId)
