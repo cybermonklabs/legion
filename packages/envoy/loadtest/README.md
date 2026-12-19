@@ -1801,22 +1801,32 @@ The two latencies:
   synced when the update was sent counts one receipt. Both times are `loadgen`'s clock. The value
   includes `loadgen`'s own scheduling of its readers. A document with one editor has no relay
   latency; `TABLES.md` names those documents. That happens when N < 2D.
-- **Durable**: from the same send time to when a probe finds the marker's row in `doc_updates`.
-  The probe has its own direct Postgres connection (`application_name` `loadgen-durable-probe`),
-  not through the proxy. Every 10 ms it sends, in one pipelined batch, for each marker not yet
-  found, `select version from doc_updates where artifact_id = $1 and version > $2 and
-  position($3 in update) > 0`, so it reads the documents with a marker pending only. `$2` is the
-  highest version the probe had seen on the document before the marker was sent: its read of each
-  document's head before the first editor connects, then the versions of the markers it found. The
-  found time is when the batch's answer arrives, so the value is up to 10 ms plus the batch's
-  time late (±10 ms). A marker not found 60 s after its send is given up: `markers` minus
-  `markers_found`.
+- **Durable**: from the same send time to the commit of the transaction that stored the marker's
+  row in `doc_updates`. A probe finds the row over its own direct Postgres connection
+  (`application_name` `loadgen-durable-probe`), not through the proxy. Every 10 ms it sends, in one
+  pipelined batch, for each marker not yet found, `select version, pg_xact_commit_timestamp(xmin)
+  from doc_updates where artifact_id = $1 and version > $2 and position($3 in update) > 0`, so it
+  reads the documents with a marker pending only. `$2` is the highest version the probe had seen
+  on the document before the marker was sent: its read of each document's head before the first
+  editor connects, then the versions of the markers it found. The value ends at the row's commit
+  time, not at the look's answer, which can come long after it under load: no row is rewritten
+  before compaction folds it, 2 min after it is written, and the probe gives up first, so the row's
+  `xmin` is the transaction that stored the update. Postgres takes the commit time just before it
+  flushes the commit to the WAL, so the value leaves out that flush and Dispatch's read of the
+  commit's answer; the probe's own timing is not in it. The commit time needs
+  `track_commit_timestamp = on`, which the local stack and the cluster copy set: on a Postgres
+  without it the probe does not start, and `durable_note` says so. The commit time is Postgres's
+  clock: on the local stack that is the box's clock, and elsewhere the value needs `loadgen` and
+  Postgres on one clock, as the delivery latency from commit does. A marker not found 60 s after
+  its send is given up: `markers` minus `markers_found`.
 
 - **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
   same marker's durable latency (`editors.delivery_over_store_ms`): the delivery delay one edit
   sees beyond its own store, paired edit by edit rather than as two percentiles over different
   edits. `editors.paired_markers` counts the markers with both a durable latency and a receipt.
-  The durable side is up to 10 ms late (above), so a value can be below 0.
+  The durable side ends at the commit time (above), so a value also holds the commit's WAL flush
+  and Dispatch's read of its answer. On one clock, a value below 0 is a delivery before the edit's
+  commit.
 
 The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
@@ -3688,8 +3698,8 @@ warm-up and grace included.
 | `updates/s target / sent` | updates per second | Editors × `--editor-rate`, then the updates sent in the window divided by the window. | `editors.target_per_s`, `editors.sent_per_s` |
 | `updates sent / acknowledged / refused` | count | The updates sent, then those the room answered with SyncStatus 1, then with 0. The rest had no answer by the end of the grace. | `editors.sent`, `editors.acknowledged`, `editors.refused` |
 | `updates not sent` | count | The updates scheduled in the window that were not sent, then the count per reason: `disconnected` (the editor was not connected and synced), `no paragraph` (its copy held no paragraph it may edit) or `write failed` (the socket refused the frame). | `editors.not_sent` |
-| `relay ms p50 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
-| `durable ms p50 / p99 (found / markers)` | ms, then count | Durable latency, ±10 ms, then the markers found and the markers sent. `-` when the probe could not connect or read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
+| `relay ms p50 / p95 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
+| `durable ms p50 / p99 / max (found / markers)` | ms, then count | Durable latency, send to the row's commit, then the markers found and the markers sent. `-` when the probe could not connect, found `track_commit_timestamp` off, or could not read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
 | `connects / connect failures` | count | The connections opened, then the connection attempts that failed, with the count per reason: `http <status>` for a refused upgrade, `dial` for any other failure. | `editors.connects`, `editors.connect_failures` |
 | `closes by code` | count | The connections the room ended, per WebSocket close code (`1006`: no close frame), most first; `read error` and `unreadable frame` for the other ends. `0` when the room ended none. | `editors.closes` |
 

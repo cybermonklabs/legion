@@ -277,6 +277,122 @@ func TestTheSummaryPairsEachMarkersDeliveryWithItsOwnStoreWait(t *testing.T) {
 	}
 }
 
+// The probe stamps a marker's store wait at the commit of the row that holds it, not at the answer
+// of the look that found it: here the look answers 320 ms after the send, as when its batch waits
+// behind the database's load, and the store wait is still the 20 ms from the send to the row's
+// commit. A marker the look did not find stays pending until durableGiveUp after its send, and an
+// out-of-window marker that is found leaves pending with no store wait. Control: stamp the look's
+// answer (now) in settle, and this fails with marker 1 at 320 ms.
+func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC)
+	p := &durableProbe{floors: map[string]int64{}, foundByMarker: map[int64]float64{}}
+	p.add("doc-a", editorMarker(1), 1, sent, true)
+	p.add("doc-a", editorMarker(2), 2, sent, true)
+	p.add("doc-b", editorMarker(3), 3, sent, false)
+	p.settle([]probeAnswer{
+		{version: 7, committed: sent.Add(20 * time.Millisecond)},
+		{version: -1},
+		{version: 4, committed: sent.Add(5 * time.Millisecond)},
+	}, sent.Add(320*time.Millisecond))
+	if got := p.foundByMarkerMs(); !reflect.DeepEqual(got, map[int64]float64{1: 20}) {
+		t.Fatalf("store waits by marker = %v, want marker 1 at its row's commit, 20 ms after its send (the look answered at 320 ms)", got)
+	}
+	if got := p.foundMs(); !reflect.DeepEqual(got, []float64{20}) {
+		t.Fatalf("store waits = %v, want [20]", got)
+	}
+	if len(p.pending) != 1 || p.pending[0].number != 2 {
+		t.Fatalf("pending = %+v, want marker 2 alone", p.pending)
+	}
+	if p.floors["doc-a"] != 7 || p.floors["doc-b"] != 4 {
+		t.Fatalf("floors = %v, want doc-a 7 and doc-b 4, the found rows' versions", p.floors)
+	}
+	p.settle(nil, sent.Add(durableGiveUp))
+	if len(p.pending) != 1 {
+		t.Fatalf("marker 2 left pending at durableGiveUp after its send: %+v", p.pending)
+	}
+	p.settle(nil, sent.Add(durableGiveUp+time.Millisecond))
+	if len(p.pending) != 0 {
+		t.Fatalf("pending past durableGiveUp = %+v, want none", p.pending)
+	}
+}
+
+// The probe on a real doc_updates reads the commit time of the row that holds a marker: the store
+// wait falls between the send-relative times just before and just after the insert that committed
+// the row, though the probe's look waits 300 ms behind a lock taken after that commit. On a
+// Postgres that keeps no commit times (track_commit_timestamp off) the probe refuses to start and
+// names the setting, so the editors report the durable latency as not measured, with that reason.
+// Needs LEGION_TEST_PG_DSN; a server with the setting on runs the first case, one with it off the
+// second.
+func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
+	pool, dsn := loopTestDBAt(t)
+	ctx := testwait.Context(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`create table doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`)
+	const doc = "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
+	exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, 1, $2)`, doc, []byte("seed"))
+	var commitTimes string
+	if err := pool.QueryRow(ctx, `select current_setting('track_commit_timestamp')`).Scan(&commitTimes); err != nil {
+		t.Fatal(err)
+	}
+	if commitTimes != "on" {
+		p, err := newDurableProbe(ctx, dsn, []string{doc})
+		if err == nil {
+			p.conn.Close(context.Background())
+			t.Fatalf("the probe started on a Postgres with track_commit_timestamp %s, so it would time markers by its looks", commitTimes)
+		}
+		if !strings.Contains(err.Error(), "track_commit_timestamp") {
+			t.Fatalf("the probe's refusal %q does not name track_commit_timestamp", err)
+		}
+		return
+	}
+	p, err := newDurableProbe(ctx, dsn, []string{doc})
+	if err != nil {
+		t.Fatalf("start the probe: %v", err)
+	}
+	sent := time.Now()
+	p.add(doc, editorMarker(1), 1, sent, true)
+	before := time.Now()
+	exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, 2, $2)`, doc, []byte(" "+editorMarker(1)))
+	after := time.Now()
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	looking, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() { p.loop(looking); close(stopped) }()
+	defer func() { stop(); <-stopped }()
+	time.Sleep(300 * time.Millisecond)
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, found = p.foundByMarkerMs()[1]; found {
+			break
+		}
+	}
+	if !found {
+		t.Fatal("the probe did not find the marker's row in 10 s")
+	}
+	// The commit time is Postgres's clock and the bounds loadgen's; on one box they agree to well
+	// under the 2 ms of slack.
+	got, low, high := p.foundByMarkerMs()[1], float64(before.Sub(sent))/1e6-2, float64(after.Sub(sent))/1e6+2
+	if got < low || got > high {
+		t.Fatalf("store wait %.1f ms, want the row's commit, between %.1f and %.1f ms after the send (the look answered about 300 ms later)", got, low, high)
+	}
+}
+
 func TestDialEditorReturnsTheProcessHeader(t *testing.T) {
 	room := "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
