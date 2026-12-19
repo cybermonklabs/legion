@@ -6,7 +6,9 @@ body: |-
   replacements and the finish of replacement records a call or a daemon left standing run on
   supervised per-issue goroutines, so a slow API server delays no other issue; while an issue's
   records are being finished the walk decides nothing of it and the controller's request opens no
-  round over it (409 POD_CHANGING). Active operations keep their durable records protected from
+  round over it: `issues/pod-update` answers 409 POD_CHANGING then, where it used to wait for the
+  walk and could answer 503 POD_UPDATE_BUSY (daemon API contract entry 20261219102541,
+  pod-changing-while-records-finish). Active operations keep their durable records protected from
   recovery through completion and round-end posts. Existing holds, pause clocks, opening limits
   and runtime last-word checks remain in force. Structured enqueue, decision, completed-pass step,
   replacement-operation and standing-records finish logs distinguish the two-minute enqueue and
