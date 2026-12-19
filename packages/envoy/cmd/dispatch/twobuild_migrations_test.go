@@ -53,8 +53,11 @@ type editedFile struct {
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
 // edits a shipped migration, declaring N's identity of the file in the replaces line the pre-merge
 // check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
-// changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
-// text of it.
+// changed. The overlay also leaves out of the build each baseline that covers an edited file (a
+// Replace entry of "" deletes a file, go help buildflag): a database N+1 migrates from empty then
+// applies each edited file and records N+1's runner's rows of them, which are what a test reads,
+// where it would otherwise take the baseline's pinned rows and apply none of them. It answers the
+// binary and, in the order of names, each file as N loads it with N+1's text of it.
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
 	dir := t.TempDir()
@@ -64,6 +67,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		t.Fatalf("load this tree's migrations: %v", err)
 	}
 	var files []editedFile
+	editedVersions := map[int]bool{}
 	for _, name := range names {
 		index := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == name })
 		if index < 0 {
@@ -80,6 +84,12 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		}
 		replace[source] = replacement
 		files = append(files, editedFile{release: release, edited: edited})
+		editedVersions[release.Version] = true
+	}
+	for _, migration := range set {
+		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
+			replace[testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", migration.Name))] = ""
+		}
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
