@@ -1,0 +1,14 @@
+39100	16242<sh> 1797656502.414999 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/etc/hosts", O_RDONLY|O_CLOEXEC) = 3</etc/hosts>
+39300	16122<test-setup.sh> 1797656502.470001 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/etc/hosts", O_RDONLY|O_CLOEXEC) = 3</etc/hosts>
+39300	16242<sh> 1797656502.470002 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/etc/hosts", O_RDONLY|O_CLOEXEC) = 3</etc/hosts>
+97000	16560<node> 1797656520.730501 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/usr/share/doc/7zip/copyright", O_RDONLY|O_CLOEXEC) = 41</usr/share/doc/7zip/copyright>
+97000	16574<chrome-headless> 1797656520.730506 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/usr/share/fonts/truetype/planted", O_RDONLY|O_CLOEXEC|O_DIRECTORY) = 30</usr/share/fonts/truetype/planted>
+97000	16574<chrome-headless> 1797656520.730507 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/usr/share/doc/7zip", O_RDONLY|O_CLOEXEC|O_DIRECTORY) = 30</usr/share/doc/7zip>
+97000	16560<node> 1797656520.730502 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f0000000000) = 99002<node>
+97000	99002<node> 1797656520.730503 execve("/usr/bin/file", ["file", "-b", "--mime-type", "/usr/share/doc/7zip/copyright"], 0x7f0000000000 /* 40 vars */) = 0
+97000	99002<file> 1797656520.730504 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/usr/share/doc/7zip/copyright", O_RDONLY) = 3</usr/share/doc/7zip/copyright>
+97000	99002<file> 1797656520.730505 +++ exited with 0 +++
+119274	16122<test-setup.sh> 1797656533.231701 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f7bf3545a10) = 600<bash> /* 99001 in strace's PID NS */
+119274	99001<bash> 1797656533.231702 execve("/usr/bin/file", ["file", "-L", "-b", "--mime-type", "/home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/dispatch/e2e_embedder/test.outputs/planted"], 0x563fa8f8e470 /* 47 vars */) = 0
+119274	99001<file> 1797656533.231703 openat(AT_FDCWD</home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/execroot/_main>, "/usr/share/doc/7zip/copyright", O_RDONLY) = 3</usr/share/doc/7zip/copyright>
+119274	99001<file> 1797656533.231704 +++ exited with 0 +++

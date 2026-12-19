@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Scratch (INFRA-8856, Verification v9 c-key, changed inputs): in one job, run one host browser
+# Scratch (INFRA-8856, Verification v19 c-key, changed inputs): in one job, run one host browser
 # target before and after each change of one input, each run with its own BEP and compact execution
 # log, and compare each with the run before the changes by `bazel-cache ran --diff`. After a change
-# of a host file it runs `runtime-inputs runner` again, so LEGION_RUNNER_TOOLS holds the changed
-# bytes, as a new job's setup would. Each change is undone before the next.
+# of a host file it runs platform-identity.sh again and exports its LEGION_PLATFORM, which test:ci
+# passes to every test (bazel/rc/ci-test-env.bazelrc), as a new job's setup would. Each change is
+# undone before the next.
 set -uo pipefail
 target=//packages/dispatch:e2e_embedder
 out=$RUNNER_TEMP/ckey
@@ -15,14 +16,13 @@ bazel build --config=ci //tools/bazelci/cmd/bazel-cache
 bc="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-cache)"
 cp "$bc" "$out/bazel-cache"
 bc=$out/bazel-cache
-runner_inputs=$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs
 logs=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder
 
 refresh_runner() {
   local line
-  line=$("$runner_inputs" runner | grep '^LEGION_RUNNER_TOOLS=') || { echo "runtime-inputs runner failed" >&2; return 1; }
+  line=$(.github/scripts/platform-identity.sh | grep '^LEGION_PLATFORM=') || { echo "platform-identity.sh failed" >&2; return 1; }
   export "${line?}"
-  echo "LEGION_RUNNER_TOOLS now ${LEGION_RUNNER_TOOLS:0:40}..."
+  echo "LEGION_PLATFORM now ${LEGION_PLATFORM:0:40}..."
 }
 
 # run <name> [bazel option...]: one run of the target into $out/<name>, keeping its log and report.
@@ -73,7 +73,9 @@ cp "$chromium/host-runtime.json" "$out/host-runtime-before.json"
 # The browser archive: the repository with one byte of one of its files changed.
 copy=$out/chromium-copy
 cp -RL "$chromium" "$copy"
-printf '\n' >> "$copy/chromium-1248/chrome-linux64/ABOUT"
+about=$(find "$copy" -path '*/chrome-linux64/ABOUT' | head -1)
+[ -n "$about" ] || { echo "FAIL archive: no chrome-linux64/ABOUT in $chromium" | tee -a "$summary"; }
+printf '\n' >> "$about"
 run archive --override_repository="$(basename "$chromium")=$copy"
 compare archive differs
 
@@ -146,6 +148,15 @@ printf '127.0.0.2 c-key-probe\n' >> packages/dispatch/e2e/own-network.hosts
 run declared-hosts
 compare declared-hosts differs
 cp "$out/saved-hosts" packages/dispatch/e2e/own-network.hosts
+
+# A package.json in a directory above the output base, which Bun's resolver reads on its walk to the
+# sandbox and which @dispatch_e2e_host's host-runtime.json records: the key changes.
+above=$(dirname "$base")/package.json
+echo "change ancestor name: $above" | tee -a "$summary"
+printf '{"name":"c-key-probe"}\n' > "$above"
+run ancestor-package-json
+compare ancestor-package-json differs
+rm -f -- "$above"
 
 # The host's own /etc/hosts, which the namespace never reads: the key stays the same.
 echo "change host copy of /etc/hosts" | tee -a "$summary"

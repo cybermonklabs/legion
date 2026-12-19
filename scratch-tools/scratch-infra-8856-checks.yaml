@@ -1,0 +1,212 @@
+name: scratch INFRA-8856 checks
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+jobs:
+  # c-key's traced run of each host target: a fresh Bazel server under strace, read by the
+  # implementer's reader in the same job, so its --live listings are this runner's.
+  trace-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the prepush strace recorder
+        timeout-minutes: 5
+        uses: ./.github/actions/install-strace
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build the two targets
+        run: bazel build --config=ci //packages/dispatch:e2e_embedder //packages/dispatch:e2e_ask_card
+      - name: Traced e2e_embedder
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: bash scratch/traced.sh e2e_embedder "$RUNNER_TEMP/out/e2e_embedder"
+      - name: Traced e2e_ask_card
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: bash scratch/traced.sh e2e_ask_card "$RUNNER_TEMP/out/e2e_ask_card"
+      - name: Collect the reader's data
+        if: ${{ !cancelled() }}
+        run: bash scratch/collect.sh "$RUNNER_TEMP/out"
+      - name: Read each traced run
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for target in e2e_embedder e2e_ask_card; do
+            python3 scratch/ckey-trace.py --checkout "$GITHUB_WORKSPACE" --live \
+              --files-txt "$RUNNER_TEMP/out/platform/files.txt" \
+              --trace "$RUNNER_TEMP/out/$target/trace.txt" \
+              --opens-tsv "$RUNNER_TEMP/out/$target.opens.tsv" \
+              "$RUNNER_TEMP/out" "$target" | tee "$RUNNER_TEMP/out/$target.report.txt"
+            [ "${PIPESTATUS[0]}" = 0 ] || status=1
+          done
+          exit "$status"
+      - name: Compress the traces
+        if: ${{ !cancelled() }}
+        run: |
+          for trace in "$RUNNER_TEMP"/out/*/trace.txt; do
+            if command -v zstd > /dev/null; then zstd -q -T0 -3 --rm "$trace"; else gzip -1 "$trace"; fi
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: scratch-trace-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
+          compression-level: 0
+          retention-days: 7
+
+  # c-key's traced run of one container target, in the test-browser leg's image and options.
+  trace-container:
+    runs-on: ubuntu-24.04
+    container:
+      image: BROWSER_IMAGE_AT_H
+      options: BROWSER_OPTIONS_AT_H
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the prepush strace recorder
+        timeout-minutes: 10
+        uses: ./.github/actions/install-strace
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build the target
+        run: bazel build --config=ci //packages/dispatch:e2e_chromium_bus
+      - name: Traced e2e_chromium_bus
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: bash scratch/traced.sh e2e_chromium_bus "$RUNNER_TEMP/out/e2e_chromium_bus"
+      - name: Collect the reader's data
+        if: ${{ !cancelled() }}
+        run: bash scratch/collect.sh "$RUNNER_TEMP/out"
+      - name: Read the traced run
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scratch/ckey-trace.py --checkout "$GITHUB_WORKSPACE" --live \
+            --files-txt "$RUNNER_TEMP/out/platform/files.txt" \
+            --trace "$RUNNER_TEMP/out/e2e_chromium_bus/trace.txt" \
+            --opens-tsv "$RUNNER_TEMP/out/e2e_chromium_bus.opens.tsv" \
+            "$RUNNER_TEMP/out" e2e_chromium_bus | tee "$RUNNER_TEMP/out/e2e_chromium_bus.report.txt"
+          exit "${PIPESTATUS[0]}"
+      - name: Compress the traces
+        if: ${{ !cancelled() }}
+        run: |
+          for trace in "$RUNNER_TEMP"/out/*/trace.txt; do
+            if command -v zstd > /dev/null; then zstd -q -T0 -3 --rm "$trace"; else gzip -1 "$trace"; fi
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: scratch-trace-container-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
+          compression-level: 0
+          retention-days: 7
+
+  # c-key's planted mismatch: own-network.sh binds the declared resolv.conf over /etc/hosts, so it
+  # must run no command and the target must fail.
+  planted-name-file:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Run a host target with a bound name file that is not its declared file
+        run: bash scratch/planted-name-file.sh e2e_embedder "$RUNNER_TEMP/planted"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-planted-name-file-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/planted
+
+  # c-key's changed inputs: one host target before and after each change, in one job.
+  key-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build the data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Change each input and compare the key
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: bash scratch/ckey-host.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-key-host-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ckey/summary.txt
+            ${{ runner.temp }}/ckey/*/diff.txt
+            ${{ runner.temp }}/ckey/*/ran.txt
+            ${{ runner.temp }}/ckey/*/test.log
+            ${{ runner.temp }}/ckey/*/playwright-report.json
+            ${{ runner.temp }}/ckey/before/bep.json
+            ${{ runner.temp }}/ckey/before/execution-log.binpb.zst
+
+  # c-key's same bytes: two jobs on one runner image print the sha256 of each file the harness's
+  # host-runtime file keys, of that file itself, and of /etc/hosts and the file /etc/resolv.conf
+  # resolves to.
+  same-bytes:
+    strategy:
+      matrix:
+        job: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The harness's host files and the name files
+        run: |
+          bazel build --config=ci @dispatch_e2e_host//:host-runtime.json
+          runtime="$(ls -d "$(bazel info --config=ci output_base)"/external/*+dispatch_e2e_host)/host-runtime.json"
+          mkdir -p "$RUNNER_TEMP/same"
+          { jq -r '.files | keys[]' "$runtime" | while IFS= read -r f; do if [ -e "$f" ]; then sha256sum "$f"; else echo "absent  $f"; fi; done
+            sha256sum /etc/hosts "$(readlink -f /etc/resolv.conf)"
+            echo "host-runtime.json $(sha256sum < "$runtime" | cut -d' ' -f1)"
+            echo "image: ${ImageOS:-} ${ImageVersion:-}"
+          } | tee "$RUNNER_TEMP/same/job-${{ matrix.job }}.txt"
+          cp "$runtime" "$RUNNER_TEMP/same/host-runtime-${{ matrix.job }}.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scratch-same-bytes-${{ matrix.job }}
+          path: ${{ runner.temp }}/same

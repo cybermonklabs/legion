@@ -1,0 +1,191 @@
+target e2e_embedder in ttrace/t-trace-host (host runner); trace ckey/controls/slice.txt; bazel test exited 0
+  host-runtime.json the target holds: +_repo_rules8+playwright_chromium_linux_amd64, +_repo_rules9+dispatch_e2e_host (260 keyed paths)
+  runner key: after #10275, the 6 paths of ckey/controls/files-sample.txt
+test spawn: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/ (pid 16120, line 1, -T 1800, hermetic /tmp), command external/bazel_tools/tools/test/test-setup.sh packages/dispatch/e2e_embedder
+  558 processes, 50348 successful opens and execs
+  own-network.sh's unshare: pid 16242, line 39074; binds over the name files: /etc/hosts at line 39171, /etc/resolv.conf at line 39251
+  passing:
+       1916  /proc, /sys, /dev
+      19746  sandbox (requested path)
+      22801  /tmp (hermetic, requested path)
+          8  own-network.sh name file, after its bind
+        458  runfiles
+       3434  host-runtime.json
+         24  runner key (files.txt)
+          1  run-identity file
+         28  file or ps started by test-setup.sh
+          3  Bazel sandbox tooling (linux-sandbox, process-wrapper)
+    note: the check's words do not name Bazel's sandbox tooling; its 3 opens pass here only because the brief says so, and no other listed place holds them
+  failing: 1929 opens in 40 groups
+    FAIL 1352 opens of 865 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: @bun_deps file outside the target's runfiles
+      by bun 690, node 182, cp 92, Bun Pool 2 91; 412 of the opens are O_DIRECTORY
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules 1260, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/packages 79, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/docs 7, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps 5
+      line 27816 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt
+        by runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 156 opens of 2 paths under /usr/lib/locale: in no listed place
+      by cp 32, mkdir 20, basename 18, postgres 9; 1 of the opens are O_DIRECTORY
+      most under: /usr/lib/locale/C.utf8 155, /usr/lib/locale 1
+      line 91 openat /usr/lib/locale/C.utf8/LC_MESSAGES
+        by test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 100 opens of 9 paths under /usr/lib/x86_64-linux-gnu: in no listed place
+      by cp 64, ip 24, node 3, sed 2
+      most under: /usr/lib/x86_64-linux-gnu/libacl.so.1.1.2302 35, /usr/lib/x86_64-linux-gnu/libattr.so.1.1.2502 33, /usr/lib/x86_64-linux-gnu/libbpf.so.1.3.0 8, /usr/lib/x86_64-linux-gnu/libelf-0.190.so 8
+      line 639 openat /usr/lib/x86_64-linux-gnu/libacl.so.1.1.2302
+        requested /lib/x86_64-linux-gnu/libacl.so.1
+        by sed[16130] < bash[16128] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 99 opens of 9 paths under the ancestors of /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1: in no listed place
+      by node 54, bun 45; 99 of the opens are O_DIRECTORY
+      most under: / 11, /home 11, /home/runner 11, /home/runner/.cache 11
+      line 32952 openat /
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 38 opens of 38 paths under /usr/lib/python3.12: in no listed place
+      by python3 38; 5 of the opens are O_DIRECTORY
+      most under: /usr/lib/python3.12/__pycache__ 20, /usr/lib/python3.12/re 6, /usr/lib/python3.12/encodings 5, /usr/lib/python3.12/collections 3
+      line 66148 openat /usr/lib/python3.12/encodings/__pycache__/__init__.cpython-312.pyc
+        by python3[16405] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 33 opens of 1 paths under /usr/bin/cp: in no listed place
+      by bash 31, cp 1, node 1
+      line 2045 execve /usr/bin/cp
+        by bash[16144] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 20 opens of 1 paths under /usr/bin/mkdir: in no listed place
+      by bash 15, mkdir 5
+      line 359 execve /usr/bin/mkdir
+        by bash[16125] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 18 opens of 1 paths under /usr/bin/basename: in no listed place
+      by bash 18
+      line 25581 execve /usr/bin/basename
+        by bash[16150] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 18 opens of 6 paths under /usr/share/fonts: in no listed place
+      by chrome-headless 18; 6 of the opens are O_DIRECTORY
+      most under: /usr/share/fonts/truetype 15, /usr/share/fonts 3
+      line 97788 openat /usr/share/fonts
+        by chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 11 opens of 1 paths under /usr/bin/dash: in no listed place
+      by sh 9, unshare 1, pg_ctl 1
+      line 39079 execve /usr/bin/dash
+        requested /bin/sh
+        by unshare[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 9 opens of 1 paths under /etc/vulkan/implicit_layer.d: in no listed place
+      by chrome-headless 9; 9 of the opens are O_DIRECTORY
+      line 98793 openat /etc/vulkan/implicit_layer.d
+        by chrome-headless[16597] < chrome-headless[16576] < chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 8 opens of 3 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64: in no listed place
+      by postgres 8; 8 of the opens are O_DIRECTORY
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/share 6, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/lib 2
+      line 43956 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/share/timezone
+        by postgres[16298] < sh[16297] < initdb[16290] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 8 opens of 1 paths under /usr/bin/ip: in no listed place
+      by ip 7, sh 1
+      line 39273 execve /usr/bin/ip
+        requested /usr/sbin/ip
+        by ip[16259] < sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 7 opens of 1 paths under /usr/bin/dirname: in no listed place
+      by bash 7
+      line 299 execve /usr/bin/dirname
+        by bash[16124] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 5 opens of 1 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external: in no listed place
+      by node 3, bun 2; 5 of the opens are O_DIRECTORY
+      line 33003 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 4 opens of 1 paths under /usr/bin/sleep: in no listed place
+      by sleep 3, bash 1
+      line 1866 execve /usr/bin/sleep
+        by sleep[16142] < bash[16133] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 4 opens of 1 paths under /usr/bin/stat: in no listed place
+      by bash 4
+      line 119132 execve /usr/bin/stat
+        by bash[16688] < bash[16687] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 4 opens of 1 paths under /usr/local/bin: in no listed place
+      by playwright 2, node 2
+      line 40211 execve /usr/local/bin/node
+        by playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 3 opens of 1 paths under /usr/bin/ln: in no listed place
+      by bash 3
+      line 25517 execve /usr/bin/ln
+        by bash[16149] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 3 opens of 1 paths under /usr/bin/readlink: in no listed place
+      by bash 2, sh 1
+      line 25254 execve /usr/bin/readlink
+        by bash[16147] < bash[16146] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 3 opens of 1 paths under /usr/local/share: in no listed place
+      by chrome-headless 3; 1 of the opens are O_DIRECTORY
+      line 97744 openat /usr/local/share/fonts
+        by chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /etc/vulkan/explicit_layer.d: in no listed place
+      by chrome-headless 2; 2 of the opens are O_DIRECTORY
+      line 99006 openat /etc/vulkan/explicit_layer.d
+        by chrome-headless[16597] < chrome-headless[16576] < chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/cut: in no listed place
+      by cut 2
+      line 39633 execve /usr/bin/cut
+        by cut[16274] < sh[16272] < sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/id: in no listed place
+      by bash 2
+      line 38891 execve /usr/bin/id
+        by bash[16254] < own-network.sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/mount: in no listed place
+      by mount 2
+      line 39102 execve /usr/bin/mount
+        by mount[16257] < sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/sed: in no listed place
+      by sed 1, sh 1
+      line 632 execve /usr/bin/sed
+        by sed[16130] < bash[16128] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/sha256sum: in no listed place
+      by sha256sum 2
+      line 39605 execve /usr/bin/sha256sum
+        by sha256sum[16273] < sh[16272] < sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 2 opens of 1 paths under /usr/bin/unshare: in no listed place
+      by own-network.sh 1, sh 1
+      line 39042 execve /usr/bin/unshare
+        by own-network.sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /etc/fonts/conf.d: in no listed place
+      by chrome-headless 1; 1 of the opens are O_DIRECTORY
+      line 97020 openat /etc/fonts/conf.d
+        by chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/date: in no listed place
+      by bash 1
+      line 707 execve /usr/bin/date
+        by bash[16131] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/env: in no listed place
+      by python3 1
+      line 66428 execve /usr/bin/env
+        by python3[16405] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/find: in no listed place
+      by find 1
+      line 119011 execve /usr/bin/find
+        by find[16685] < bash[16684] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/locale: in no listed place
+      by locale 1
+      line 47324 execve /usr/bin/locale
+        by locale[16304] < sh[16303] < postgres[16300] < sh[16299] < initdb[16290] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/mktemp: in no listed place
+      by bash 1
+      line 32594 execve /usr/bin/mktemp
+        by bash[16215] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/openssl: in no listed place
+      by bash 1
+      line 65784 execve /usr/bin/openssl
+        by bash[16413] < bash[16412] < node[16405] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/python3.12: in no listed place
+      by node 1
+      line 66073 execve /usr/bin/python3.12
+        requested /usr/bin/python3
+        by node[16405] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/rm: in no listed place
+      by bash 1
+      line 118546 execve /usr/bin/rm
+        by bash[16683] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/sort: in no listed place
+      by bash 1
+      line 119014 execve /usr/bin/sort
+        by bash[16686] < bash[16684] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/bin/whoami: in no listed place
+      by bash 1
+      line 196 execve /usr/bin/whoami
+        by bash[16123] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /usr/share/fontconfig: in no listed place
+      by chrome-headless 1; 1 of the opens are O_DIRECTORY
+      line 97398 openat /usr/share/fontconfig/conf.avail
+        by chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+result: FAIL, 1929 failing opens in the test spawn

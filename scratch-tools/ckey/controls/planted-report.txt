@@ -1,0 +1,67 @@
+target e2e_embedder in /legion/scratch/tmp/i8856/ttrace/t-trace-host (host runner); trace /legion/scratch/tmp/i8856/ckey/controls/planted.txt; bazel test exited 0
+  host-runtime.json the target holds: +_repo_rules8+playwright_chromium_linux_amd64, +_repo_rules9+dispatch_e2e_host (260 keyed paths)
+  an ancestor whose names host-runtime.json records: none, no held host-runtime.json has an ancestors list
+  runner key: before #10275, runner-files.json (1784 paths, identity v1:sha256:3fd7c2a0792d949b607790dab2c8cf3a5f3d55d889d06395bb26c90fd1587149, equal to LEGION_RUNNER_TOOLS: True) and the files of 95 source packages of its 298 programs and libraries (28 of them no package's), conffiles left out
+  a listing a host-runtime.json keys: directories under /etc/fonts /usr/share/fontconfig /usr/share/fonts /usr/local/share/fonts /usr/lib/locale /etc/vulkan (bazel/chromium.bzl, held through +_repo_rules8+playwright_chromium_linux_amd64)
+  a listing of declared files: not listed, no --live: such opens are unverified
+test spawn: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/ (pid 16120, line 1, -T 1800, hermetic /tmp), command external/bazel_tools/tools/test/test-setup.sh packages/dispatch/e2e_embedder
+  560 processes, 50358 successful opens and execs
+  own-network.sh's unshare: pid 16242, line 39074; binds over the name files: /etc/hosts at line 39172, /etc/resolv.conf at line 39252
+  passing:
+       1916  /proc, /sys, /dev
+      19746  sandbox (requested path)
+      22801  /tmp (hermetic, requested path)
+          9  own-network.sh name file, after its bind
+        458  runfiles
+         38  a directory Bazel makes under the output base
+       3434  host-runtime.json
+        196  a listing a host-runtime.json keys
+        277  runner key (runner-files.json)
+         11  runner key (dpkg source of a runner tool)
+         31  pyc of a passing .py
+          1  run-identity file
+          8  file or ps started by test-setup.sh
+          1  Bazel sandbox tooling (linux-sandbox, process-wrapper)
+    note: the check's words do not name Bazel's sandbox tooling; its 1 opens pass here only because the brief says so, and no other listed place holds them
+  unverified (needs --live): 8 opens of 3 directories of a repository that hold declared runfiles; only find -L on the runner shows whether every file under one is declared, so these neither pass nor fail, and the exit code ignores them
+          4  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/share/timezone
+          2  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/lib
+          2  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/share/extension
+  failing: 1423 opens in 6 groups
+    FAIL 1347 opens of 864 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: @bun_deps file outside the target's runfiles
+      by bun 688, node 179, cp 92, Bun Pool 2 91; 407 of the opens are O_DIRECTORY
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules 1260, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/packages 79, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/docs 7, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt 1
+      line 27816 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt
+        by runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 33001 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/package.json
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 33018 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/dist/index.mjs
+        by Bun Pool 0[16221] < bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 66 opens of 6 paths under the ancestors of /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1: in no listed place
+      by node 36, bun 30; 66 of the opens are O_DIRECTORY
+      most under: / 11, /home 11, /home/runner 11, /home/runner/.cache 11
+      line 32952 openat /
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 32953 openat /home
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 32954 openat /home/runner
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 5 opens of 1 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: the trace opened /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt under it, which is no declared runfile
+      by node 3, bun 2; 5 of the opens are O_DIRECTORY
+      line 33004 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 3 opens of 2 paths under /usr/share/doc: in no listed place
+      by node 1, chrome-headless 1, file 1; 1 of the opens are O_DIRECTORY
+      line 97004 openat /usr/share/doc/7zip/copyright
+        by node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 97006 openat /usr/share/doc/7zip
+        by chrome-headless[16574] < node[16560] < playwright[16278] < bun[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /etc/hosts: /etc/hosts opened before own-network.sh's bind over it
+      by sh 1
+      line 39101 openat /etc/hosts
+        by sh[16242] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 1 opens of 1 paths under /etc/hosts: /etc/hosts opened outside own-network.sh's mount namespace
+      by test-setup.sh 1
+      line 39302 openat /etc/hosts
+        by test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+result: FAIL, 1423 failing opens in the test spawn (8 more unverified)
