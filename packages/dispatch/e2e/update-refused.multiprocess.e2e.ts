@@ -2,6 +2,8 @@
  *  what builds on it, keeps its other edits and tells the person: the mounted document page
  *  restores each pending row in IndexedDB, Dispatch A judges it, and the page admits again and
  *  reloads, on two processes over one Postgres */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
@@ -1544,11 +1546,11 @@ class RowLife implements Attach {
  * kept (`keepFailure`) if it failed and closed, and its flows and tasks are joined. A failure
  * after the stop is the stop's doing, and the row absorbs it. The outcome is read after the join.
  * A row that has not ended by then, its work unsettled after `STOP_MS` or a context of it still
- * open, has no outcome: it throws, naming what is left, with what it kept attached to the hook.
- * `label` names its kept files under the hook's output directory.
+ * open, has no outcome: it throws `RowNotEnded`, naming what is left and carrying what it kept.
+ * Its kept files go to `directory`, the group's (`groupFiles`), named by `label`.
  */
 async function runRow(
-  { browser, testInfo }: { browser: Browser; testInfo: TestInfo },
+  { browser, directory }: { browser: Browser; directory: string },
   quiet: SharedQuiet,
   { bound, label }: { bound: number; label: string },
   flows: Readonly<Record<string, (life: RowLife, quiet: Quiet) => Promise<void>>>
@@ -1601,14 +1603,11 @@ async function runRow(
   life.stop(error ?? new Error("the row has ended"));
   for (const name of running.keys()) quiet.leave(name);
   await life.close(error !== undefined, (context, name) =>
-    testInfo.outputPath(`${label}-${context}-${name}`)
+    join(directory, `${label}-${context}-${name}`)
   );
   const joined = await life.join();
   const open = life.openContexts();
   if (!joined || open.length > 0) {
-    for (const [name, options] of life.outcome(error).attachments) {
-      await testInfo.attach(`${label}: ${name}`, options);
-    }
     const left = [
       ...(joined
         ? []
@@ -1620,13 +1619,17 @@ async function runRow(
         ? []
         : [`its context ${open.join(", ")} was still open after its cleanup`]),
     ];
-    throw new Error(`row ${label} did not end: ${left.join("; ")}`);
+    throw new RowNotEnded(
+      `row ${label} did not end: ${left.join("; ")}`,
+      life.outcome(error).attachments.map(([name, options]) => [`${label}: ${name}`, options])
+    );
   }
   return life.outcome(error);
 }
 
 /** Attaches to the row's own test what its flows kept and fails it with their error; else checks
- *  that the hook closed in the worker's browser every context they opened. */
+ *  that the hook closed in the worker's browser every context they opened, where they ran in this
+ *  worker. */
 async function replay(outcome: Outcome, browser: Browser, testInfo: TestInfo): Promise<void> {
   for (const [name, options] of outcome.attachments) await testInfo.attach(name, options);
   if (outcome.error !== undefined) throw outcome.error.thrown;
@@ -1636,14 +1639,144 @@ async function replay(outcome: Outcome, browser: Browser, testInfo: TestInfo): P
   ).toHaveLength(0);
 }
 
+/** A row that did not end (`runRow`), with what it kept, which the hook attaches beside its own
+ *  failure. */
+class RowNotEnded extends Error {
+  readonly attachments: Outcome["attachments"];
+
+  constructor(message: string, attachments: Outcome["attachments"]) {
+    super(message);
+    this.attachments = attachments;
+  }
+}
+
+/** Where the group keeps this run's outcomes and kept files: a directory of the project's output
+ *  directory named by the run (`DISPATCH_E2E_RUN_ID`, which e2e/global-setup.ts sets), the project
+ *  and the repeat. It is no test's own directory, so the output of a test that passed, which a
+ *  `preserveOutput` other than this config's default may remove, holds none of it. */
+interface GroupFiles {
+  readonly directory: string;
+  readonly file: string;
+  readonly run: string;
+}
+
+function groupFiles(testInfo: TestInfo): GroupFiles {
+  const run = process.env.DISPATCH_E2E_RUN_ID ?? "";
+  if (run === "") {
+    throw new Error(
+      "DISPATCH_E2E_RUN_ID is unset: e2e/global-setup.ts names every run, and the update-refused " +
+        "group keys the outcomes it stores to that name"
+    );
+  }
+  const name = `${run}-${testInfo.project.name}-${testInfo.repeatEachIndex}`.replace(
+    /[^\w.-]/gu,
+    "_"
+  );
+  const directory = join(testInfo.project.outputDir, "update-refused-group", name);
+  return { directory, file: join(directory, "outcomes.json"), run };
+}
+
+/** An error as the group's file holds it: its name, message and stack. */
+interface StoredError {
+  readonly message: string;
+  readonly name: string;
+  readonly stack?: string;
+}
+
+/** A row's outcome as the group's file holds it: its error, and each attachment with its text
+ *  body as written or a path into the group's directory, where a Buffer body is written byte for
+ *  byte. */
+interface StoredOutcome {
+  readonly attachments: readonly (readonly [string, AttachOptions])[];
+  readonly error?: StoredError;
+}
+
+/** The group's file: the three rows' outcomes, or the hook's failure where a row did not end. */
+type StoredGroup =
+  | { readonly hook: Required<StoredOutcome>; readonly run: string }
+  | {
+      readonly rows: Readonly<Record<"depth" | "refused" | "secondTab", StoredOutcome>>;
+      readonly run: string;
+    };
+
+function storedError(thrown: unknown): StoredError {
+  return thrown instanceof Error
+    ? { message: thrown.message, name: thrown.name, stack: thrown.stack }
+    : { message: String(thrown), name: "Error" };
+}
+
+/** `attachments` and `error` as the group's file holds them, a Buffer body written as a file
+ *  `label` names in the group's directory. */
+function stored(
+  group: GroupFiles,
+  label: string,
+  attachments: Outcome["attachments"],
+  error?: Outcome["error"]
+): StoredOutcome {
+  const written = attachments.map(([name, { body, contentType, path }], index) => {
+    if (body === undefined || typeof body === "string") {
+      return [name, { body, contentType, path }] as const;
+    }
+    const file = join(group.directory, `${label}-attachment-${index}`);
+    writeFileSync(file, body);
+    return [name, { contentType, path: file }] as const;
+  });
+  return error === undefined
+    ? { attachments: written }
+    : { attachments: written, error: storedError(error.thrown) };
+}
+
+/** Writes the group's file whole, under a temporary name first, so no reader finds part of it. */
+function writeGroup(group: GroupFiles, content: StoredGroup): void {
+  const temporary = `${group.file}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(content));
+  renameSync(temporary, group.file);
+}
+
+/** What this run's group stored, or undefined where it stored nothing: the flows have not run in
+ *  this run. A file of this run that cannot be read, or that names a kept file no longer there,
+ *  fails the hook: it is never a reason to run the flows again. */
+function readGroup(group: GroupFiles): StoredGroup | undefined {
+  if (!existsSync(group.file)) return undefined;
+  const content = JSON.parse(readFileSync(group.file, "utf8")) as StoredGroup;
+  if (content.run !== group.run) return undefined;
+  const outcomes = "hook" in content ? [content.hook] : Object.values(content.rows);
+  for (const outcome of outcomes) {
+    for (const [, { path }] of outcome.attachments) {
+      if (path !== undefined && !existsSync(path)) {
+        throw new Error(`${group.file} names ${path}, which is gone`);
+      }
+    }
+  }
+  return content;
+}
+
+/** The error the group's file holds, with its first run's name, message and stack. */
+function revivedError({ message, name, stack }: StoredError): Error {
+  const error = new Error(message);
+  error.name = name;
+  if (stack !== undefined) error.stack = stack;
+  return error;
+}
+
+/** A row's outcome from the group's file. Its contexts were the worker's that ran the flows, which
+ *  has ended; that worker checked them before it wrote the file (`runRow`). */
+function revived(outcome: StoredOutcome): Outcome {
+  return {
+    attachments: outcome.attachments,
+    contexts: [],
+    ...(outcome.error === undefined ? {} : { error: { thrown: revivedError(outcome.error) } }),
+  };
+}
+
 // The three rows' pages run at once in the hook, each refused, admitted again and reloaded, and
 // watched for 30 s in windows the rows share; the refused row's page goes on alone through a
 // second refusal and a Discard, three windows more, one after another. The hook holds that time,
 // and each row then reads its own outcome in milliseconds.
 test.describe(() => {
   // The rows run in order in the worker that ran the hook, each on what the hook kept for it, and a
-  // row that fails fails alone: Playwright runs the rows after it in a new worker, which runs the
-  // hook again.
+  // row that fails fails alone: Playwright runs the rows after it in a new worker, whose hook
+  // replays the outcomes this one stored and runs no flow again.
   test.describe.configure({ mode: "default" });
   test.use({
     // No reset before each row: the hook empties the database once, before every row's flows.
@@ -1659,6 +1792,22 @@ test.describe(() => {
   let depth: Outcome;
 
   test.beforeAll(async ({ browser }, testInfo) => {
+    // One execution of the group's flows decides every row. After a row fails, Playwright runs the
+    // rows after it in a new worker, whose hook finds what this run stored and replays it: running
+    // the flows again would report their second execution, a retry by another name, and hide the
+    // first one's failures.
+    const group = groupFiles(testInfo);
+    const kept = readGroup(group);
+    if (kept !== undefined) {
+      if ("hook" in kept) {
+        for (const [name, options] of kept.hook.attachments) await testInfo.attach(name, options);
+        throw revivedError(kept.hook.error);
+      }
+      refused = revived(kept.rows.refused);
+      secondTab = revived(kept.rows.secondTab);
+      depth = revived(kept.rows.depth);
+      return;
+    }
     // Each row's own time is the timeout its test had when it ran its flows alone.
     const bounds = { depth: 240_000, refused: 540_000, secondTab: 180_000 };
     // At every moment one row's own time runs (`RowClock`), so the rows' bounds together bound
@@ -1681,7 +1830,8 @@ test.describe(() => {
       step2: once,
       update: [...once, "admitted again", "reloaded again", "discarded"],
     });
-    const hook = { browser, testInfo };
+    mkdirSync(group.directory, { recursive: true });
+    const hook = { browser, directory: group.directory };
     const settled = await Promise.allSettled([
       runRow(
         hook,
@@ -1711,14 +1861,34 @@ test.describe(() => {
     ]);
     quiet.close();
     // A row that did not end (`runRow`) leaves no outcome to report: the hook fails, naming it, once
-    // the other rows have ended too.
-    const unsettled = settled.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-    if (unsettled.length > 0) {
-      throw new AggregateError(unsettled, unsettled.map((reason) => String(reason)).join("; "));
+    // the other rows have ended too, with what it kept, and stores that failure for a later worker.
+    const unended = settled.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
+    if (unended.length > 0) {
+      const attachments = unended.flatMap((reason) =>
+        reason instanceof RowNotEnded ? reason.attachments : []
+      );
+      const error = new AggregateError(unended, unended.map((reason) => String(reason)).join("; "));
+      writeGroup(group, {
+        hook: {
+          attachments: stored(group, "hook", attachments).attachments,
+          error: storedError(error),
+        },
+        run: group.run,
+      });
+      for (const [name, options] of attachments) await testInfo.attach(name, options);
+      throw error;
     }
     [refused, secondTab, depth] = settled.flatMap((row) =>
       row.status === "fulfilled" ? [row.value] : []
     );
+    writeGroup(group, {
+      rows: {
+        depth: stored(group, "depth", depth.attachments, depth.error),
+        refused: stored(group, "refused", refused.attachments, refused.error),
+        secondTab: stored(group, "second-tab", secondTab.attachments, secondTab.error),
+      },
+      run: group.run,
+    });
   });
 
   test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({
