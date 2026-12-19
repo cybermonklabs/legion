@@ -2043,8 +2043,10 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   })
   // The router records each row it recognises in a write this row does not await, and that write
   // makes commandStateRoot again where it is gone (`writeAtomicStateFile`). The row ends once those
-  // writes have landed, pass or fail, so none lands after the file's afterAll has removed the
-  // directory and leaves it in the run's TMPDIR (`bazel/bun/runner.sh`, `--tmpdir-left-empty`).
+  // writes have settled, pass or fail, so none makes the directory again after the file's
+  // after-hooks have removed it, which leaves it in the run's TMPDIR (`bazel/bun/runner.sh`,
+  // `--tmpdir-left-empty`). `onTestFinished` runs after the row's `afterEach` hooks, too late for a
+  // directory each row makes and removes (`temporaryDirectories`), but this one lasts the file.
   onTestFinished(() => router.idle())
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION_ID, "/tmp"),
