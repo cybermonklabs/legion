@@ -254,11 +254,18 @@ const tables = [
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
+  "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_code_owners",
+  "merge_window_decision_inputs",
+  "merge_window_decisions",
+  "merge_window_dispatch_changes",
+  "merge_window_events",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
@@ -311,6 +318,7 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
