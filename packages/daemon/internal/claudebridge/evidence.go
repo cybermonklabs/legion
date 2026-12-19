@@ -749,8 +749,8 @@ func (b *bridge) seeking() bool {
 // (transcriptEvidence): its take is durable before any answer, and a person's Send whose client
 // takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, or a
 // result naming it alone, which still comes, then decides nothing more, though it proves the take
-// apart from the row (echoed, provesRowTake): until then the take waits for it where no sync can
-// cover the row (awaitsEcho).
+// apart from the row (echoed, provesRowTake): where no sync can cover the row, the take waits
+// until that evidence's take record is durable, or until the step ends with none (awaitsEcho).
 func (b *bridge) takeSought() {
 	if !b.seeking() {
 		return
@@ -772,8 +772,13 @@ func (b *bridge) takeSought() {
 // on its connection, with the report the journal holds then (takenOf). So a row of such a take that
 // no sync can cover any more waits as one a sync can still cover does (answerSynced,
 // publishReceipts), until the take record of that echo or result is durable, or until the step
-// ends with neither (clearStep).
+// ends with neither (clearStep). A take recorded unsynced already (recordUnsynced), as at its
+// bound (expireSyncWait), waits for nothing: its attempt's one transcript_unread line is recorded,
+// so a later line of it held for that line would wait for one that is owed or sent already.
 func (b *bridge) awaitsEcho(a JournalAttempt) bool {
+	if s := b.attempts[a]; s != nil && s.unsynced {
+		return false
+	}
 	_, proving := b.provingTakes[a]
 	return proving || a.UUID != "" && b.input.rowTaken.uuid == a.UUID
 }

@@ -193,7 +193,7 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 // (syncedTakeWaits), and a line whose row no sync can cover any more is never written: its take is
 // recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place, once no
 // echo of a take its row alone proves can come any more, and the take record of one that came is
-// durable (awaitsEcho).
+// durable (lostNow).
 func (b *bridge) publishReceipts() {
 	if b.journal == nil {
 		return
@@ -203,7 +203,7 @@ func (b *bridge) publishReceipts() {
 	for _, r := range b.journal.Receipts() {
 		if r.Of == JournalAckSettled {
 			if synced, found, lost := b.rows.rowSync(b.rowOf(r.Attempt)); !synced {
-				if lost && !b.awaitsEcho(r.Attempt) {
+				if b.lostNow(r.Attempt, lost) {
 					b.recordUnsynced(r.Attempt, unsyncedLost)
 				} else {
 					b.awaitSettled(r.Attempt)
@@ -342,6 +342,13 @@ func (b *bridge) endAwaitingTake(a JournalAttempt) {
 // its path names another file.
 const unsyncedLost = "no sync of the transcript can cover its row"
 
+// lostNow is whether the take of a, whose row no sync can cover any more where lost, is answered
+// and told so now (refuseUnsynced, recordUnsynced): no evidence apart from that row can still
+// prove the take for its client, or the take is recorded unsynced already (awaitsEcho).
+func (b *bridge) lostNow(a JournalAttempt, lost bool) bool {
+	return lost && !b.awaitsEcho(a)
+}
+
 // recordUnsynced records that the take of a, which owes its client a settled line, has a row no
 // sync covered (why), once for the attempt: the journal then owes a transcript_unread line, which
 // goes out on each receipts connection that reads it (publishReceipts).
@@ -408,8 +415,8 @@ func (w *syncWait) attempt() JournalAttempt { return JournalAttempt{ID: w.d.id, 
 // (refuseUnsynced), as is an attempt an earlier bridge handed over whose row the restart's read did
 // not find: the Claude Code that took it is gone, so no later row of it comes. Otherwise it is held
 // until a sync covers the row (holdUnsynced), as is a take its row alone proves whose echo can
-// still come, or whose echo's take record is not durable yet (awaitsEcho), until that record or
-// its step's end has its transcript_unread line sent.
+// still come, or whose echo's take record is not durable yet, unless the take is recorded unsynced
+// already (lostNow), until that record or its step's end has its transcript_unread line sent.
 // A line of an attempt whose settled line its client acknowledged durably since the attempt's
 // newest handover (Journal.settledAcked) is answered taken from that record at once, with no owed
 // mark: the settled line went out once a sync covered the row, and a second one would settle the
@@ -428,7 +435,7 @@ func (b *bridge) answerSynced(d delivery) {
 		d.respond(nil)
 	case synced:
 		b.settleSynced(d)
-	case lost && !b.awaitsEcho(a):
+	case b.lostNow(a, lost):
 		b.refuseUnsynced(d, unsyncedLost, false)
 	case b.restartFoundNoRow(a, found):
 		b.refuseUnsynced(d, "the restart's read of the transcript found no row of it", false)
@@ -439,16 +446,16 @@ func (b *bridge) answerSynced(d delivery) {
 
 // settledAwaitsSync is whether the durable take of d owes its client a settled line that waits for
 // its row's sync, for which its attempt is held awaiting_take until that line goes out: no sync
-// covers the row yet, though one still can, or its echo still can prove the take (awaitsEcho), and
-// the line is owed by an answer of d's attempt that answerSynced gives take_unrecorded
-// (holdUnsynced): d's own, another delivery's decided with it (answering, unhold), or one that
-// already holds the attempt for its row's sync (syncWaits). Or, where holdsForSettled lets that
-// hold be, it is owed by d's answer given already (owed) or by the journal, as for a Send answered
-// before its take (awaitSettled).
+// covers the row yet, though one still can, or the take waits until the take record of its echo,
+// or of a result naming it alone, is durable (lostNow), and the line is owed by an answer of d's
+// attempt that answerSynced gives take_unrecorded (holdUnsynced): d's own, another delivery's
+// decided with it (answering, unhold), or one that already holds the attempt for its row's sync
+// (syncWaits). Or, where holdsForSettled lets that hold be, it is owed by d's answer given already
+// (owed) or by the journal, as for a Send answered before its take (awaitSettled).
 func (b *bridge) settledAwaitsSync(d delivery, owed, answering bool) bool {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	synced, found, lost := b.rows.rowSync(b.rowOf(a))
-	if synced || lost && !b.awaitsEcho(a) {
+	if synced || b.lostNow(a, lost) {
 		return false
 	}
 	answered := syncAnswered(d) || answering || slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return w.attempt() == a })
@@ -539,12 +546,12 @@ func syncAnswered(d delivery) bool {
 // its lines in order and waits for each answer, so an answer that waited for the fsync would hold
 // every later line of that client. Its settled line goes out once a sync covers the row
 // (publishReceipts); where none can any more, its take is recorded unsynced, whose
-// transcript_unread line goes out in its place, once no echo can still prove the take
-// (awaitsEcho). The answer waits for d's owed mark, which makes the journal owe that line, also to
-// a later bridge, or for the mark's first failure, after which the mark is tried again. Where no
-// sync covers the row within unreadBound of the take, its take is recorded unsynced, and its
-// settled line still goes out once one does (expireSyncWait). Until its settled or
-// transcript_unread line goes out, its attempt is reported held awaiting_take, which Dispatch
+// transcript_unread line goes out in its place, once no echo can still come and the take record of
+// one that came is durable (lostNow). The answer waits for d's owed mark, which makes the journal
+// owe that line, also to a later bridge, or for the mark's first failure, after which the mark is
+// tried again. Where no sync covers the row within unreadBound of the take, its take is recorded
+// unsynced, and its settled line still goes out once one does (expireSyncWait). Until its settled
+// or transcript_unread line goes out, its attempt is reported held awaiting_take, which Dispatch
 // shows as the waiting line alone and counts in no session's holds (endAwaitingTake).
 func (b *bridge) holdUnsynced(d delivery, found bool) {
 	b.log.Printf("Envoy delivery %s is taken, and is answered %s: its settled line follows once a sync of the transcript covers its row, or its %s line once none can", d.id, codeTakeUnrecorded, codeTranscriptUnread)
@@ -687,9 +694,9 @@ var errSeenRefused = errors.New("the bridge refused this attempt on evidence tha
 // only where a sync has covered its row, or where its client's ack of its settled line is durable
 // since the attempt's newest handover (Journal.settledAcked), which owes it no second one; a line
 // whose row no sync can cover any more is answered transcript_unread (refuseUnsynced), unless the
-// echo of a take its row alone proves can still prove it (awaitsEcho); otherwise the line is owed,
-// and its settled line follows once a sync has covered the row, or its transcript_unread line once
-// none can (publishReceipts).
+// take its row alone proves waits until the take record of its echo, or of a result naming it
+// alone, is durable (lostNow); otherwise the line is owed, and its settled line follows once a
+// sync has covered the row, or its transcript_unread line once none can (publishReceipts).
 func (b *bridge) answerSeen(d delivery) {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	s := b.attempts[a]
@@ -706,7 +713,7 @@ func (b *bridge) answerSeen(d delivery) {
 	case s != nil && s.refused > 0:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is refused: the journal holds a refusal of its attempt", d.id)
 		d.respond(errSeenRefused)
-	case lost && !b.awaitsEcho(a):
+	case b.lostNow(a, lost):
 		b.refuseUnsynced(d, unsyncedLost, false)
 	case s != nil && s.taken:
 		b.oweSeen(d)

@@ -1059,6 +1059,89 @@ func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testin
 	}
 }
 
+// takenWhileSyncHeld runs a bridge whose fsyncs of the transcript's files wait for the returned
+// func and then fail, with a receipts connection that reads transcript_unread lines, and has the
+// marked person's Send "send" taken on its row while its model answer stalls: answered
+// take_unrecorded, its step open.
+func takenWhileSyncHeld(t *testing.T) (r *rig, clock *stopClock, provider *stalledProvider, receipts *inboxClient, failSyncs func()) {
+	t.Helper()
+	clock = &stopClock{}
+	provider = newStalledProvider(t, eventMessageStart)
+	held := make(chan struct{})
+	failSyncs = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(failSyncs)
+	r = seekRig(t, provider, clock, nil, func(cfg *Config) {
+		cfg.syncTranscript = func(file *os.File) error {
+			<-held
+			return failFileSyncs(file)
+		}
+	})
+	receipts = r.receiptsReading("receipts")
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, stalledScript))
+	r.logged(notJSONLogged("row-written"))
+	clock.raise(rereadDelay)
+	takenByRowWithin(t, r, dispatchUUID, "the Send's take on its row, one read gap after its start")
+	inbox.refusedAs("send", codeTakeUnrecorded)
+	return r, clock, provider, receipts, failSyncs
+}
+
+// A line marked row_seen of a Send taken on its row while its model answer stalls, whose row's sync
+// fails while its step is open, is answered undecided and owed, since the Send's echo can still
+// prove the take; once the echo comes, the transcript_unread line its client gets carries the
+// report row_unsaved. A bridge that answers that line transcript_unread as soon as the row is lost
+// tells the client nothing of the take the echo proves a moment later.
+func TestALineMarkedRowSeenOfATakeByRowWhoseRowIsLostWaitsForItsEcho(t *testing.T) {
+	r, _, provider, receipts, failSyncs := takenWhileSyncHeld(t)
+	failSyncs()
+	r.logged("the native transcript could not be synced at")
+	seen := r.dialInbox()
+	seen.writeLine(seenLine(""))
+	seen.undecidedAnswer("send")
+	answerHeld(t, r)
+	receipts.noAnswer()
+	provider.release()
+	r.stepEnds()
+	if line := receipts.receiptsOf(codeTranscriptUnread, "send")["send"]; !reflect.DeepEqual(line.Taken, &takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the transcript_unread line carries the report %+v, want row_unsaved alone; the bridge logged:\n%s", line.Taken, r.log)
+	}
+}
+
+// A Send taken on its row whose unread bound passes while its step is open, its row's sync held,
+// is recorded unsynced, and its client gets its transcript_unread line then. Once its row's sync
+// fails, the step still open and the echo yet to come, a later line of its attempt, Envoy's
+// redelivery of the Send or a line marked row_seen, is answered transcript_unread at once: the
+// attempt's one transcript_unread line went out already, so the later line has none of its own to
+// wait for. A bridge that waits for the echo there answers the redelivery take_unrecorded and the
+// row_seen line undecided, each waiting for a line that went out already.
+func TestALaterLineOfATakeRecordedUnsyncedAtItsBoundIsAnsweredTranscriptUnreadOnceItsRowIsLost(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		line map[string]any
+	}{
+		{name: "its line again", line: marked("send", dispatchUUID, stalledScript)},
+		{name: "a line marked row_seen", line: seenLine("")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, clock, provider, receipts, failSyncs := takenWhileSyncHeld(t)
+			clock.raise(rereadDelay + unreadBound)
+			if line := receipts.receiptsOf(codeTranscriptUnread, "send")["send"]; !strings.Contains(line.Error, fmt.Sprintf("within %v of its take", unreadBound)) {
+				t.Fatalf("the transcript_unread line at the bound is %+v, want one that says no sync covered the row within it", line)
+			}
+			failSyncs()
+			r.logged("the native transcript could not be synced at")
+			later := r.dialInbox()
+			later.writeLine(row.line)
+			if got := later.answer(); got.ID != "send" || got.OK || got.Code != codeTranscriptUnread || !strings.Contains(got.Error, unsyncedLost) {
+				t.Fatalf("the later line got %+v, want %s at once, since no sync can cover its row; the bridge logged:\n%s", got, codeTranscriptUnread, r.log)
+			}
+			answerHeld(t, r)
+			provider.release()
+			r.stepEnds()
+		})
+	}
+}
+
 // A Send answered undecided whose late take waits only for its row's sync is reported held
 // awaiting_take until its settled line goes out, as one answered take_unrecorded for that wait
 // is: Dispatch shows it waiting, with no held line. It goes there straight from its hold as the
