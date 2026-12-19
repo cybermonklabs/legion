@@ -70,7 +70,7 @@ for arg in "$@"; do
     dispatch-pg) args+=("${DEV_POSTGRES_RUNTIME_CONTAINER:?}") ;;
     127.0.0.1:55432:5432) args+=("127.0.0.1::5432") ;;
     "${DEV_POSTGRES_RUNTIME_PINNED:?}") args+=("${DEV_POSTGRES_RUNTIME_IMAGE_TAG:?}") ;;
-    *@sha256:* | ghcr.io/* | docker.io/* | mirror.gcr.io/* | pgvector/* | postgres:*)
+    *@sha256:* | */*:* | postgres:*)
       echo "runtime docker wrapper: refused image reference $arg: only $DEV_POSTGRES_RUNTIME_PINNED maps to the loaded image" >&2
       exit 125
       ;;
