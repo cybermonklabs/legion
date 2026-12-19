@@ -176,11 +176,12 @@ and starts the read of the new bucket at once. The `reread` and `interrupt` scen
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
 fills the bucket, and continues it once the bucket is full. The listener logs readiness before
 arming its self-health monitor's 30 s ticker and logs the monitor start afterwards. Those lines
-bound its tick times: the rig begins a phase only when at least 15 s (`reread`) or 20 s
-(`interrupt`) remain before the earliest possible next tick. A phase that may have crossed that
-tick, or logged a self-health failure or rebuild during observation, is `INVALID` unless the judge
-found a failure. The polls stop after each list has answered ten times past the judge's settle
-window following the read; a missing post-settle answer cannot pass.
+bound its scheduled tick times: the rig begins a phase only when at least 15 s (`reread`) or
+20 s (`interrupt`) remain before the earliest possible next scheduled tick. A phase whose
+observation reaches that time, or logs a self-health failure or rebuild, is `INVALID` unless the
+judge found a failure. A healthy tick's work can run late and is not itself logged. The polls stop
+after each list has answered ten times past the judge's settle window following the read; a missing
+post-settle answer cannot pass.
 
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed

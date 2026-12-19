@@ -22,10 +22,10 @@
 # The listener's watcher finds a recreated bucket itself: it reads its bucket's stream every 2 s,
 # and a new stream starts a read of the new bucket at once. The reread and interrupt scenarios stop
 # the listener while the rig recreates and fills a bucket, so that read reads all of it. The monitor
-# arms its 30 s ticker between the listener's ready and self-health monitor started lines; clear_tick
-# uses both to keep its tick outside the recreate and its read. recreate-live schedules the recreate
-# well before the next tick, so the tick cannot be what reads the new bucket; the judge uses the
-# same bounds. recreate-live runs an INVALID shape again, up to 3 attempts in all.
+# arms its 30 s ticker between the listener's ready and monitor-started lines; clear_tick schedules
+# the phase between the bounded tick grid times. Ticker work can run late, so the judges reject
+# logged self-health failures or rebuilds too. recreate-live checks that the watcher's finding and
+# read precede the next bounded tick; it runs an INVALID shape again, up to 3 attempts in all.
 set -euo pipefail
 # This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
 # no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
@@ -473,9 +473,9 @@ wait_polls() {
   done
 }
 
-# clear_tick finds an interval between the latest possible preceding tick and the earliest
-# possible next tick, leaving window seconds for the phase. A ticker starts between ready_ns and
-# monitor_ns, and keeps its 30 s grid. A large start-time uncertainty with no such interval fails.
+# clear_tick finds an interval between the latest possible preceding scheduled tick and the
+# earliest possible next one, leaving window seconds for the phase. The ticker starts between
+# ready_ns and monitor_ns and keeps its 30 s grid. A start uncertainty with no such interval fails.
 clear_tick() {
   local window_ns=$(($1 * 1000000000)) interval=30000000000 margin=1500000000
   local now_ns tick_number previous_latest next_earliest
@@ -729,9 +729,9 @@ run_interrupt() {
 # listener of its own, with its evidence in <out>/<dir>.
 # The old session bucket has a 30 s MaxAge and holds hb, written so its old record expires 3.5 s
 # after the recreate, and same and chg, written pads+1 times, which makes the old stream shorter (0)
-# or longer (2) than the new one. The recreate lands 2 to 4 s after the latest possible tick,
-# before the next, with the listener running, and 200 ms after one of the session watcher's stream
-# probes, which it sends every 2 s from its first read. This leaves most of the 2 s probe interval
+# or longer (2) than the new one. The recreate lands 2 to 4 s after the latest possible scheduled
+# tick, before the next, with the listener running, and 200 ms after one of the session watcher's
+# stream probes, which it sends every 2 s from its first read. This leaves most of the 2 s interval
 # for the larger fill to finish before the next probe finds the new stream. The new bucket holds
 # new, chg at a changed value, same as it was and hb renewed. NATS is stopped for 4 s from the
 # moment the watcher logs that finding, which holds
