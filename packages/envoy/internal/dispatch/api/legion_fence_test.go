@@ -851,7 +851,8 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 // 503 FENCE_BUSY with Retry-After: 1, no sooner than 5 s and sooner than 6.5 s after it was sent, at
 // both versions; the fence stays at 2, and the held write commits once released.
 func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the raise's FENCE_BUSY to between 5 s and 6.5 s after its send, a
+	// wall-clock bound the parallel tests' load could make it miss.
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	stood := rig.fence(t, fenceTestProject)
