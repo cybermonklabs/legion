@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -597,13 +598,18 @@ const (
 // surface, counted from the candidates each check names to the whole read's statement
 // (Query.onlyEdges) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
 // each link table and graph_tuples through an index keyed by the link's target, but for the tuple
-// arm's probe of block_refs, which is keyed by the block's node. It logs each read's time and
-// asserts none.
+// arm's probe of block_refs, which is keyed by the block's node, and the view's arm of the
+// block_refs rows that name no node, which reads no more rows than the seed holds of those. It
+// logs each read's time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFirstPageSeed(t, database.Pool)
+	var unnoded float64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where node_kind is null`).Scan(&unnoded); err != nil {
+		t.Fatalf("count the block links that name no node: %v", err)
+	}
 	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement, "ACME-1")
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
@@ -655,7 +661,7 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 		t.Errorf("the count is %d; the seed wrote %d block links", count, firstPageDocuments*firstPageBlocks)
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, recorder.statements[0].sql, []string{"set local jit = off"}, recorder.statements[0].args...)
-	requireLinksReadByTarget(t, plan)
+	requireLinksReadByTarget(t, plan, unnoded)
 }
 
 // firstPageCandidateKey is the candidate source key of a row whose citing node is node
@@ -672,13 +678,35 @@ func firstPageCandidateKey(node model.GraphNode) string {
 // by the link's target.
 var firstPageLinkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs", "graph_tuples"}
 
+// projectedAlias is the name a plan gives the probe's block_refs, `projected` or the planner's
+// numbered form of it.
+var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)?$`)
+
+// nullNodeKey is the Index Cond of a read of block_refs keyed by the null node: the view's arm of
+// the rows that name no node.
+const nullNodeKey = "(node_kind IS NULL)"
+
 // requireLinksReadByTarget holds every scan plan ran of a table of firstPageLinkTables to an index
-// whose condition names to_id, but the tuple arm's probe of block_refs (projectedAlias).
-func requireLinksReadByTarget(t *testing.T, plan json.RawMessage) {
+// whose condition names to_id, but the tuple arm's probe of block_refs (projectedAlias) and a read
+// of block_refs by nullNodeKey alone, through an index scan or a bitmap, which may read at most
+// unnoded rows, the block_refs rows that name no node.
+func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float64) {
 	t.Helper()
+	// A read keyed by the null node reads only the rows that name none, which no target bounds, so
+	// it is held to their number instead.
+	holdNullNodeRead := func(scan explaintest.Node, keyed string) {
+		if read := scan.Loops * (scan.Rows + scan.RowsRemovedByFilter + scan.RowsRemovedByIndexRecheck); read > unnoded {
+			t.Errorf("the count reads %.0f rows of %s (alias %s, loops %g) %s, more than the %.0f block_refs rows that name no node:\n%s",
+				read, scan, scan.Alias, scan.Loops, keyed, unnoded, explaintest.Outline(t, plan))
+		}
+	}
 	for _, node := range explaintest.Nodes(t, plan) {
 		if !slices.Contains(firstPageLinkTables, node.Relation) || node.Loops == 0 || projectedAlias.MatchString(node.Alias) ||
 			node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if node.Relation == "block_refs" && (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.IndexCond == nullNodeKey {
+			holdNullNodeRead(node, fmt.Sprintf("with Index Cond %q", node.IndexCond))
 			continue
 		}
 		if (node.Type != "Index Scan" && node.Type != "Index Only Scan") || !condKeysToID.MatchString(node.IndexCond) {
@@ -689,6 +717,11 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage) {
 	for _, relation := range firstPageLinkTables {
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
 			if scan.Scan.Loops == 0 || projectedAlias.MatchString(scan.Scan.Alias) {
+				continue
+			}
+			if relation == "block_refs" && len(scan.BitmapIndexScans) > 0 &&
+				!slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool { return index.IndexCond != nullNodeKey }) {
+				holdNullNodeRead(scan.Scan, fmt.Sprintf("through a bitmap keyed by %q alone", nullNodeKey))
 				continue
 			}
 			if !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool { return condKeysToID.MatchString(index.IndexCond) }) {
