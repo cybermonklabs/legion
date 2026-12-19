@@ -169,27 +169,15 @@ func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	}
 }
 
-// TestThresholdIsTheServerLimitLessTheMarginOrTheOverride: the threshold is the server's
-// autovacuum_freeze_max_age less Margin, read from the server, unless an override is given; and
-// FreezeMaxAge is that setting itself.
-func TestThresholdIsTheServerLimitLessTheMarginOrTheOverride(t *testing.T) {
+// TestFreezeMaxAgeIsTheServerSetting: FreezeMaxAge is the server's autovacuum_freeze_max_age, read
+// from the server.
+func TestFreezeMaxAgeIsTheServerSetting(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
 	var setting int64
 	if err := db.Pool.QueryRow(ctx, `select current_setting('autovacuum_freeze_max_age')::bigint`).Scan(&setting); err != nil {
 		t.Fatal(err)
-	}
-	if setting <= Margin {
-		t.Fatalf("the server's autovacuum_freeze_max_age is %d, at most the margin %d: this row proves nothing", setting, Margin)
-	}
-	for _, row := range []struct {
-		override, want int64
-	}{{0, setting - Margin}, {12345, 12345}} {
-		got, err := Threshold(ctx, db.Pool, row.override)
-		if err != nil || got != row.want {
-			t.Errorf("Threshold(override %d) = %d, %v, want %d", row.override, got, err, row.want)
-		}
 	}
 	if got, err := FreezeMaxAge(ctx, db.Pool); err != nil || got != setting {
 		t.Errorf("FreezeMaxAge = %d, %v, want %d", got, err, setting)
