@@ -800,10 +800,6 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	lane := map[string]bool{}
-	for _, id := range queryRows(t, builds, "read the events the lane's database holds", `select id::text from events`) {
-		lane[id] = true
-	}
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
@@ -826,6 +822,15 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 
 	head := streamHead(t, js)
+	// The events the database holds once both builds run are not the row's: the lane's earlier
+	// rows', and what a build wrote as it started, such as the delivery-rank cutover's
+	// project.updated of each project when the fleet first agrees on this tree
+	// (api.DeliveryRankCutover). Read after the stream's head, an event written before this read
+	// is left out of both sides below, and one written after it is published past the head.
+	lane := map[string]bool{}
+	for _, id := range queryRows(t, builds, "read the events the database holds before the row writes any", `select id::text from events`) {
+		lane[id] = true
+	}
 	settingsCursor := builds.previous().Output.Len()
 	baseline := readBusSettings(t, js)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
