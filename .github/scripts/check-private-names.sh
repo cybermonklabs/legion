@@ -133,7 +133,7 @@
 # PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its

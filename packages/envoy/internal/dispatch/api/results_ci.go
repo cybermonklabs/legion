@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -31,9 +32,10 @@ import (
 // commit. Otherwise issueCIHeads uses the issue's attributed pull requests. A check that names
 // the repository its CI runs in (`ci_repo`) takes its heads from the issue's pull requests in
 // that repository alone, compared without case (R3), and no check run of another repository is
-// read for it. Dispatch reads check runs once per repository and commit and derives a result
-// from the run that `ci_check` names. The same comparisonReader judges where derived and
-// recorded results stand.
+// read for it. The routes' reads and the merge bot gate's read naming no commit read check runs
+// once per repository and commit and derive a result from the run that `ci_check` names. The
+// gate's read at a head answers from the window snapshot it judges instead (ciSnapshotReads) and
+// reads no check run. The same comparisonReader judges where derived and recorded results stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -103,6 +105,11 @@ const (
 	// repository the check names in `ci_repo` where it names one, it reads no head because it
 	// cannot tell which pull request in scope merged last.
 	ciCaseReadFailed = model.ReasonReadFailed
+	// ciCaseSnapshotUndecided is a run the window's snapshot, the gate's evidence, holds no
+	// conclusion for, or cannot stand in for (ciSnapshotReads): unread, so no pass stands at its
+	// commit, but for passStandsReasonSnapshotUndecided, which the gate does not take for a failed
+	// read.
+	ciCaseSnapshotUndecided = passStandsReasonSnapshotUndecided
 )
 
 // ciRunCompleted is the status of a check run that has concluded.
@@ -134,7 +141,10 @@ type ciRun struct {
 // it. Its comparison reads the same scope from the check's `ci_repo` (ciRepoScope), so the heads
 // a check is read at are the heads its comparison names. Checks share one GitHub read
 // per repository and commit, and all those reads share one deadline. A failed GitHub read makes
-// that head unread, while a failed Dispatch database read returns an error.
+// that head unread, while a failed Dispatch database read returns an error. With snapshot, the
+// gate's evidence of the asked pull request, it reads no check run: it selects the same heads,
+// and answers each from the snapshot (ciSnapshotReads). The count it answers is the number of
+// heads it selected, each of which a read without snapshot lists once.
 //
 // ciAt selects the top-level CI answer. Where Dispatch cannot order the merged heads in
 // scope, the check has no CI head and answers unread for read_failed. Where its scope holds no
@@ -142,7 +152,7 @@ type ciRun struct {
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another.
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)
 	}
@@ -154,13 +164,13 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 	}
 	if len(proved) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	// A non-nil set marks an issue whose checks name branches, even if no stored entry is valid.
 	if reader.at != noCommitNamed || reader.partBranches[issueKey] == nil {
 		sets, err := s.ciHeadSetsOf(ctx, issueKey, reader, proved)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
@@ -174,7 +184,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				p := &proved[i]
 				compared := reader.comparedWith(ctx, *p.check)
 				if compared.headReadErr != nil {
-					return nil, compared.headReadErr
+					return nil, 0, compared.headReadErr
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads = ciHeadsOf(compared.subjects)
@@ -189,7 +199,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	names := make(map[string]struct{})
 	active := slices.DeleteFunc(proved, func(p provedCI) bool { return p.reason == model.ReasonNotYetDue })
 	if len(active) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	for _, p := range active {
 		names[p.name] = struct{}{}
@@ -205,10 +215,13 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	// by is read before any of them; an issue holding no check CI proves still reads nothing.
 	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var reads []ciHeadRead
-	if len(heads) > 0 {
+	switch {
+	case snapshot != nil:
+		reads = ciSnapshotReads(heads, reader.at, *snapshot, names)
+	case len(heads) > 0:
 		reads = s.readCIHeads(ctx, heads, names)
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
@@ -235,9 +248,15 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			read := reads[headIndex[key]]
-			if read.err != nil {
+			switch detail, unread := read.unread[p.name]; {
+			case read.skipped:
+				continue
+			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, read.err), words)
+				continue
+			case unread:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, detail, words)
 				continue
 			}
 			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
@@ -250,7 +269,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
-	return answers, nil
+	return answers, len(heads), nil
 }
 
 // ciIssueIn is how a `ci` detail names the pull requests whose heads a check is read at: the
@@ -445,11 +464,16 @@ func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []deliver
 	return append(heads, head)
 }
 
-// ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the
-// error that made the read fail.
+// ciHeadRead is the answer for the check runs at one head: GitHub's, the run of each name or the
+// error that made the read fail (readCIHeads), or the window snapshot's (ciSnapshotReads). A
+// skipped head is one the snapshot answers nothing at, since it is not at the named commit and
+// the gate never reads it; unread holds, by run name, each run the snapshot cannot answer, with
+// the detail that says why.
 type ciHeadRead struct {
-	runs map[string]*ciRun
-	err  error
+	runs    map[string]*ciRun
+	err     error
+	skipped bool
+	unread  map[string]string
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
@@ -470,6 +494,71 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, n
 	}
 	_ = group.Wait()
 	return reads
+}
+
+// ciSnapshotEvidence is what the merge bot gate's read at a head answers each check CI proves
+// from: the window snapshot's checks of the asked pull request (mergebot.SnapshotChecks), in repo,
+// that pull request's repository. The bot asks only after its readiness rule judged those lists
+// at that head, so the gate judges the view the bot just judged, and lists no check run.
+type ciSnapshotEvidence struct {
+	repo   string
+	checks mergebot.SnapshotChecks
+}
+
+// ciSnapshotReads answers each of heads, in order, from evidence, for the runs names holds, and
+// reads no GitHub. A head at another commit than at is skipped: the gate reads the pass of a check
+// at the named commit alone (namedCommitStands). The head at at in evidence's repository, where
+// evidence is of that head, answers from evidence (ciSnapshotRead). Any other head at at is in
+// another repository, or evidence is of another head, and the snapshot holds no view of it, so
+// each of its runs is unread, which fails the check at the gate: a run there may have failed.
+// Repositories compare without case, as heads do (issueCIHeads).
+func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshotEvidence, names map[string]struct{}) []ciHeadRead {
+	reads := make([]ciHeadRead, len(heads))
+	for index, head := range heads {
+		switch {
+		case head.HeadSHA != at:
+			reads[index] = ciHeadRead{skipped: true}
+		case !strings.EqualFold(head.Repo, evidence.repo), evidence.checks.Head != at:
+			detail := fmt.Sprintf("Dispatch's merge window judged no view of %s at %s.", head.Repo, head.HeadSHA)
+			unread := make(map[string]string, len(names))
+			for name := range names {
+				unread[name] = detail
+			}
+			reads[index] = ciHeadRead{unread: unread}
+		default:
+			reads[index] = ciSnapshotRead(head, evidence.checks, names)
+		}
+	}
+	return reads
+}
+
+// ciSnapshotRead is the answer at head for each run of names from checks, the window's view there.
+// A name a commit status shares is unread: the view merges a status with the check run of its name
+// (mergewindow.PullRequest), and a check CI proves reads check runs alone. Then a failed name is a
+// run that concluded failure, a running one a run that has not concluded, and a strictly
+// successful one a run that concluded success. A name the view holds in none of its lists, as a
+// neutral or skipped run, or no run at all, is unread: the view holds no conclusion that decides
+// it, so the gate fails it, as it fails a run that proves nothing. Its runs have no id, so the
+// result derived from one has the id ci-run:0 (ciAnswerOf): derivedAtAnotherHead compares it with
+// its answer's Result and pass_stands names it, and the gate's answer reads neither.
+func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
+	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
+	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
+	for name := range names {
+		switch {
+		case slices.Contains(checks.Statuses, name):
+			read.unread[name] = view + " holds a commit status named " + name + "; a check CI proves reads check runs alone."
+		case slices.Contains(checks.Failed, name):
+			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "failure"}
+		case slices.Contains(checks.Running, name):
+			read.runs[name] = &ciRun{name: name, status: "in_progress"}
+		case slices.Contains(checks.Successful, name):
+			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "success"}
+		default:
+			read.unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
+		}
+	}
+	return read
 }
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by

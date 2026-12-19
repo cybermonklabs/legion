@@ -19,6 +19,9 @@ const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 // MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
 const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
+// MergeBotAppEnvVar names the merge bot's App (GitHubWebhook.MergeBotAppID).
+const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
+
 // CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
@@ -52,6 +55,14 @@ type GitHubWebhook struct {
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
+	// MergeBotAppID is the merge bot's App id, trimmed, from ENVOY_MERGE_BOT_APP_ID: the App that
+	// posts the `merge-bot` check run. Such a run of that App, when the listener writes it first,
+	// is marked the merge bot's own in the CI record (cistore.WithMergeBotApp), and re-arms no
+	// settlement: the run passes only after the head's group passed. Empty where the variable is
+	// unset or blank, where the listener marks no run. Every writer preserves the stored mark for
+	// the same CheckRunID, as for MergeWindowAppID. A value that is not a GitHub App id refuses the
+	// start.
+	MergeBotAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
 	// under the former name, so a session that subscribed before the rename keeps hearing about
@@ -154,11 +165,16 @@ func loadGitHub(cfg *WebhookConfig) error {
 		}
 		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
 	}
-	// The merge window's App id. A value that is not a GitHub App's id would match no App, so
-	// every merge-window run would take a waiting claim away without a word: it refuses the start.
+	// The merge window's and the merge bot's App ids. A value that is not a GitHub App's id would
+	// match no App, so every such run would take a waiting claim away without a word: it refuses
+	// the start.
 	mergeWindowAppID := strings.TrimSpace(os.Getenv(MergeWindowAppEnvVar))
 	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
+	}
+	mergeBotAppID := strings.TrimSpace(os.Getenv(MergeBotAppEnvVar))
+	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
+		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
 	var ciLane bool
 	switch value := strings.TrimSpace(os.Getenv(CILaneEnvVar)); value {
@@ -173,6 +189,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		MentionTrigger:    trigger,
 		VerdictAppID:      verdictAppID,
 		MergeWindowAppID:  mergeWindowAppID,
+		MergeBotAppID:     mergeBotAppID,
 		RepositoryRenames: renames,
 		CILane:            ciLane,
 	}
