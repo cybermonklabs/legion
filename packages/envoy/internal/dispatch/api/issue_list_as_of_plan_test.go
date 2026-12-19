@@ -139,10 +139,22 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 }
 
 // genericPlanReading is one reading of a statement's generic plan: the shared blocks of its top
-// node, and the loops of its sequential scans of issues, each a read of the whole heap.
+// node; its whole scans of the issues table, each a read of all of one of its relations, a
+// sequential scan of its heap or a scan of one of its indexes with no index condition; and the
+// loops of its probes of events_issue_state, one for each issue whose state at the cut it builds.
 type genericPlanReading struct {
-	blocks, issueScans float64
-	plan               json.RawMessage
+	blocks, stateProbes float64
+	wholeScans          []explaintest.Node
+	plan                json.RawMessage
+}
+
+// scannedRelation is the relation of the issues table a whole scan reads all of: the heap for a
+// sequential scan, the index for an index scan.
+func scannedRelation(scan explaintest.Node) string {
+	if scan.Index != "" {
+		return scan.Index
+	}
+	return scan.Relation
 }
 
 // listingGenericPlan is the generic plan of statement, a page of 50 of project's issues at a cut
@@ -165,75 +177,117 @@ func listingGenericPlan(t *testing.T, database *store.Store, name, statement, pr
 	nodes := explaintest.Nodes(t, plan)
 	reading := genericPlanReading{blocks: nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks, plan: plan}
 	for _, node := range nodes {
-		if node.Type == "Seq Scan" && node.Relation == "issues" {
-			reading.issueScans += node.Loops
+		switch {
+		case node.Relation == "events" && node.Index == "events_issue_state":
+			reading.stateProbes += node.Loops
+		case node.Relation == "issues" && node.Loops > 0 && node.IndexCond == "" &&
+			(node.Type == "Seq Scan" || node.Type == "Index Scan" || node.Type == "Index Only Scan"):
+			reading.wholeScans = append(reading.wholeScans, node)
 		}
 	}
 	return reading
 }
 
-// issueHeapPages is the size of the issues table's heap, in pages.
-func issueHeapPages(t *testing.T, database *store.Store) int64 {
+// issueRelationPages is the size in pages of the issues table's heap and of each of its indexes,
+// by name.
+func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
-	return countRows(t, database, `select pg_relation_size('issues') / current_setting('block_size')::int`)
+	rows, err := database.Pool.Query(t.Context(), `
+		select c.relname, pg_relation_size(c.oid) / current_setting('block_size')::int
+		from pg_class c
+		where c.oid = 'issues'::regclass or c.oid in (select x.indexrelid from pg_index x where x.indrelid = 'issues'::regclass)
+	`)
+	if err != nil {
+		t.Fatalf("read the sizes of the issues table's relations: %v", err)
+	}
+	defer rows.Close()
+	pages := map[string]float64{}
+	for rows.Next() {
+		var name string
+		var size int64
+		if err := rows.Scan(&name, &size); err != nil {
+			t.Fatalf("read the size of one of the issues table's relations: %v", err)
+		}
+		pages[name] = float64(size)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the sizes of the issues table's relations: %v", err)
+	}
+	return pages
 }
 
-// TestTheListingAtACutKeepsItsGenericPlanToTheIssuesHeap is the plan test of spec v46's "How each
-// cut is proven", item 1, for the page at a cut, under the generic plan (plan_cache_mode =
-// force_generic_plan), which the route never runs it under (queryListing sets the custom plan,
+// TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable is the plan test of spec v46's
+// "How each cut is proven", item 1, for the page at a cut, under the generic plan (plan_cache_mode
+// = force_generic_plan), which the route never runs it under (queryListing sets the custom plan,
 // TestTheListingAtACutRunsUnderTheCustomPlan) and which a role's or a session's default could
 // otherwise choose. A generic plan cannot see whether the request names a project, nor how many
-// keys the page's joins carry, so it reads issues in whole-table scans of its heap: the `filtered`
-// term's, the page's and the walk up the page's chains, the same scans main's generic plan makes.
-// Those scans are the only part of it that grows with the database: over the world of
-// writeListingPlanWorld, then ten times as many unrelated issues, the page's generic plan grows by
-// at most its sequential scans of issues times the pages the heap grew by, and 100 blocks, and
-// reads no more than main's generic plan before and after. It builds the state of no issue outside
-// its page and its candidates to count the page's children.
+// keys the page's joins carry, so it reads the issues table in whole scans of its heap and of its
+// primary key, the same scans main's generic plan makes. Over the world of writeListingPlanWorld,
+// then ten times as many unrelated issues:
+//   - the page's generic plan builds the state of no unrelated issue: its probes of
+//     events_issue_state grow by at most a tenth and 10;
+//   - its shared blocks grow by at most the pages its whole scans of the issues table read more,
+//     each scan's loops times the pages its relation grew by, and 2% and 100 blocks;
+//   - it reads no more than main's generic plan before and after (atMostMains).
 //
 // The control is main's generic plan, whose grouped read builds the state of every issue in the
-// database to count the page's children: it must fail the same bound.
-func TestTheListingAtACutKeepsItsGenericPlanToTheIssuesHeap(t *testing.T) {
+// database to count the page's children: it must fail the same bounds.
+func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, other = "AOLG", "AOLH"
 	cut, template := writeListingPlanWorld(t, handler, database, settle, project, other, boundedSeedIssues/2)
 	head, main := boundAtCut(t, listIssuesPageQueryAtCut, cut), boundAtCut(t, mainAtCutListing(), cut)
-	pagesBefore, issues := issueHeapPages(t, database), countRows(t, database, `select count(*) from issues`)
+	pagesBefore, issues := issueRelationPages(t, database), countRows(t, database, `select count(*) from issues`)
 	headBefore := listingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
 	mainBefore := listingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
-	t.Logf("before the noise: %d issues, a heap of %d pages; the page's generic plan read %.0f shared blocks in %.0f scans of issues, main's %.0f in %.0f",
-		issues, pagesBefore, headBefore.blocks, headBefore.issueScans, mainBefore.blocks, mainBefore.issueScans)
+	t.Logf("before the noise: %d issues, relations of %v pages; the page's generic plan read %.0f shared blocks and probed the state %.0f times, main's %.0f and %.0f",
+		issues, pagesBefore, headBefore.blocks, headBefore.stateProbes, mainBefore.blocks, mainBefore.stateProbes)
 
 	for _, key := range []string{"AOLN", "AOLM"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
 		writeListingPlanBulk(t, database, template, cut, key, 1, 5*int(issues)+1)
 	}
 	vacuumCutTables(t, database)
-	pagesAfter, issuesAfter := issueHeapPages(t, database), countRows(t, database, `select count(*) from issues`)
+	pagesAfter, issuesAfter := issueRelationPages(t, database), countRows(t, database, `select count(*) from issues`)
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
 	headAfter := listingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
 	mainAfter := listingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
-	t.Logf("after the noise: %d issues, a heap of %d pages; the page's generic plan read %.0f shared blocks in %.0f scans of issues, main's %.0f in %.0f",
-		issuesAfter, pagesAfter, headAfter.blocks, headAfter.issueScans, mainAfter.blocks, mainAfter.issueScans)
-	t.Logf("the page's generic plan scans with no index condition: %v", explaintest.ScansWithoutIndexCond(t, headAfter.plan))
+	t.Logf("after the noise: %d issues, relations of %v pages; the page's generic plan read %.0f shared blocks and probed the state %.0f times, main's %.0f and %.0f",
+		issuesAfter, pagesAfter, headAfter.blocks, headAfter.stateProbes, mainAfter.blocks, mainAfter.stateProbes)
+	for _, reading := range []struct {
+		name    string
+		reading genericPlanReading
+	}{{"the page's", headAfter}, {"main's", mainAfter}} {
+		for _, scan := range reading.reading.wholeScans {
+			t.Logf("%s generic plan after the noise: %s, %.0f loops, %.0f shared blocks", reading.name, scan, scan.Loops, scan.SharedHitBlocks+scan.SharedReadBlocks)
+		}
+	}
 
-	grown := float64(pagesAfter - pagesBefore)
 	hold := func(tb testing.TB, name string, before, after genericPlanReading) {
 		tb.Helper()
-		if limit := before.blocks + after.issueScans*grown + 100; after.blocks > limit {
-			tb.Errorf("%s's generic plan read %.0f shared blocks after the noise, want at most %.0f: %.0f before it, and %.0f scans of a heap %.0f pages larger",
-				name, after.blocks, limit, before.blocks, after.issueScans, grown)
+		grown := 0.0
+		for _, scan := range after.wholeScans {
+			grown += scan.Loops * (pagesAfter[scannedRelation(scan)] - pagesBefore[scannedRelation(scan)])
+		}
+		if limit := before.blocks*1.02 + grown + 100; after.blocks > limit {
+			tb.Errorf("%s's generic plan read %.0f shared blocks after the noise, want at most %.0f: %.0f before it, and %.0f pages more in its %d whole scans of the issues table",
+				name, after.blocks, limit, before.blocks, grown, len(after.wholeScans))
+		}
+		if limit := before.stateProbes*1.1 + 10; after.stateProbes > limit {
+			tb.Errorf("%s's generic plan probed events_issue_state %.0f times after the noise, want at most %.0f: %.0f before it, so it builds the state of the unrelated issues",
+				name, after.stateProbes, limit, before.stateProbes)
 		}
 	}
 	hold(t, "the page at the cut", headBefore, headAfter)
 	atMostMains(t, "the page's generic plan before the noise", headBefore.blocks, mainBefore.blocks)
 	atMostMains(t, "the page's generic plan after the noise", headAfter.blocks, mainAfter.blocks)
 	explaintest.RequireControlFails(t, "main's page at the cut, under the generic plan", "the control",
-		"a generic plan that grows with the issues heap from one that builds the state of every issue",
-		fmt.Appendf(nil, "main's generic plan read %.0f shared blocks before the noise and %.0f after", mainBefore.blocks, mainAfter.blocks),
+		"a generic plan that grows with whole scans of the issues table from one that builds the state of every issue",
+		fmt.Appendf(nil, "main's generic plan read %.0f shared blocks and probed the state %.0f times before the noise, %.0f and %.0f after",
+			mainBefore.blocks, mainBefore.stateProbes, mainAfter.blocks, mainAfter.stateProbes),
 		func(tb testing.TB) { hold(tb, "main's page at the cut", mainBefore, mainAfter) })
 }
 
@@ -295,9 +349,9 @@ func customPlanFor(sent []listingTraceStatement, statement string) (custom, foun
 // force_custom_plan for its read-only transaction, on the same connection (queryListing): the
 // statement the server runs is planned for its values, the plan
 // TestTheListingAtACutReadsBlocksInProportionToItsPage and TestNoListingTextAtACutReadsMoreThanMains
-// bound, never the generic plan, whose whole-table scans of issues
-// TestTheListingAtACutKeepsItsGenericPlanToTheIssuesHeap bounds instead. The control is the same
-// listing of the present, which sends no setting and keeps the plan Postgres chooses.
+// bound, never the generic plan, whose whole scans of the issues table
+// TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable bounds instead. The control is
+// the same listing of the present, which sends no setting and keeps the plan Postgres chooses.
 func TestTheListingAtACutRunsUnderTheCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

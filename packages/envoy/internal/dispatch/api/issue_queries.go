@@ -2040,10 +2040,10 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSumma
 // transaction alone (store's cutBatchResults): the statement is planned for its own values, so
 // the project the request names and the page's limit reach the plan, as they do in the readings
 // that bound it (TestTheListingAtACutReadsBlocksInProportionToItsPage). A generic plan, which a
-// role's or a session's default could otherwise choose for it, reads every issue of the table in
-// whole-table scans that grow with the database
-// (TestTheListingAtACutKeepsItsGenericPlanToTheIssuesHeap). The setting costs the read one round
-// trip, one statement more in its batch.
+// role's or a session's default could otherwise choose for it, reads the issues table in whole
+// scans of its heap and its primary key that grow with the database
+// (TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable). The setting costs the read one
+// round trip, one statement more in its batch.
 func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		batch := &pgx.Batch{}
