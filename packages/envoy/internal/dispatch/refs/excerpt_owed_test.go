@@ -574,12 +574,12 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 
 // refsTriggers is every trigger on refs: refs_excerpts_owed_notify (migration 0153), which
 // announces each mention left owed, refs_forms_owed_delete (migration 20261117025906), which owes
-// the forms queue each source whose edges a delete removes, and the four backlink_mark_refs_*
+// the forms queue each source whose edges a delete removes, and the four issue_backlink_mark_refs_*
 // triggers. Those four are the backlink count's statement-level marks (migration 20261207084500),
 // which mark each write of refs for the count kept in the background.
 var refsTriggers = []string{
-	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate",
-	"backlink_mark_refs_update", "refs_excerpts_owed_notify", "refs_forms_owed_delete",
+	"issue_backlink_mark_refs_delete", "issue_backlink_mark_refs_insert", "issue_backlink_mark_refs_truncate",
+	"issue_backlink_mark_refs_update", "refs_excerpts_owed_notify", "refs_forms_owed_delete",
 }
 
 // The owed row adds no trigger to refs: every trigger pg_trigger holds on refs, its internal ones

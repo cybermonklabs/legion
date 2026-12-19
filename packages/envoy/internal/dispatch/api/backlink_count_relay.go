@@ -78,10 +78,10 @@ type backlinkCountNotice struct {
 }
 
 // backlinkCountRelay is the live source of every backlink_count subscription on this process: while
-// any subscribes, it holds a `listen dispatch_backlink_counts` connection of its own and a worker
-// that sends each subscription its frames. While nobody subscribes it holds no connection and reads
-// nothing. Each run is a generation: the first subscription starts one, and the end of its last
-// stops it, at once.
+// any subscribes, it holds a `listen dispatch_issue_backlink_counts` connection of its own and a
+// worker that sends each subscription its frames. While nobody subscribes it holds no connection
+// and reads nothing. Each run is a generation: the first subscription starts one, and the end of
+// its last stops it, at once.
 type backlinkCountRelay struct {
 	server   *server
 	lifetime context.Context

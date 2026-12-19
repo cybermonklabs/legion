@@ -11,34 +11,34 @@
 --
 -- The tables:
 --
---   - backlink_count_definitions, one row per definition: the identity of what the stored counts
---     count (the build's statement, its constants and what it reads, and the catalog's
---     fingerprint of that, backlink_count_fingerprint_of below), with when it was registered,
+--   - issue_backlink_count_definitions, one row per definition: the identity of what the stored
+--     counts count (the build's statement, its constants and what it reads, and the catalog's
+--     fingerprint of that, issue_backlink_count_fingerprint_of below), with when it was registered,
 --     last seen, filled and swept. catalog_rows is G2's database-local oid/xmin stamp, stored
 --     outside that identity: the read compares it first, without deparsing definitions, and falls
 --     back to the full fingerprint where it differs. Registration and the identity timer refresh
 --     it from the same observation as the full fingerprint.
---   - backlink_marks, the raw marks, an inbox: one row per write statement that changed what the
---     count reads, with the relation, the operation, the issues the changed rows name (issues,
+--   - issue_backlink_marks, the raw marks, an inbox: one row per write statement that changed what
+--     the count reads, with the relation, the operation, the issues the changed rows name (issues,
 --     sorted and distinct) and the other nodes they name (nodes, a jsonb array of [kind, id]
 --     pairs, so a pair stays a pair, sorted and distinct). Only the triggers and the two functions
 --     below write it.
---   - backlink_mark_queue, each definition's pending raw marks, one row per (definition, raw
+--   - issue_backlink_mark_queue, each definition's pending raw marks, one row per (definition, raw
 --     mark), with the mark's at, issues and nodes as it was written, so each definition expands
 --     them with its own build. A worker moves each committed raw mark out of the inbox into the
 --     queue of every registered definition in one statement, under the lock registration takes,
 --     and each definition's worker deletes its own rows in the transaction that writes its issue
 --     marks of them. Its primary key serves that worker's read of its own rows, and its index on
 --     (definition_id, at) the report's oldest mark of one definition.
---   - backlink_issue_marks, one definition's debt for one issue, one row per (issue, raw mark),
---     made when it takes the raw mark from its queue; at is the raw mark's.
---   - backlink_count_claims, one row per issue, shared by every definition: the row a worker
+--   - issue_backlink_issue_marks, one definition's debt for one issue, one row per (issue, raw
+--     mark), made when it takes the raw mark from its queue; at is the raw mark's.
+--   - issue_backlink_count_claims, one row per issue, shared by every definition: the row a worker
 --     locks while it counts the issue, so two workers, of one definition or of two, never count
 --     one issue at once.
 --   - issue_backlink_counts, the stored counts: one row per issue, definition and part, only for
 --     a completed count. Part '' is the count for a reader who is the author of no node; any
 --     other part is an author's canonical identity, and holds what that author's own nodes add.
---   - backlink_count_reports, one row for each report of a definition's queue by a process.
+--   - issue_backlink_count_reports, one row for each report of a definition's queue by a process.
 --
 -- A mark holds no foreign key to a claim, an issue mark or a count, and the triggers update no
 -- row: a write appends its mark and waits on nothing a worker holds, and two writes into one
@@ -55,27 +55,27 @@
 -- The marks. The count reads 14 relations through its arms and the three SQL functions it
 -- calls (block_ref_listed, block_pointer_targets, user_threads_login, which reads none), and no
 -- view; none of them is partitioned. Each carries four triggers, named
--- backlink_mark_<relation>_<event>:
+-- issue_backlink_mark_<relation>_<event>:
 --
 --   - after insert, after update and after delete, for each statement, with the statement's
 --     transition rows (new_rows, old_rows); Postgres takes transition tables only on a trigger of
 --     one event and with no column list, so these are three triggers running one function,
---     backlink_mark_<relation>(). It reads the transition rows alone and inserts at most one raw
---     mark: the issues the changed rows name themselves, and the nodes they name that are no
+--     issue_backlink_mark_<relation>(). It reads the transition rows alone and inserts at most one
+--     raw mark: the issues the changed rows name themselves, and the nodes they name that are no
 --     issue (the source of a link, a node, a block and its join key), from the old rows and the
 --     new ones; none when they name nothing. An update marks only the rows whose columns the
 --     count reads changed, both ways and counted as a multiset, so an update of an issue's title
---     or of a node's made_at leaves no mark. It notifies dispatch_backlink_marks only when it
+--     or of a node's made_at leaves no mark. It notifies dispatch_issue_backlink_marks only when it
 --     inserted a mark. A cascaded delete fires the child's own delete trigger with the rows it
 --     deleted, as 20261117025907 relies on too. COPY fires the insert trigger, and an upsert
 --     both the insert and the update one.
---   - before truncate, for each statement, with no transition table: backlink_mark_truncate()
+--   - before truncate, for each statement, with no transition table: issue_backlink_mark_truncate()
 --     inserts one raw mark naming every issue, read before a truncate of issues itself empties
 --     it, so the worker counts every issue again with no sweep.
 --
 -- What each relation's rows name is refs.backlinkMarkedRelations, the Go table each
--- backlink_mark_<relation>() is written from (refs.backlinkMarkFunction), and the worker turns a
--- node into its issues in its own snapshot, after the write committed: a lookup inside the
+-- issue_backlink_mark_<relation>() is written from (refs.backlinkMarkFunction), and the worker
+-- turns a node into its issues in its own snapshot, after the write committed: a lookup inside the
 -- writer's transaction could miss a link another transaction adds at the same moment.
 -- refs' TestTriggerInventoryFromIssueStatement reads the relations, columns and functions the
 -- statement reads from Postgres itself (pg_depend) and holds every relation, and each of its
@@ -83,18 +83,18 @@
 -- TestEveryCountedWriteLeavesItsMark holds each mark to what its write changed.
 --
 -- The two functions that write a raw mark outside a trigger, relation '' and op the reason they
--- are given: backlink_mark_issues(keys, reason) names the keys it is given, for the sweep and the
--- repairs; backlink_mark_every_issue(reason) names every key of issues and every issue_key with a
--- stored count, so a key a bulk load removed from issues is counted too and loses its count, for
--- a restore or a bulk load with the triggers off. backlink_mark_issues(text[], text) shares its
--- name with the trigger function of issues, backlink_mark_issues(), which takes no argument: the
--- trigger functions are named by their relation, and Postgres tells the two apart by their
--- arguments.
+-- are given: issue_backlink_mark_issues(keys, reason) names the keys it is given, for the sweep and
+-- the repairs; issue_backlink_mark_every_issue(reason) names every key of issues and every
+-- issue_key with a stored count, so a key a bulk load removed from issues is counted too and loses
+-- its count, for a restore or a bulk load with the triggers off.
+-- issue_backlink_mark_issues(text[], text) shares its name with the trigger function of issues,
+-- issue_backlink_mark_issues(), which takes no argument: the trigger functions are named by their
+-- relation, and Postgres tells the two apart by their arguments.
 --
--- backlink_count_fingerprint_of(relations, views, functions) is the catalog's part of a
+-- issue_backlink_count_fingerprint_of(relations, views, functions) is the catalog's part of a
 -- definition: the md5 of, in name order, each listed relation's kind and its listed columns
 -- (name, type, not null), each listed view's kind, columns and pg_get_viewdef, each listed
--- function's pg_get_functiondef, each backlink_mark_* trigger's pg_get_triggerdef and its
+-- function's pg_get_functiondef, each issue_backlink_mark_* trigger's pg_get_triggerdef and its
 -- function's pg_get_functiondef, and its own definition. A relation is listed as
 -- `relation:column,column,...`, a view by its name and a function as `name(argument types)`, each
 -- in public; an object that does not exist is hashed as missing. It reads every object by name and
@@ -103,8 +103,8 @@
 -- that build's fingerprint as it was. refs' backlinkCountRelations, backlinkCountViews and
 -- backlinkCountFunctions are the lists the build's own statement reads.
 --
--- The reads of one definition's rows. Every definition's rows share backlink_mark_queue and
--- backlink_issue_marks, and each read a worker, a report or the sweep makes of them names one
+-- The reads of one definition's rows. Every definition's rows share issue_backlink_mark_queue and
+-- issue_backlink_issue_marks, and each read a worker, a report or the sweep makes of them names one
 -- definition. A plan made from statistics that ANALYZE took while that definition held a large
 -- share of a table, or a generic plan, which is planned with no value, can read the definition's
 -- rows by a sequential scan of every definition's, so a definition retained with no worker would
@@ -114,15 +114,16 @@
 -- is definition_id, or the queue's index on (definition_id, at), whatever the statistics and the
 -- plan:
 --
---   - backlink_queue_take(definition, batch), the take, with its limit, its key order and its
+--   - issue_backlink_queue_take(definition, batch), the take, with its limit, its key order and its
 --     lock inside the call;
---   - backlink_issues_owed(definition, batch), a pass's list of the issues it owes a count;
---   - backlink_issue_marks_of(definition, issue), a count's read of its issue marks of one issue;
---   - backlink_owes_issue(definition, issue), the sweep's probe of what it owes of one issue;
---   - backlink_queue_oldest(definition) and backlink_issue_marks_oldest(definition), the report's
---     own oldest mark and count of each table;
---   - backlink_oldest_owed_at(definition), the oldest mark of both for the report's fixed query,
---     which shares no SQL with the report's own two.
+--   - issue_backlink_issues_owed(definition, batch), a pass's list of the issues it owes a count;
+--   - issue_backlink_issue_marks_of(definition, issue), a count's read of its issue marks of one
+--     issue;
+--   - issue_backlink_owes_issue(definition, issue), the sweep's probe of what it owes of one issue;
+--   - issue_backlink_queue_oldest(definition) and issue_backlink_issue_marks_oldest(definition),
+--     the report's own oldest mark and count of each table;
+--   - issue_backlink_oldest_owed_at(definition), the oldest mark of both for the report's fixed
+--     query, which shares no SQL with the report's own two.
 --
 -- A function's SET clause holds only for its call, and Postgres inlines no function that has one,
 -- so the calling connection's setting is the same after the call, and every other statement, the
@@ -134,7 +135,7 @@
 --
 -- The triggers are ordinary triggers, so a write under session_replication_role = replica (a restore, a
 -- logical-replication apply) or with `alter table … disable trigger user` fires none of them, and
--- such a write ends by calling backlink_mark_every_issue. Logical replication into these
+-- such a write ends by calling issue_backlink_mark_every_issue. Logical replication into these
 -- relations is not supported: its apply fires row triggers and not statement triggers.
 --
 -- Every name is written with its schema and every function the bodies call with pg_catalog, as
@@ -171,7 +172,7 @@
 -- until a release with the worker runs again.
 set local lock_timeout = '500ms';
 
-create table public.backlink_count_definitions (
+create table public.issue_backlink_count_definitions (
   id text primary key,
   build_hash text not null,
   catalog_fingerprint text not null,
@@ -192,7 +193,7 @@ create table public.backlink_count_definitions (
 -- after 10,000 changes and never vacuums it for inserts alone, and the server's cap on the vacuum
 -- threshold, autovacuum_vacuum_max_threshold (100,000,000 by default), stays above that floor.
 -- TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges holds these bounds.
-create table public.backlink_marks (
+create table public.issue_backlink_marks (
   id bigint generated always as identity primary key,
   at timestamptz not null default pg_catalog.clock_timestamp(),
   relation text not null,
@@ -207,8 +208,8 @@ create table public.backlink_marks (
   autovacuum_analyze_scale_factor = 0
 );
 
-create table public.backlink_mark_queue (
-  definition_id text not null references public.backlink_count_definitions (id) on delete cascade,
+create table public.issue_backlink_mark_queue (
+  definition_id text not null references public.issue_backlink_count_definitions (id) on delete cascade,
   mark_id bigint not null,
   at timestamptz not null,
   issues text[] not null,
@@ -216,9 +217,9 @@ create table public.backlink_mark_queue (
   primary key (definition_id, mark_id)
 );
 
-create index backlink_mark_queue_definition_at on public.backlink_mark_queue (definition_id, at);
+create index issue_backlink_mark_queue_definition_at on public.issue_backlink_mark_queue (definition_id, at);
 
-create table public.backlink_issue_marks (
+create table public.issue_backlink_issue_marks (
   definition_id text not null,
   issue_key text not null,
   mark_id bigint not null,
@@ -226,7 +227,7 @@ create table public.backlink_issue_marks (
   primary key (definition_id, issue_key, mark_id)
 );
 
-create table public.backlink_count_claims (
+create table public.issue_backlink_count_claims (
   issue_key text primary key
 );
 
@@ -241,8 +242,8 @@ create table public.issue_backlink_counts (
   primary key (issue_key, definition_id, part)
 );
 
-create table public.backlink_count_reports (
-  definition_id text not null references public.backlink_count_definitions (id) on delete cascade,
+create table public.issue_backlink_count_reports (
+  definition_id text not null references public.issue_backlink_count_definitions (id) on delete cascade,
   process text not null,
   reported_at timestamptz not null,
   worker_age_ms bigint not null,
@@ -264,11 +265,11 @@ create table public.backlink_count_reports (
 -- parameter. The function sets plan_cache_mode to force_generic_plan so the insert uses a generic
 -- plan from its first execution on a connection and reuses it until Postgres invalidates it, as
 -- after a schema or statistics change (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
-create function public.backlink_mark_artifacts() returns trigger
+create function public.issue_backlink_mark_artifacts() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (r.issue_key)) n (issue)
@@ -283,7 +284,7 @@ begin
         except all select n.id, n.issue_key, n.ref_key from new_rows n)
       union all (select n.id, n.issue_key, n.ref_key from new_rows n
         except all select o.id, o.issue_key, o.ref_key from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (r.issue_key)) n (issue)
@@ -294,7 +295,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (r.issue_key)) n (issue)
@@ -306,16 +307,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_ask_block_refs() returns trigger
+create function public.issue_backlink_mark_ask_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -330,7 +331,7 @@ begin
         except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n)
       union all (select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n
         except all select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -341,7 +342,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -353,16 +354,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_ask_blocks() returns trigger
+create function public.issue_backlink_mark_ask_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -376,7 +377,7 @@ begin
               from (select 1 as side, o.ask_id, o.block_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.ask_id, n.block_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -385,7 +386,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -395,16 +396,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_block_refs() returns trigger
+create function public.issue_backlink_mark_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -419,7 +420,7 @@ begin
         except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n)
       union all (select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n
         except all select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -430,7 +431,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -442,16 +443,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_comment_block_refs() returns trigger
+create function public.issue_backlink_mark_comment_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -466,7 +467,7 @@ begin
         except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n)
       union all (select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n
         except all select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -477,7 +478,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -489,16 +490,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_comment_blocks() returns trigger
+create function public.issue_backlink_mark_comment_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -512,7 +513,7 @@ begin
               from (select 1 as side, o.block_id, o.comment_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.comment_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -521,7 +522,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -531,16 +532,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_document_blocks() returns trigger
+create function public.issue_backlink_mark_document_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -553,7 +554,7 @@ begin
         except all select n.node_id, n.type from new_rows n)
       union all (select n.node_id, n.type from new_rows n
         except all select o.node_id, o.type from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -562,7 +563,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -572,16 +573,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_graph_nodes() returns trigger
+create function public.issue_backlink_mark_graph_nodes() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
@@ -596,7 +597,7 @@ begin
         except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n)
       union all (select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n
         except all select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
@@ -607,7 +608,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
@@ -619,16 +620,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_graph_tuples() returns trigger
+create function public.issue_backlink_mark_graph_tuples() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -643,7 +644,7 @@ begin
         except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n)
       union all (select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n
         except all select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -654,7 +655,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -666,16 +667,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_issue_links() returns trigger
+create function public.issue_backlink_mark_issue_links() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
@@ -690,7 +691,7 @@ begin
         except all select n.issue_key, n.kind, n.target_key from new_rows n)
       union all (select n.issue_key, n.kind, n.target_key from new_rows n
         except all select o.issue_key, o.kind, o.target_key from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
@@ -701,7 +702,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
@@ -713,16 +714,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_issues() returns trigger
+create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
@@ -737,7 +738,7 @@ begin
         except all select n.key, n.parent_key from new_rows n)
       union all (select n.key, n.parent_key from new_rows n
         except all select o.key, o.parent_key from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (r.key), (r.parent_key)) n (issue)
@@ -748,7 +749,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
@@ -760,16 +761,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_message_block_refs() returns trigger
+create function public.issue_backlink_mark_message_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -784,7 +785,7 @@ begin
         except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n)
       union all (select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n
         except all select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -795,7 +796,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -807,16 +808,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_message_blocks() returns trigger
+create function public.issue_backlink_mark_message_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -830,7 +831,7 @@ begin
               from (select 1 as side, o.block_id, o.message_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.message_id, n.position, n.node_id from new_rows n) w) s
         where s.moved <> 0)
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -839,7 +840,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
@@ -849,16 +850,16 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
 
-create function public.backlink_mark_refs() returns trigger
+create function public.issue_backlink_mark_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -873,7 +874,7 @@ begin
         except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n)
       union all (select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n
         except all select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o))
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -884,7 +885,7 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    insert into public.backlink_marks (relation, op, issues, nodes)
+    insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
                    from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
@@ -896,7 +897,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
   return null;
 end $$;
@@ -905,26 +906,26 @@ end $$;
 -- read before a truncate of issues itself empties it (refs.backlinkMarkTruncateSource). Postgres
 -- runs every before truncate trigger of a statement, a cascade's included, before it empties any
 -- table.
-create function public.backlink_mark_truncate() returns trigger
+create function public.issue_backlink_mark_truncate() returns trigger
 language plpgsql as $$
 begin
-  insert into public.backlink_marks (relation, op, issues, nodes)
+  insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
-  perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   return null;
 end $$;
 
 -- A mark of the issues keys names, relation '' and op reason, none where it names none: the sweep
 -- marks each issue whose stored count it finds to differ, and the repairs the issues they owe.
-create function public.backlink_mark_issues(keys text[], reason text) returns void
+create function public.issue_backlink_mark_issues(keys text[], reason text) returns void
 language plpgsql as $$
 begin
-  insert into public.backlink_marks (relation, op, issues, nodes)
+  insert into public.issue_backlink_marks (relation, op, issues, nodes)
   select '', reason, m.issues, '[]'
   from (select array(select distinct k collate "C" from pg_catalog.unnest(keys) k where k is not null order by 1) as issues) m
   where pg_catalog.cardinality(m.issues) > 0;
   if found then
-    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   end if;
 end $$;
 
@@ -940,21 +941,21 @@ end $$;
 -- worker made in a snapshot before the commit and stored after it is counted again, and deleted.
 -- The store's TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue holds every such
 -- migration to both calls.
-create function public.backlink_mark_every_issue(reason text) returns void
+create function public.issue_backlink_mark_every_issue(reason text) returns void
 language plpgsql as $$
 begin
-  insert into public.backlink_marks (relation, op, issues, nodes)
+  insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values ('', reason, array(select k.key collate "C"
                             from (select i.key from public.issues i
                                   union select c.issue_key from public.issue_backlink_counts c) k
                             order by 1), '[]');
-  perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
 end $$;
 
 -- The catalog's part of a definition, over the build's own lists ("The marks" above says what it
 -- hashes and in what form each list names its objects). Each part is one line per object, sorted
 -- by name in byte order, so no collation of the database orders it otherwise.
-create function public.backlink_count_fingerprint_of(relations text[], views text[], functions text[]) returns text
+create function public.issue_backlink_count_fingerprint_of(relations text[], views text[], functions text[]) returns text
 language sql stable as $$
   with relation (name, columns) as (
     select pg_catalog.split_part(entry, ':', 1), pg_catalog.string_to_array(pg_catalog.split_part(entry, ':', 2), ',')
@@ -985,7 +986,7 @@ language sql stable as $$
     from pg_catalog.pg_trigger t
     join pg_catalog.pg_class c on c.oid = t.tgrelid
     join pg_catalog.pg_namespace s on s.oid = c.relnamespace
-    where s.nspname = 'public' and not t.tgisinternal and t.tgname like 'backlink\_mark\_%'
+    where s.nspname = 'public' and not t.tgisinternal and t.tgname like 'issue\_backlink\_mark\_%'
   )
   select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
     (select pg_catalog.string_agg(line, E'\n' order by name collate "C") from relation_line),
@@ -993,16 +994,16 @@ language sql stable as $$
     (select pg_catalog.string_agg(line, E'\n' order by name collate "C") from function_line),
     (select pg_catalog.string_agg(line, E'\n' order by name collate "C") from trigger_line),
     'self ' || pg_catalog.pg_get_functiondef(
-      pg_catalog.to_regprocedure('public.backlink_count_fingerprint_of(text[], text[], text[])'))))
+      pg_catalog.to_regprocedure('public.issue_backlink_count_fingerprint_of(text[], text[], text[])'))))
 $$;
 
 -- The reads of one definition's rows ("The reads of one definition's rows" above says why each
 -- sets enable_seqscan = off for its call alone). The take: at most batch of the definition's
 -- pending raw marks in its queue, the lowest ids first, each row locked and a row another worker
 -- holds skipped (refs.BacklinkWorker.take). It is volatile, as a function that locks rows must be.
-create function public.backlink_queue_take(definition text, batch integer) returns setof bigint
+create function public.issue_backlink_queue_take(definition text, batch integer) returns setof bigint
 language sql set enable_seqscan = off as $$
-  select q.mark_id from public.backlink_mark_queue q
+  select q.mark_id from public.issue_backlink_mark_queue q
   where q.definition_id = definition
   order by q.mark_id limit batch
   for update of q skip locked
@@ -1010,220 +1011,220 @@ $$;
 
 -- The issues the definition owes a count, at most batch of them, the oldest issue mark first, then
 -- by key (refs.BacklinkWorker.Pass).
-create function public.backlink_issues_owed(definition text, batch integer) returns setof text
+create function public.issue_backlink_issues_owed(definition text, batch integer) returns setof text
 language sql stable set enable_seqscan = off as $$
-  select i.issue_key from public.backlink_issue_marks i
+  select i.issue_key from public.issue_backlink_issue_marks i
   where i.definition_id = definition
   group by i.issue_key order by pg_catalog.min(i.at), i.issue_key limit batch
 $$;
 
 -- The definition's issue marks of issue, each with its at, which a count pass acknowledges
 -- (refs.BacklinkWorker.countIn).
-create function public.backlink_issue_marks_of(definition text, issue text) returns table (mark bigint, marked_at timestamptz)
+create function public.issue_backlink_issue_marks_of(definition text, issue text) returns table (mark bigint, marked_at timestamptz)
 language sql stable set enable_seqscan = off as $$
-  select i.mark_id, i.at from public.backlink_issue_marks i
+  select i.mark_id, i.at from public.issue_backlink_issue_marks i
   where i.definition_id = definition and i.issue_key = issue
 $$;
 
 -- Whether the definition owes issue a count by an issue mark, or by a raw mark pending in its own
 -- queue that names the issue: the sweep's probe, beside its own read of the shared inbox
 -- (refs.BacklinkWorker.sweepIn).
-create function public.backlink_owes_issue(definition text, issue text) returns boolean
+create function public.issue_backlink_owes_issue(definition text, issue text) returns boolean
 language sql stable set enable_seqscan = off as $$
-  select exists (select 1 from public.backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
-    or exists (select 1 from public.backlink_mark_queue q where q.definition_id = definition and issue = any(q.issues))
+  select exists (select 1 from public.issue_backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
+    or exists (select 1 from public.issue_backlink_mark_queue q where q.definition_id = definition and issue = any(q.issues))
 $$;
 
 -- The report's own reads of the definition's oldest mark, each read with no lock: the at of the
 -- oldest raw mark pending in its queue, and of its oldest issue mark, null where there is none,
 -- each with how many there are (refs.backlinkOldestUntakenSQL, refs.backlinkOldestIssueMarkSQL).
-create function public.backlink_queue_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+create function public.issue_backlink_queue_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
 language sql stable set enable_seqscan = off as $$
-  select (select q.at from public.backlink_mark_queue q where q.definition_id = definition order by q.at limit 1),
-    (select pg_catalog.count(*) from public.backlink_mark_queue q where q.definition_id = definition)
+  select (select q.at from public.issue_backlink_mark_queue q where q.definition_id = definition order by q.at limit 1),
+    (select pg_catalog.count(*) from public.issue_backlink_mark_queue q where q.definition_id = definition)
 $$;
 
-create function public.backlink_issue_marks_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+create function public.issue_backlink_issue_marks_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
 language sql stable set enable_seqscan = off as $$
-  select (select i.at from public.backlink_issue_marks i where i.definition_id = definition order by i.at limit 1),
-    (select pg_catalog.count(*) from public.backlink_issue_marks i where i.definition_id = definition)
+  select (select i.at from public.issue_backlink_issue_marks i where i.definition_id = definition order by i.at limit 1),
+    (select pg_catalog.count(*) from public.issue_backlink_issue_marks i where i.definition_id = definition)
 $$;
 
 -- The read of the report's fixed query (refs/backlink_queue_age.sql): the oldest at of the raw
 -- marks pending in the definition's queue and of its issue marks, null where there is none. It
 -- shares no SQL with the report's own two reads above, so a report row whose two ages differ
 -- still shows that one of them is wrong.
-create function public.backlink_oldest_owed_at(definition text) returns timestamptz
+create function public.issue_backlink_oldest_owed_at(definition text) returns timestamptz
 language sql stable set enable_seqscan = off as $$
-  select least((select pg_catalog.min(q.at) from public.backlink_mark_queue q where q.definition_id = definition),
-    (select pg_catalog.min(i.at) from public.backlink_issue_marks i where i.definition_id = definition))
+  select least((select pg_catalog.min(q.at) from public.issue_backlink_mark_queue q where q.definition_id = definition),
+    (select pg_catalog.min(i.at) from public.issue_backlink_issue_marks i where i.definition_id = definition))
 $$;
 
 -- The triggers, table by table in the order "What it locks" names (refs.backlinkMarkTriggers).
-create trigger backlink_mark_graph_nodes_insert after insert on public.graph_nodes
+create trigger issue_backlink_mark_graph_nodes_insert after insert on public.graph_nodes
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_graph_nodes();
-create trigger backlink_mark_graph_nodes_update after update on public.graph_nodes
+  for each statement execute function public.issue_backlink_mark_graph_nodes();
+create trigger issue_backlink_mark_graph_nodes_update after update on public.graph_nodes
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_graph_nodes();
-create trigger backlink_mark_graph_nodes_delete after delete on public.graph_nodes
+  for each statement execute function public.issue_backlink_mark_graph_nodes();
+create trigger issue_backlink_mark_graph_nodes_delete after delete on public.graph_nodes
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_graph_nodes();
-create trigger backlink_mark_graph_nodes_truncate before truncate on public.graph_nodes
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_graph_nodes();
+create trigger issue_backlink_mark_graph_nodes_truncate before truncate on public.graph_nodes
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_issues_insert after insert on public.issues
+create trigger issue_backlink_mark_issues_insert after insert on public.issues
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_issues();
-create trigger backlink_mark_issues_update after update on public.issues
+  for each statement execute function public.issue_backlink_mark_issues();
+create trigger issue_backlink_mark_issues_update after update on public.issues
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_issues();
-create trigger backlink_mark_issues_delete after delete on public.issues
+  for each statement execute function public.issue_backlink_mark_issues();
+create trigger issue_backlink_mark_issues_delete after delete on public.issues
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_issues();
-create trigger backlink_mark_issues_truncate before truncate on public.issues
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_issues();
+create trigger issue_backlink_mark_issues_truncate before truncate on public.issues
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_issue_links_insert after insert on public.issue_links
+create trigger issue_backlink_mark_issue_links_insert after insert on public.issue_links
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_issue_links();
-create trigger backlink_mark_issue_links_update after update on public.issue_links
+  for each statement execute function public.issue_backlink_mark_issue_links();
+create trigger issue_backlink_mark_issue_links_update after update on public.issue_links
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_issue_links();
-create trigger backlink_mark_issue_links_delete after delete on public.issue_links
+  for each statement execute function public.issue_backlink_mark_issue_links();
+create trigger issue_backlink_mark_issue_links_delete after delete on public.issue_links
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_issue_links();
-create trigger backlink_mark_issue_links_truncate before truncate on public.issue_links
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_issue_links();
+create trigger issue_backlink_mark_issue_links_truncate before truncate on public.issue_links
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_artifacts_insert after insert on public.artifacts
+create trigger issue_backlink_mark_artifacts_insert after insert on public.artifacts
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_artifacts();
-create trigger backlink_mark_artifacts_update after update on public.artifacts
+  for each statement execute function public.issue_backlink_mark_artifacts();
+create trigger issue_backlink_mark_artifacts_update after update on public.artifacts
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_artifacts();
-create trigger backlink_mark_artifacts_delete after delete on public.artifacts
+  for each statement execute function public.issue_backlink_mark_artifacts();
+create trigger issue_backlink_mark_artifacts_delete after delete on public.artifacts
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_artifacts();
-create trigger backlink_mark_artifacts_truncate before truncate on public.artifacts
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_artifacts();
+create trigger issue_backlink_mark_artifacts_truncate before truncate on public.artifacts
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_document_blocks_insert after insert on public.document_blocks
+create trigger issue_backlink_mark_document_blocks_insert after insert on public.document_blocks
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_document_blocks();
-create trigger backlink_mark_document_blocks_update after update on public.document_blocks
+  for each statement execute function public.issue_backlink_mark_document_blocks();
+create trigger issue_backlink_mark_document_blocks_update after update on public.document_blocks
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_document_blocks();
-create trigger backlink_mark_document_blocks_delete after delete on public.document_blocks
+  for each statement execute function public.issue_backlink_mark_document_blocks();
+create trigger issue_backlink_mark_document_blocks_delete after delete on public.document_blocks
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_document_blocks();
-create trigger backlink_mark_document_blocks_truncate before truncate on public.document_blocks
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_document_blocks();
+create trigger issue_backlink_mark_document_blocks_truncate before truncate on public.document_blocks
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_block_refs_insert after insert on public.block_refs
+create trigger issue_backlink_mark_block_refs_insert after insert on public.block_refs
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_block_refs();
-create trigger backlink_mark_block_refs_update after update on public.block_refs
+  for each statement execute function public.issue_backlink_mark_block_refs();
+create trigger issue_backlink_mark_block_refs_update after update on public.block_refs
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_block_refs();
-create trigger backlink_mark_block_refs_delete after delete on public.block_refs
+  for each statement execute function public.issue_backlink_mark_block_refs();
+create trigger issue_backlink_mark_block_refs_delete after delete on public.block_refs
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_block_refs();
-create trigger backlink_mark_block_refs_truncate before truncate on public.block_refs
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_block_refs();
+create trigger issue_backlink_mark_block_refs_truncate before truncate on public.block_refs
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_comment_blocks_insert after insert on public.comment_blocks
+create trigger issue_backlink_mark_comment_blocks_insert after insert on public.comment_blocks
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_comment_blocks();
-create trigger backlink_mark_comment_blocks_update after update on public.comment_blocks
+  for each statement execute function public.issue_backlink_mark_comment_blocks();
+create trigger issue_backlink_mark_comment_blocks_update after update on public.comment_blocks
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_comment_blocks();
-create trigger backlink_mark_comment_blocks_delete after delete on public.comment_blocks
+  for each statement execute function public.issue_backlink_mark_comment_blocks();
+create trigger issue_backlink_mark_comment_blocks_delete after delete on public.comment_blocks
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_comment_blocks();
-create trigger backlink_mark_comment_blocks_truncate before truncate on public.comment_blocks
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_comment_blocks();
+create trigger issue_backlink_mark_comment_blocks_truncate before truncate on public.comment_blocks
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_comment_block_refs_insert after insert on public.comment_block_refs
+create trigger issue_backlink_mark_comment_block_refs_insert after insert on public.comment_block_refs
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_comment_block_refs();
-create trigger backlink_mark_comment_block_refs_update after update on public.comment_block_refs
+  for each statement execute function public.issue_backlink_mark_comment_block_refs();
+create trigger issue_backlink_mark_comment_block_refs_update after update on public.comment_block_refs
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_comment_block_refs();
-create trigger backlink_mark_comment_block_refs_delete after delete on public.comment_block_refs
+  for each statement execute function public.issue_backlink_mark_comment_block_refs();
+create trigger issue_backlink_mark_comment_block_refs_delete after delete on public.comment_block_refs
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_comment_block_refs();
-create trigger backlink_mark_comment_block_refs_truncate before truncate on public.comment_block_refs
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_comment_block_refs();
+create trigger issue_backlink_mark_comment_block_refs_truncate before truncate on public.comment_block_refs
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_message_blocks_insert after insert on public.message_blocks
+create trigger issue_backlink_mark_message_blocks_insert after insert on public.message_blocks
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_message_blocks();
-create trigger backlink_mark_message_blocks_update after update on public.message_blocks
+  for each statement execute function public.issue_backlink_mark_message_blocks();
+create trigger issue_backlink_mark_message_blocks_update after update on public.message_blocks
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_message_blocks();
-create trigger backlink_mark_message_blocks_delete after delete on public.message_blocks
+  for each statement execute function public.issue_backlink_mark_message_blocks();
+create trigger issue_backlink_mark_message_blocks_delete after delete on public.message_blocks
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_message_blocks();
-create trigger backlink_mark_message_blocks_truncate before truncate on public.message_blocks
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_message_blocks();
+create trigger issue_backlink_mark_message_blocks_truncate before truncate on public.message_blocks
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_message_block_refs_insert after insert on public.message_block_refs
+create trigger issue_backlink_mark_message_block_refs_insert after insert on public.message_block_refs
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_message_block_refs();
-create trigger backlink_mark_message_block_refs_update after update on public.message_block_refs
+  for each statement execute function public.issue_backlink_mark_message_block_refs();
+create trigger issue_backlink_mark_message_block_refs_update after update on public.message_block_refs
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_message_block_refs();
-create trigger backlink_mark_message_block_refs_delete after delete on public.message_block_refs
+  for each statement execute function public.issue_backlink_mark_message_block_refs();
+create trigger issue_backlink_mark_message_block_refs_delete after delete on public.message_block_refs
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_message_block_refs();
-create trigger backlink_mark_message_block_refs_truncate before truncate on public.message_block_refs
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_message_block_refs();
+create trigger issue_backlink_mark_message_block_refs_truncate before truncate on public.message_block_refs
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_ask_blocks_insert after insert on public.ask_blocks
+create trigger issue_backlink_mark_ask_blocks_insert after insert on public.ask_blocks
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_ask_blocks();
-create trigger backlink_mark_ask_blocks_update after update on public.ask_blocks
+  for each statement execute function public.issue_backlink_mark_ask_blocks();
+create trigger issue_backlink_mark_ask_blocks_update after update on public.ask_blocks
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_ask_blocks();
-create trigger backlink_mark_ask_blocks_delete after delete on public.ask_blocks
+  for each statement execute function public.issue_backlink_mark_ask_blocks();
+create trigger issue_backlink_mark_ask_blocks_delete after delete on public.ask_blocks
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_ask_blocks();
-create trigger backlink_mark_ask_blocks_truncate before truncate on public.ask_blocks
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_ask_blocks();
+create trigger issue_backlink_mark_ask_blocks_truncate before truncate on public.ask_blocks
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_ask_block_refs_insert after insert on public.ask_block_refs
+create trigger issue_backlink_mark_ask_block_refs_insert after insert on public.ask_block_refs
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_ask_block_refs();
-create trigger backlink_mark_ask_block_refs_update after update on public.ask_block_refs
+  for each statement execute function public.issue_backlink_mark_ask_block_refs();
+create trigger issue_backlink_mark_ask_block_refs_update after update on public.ask_block_refs
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_ask_block_refs();
-create trigger backlink_mark_ask_block_refs_delete after delete on public.ask_block_refs
+  for each statement execute function public.issue_backlink_mark_ask_block_refs();
+create trigger issue_backlink_mark_ask_block_refs_delete after delete on public.ask_block_refs
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_ask_block_refs();
-create trigger backlink_mark_ask_block_refs_truncate before truncate on public.ask_block_refs
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_ask_block_refs();
+create trigger issue_backlink_mark_ask_block_refs_truncate before truncate on public.ask_block_refs
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_refs_insert after insert on public.refs
+create trigger issue_backlink_mark_refs_insert after insert on public.refs
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_refs();
-create trigger backlink_mark_refs_update after update on public.refs
+  for each statement execute function public.issue_backlink_mark_refs();
+create trigger issue_backlink_mark_refs_update after update on public.refs
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_refs();
-create trigger backlink_mark_refs_delete after delete on public.refs
+  for each statement execute function public.issue_backlink_mark_refs();
+create trigger issue_backlink_mark_refs_delete after delete on public.refs
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_refs();
-create trigger backlink_mark_refs_truncate before truncate on public.refs
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_refs();
+create trigger issue_backlink_mark_refs_truncate before truncate on public.refs
+  for each statement execute function public.issue_backlink_mark_truncate();
 
-create trigger backlink_mark_graph_tuples_insert after insert on public.graph_tuples
+create trigger issue_backlink_mark_graph_tuples_insert after insert on public.graph_tuples
   referencing new table as new_rows
-  for each statement execute function public.backlink_mark_graph_tuples();
-create trigger backlink_mark_graph_tuples_update after update on public.graph_tuples
+  for each statement execute function public.issue_backlink_mark_graph_tuples();
+create trigger issue_backlink_mark_graph_tuples_update after update on public.graph_tuples
   referencing old table as old_rows new table as new_rows
-  for each statement execute function public.backlink_mark_graph_tuples();
-create trigger backlink_mark_graph_tuples_delete after delete on public.graph_tuples
+  for each statement execute function public.issue_backlink_mark_graph_tuples();
+create trigger issue_backlink_mark_graph_tuples_delete after delete on public.graph_tuples
   referencing old table as old_rows
-  for each statement execute function public.backlink_mark_graph_tuples();
-create trigger backlink_mark_graph_tuples_truncate before truncate on public.graph_tuples
-  for each statement execute function public.backlink_mark_truncate();
+  for each statement execute function public.issue_backlink_mark_graph_tuples();
+create trigger issue_backlink_mark_graph_tuples_truncate before truncate on public.graph_tuples
+  for each statement execute function public.issue_backlink_mark_truncate();

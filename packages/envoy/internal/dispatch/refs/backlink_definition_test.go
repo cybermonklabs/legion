@@ -172,12 +172,12 @@ func TestDefinitionChanges(t *testing.T) {
 		{"credential-rule", buildOnly(ruleFile("internal/dispatch/graphstore/author.go"))},
 		{"login-normalization", buildOnly(ruleFile("internal/fold/fold.go"))},
 		{"trigger-text", catalogOnly("give refs' delete mark a when clause", `
-			create or replace trigger backlink_mark_refs_delete after delete on public.refs
+			create or replace trigger issue_backlink_mark_refs_delete after delete on public.refs
 			referencing old table as old_rows
 			for each statement when (pg_catalog.current_setting('dispatch.never_set', true) is null)
-			execute function public.backlink_mark_refs()`)},
+			execute function public.issue_backlink_mark_refs()`)},
 		{"trigger-function", func(t *testing.T, tx pgx.Tx) (BacklinkDefinition, BacklinkDefinition) {
-			return catalogOnly("replace refs' mark function", changedFunctionDefinition(t, tx, "backlink_mark_refs()", "the check's change"))(t, tx)
+			return catalogOnly("replace refs' mark function", changedFunctionDefinition(t, tx, "issue_backlink_mark_refs()", "the check's change"))(t, tx)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestIdenticalSchemasInTwoDatabasesHaveOneDefinition(t *testing.T) {
 			t.Fatal("the process holds no definition over a database its own build migrated")
 		}
 		var registered string
-		if err := database.Pool.QueryRow(ctx, `select id from backlink_count_definitions where catalog_fingerprint = $1`, definition.Catalog).Scan(&registered); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select id from issue_backlink_count_definitions where catalog_fingerprint = $1`, definition.Catalog).Scan(&registered); err != nil {
 			t.Fatalf("read the registered definition: %v", err)
 		}
 		if registered != definition.ID {
@@ -575,7 +575,7 @@ func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, 
 		var calls int64
 		if err := tx.QueryRow(ctx, `
 			select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
-			where schemaname = 'public' and funcname = 'backlink_count_fingerprint_of'`).Scan(&calls); err != nil {
+			where schemaname = 'public' and funcname = 'issue_backlink_count_fingerprint_of'`).Scan(&calls); err != nil {
 			t.Fatalf("read the fingerprint's calls %s the stored read: %v", when, err)
 		}
 		return calls
@@ -687,7 +687,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		}
 		requireStoredRead(t, database, "ACME-2", definition.ID, false, "once the timer ran,")
 		var registered int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from backlink_count_definitions`).Scan(&registered); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_count_definitions`).Scan(&registered); err != nil {
 			t.Fatal(err)
 		}
 		if registered != 1 {
@@ -782,7 +782,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 func registeredCatalogRows(t *testing.T, q store.Queryer, definition string) (stamp, version string) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
-		select catalog_rows, xmin::text from backlink_count_definitions where id = $1
+		select catalog_rows, xmin::text from issue_backlink_count_definitions where id = $1
 	`, definition).Scan(&stamp, &version); err != nil {
 		t.Fatalf("read the catalog row stamp of %s: %v", definition, err)
 	}
@@ -822,7 +822,7 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 			t.Errorf("%s the read answers %+v, want the original stored count %d", when, read, before[""].count)
 		}
 		if calls != wantCalls {
-			t.Errorf("%s the stored read called backlink_count_fingerprint_of %d times, want %d", when, calls, wantCalls)
+			t.Errorf("%s the stored read called issue_backlink_count_fingerprint_of %d times, want %d", when, calls, wantCalls)
 		}
 	}
 	requireRead(0, "before the identical-text recreation,")
@@ -878,7 +878,7 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 		t.Errorf("identical function text became unverifiable:\n%s", lines)
 	}
 	var definitions int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from backlink_count_definitions`).Scan(&definitions); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_count_definitions`).Scan(&definitions); err != nil {
 		t.Fatal(err)
 	}
 	if definitions != 1 {
@@ -910,7 +910,7 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 		t.Fatal("the owed write did not distinguish the stored count from live")
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		update backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
+		update issue_backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
 	`, definition.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +927,7 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 		t.Errorf("the first read after startup answers %+v, want the original stored count %d", read, before[""].count)
 	}
 	if calls != 0 {
-		t.Errorf("the first read after startup called backlink_count_fingerprint_of %d times, want 0", calls)
+		t.Errorf("the first read after startup called issue_backlink_count_fingerprint_of %d times, want 0", calls)
 	}
 	if after := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID); !maps.EqualFunc(before, after, backlinkStoredRow.equal) {
 		t.Errorf("startup changed stored parts or generations: before %v, after %v", before, after)
@@ -936,7 +936,7 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 		t.Errorf("startup moved fill progress from (%s, %s) to (%s, %s)", started, ended, start, end)
 	}
 	var definitions int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from backlink_count_definitions`).Scan(&definitions); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_count_definitions`).Scan(&definitions); err != nil {
 		t.Fatal(err)
 	}
 	if definitions != 1 {
@@ -946,9 +946,9 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 
 // TestAStoredReadThatFindsNoCountComputesNoCatalogGuard holds the stored read's guard to the reads
 // that find the issue's count row. With the definition's stamp made stale, any evaluation of the
-// guard falls through to backlink_count_fingerprint_of, which the read counts: before the fill the
-// read finds no count and calls it never, and once the fill stored the count the read calls it once
-// and answers the count, as every stored read did before.
+// guard falls through to issue_backlink_count_fingerprint_of, which the read counts: before the
+// fill the read finds no count and calls it never, and once the fill stored the count the read
+// calls it once and answers the count, as every stored read did before.
 func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -958,7 +958,7 @@ func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 	staleStamp := func() {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(), `
-			update backlink_count_definitions set catalog_rows = 'stale' where id = $1
+			update issue_backlink_count_definitions set catalog_rows = 'stale' where id = $1
 		`, definition.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -970,7 +970,7 @@ func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 		t.Errorf("before the fill the read answers the stored count %d, want none", read.Count)
 	}
 	if calls != 0 {
-		t.Errorf("a read that found no stored count called backlink_count_fingerprint_of %d times, want 0", calls)
+		t.Errorf("a read that found no stored count called issue_backlink_count_fingerprint_of %d times, want 0", calls)
 	}
 
 	process.fill(t, database)
@@ -980,7 +980,7 @@ func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 		t.Errorf("after the fill the read answers %s, want the stored count Q(NULL) = %d", storedReadText(read), q)
 	}
 	if calls != 1 {
-		t.Errorf("a read that found the stored count called backlink_count_fingerprint_of %d times, want 1", calls)
+		t.Errorf("a read that found the stored count called issue_backlink_count_fingerprint_of %d times, want 1", calls)
 	}
 }
 

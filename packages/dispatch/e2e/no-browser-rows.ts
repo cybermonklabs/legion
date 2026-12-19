@@ -135,7 +135,7 @@ export const exemptions: readonly Exemption[] = [
     title:
       '"untilCountSettled called at once after a reset returns only once the issue has a stored count"',
     reason:
-      "the claim is the harness's wait for an issue's stored backlink count (`untilCountSettled`, e2e/live-socket-watch.ts), called at once after `resetDatabase()`, which does not wait for the real Dispatch to register its count definition again: the wait returns only once the issue's count is stored, which the server can do only under a definition it has registered; no page shows a definition, the row reads backlink_count_definitions and issue_backlink_counts, which the reset deletes and the server's identity timer and count worker write; a bun test has no real Dispatch and no migrated database, and a Go test has neither the harness nor its reset",
+      "the claim is the harness's wait for an issue's stored backlink count (`untilCountSettled`, e2e/live-socket-watch.ts), called at once after `resetDatabase()`, which does not wait for the real Dispatch to register its count definition again: the wait returns only once the issue's count is stored, which the server can do only under a definition it has registered; no page shows a definition, the row reads issue_backlink_count_definitions and issue_backlink_counts, which the reset deletes and the server's identity timer and count worker write; a bun test has no real Dispatch and no migrated database, and a Go test has neither the harness nor its reset",
   },
   {
     file: "reset.e2e.ts",

@@ -62,7 +62,7 @@ func parseBacklinkQueueLine(t *testing.T, line string) backlinkQueueLine {
 	return backlinkQueueLine{definition: match[1], age: number(match[2]), issueMarks: number(match[3]), untaken: number(match[4])}
 }
 
-// backlinkReportRow is one row of backlink_count_reports.
+// backlinkReportRow is one row of issue_backlink_count_reports.
 type backlinkReportRow struct {
 	reportedAt                                    time.Time
 	workerAge, queryAge, issueMarks, marksUntaken int64
@@ -72,7 +72,7 @@ type backlinkReportRow struct {
 func backlinkReportRows(t *testing.T, q store.Queryer, definition, process string) []backlinkReportRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken from backlink_count_reports
+		select reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken from issue_backlink_count_reports
 		where definition_id = $1 and process = $2 order by reported_at
 	`, definition, process)
 	if err != nil {
@@ -216,7 +216,7 @@ func requireReportCounts(t *testing.T, row backlinkReportRow, issueMarks, untake
 func backlinkMarkAt(t *testing.T, q store.Queryer, id int64) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := q.QueryRow(context.Background(), `select at from backlink_marks where id = $1`, id).Scan(&at); err != nil {
+	if err := q.QueryRow(context.Background(), `select at from issue_backlink_marks where id = $1`, id).Scan(&at); err != nil {
 		t.Fatalf("read the at of raw mark %d: %v", id, err)
 	}
 	return at
@@ -226,7 +226,7 @@ func backlinkMarkAt(t *testing.T, q store.Queryer, id int64) time.Time {
 func markBacklinkIssue(t *testing.T, database *store.Store, issue string) time.Time {
 	t.Helper()
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-		execFixture(t, tx, "mark "+issue, `select backlink_mark_issues(array[$1], 'check')`, issue)
+		execFixture(t, tx, "mark "+issue, `select issue_backlink_mark_issues(array[$1], 'check')`, issue)
 	})
 	return backlinkMarkAt(t, database.Pool, lastMark(t, database.Pool))
 }
@@ -373,7 +373,7 @@ func TestQueueAge(t *testing.T) {
 			t.Fatalf("begin the claim's holder: %v", err)
 		}
 		defer holder.Rollback(ctx)
-		if tag, err := holder.Exec(ctx, `select 1 from backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
+		if tag, err := holder.Exec(ctx, `select 1 from issue_backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("hold ACME-2's claim: %v (%d rows)", err, tag.RowsAffected())
 		}
 		pass, err := worker.Pass(ctx)
@@ -445,7 +445,7 @@ func TestQueueAge(t *testing.T) {
 			t.Fatalf("begin the early write: %v", err)
 		}
 		defer early.Rollback(ctx)
-		execFixture(t, early, "mark ACME-4 in the early write", `select backlink_mark_issues(array['ACME-4'], 'check')`)
+		execFixture(t, early, "mark ACME-4 in the early write", `select issue_backlink_mark_issues(array['ACME-4'], 'check')`)
 		earlyAt := backlinkMarkAt(t, early, lastMark(t, early))
 		laterAt := markBacklinkIssue(t, database, "ACME-5")
 		takeBacklinks(t, worker)
@@ -493,7 +493,7 @@ func TestQueueAge(t *testing.T) {
 			t.Fatalf("read the rows' times: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			insert into backlink_count_reports (definition_id, process, reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken)
+			insert into issue_backlink_count_reports (definition_id, process, reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken)
 			values ($1, $3, $4, 0, 0, 0, 0), ($1, $3, $5, 0, 0, 0, 0), ($2, $3, $4, 0, 0, 0, 0)
 		`, definition, other.ID, elsewhere, older, younger); err != nil {
 			t.Fatalf("record the old report rows: %v", err)
@@ -644,7 +644,7 @@ func TestTwoReportersInOneMinuteBothRecord(t *testing.T) {
 			a.tick(t)
 			testwait.Receive(t, "A's report to stand after its snapshot", holdA.standing)
 			if name == "seen-at-between" {
-				if tag, err := database.Pool.Exec(ctx, `update backlink_count_definitions set seen_at = now() where id = $1`, definition); err != nil || tag.RowsAffected() != 1 {
+				if tag, err := database.Pool.Exec(ctx, `update issue_backlink_count_definitions set seen_at = now() where id = $1`, definition); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("move the definition's seen_at between the snapshots: %v (%d rows)", err, tag.RowsAffected())
 				}
 			}
@@ -708,7 +708,7 @@ func TestQuietDefinitionStillServes(t *testing.T) {
 	unreportedDefinition := unreported.current(t).ID
 	distributing := filledBacklinkWorker(t, database, "definition-distributing")
 	if tag, err := database.Pool.Exec(ctx, `
-		update backlink_count_definitions set seen_at = now() - interval '8 days' where id = any($1::text[])
+		update issue_backlink_count_definitions set seen_at = now() - interval '8 days' where id = any($1::text[])
 	`, []string{definition, unreportedDefinition}); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("date the quiet definitions' last sight: %v (%d rows)", err, tag.RowsAffected())
 	}
@@ -716,7 +716,7 @@ func TestQuietDefinitionStillServes(t *testing.T) {
 	requireNothingWaits(t, reporting.report(t, definition), "with the quiet worker settled")
 	var seenNow bool
 	if err := database.Pool.QueryRow(ctx, `
-		select seen_at > now() - interval '1 minute' from backlink_count_definitions where id = $1
+		select seen_at > now() - interval '1 minute' from issue_backlink_count_definitions where id = $1
 	`, definition).Scan(&seenNow); err != nil {
 		t.Fatalf("read the quiet definition's last sight: %v", err)
 	}
@@ -725,10 +725,10 @@ func TestQuietDefinitionStillServes(t *testing.T) {
 	}
 	citeFromTheComment(t, database, seed, "ACME-5")
 	settleBacklinks(t, database, distributing)
-	if rows := definitionRows(t, database.Pool, unreportedDefinition); rows["backlink_count_definitions"] != 0 {
+	if rows := definitionRows(t, database.Pool, unreportedDefinition); rows["issue_backlink_count_definitions"] != 0 {
 		t.Errorf("the definition no process reported for eight days was not retired at the next distribution: %v", rows)
 	}
-	if rows := definitionRows(t, database.Pool, definition); rows["backlink_count_definitions"] != 1 || rows["issue_backlink_counts"] == 0 {
+	if rows := definitionRows(t, database.Pool, definition); rows["issue_backlink_count_definitions"] != 1 || rows["issue_backlink_counts"] == 0 {
 		t.Errorf("the quiet definition its process reported keeps the rows %v, want its row and its stored counts", rows)
 	}
 	requireStoredRead(t, database, "ACME-2", definition, true, "with the quiet definition's worker stopped and its process reporting,")

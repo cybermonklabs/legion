@@ -933,7 +933,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		go func() { defer close(filled); refs.RunBacklinkFill(fill, rig.identity) }()
 		testwait.UntilPolling(t, 20*time.Millisecond, "the fill to end (whether it has)", func() (bool, bool) {
 			var ended bool
-			if err := rig.database.Pool.QueryRow(context.Background(), `select fill_ended_at is not null from backlink_count_definitions where id = $1`, rig.definition).Scan(&ended); err != nil {
+			if err := rig.database.Pool.QueryRow(context.Background(), `select fill_ended_at is not null from issue_backlink_count_definitions where id = $1`, rig.definition).Scan(&ended); err != nil {
 				t.Fatalf("read the fill's end: %v", err)
 			}
 			return ended, ended
@@ -960,9 +960,9 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.scans(t, 1)
 		const other = "another-build-definition"
 		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+			insert into issue_backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
 			select $2, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at
-			from backlink_count_definitions where id = $1`, rig.definition, other); err != nil {
+			from issue_backlink_count_definitions where id = $1`, rig.definition, other); err != nil {
 			t.Fatalf("register another definition: %v", err)
 		}
 		rig.breakListener(t)

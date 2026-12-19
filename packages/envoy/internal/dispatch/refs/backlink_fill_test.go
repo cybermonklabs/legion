@@ -111,7 +111,7 @@ func fillTimes(t *testing.T, database *store.Store, definition string) (started,
 	t.Helper()
 	var start, end *time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select fill_started_at, fill_ended_at from backlink_count_definitions where id = $1
+		select fill_started_at, fill_ended_at from issue_backlink_count_definitions where id = $1
 	`, definition).Scan(&start, &end); err != nil {
 		t.Fatalf("read the fill of %s: %v", definition, err)
 	}
@@ -214,7 +214,7 @@ func TestFillOrder(t *testing.T) {
 		}
 		var counted, ended time.Time
 		if err := database.Pool.QueryRow(context.Background(), `
-			select c.first_counted_at, d.fill_ended_at from issue_backlink_counts c join backlink_count_definitions d on d.id = c.definition_id
+			select c.first_counted_at, d.fill_ended_at from issue_backlink_counts c join issue_backlink_count_definitions d on d.id = c.definition_id
 			where c.issue_key = 'ACME-7' and c.definition_id = $1 and c.part = ''
 		`, worker.Definition).Scan(&counted, &ended); err != nil {
 			t.Fatalf("read when ACME-7 was counted and the fill ended: %v", err)
@@ -371,7 +371,7 @@ func TestHeldIssuesAreNotCountedUntilReleased(t *testing.T) {
 	}
 	var owed int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-3'
+		select count(*) from issue_backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-3'
 	`, worker.Definition).Scan(&owed); err != nil {
 		t.Fatal(err)
 	}

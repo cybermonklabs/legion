@@ -177,8 +177,8 @@ func catalogRouteProgress(t *testing.T, rig *backlinkFormRig) string {
 			(select pg_catalog.jsonb_agg(to_jsonb(c) order by c.issue_key, c.part)
 				from issue_backlink_counts c where c.definition_id = $1),
 			(select pg_catalog.jsonb_build_array(d.id, d.fill_started_at, d.fill_ended_at)
-				from backlink_count_definitions d where d.id = $1),
-			(select count(*) from backlink_count_definitions))::text
+				from issue_backlink_count_definitions d where d.id = $1),
+			(select count(*) from issue_backlink_count_definitions))::text
 	`, rig.definition).Scan(&progress); err != nil {
 		t.Fatalf("read the stored parts and fill progress: %v", err)
 	}
@@ -190,11 +190,11 @@ func catalogRouteProgress(t *testing.T, rig *backlinkFormRig) string {
 func routeCatalogStamp(t *testing.T, rig *backlinkFormRig) (stamp, fingerprint string) {
 	t.Helper()
 	if err := rig.raw.Pool.QueryRow(context.Background(), `
-		select d.catalog_rows, public.backlink_count_fingerprint_of(
+		select d.catalog_rows, public.issue_backlink_count_fingerprint_of(
 			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'relations')),
 			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'views')),
 			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'functions')))
-		from backlink_count_definitions d where d.id = $1
+		from issue_backlink_count_definitions d where d.id = $1
 	`, rig.definition).Scan(&stamp, &fingerprint); err != nil {
 		t.Fatalf("read the stored stamp and current fingerprint: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 	before := catalogRouteProgress(t, rig)
 	stamp, fingerprint := routeCatalogStamp(t, rig)
 	if _, err := rig.raw.Pool.Exec(ctx, `
-		update backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
+		update issue_backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
 	`, rig.definition); err != nil {
 		t.Fatal(err)
 	}

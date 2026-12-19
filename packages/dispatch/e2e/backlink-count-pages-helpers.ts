@@ -300,9 +300,9 @@ const MARK_STATS_FLUSH_MS = 11_000;
 
 /** The calls and own time in ms (`self_time`) of each mark function the shared statistics count,
  *  as one JSON object keyed by the function's signature, since two functions share the name
- *  `backlink_mark_issues` and a key by name alone would keep one of them. */
+ *  `issue_backlink_mark_issues` and a key by name alone would keep one of them. */
 const MARK_STATS_SQL = `select coalesce(json_object_agg(funcid::regprocedure::text, json_build_array(calls, self_time)), '{}')
-  from pg_stat_user_functions where funcname like 'backlink\\_mark\\_%'`;
+  from pg_stat_user_functions where funcname like 'issue\\_backlink\\_mark\\_%'`;
 
 /** One read of `MARK_STATS_SQL`: each mark function's calls and own time in ms so far. */
 export type MarkStats = Readonly<Record<string, readonly [calls: number, selfMs: number]>>;
@@ -321,7 +321,7 @@ const MARK_STATS_QUIET_MS = 5 * 60_000;
 /** Reads `MARK_STATS_SQL` once no mark function has run for a whole flush interval: two flushed
  *  reads in a row that are equal. The server's own duties write counted relations after earlier
  *  writes (the reference excerpts' reconciliation updates `refs` in batches, and each update
- *  statement calls `backlink_mark_refs`), and a read taken while they run would charge their
+ *  statement calls `issue_backlink_mark_refs`), and a read taken while they run would charge their
  *  calls to the next save. */
 export async function quietMarkStats(step: string): Promise<MarkStats> {
   const started = performance.now();

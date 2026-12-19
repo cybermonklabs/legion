@@ -2,9 +2,9 @@ package refs
 
 // backlinkCatalogRowsSQL renders guard G2 over the build's three dependency lists. Its oid/xmin
 // stamp is database-local, not part of the definition identity. It covers the listed relations'
-// columns, views' columns and rewrite rules, listed functions, public backlink_mark_* triggers
-// and their functions, and the fingerprint function itself, without deparsing definitions. It
-// omits pg_class.xmin, which moves on changes the count does not read, but reads relnamespace to
+// columns, views' columns and rewrite rules, listed functions, public issue_backlink_mark_*
+// triggers and their functions, and the fingerprint function itself, without deparsing definitions.
+// It omits pg_class.xmin, which moves on changes the count does not read, but reads relnamespace to
 // scope triggers. The callers render their statements once, not on each read or identity tick.
 func backlinkCatalogRowsSQL(relations, views, functions string) string {
 	return `select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
@@ -27,8 +27,8 @@ func backlinkCatalogRowsSQL(relations, views, functions string) string {
   (select pg_catalog.string_agg(t.oid || ' ' || t.xmin::text || ' ' || coalesce((select p.oid || ' ' || p.xmin::text from pg_catalog.pg_proc p
       where p.oid = t.tgfoid), 'missing'), E'\n' order by t.oid)
    from pg_catalog.pg_trigger t
-   where t.tgname like 'backlink\_mark\_%' and not t.tgisinternal
+   where t.tgname like 'issue\_backlink\_mark\_%' and not t.tgisinternal
      and (select c.relnamespace from pg_catalog.pg_class c where c.oid = t.tgrelid) = (select n.oid from pg_catalog.pg_namespace n where n.nspname = 'public')),
   (select 'self ' || p.oid || ' ' || p.xmin::text from pg_catalog.pg_proc p
-   where p.oid = pg_catalog.to_regprocedure('public.backlink_count_fingerprint_of(text[], text[], text[])'))))`
+   where p.oid = pg_catalog.to_regprocedure('public.issue_backlink_count_fingerprint_of(text[], text[], text[])'))))`
 }

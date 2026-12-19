@@ -67,14 +67,14 @@ func (s *server) holdBacklinkCount(w http.ResponseWriter, r *http.Request) {
 }
 
 // markBacklinkIssue leaves a mark of issue, in a transaction of the shared pool, as the sweep and
-// the repairs mark an issue (backlink_mark_issues).
+// the repairs mark an issue (issue_backlink_mark_issues).
 func (s *server) markBacklinkIssue(ctx context.Context, issue string) error {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `select public.backlink_mark_issues(array[$1::text], 'claim-hold')`, issue); err != nil {
+	if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1::text], 'claim-hold')`, issue); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

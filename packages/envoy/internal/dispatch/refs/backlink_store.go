@@ -38,12 +38,12 @@ var backlinkStoredSQL = `
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')
 		+ coalesce((select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = (` + graphstore.BoundAuthorSQL("$3") + `)::text), 0)
-	from public.backlink_count_definitions d
+	from public.issue_backlink_count_definitions d
 	where d.id = $2 and case
 		when not exists (select from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '') then false
 		when d.catalog_rows = (` + backlinkCatalogRowsSQL("$4", "$5", "$6") + `) then true
-		else d.catalog_fingerprint = public.backlink_count_fingerprint_of($4, $5, $6) end`
+		else d.catalog_fingerprint = public.issue_backlink_count_fingerprint_of($4, $5, $6) end`
 
 // StoredBacklinkCountStatement is the stored read of issue key's count under definition, a
 // definition of this build, for who: the statement and its arguments, $3 who's credential as every

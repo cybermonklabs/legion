@@ -106,7 +106,7 @@ type backlinkFillRound struct {
 func (w *BacklinkWorker) fill(ctx context.Context) (backlinkFillRound, error) {
 	var round backlinkFillRound
 	switch err := w.Pool.QueryRow(ctx, `
-		select fill_ended_at is not null from public.backlink_count_definitions where id = $1
+		select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1
 	`, w.Definition).Scan(&round.ended); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return round, fmt.Errorf("fill backlink count definition %s: %w", w.Definition, ErrBacklinkCatalogMoved)
@@ -116,7 +116,7 @@ func (w *BacklinkWorker) fill(ctx context.Context) (backlinkFillRound, error) {
 		return round, nil
 	}
 	if _, err := w.Pool.Exec(ctx, `
-		update public.backlink_count_definitions set fill_started_at = pg_catalog.clock_timestamp()
+		update public.issue_backlink_count_definitions set fill_started_at = pg_catalog.clock_timestamp()
 		where id = $1 and fill_started_at is null
 	`, w.Definition); err != nil {
 		return round, fmt.Errorf("start the fill of backlink count definition %s: %w", w.Definition, err)
@@ -172,7 +172,7 @@ func (w *BacklinkWorker) endFill(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback(context.Background())
 	tag, err := tx.Exec(ctx, `
-		update public.backlink_count_definitions d set fill_ended_at = pg_catalog.clock_timestamp()
+		update public.issue_backlink_count_definitions d set fill_ended_at = pg_catalog.clock_timestamp()
 		where d.id = $1 and d.fill_ended_at is null
 		and not exists (select 1 from public.issues i
 			where not exists (select 1 from public.issue_backlink_counts c where c.issue_key = i.key and c.definition_id = $1 and c.part = ''))

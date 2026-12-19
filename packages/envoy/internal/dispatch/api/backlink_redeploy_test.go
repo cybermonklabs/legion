@@ -160,7 +160,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	}()
 	testwait.Eventually(t, "this build's fill to end", func() bool {
 		var ended bool
-		if err := database.Pool.QueryRow(ctx, `select fill_ended_at is not null from backlink_count_definitions where id = $1`, definition.ID).Scan(&ended); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select fill_ended_at is not null from issue_backlink_count_definitions where id = $1`, definition.ID).Scan(&ended); err != nil {
 			t.Fatalf("read the fill: %v", err)
 		}
 		return ended

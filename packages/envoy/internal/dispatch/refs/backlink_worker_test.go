@@ -106,7 +106,7 @@ func newBacklinkWorker(t *testing.T, database *store.Store, name string) *Backli
 // stand below the ids the table has handed out.
 func markIDsAbove(t *testing.T, q store.Queryer, after int64) []int64 {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select id from backlink_marks where id > $1 order by id`, after)
+	rows, err := q.Query(context.Background(), `select id from issue_backlink_marks where id > $1 order by id`, after)
 	if err != nil {
 		t.Fatalf("read the raw marks above %d: %v", after, err)
 	}
@@ -451,7 +451,7 @@ func TestNodeMarkLeavesALockedIssueItsMark(t *testing.T) {
 		t.Fatalf("begin the claim's holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if tag, err := holder.Exec(ctx, `select 1 from backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := holder.Exec(ctx, `select 1 from issue_backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("hold ACME-2's claim: %v (%d rows)", err, tag.RowsAffected())
 	}
 	public := baseBacklinkCount(t, database.Pool, "ACME-2", nil)
@@ -469,7 +469,7 @@ func TestNodeMarkLeavesALockedIssueItsMark(t *testing.T) {
 		t.Errorf("the pass with ACME-2's claim held counted %d and skipped %d, want ACME-4 counted and ACME-2 skipped", pass.Counted, pass.Skipped)
 	}
 	var owed []string
-	rows, err := database.Pool.Query(ctx, `select distinct issue_key from backlink_issue_marks where definition_id = $1 order by 1`, worker.Definition)
+	rows, err := database.Pool.Query(ctx, `select distinct issue_key from issue_backlink_issue_marks where definition_id = $1 order by 1`, worker.Definition)
 	if err == nil {
 		owed, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
@@ -495,7 +495,7 @@ func TestWriteDuringCountStaysOwed(t *testing.T) {
 	ctx := context.Background()
 	database, seed, worker := backlinkSettledSeed(t, "definition")
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-		execFixture(t, tx, "mark ACME-2", `select backlink_mark_issues(array['ACME-2'], 'check')`)
+		execFixture(t, tx, "mark ACME-2", `select issue_backlink_mark_issues(array['ACME-2'], 'check')`)
 	})
 	before := storedBacklinkParts(t, database.Pool, "ACME-2", worker.Definition)
 	public := baseBacklinkCount(t, database.Pool, "ACME-2", nil)
@@ -815,7 +815,7 @@ func TestCommitBetweenPublicAndPrivateCount(t *testing.T) {
 	ctx := context.Background()
 	database, seed, worker := backlinkSettledSeed(t, "definition")
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-		execFixture(t, tx, "mark ACME-2", `select backlink_mark_issues(array['ACME-2'], 'check')`)
+		execFixture(t, tx, "mark ACME-2", `select issue_backlink_mark_issues(array['ACME-2'], 'check')`)
 	})
 	before := storedBacklinkParts(t, database.Pool, "ACME-2", worker.Definition)
 	if len(before) != 2 {
@@ -873,7 +873,7 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 			issueMarks := func() int {
 				var n int
 				if err := database.Pool.QueryRow(ctx, `
-					select count(*) from backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-2' and mark_id = $2
+					select count(*) from issue_backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-2' and mark_id = $2
 				`, first.Definition, written[0]).Scan(&n); err != nil {
 					t.Fatalf("read ACME-2's issue marks: %v", err)
 				}
@@ -1042,7 +1042,7 @@ func untilBacklinkLoopWaits(t *testing.T, id uint64, what string) {
 func backlinkIssuesOwing(t *testing.T, q store.Queryer, definition string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select distinct issue_key collate "C" from backlink_issue_marks where definition_id = $1 order by 1
+		select distinct issue_key collate "C" from issue_backlink_issue_marks where definition_id = $1 order by 1
 	`, definition)
 	if err != nil {
 		t.Fatalf("read the issues %s owes a mark of: %v", definition, err)

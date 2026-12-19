@@ -20,12 +20,12 @@ const backlinkMarksVersion = 20261207084500
 
 // backlinkMarkTrigger is a mark's insert trigger as a migration creates it, which names the
 // relation it marks: the counted relations are the ones a migration gives such a trigger.
-var backlinkMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+trigger\s+"?backlink_mark_\w+_insert"?\s+after\s+insert\s+on\s+(?:only\s+)?(?:"?public"?\.)?"?(\w+)"?`)
+var backlinkMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+trigger\s+"?issue_backlink_mark_\w+_insert"?\s+after\s+insert\s+on\s+(?:only\s+)?(?:"?public"?\.)?"?(\w+)"?`)
 
 // backlinkMarkEveryIssueCall recognizes the standalone SELECT form migrations use, with a literal
 // reason. Matching the whole statement excludes quoted text, unexecuted bodies and filtered calls.
 // pgmigrate.Statements removes comments and the terminating semicolon before this match.
-var backlinkMarkEveryIssueCall = regexp.MustCompile(`(?s)^(?i:select)\s+(?:(?:(?i:public)|"public")\s*\.\s*)?(?:(?i:backlink_mark_every_issue)|"backlink_mark_every_issue")\s*\(\s*'(?:[^']|'')*'\s*\)$`)
+var backlinkMarkEveryIssueCall = regexp.MustCompile(`(?s)^(?i:select)\s+(?:(?:(?i:public)|"public")\s*\.\s*)?(?:(?i:issue_backlink_mark_every_issue)|"issue_backlink_mark_every_issue")\s*\(\s*'(?:[^']|'')*'\s*\)$`)
 
 // The statement forms that change a relation's rows, or what its name holds, with no trigger of it
 // firing: a drop of it, a rename to or from its name, a change of a column's type (a rewrite, whose
@@ -131,9 +131,9 @@ func backlinkStatementRewrites(statement string, counted map[string]bool) string
 }
 
 // backlinkRewriteProblem is what the census finds wrong with a migration's text: "" where it
-// replaces or rewrites no counted relation, or where it calls backlink_mark_every_issue before its
-// first statement that changes a counted relation and as its last statement; otherwise what it
-// rewrites and which call it lacks.
+// replaces or rewrites no counted relation, or where it calls issue_backlink_mark_every_issue
+// before its first statement that changes a counted relation and as its last statement; otherwise
+// what it rewrites and which call it lacks.
 func backlinkRewriteProblem(text string, counted map[string]bool) string {
 	statements := pgmigrate.Statements(text)
 	rewrites, replicationOff := "", false
@@ -158,10 +158,10 @@ func backlinkRewriteProblem(text string, counted map[string]bool) string {
 	case rewrites == "":
 		return ""
 	case firstCall < 0 || firstCall > firstChange:
-		return fmt.Sprintf("%s, and calls backlink_mark_every_issue before none of its statements up to statement %d, its first change of a counted relation (%s), "+
+		return fmt.Sprintf("%s, and calls issue_backlink_mark_every_issue before none of its statements up to statement %d, its first change of a counted relation (%s), "+
 			"so the keys the old relation names that the new one does not are marked by no call", rewrites, firstChange+1, strings.Join(firstChanged, ", "))
 	case !backlinkMarkEveryIssueCall.MatchString(statements[len(statements)-1]):
-		return rewrites + ", and its last statement is no call of backlink_mark_every_issue, so the keys only the new relation names are marked by no call"
+		return rewrites + ", and its last statement is no call of issue_backlink_mark_every_issue, so the keys only the new relation names are marked by no call"
 	}
 	return ""
 }
@@ -170,12 +170,12 @@ func backlinkRewriteProblem(text string, counted map[string]bool) string {
 // changes a column type of one, disables its triggers, or sets session_replication_role and
 // changes one fires none of that relation's mark triggers. Every such migration numbered after
 // the one that makes the marks
-// must call backlink_mark_every_issue before its first statement that changes a counted relation,
-// while the old relations name every key they can, and as its last statement, for every key the
-// new ones name. The counted relations are the ones the migrations give a mark trigger of, read
-// from them. Its controls are in testdata/backlink_rewrites: a replacement of issue_links with both
-// calls, which it admits, and the same with no first call, with no last call, and with its first
-// call after a change of issue_links, each of which it refuses.
+// must call issue_backlink_mark_every_issue before its first statement that changes a counted
+// relation, while the old relations name every key they can, and as its last statement, for every
+// key the new ones name. The counted relations are the ones the migrations give a mark trigger of,
+// read from them. Its controls are in testdata/backlink_rewrites: a replacement of issue_links with
+// both calls, which it admits, and the same with no first call, with no last call, and with its
+// first call after a change of issue_links, each of which it refuses.
 func TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -239,23 +239,23 @@ func TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue(t *testing.T)
 func TestTheRewriteCensusCountsOnlyStandaloneMarkingCalls(t *testing.T) {
 	t.Parallel()
 	counted := map[string]bool{"issue_links": true}
-	const mark = `select public.backlink_mark_every_issue('issue_links replaced')`
+	const mark = `select public.issue_backlink_mark_every_issue('issue_links replaced')`
 	rewrite := func(before, after string) string {
 		return before + ";\ndrop table public.issue_links;\n" + after + ";"
 	}
 	t.Run("standalone", func(t *testing.T) {
 		t.Parallel()
 		// Comments are SQL whitespace; a quoted reason can itself hold escaped quotes.
-		before := `select /* before the rewrite */ public.backlink_mark_every_issue('the ''old'' keys')`
-		after := `SELECT "public"."backlink_mark_every_issue"('the new keys')`
+		before := `select /* before the rewrite */ public.issue_backlink_mark_every_issue('the ''old'' keys')`
+		after := `SELECT "public"."issue_backlink_mark_every_issue"('the new keys')`
 		if problem := backlinkRewriteProblem(rewrite(before, after), counted); problem != "" {
 			t.Errorf("the census refuses two standalone marking calls: %s", problem)
 		}
 	})
 	for _, control := range []struct{ name, statement string }{
-		{"quoted-text", `select 'public.backlink_mark_every_issue(''not run'')'`},
-		{"unexecuted-body", `create function unused_backlink_mark() returns void language sql as $body$ select public.backlink_mark_every_issue('not run'); $body$`},
-		{"suppressed-call", `select public.backlink_mark_every_issue('not run') where false`},
+		{"quoted-text", `select 'public.issue_backlink_mark_every_issue(''not run'')'`},
+		{"unexecuted-body", `create function unused_issue_backlink_mark() returns void language sql as $body$ select public.issue_backlink_mark_every_issue('not run'); $body$`},
+		{"suppressed-call", `select public.issue_backlink_mark_every_issue('not run') where false`},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()

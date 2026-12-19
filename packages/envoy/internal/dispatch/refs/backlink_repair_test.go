@@ -170,7 +170,7 @@ func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 	for _, worker := range []*BacklinkWorker{a, b} {
 		takeBacklinks(t, worker)
 		rows, err := database.Pool.Query(ctx, `
-			select issue_key from backlink_issue_marks where definition_id = $1 and mark_id = $2 order by issue_key collate "C"
+			select issue_key from issue_backlink_issue_marks where definition_id = $1 and mark_id = $2 order by issue_key collate "C"
 		`, worker.Definition, mark)
 		if err != nil {
 			t.Fatalf("read definition %s's issue marks of the mark: %v", worker.Definition, err)
@@ -249,7 +249,7 @@ func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 		t.Fatalf("issue_links' triggers are %q (%v), want its four marks among them", triggers, err)
 	}
 	statements := []string{
-		`select public.backlink_mark_every_issue('migration')`,
+		`select public.issue_backlink_mark_every_issue('migration')`,
 		`create table public.issue_links_replacement (like public.issue_links including all)`,
 		`insert into public.issue_links_replacement select * from public.issue_links where ` + keep,
 		`drop table public.issue_links cascade`,
@@ -257,12 +257,12 @@ func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 	}
 	statements = append(statements, views...)
 	statements = append(statements, triggers...)
-	statements = append(statements, `select public.backlink_mark_every_issue('migration')`)
+	statements = append(statements, `select public.issue_backlink_mark_every_issue('migration')`)
 	return strings.Join(statements, ";\n")
 }
 
 // Each case uses the correctness seed with every count stored. Its migration calls
-// backlink_mark_every_issue before its first change and as its last statement, in its own
+// issue_backlink_mark_every_issue before its first change and as its last statement, in its own
 // transaction:
 //
 //   - issue-links-replaced: the migration replaces issue_links by create, copy, drop and rename,
@@ -321,7 +321,7 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 			if marks := readMarks(t, tx, before); len(marks) != 0 {
 				t.Fatalf("the removal under session_replication_role = replica left\n%s\nwant no mark: its triggers fired", marksText(marks))
 			}
-			execFixture(t, tx, "mark every issue", `select public.backlink_mark_every_issue('migration')`)
+			execFixture(t, tx, "mark every issue", `select public.issue_backlink_mark_every_issue('migration')`)
 		})
 		marks := readMarks(t, database.Pool, before)
 		if len(marks) != 1 || !slices.Contains(marks[0].issues, "ACME-4") {
@@ -367,11 +367,11 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 
 		before := lastMark(t, database.Pool)
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-			execFixture(t, tx, "mark every issue before the first change", `select public.backlink_mark_every_issue('migration')`)
+			execFixture(t, tx, "mark every issue before the first change", `select public.issue_backlink_mark_every_issue('migration')`)
 			execFixture(t, tx, "turn every ordinary trigger off for the rewrite (session_replication_role = replica)",
 				`set local session_replication_role = replica`)
 			execFixture(t, tx, "remove ACME-7", `delete from issues where key = 'ACME-7'`)
-			execFixture(t, tx, "mark every issue as the last statement", `select public.backlink_mark_every_issue('migration')`)
+			execFixture(t, tx, "mark every issue as the last statement", `select public.issue_backlink_mark_every_issue('migration')`)
 		})
 		marks := readMarks(t, database.Pool, before)
 		if len(marks) != 2 || !slices.Contains(marks[0].issues, "ACME-7") || slices.Contains(marks[1].issues, "ACME-7") {
@@ -537,8 +537,8 @@ func restoreMarks(t *testing.T, q store.Queryer) []backlinkMark {
 //     one restore mark, which names every issue and every key with a stored part; once a worker
 //     of the seed's definition settles over the copy, every stored count is Q(a), ACME-4's too.
 //   - dump-before-the-migration: a database migrated only to the base's newest migration, which
-//     holds no backlink_mark_every_issue; the script exits 0, prints the copy's URL, and the copy
-//     holds no table of the count.
+//     holds no issue_backlink_mark_every_issue; the script exits 0, prints the copy's URL, and the
+//     copy holds no table of the count.
 //   - control-without-the-call: a copy of the script, made here, with its mark of every issue
 //     taken out, over the same dump: the copy holds no restore mark, and ACME-4's planted count
 //     stays off Q once the worker settles, so a script without the call fails marks-every-issue.
@@ -585,7 +585,7 @@ func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
 		err = migrated.MigrateThrough(ctx, backlinkBaseNewestMigration)
 		var function *string
 		if err == nil {
-			err = migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regprocedure('public.backlink_mark_every_issue(text)')::text`).Scan(&function)
+			err = migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regprocedure('public.issue_backlink_mark_every_issue(text)')::text`).Scan(&function)
 		}
 		migrated.Pool.Close()
 		if err != nil {
@@ -599,12 +599,12 @@ func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
 		var marks *string
 		var newest int64
 		if err := copied.Pool.QueryRow(ctx, `
-			select pg_catalog.to_regclass('public.backlink_marks')::text, (select max(version) from schema_migrations)
+			select pg_catalog.to_regclass('public.issue_backlink_marks')::text, (select max(version) from schema_migrations)
 		`).Scan(&marks, &newest); err != nil {
 			t.Fatalf("read the restored copy: %v", err)
 		}
 		if marks != nil || newest != backlinkBaseNewestMigration {
-			t.Errorf("the copy of the base's dump holds the table %v and the newest migration %d, want no backlink_marks and %d", marks, newest, backlinkBaseNewestMigration)
+			t.Errorf("the copy of the base's dump holds the table %v and the newest migration %d, want no issue_backlink_marks and %d", marks, newest, backlinkBaseNewestMigration)
 		}
 	})
 	t.Run("control-without-the-call", func(t *testing.T) {
@@ -620,14 +620,14 @@ func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
 		var kept []string
 		dropped := 0
 		for line := range strings.Lines(string(text)) {
-			if strings.HasPrefix(line, "pg_url_run ") && strings.Contains(line, "backlink_mark_every_issue") {
+			if strings.HasPrefix(line, "pg_url_run ") && strings.Contains(line, "issue_backlink_mark_every_issue") {
 				dropped++
 				continue
 			}
 			kept = append(kept, line)
 		}
 		if dropped != 1 {
-			t.Fatalf("the restore script holds %d calls of backlink_mark_every_issue, want the one its control takes out", dropped)
+			t.Fatalf("the restore script holds %d calls of issue_backlink_mark_every_issue, want the one its control takes out", dropped)
 		}
 		directory := t.TempDir()
 		script := filepath.Join(directory, "restore-dispatch-dump.sh")

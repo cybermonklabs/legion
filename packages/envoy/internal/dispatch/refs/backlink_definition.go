@@ -37,10 +37,11 @@ import (
 //     whatever outputs it gives: each stored part is keyed by the author the SQL renders, and the
 //     read finds its reader's part through the same rule, so a changed rule is counted again rather
 //     than trusted.
-//   - The catalog's part: backlink_count_fingerprint_of (migration 20261207084500_backlink_counts)
-//     over the build's own three lists, as the catalog reads it: each listed relation's kind and
-//     listed columns, each listed view's columns and query, each listed function's definition, and
-//     the text of every backlink_mark_* trigger and of the function it runs.
+//   - The catalog's part: issue_backlink_count_fingerprint_of (migration
+//     20261207084500_backlink_counts) over the build's own three lists, as the catalog reads it:
+//     each listed relation's kind and listed columns, each listed view's columns and query, each
+//     listed function's definition, and the text of every issue_backlink_mark_* trigger and of the
+//     function it runs.
 //
 // The lists are what this build's statement reads, so each build carries the lists of its own
 // statement: a migration that changes a column, a function or a view one build's statement reads
@@ -68,9 +69,9 @@ import (
 // until every md5 matches again.
 
 // backlinkCountRelations is every relation the issue's count reads, with the columns it reads of
-// each, in the form backlink_count_fingerprint_of takes them: `relation:column,column,...`, the
-// relations by name and the columns sorted. They are backlinkCountedRelations, the relations the
-// triggers mark.
+// each, in the form issue_backlink_count_fingerprint_of takes them: `relation:column,column,...`,
+// the relations by name and the columns sorted. They are backlinkCountedRelations, the relations
+// the triggers mark.
 var backlinkCountRelations = func() []string {
 	relations := make([]string, len(backlinkCountedRelations))
 	for i, relation := range backlinkCountedRelations {
@@ -226,12 +227,12 @@ func (b *backlinkBuild) part() map[string]any {
 // owed under.
 type BacklinkDefinition struct {
 	// ID is the definition's identity, the sha256 of both parts in 64 lower-case hex digits: the id
-	// of its row of backlink_count_definitions, which its counts, its issue marks and its queue
-	// rows name.
+	// of its row of issue_backlink_count_definitions, which its counts, its issue marks and its
+	// queue rows name.
 	ID string
 	// Build is the sha256 of the build's part alone (build_hash), and Catalog the catalog's part,
-	// backlink_count_fingerprint_of over the build's lists as the catalog read when the definition
-	// was registered.
+	// issue_backlink_count_fingerprint_of over the build's lists as the catalog read when the
+	// definition was registered.
 	Build, Catalog string
 
 	build  *backlinkBuild
@@ -272,13 +273,13 @@ type backlinkCatalog struct {
 // catalog rows observed at another moment. $1 to $3 are the build's lists as the fingerprint takes
 // them, and $4 is the definition whose stored stamp it reads. Each object is looked up by name.
 var backlinkCatalogSQL = `
-	select public.backlink_count_fingerprint_of($1, $2, $3),
+	select public.issue_backlink_count_fingerprint_of($1, $2, $3),
 		(` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `),
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_viewdef(pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(v.name)))), '')
 			from pg_catalog.unnest($2::text[]) with ordinality v (name, place) order by v.place),
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || f.name))), '')
 			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
-		(select d.catalog_rows from public.backlink_count_definitions d where d.id = $4)`
+		(select d.catalog_rows from public.issue_backlink_count_definitions d where d.id = $4)`
 
 // readBacklinkCatalog reads what the catalog says of build through q, and definition's stored
 // stamp if it is registered. It writes nothing.
@@ -343,7 +344,7 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 		return BacklinkDefinition{}, nil, err
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into public.backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+		insert into public.issue_backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
 		values ($1, $2, $3, $4, $5::jsonb, pg_catalog.now(), pg_catalog.now())
 		on conflict (id) do update set seen_at = excluded.seen_at, catalog_rows = excluded.catalog_rows
 	`, definition.ID, definition.Build, definition.Catalog, catalog.rows, string(definition.inputs)); err != nil {
@@ -472,7 +473,7 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 			// Bind both values from the read above: evaluating G2 again here could pair a new
 			// stamp with an old fingerprint after concurrent DDL.
 			if _, err := i.pool.Exec(ctx, `
-				update public.backlink_count_definitions set catalog_rows = $3
+				update public.issue_backlink_count_definitions set catalog_rows = $3
 				where id = $1 and catalog_fingerprint = $2 and catalog_rows <> $3
 			`, held.ID, catalog.fingerprint, catalog.rows); err != nil {
 				return fmt.Errorf("refresh the catalog row stamp of backlink count definition %s: %w", held.ID, err)

@@ -28,8 +28,8 @@ import (
 // read of the stored parts and its count, and both read one snapshot: the parts stored, and every
 // part counted with the statement the worker counts with (BacklinkWorker.parts). A part that
 // differs, stored and counted with another number, counted and not stored, or stored and not
-// counted, is a lost mark: the sweep marks the issue (backlink_mark_issues, op 'sweep') in that
-// transaction and logs each such part, after the commit, as
+// counted, is a lost mark: the sweep marks the issue (issue_backlink_mark_issues, op 'sweep') in
+// that transaction and logs each such part, after the commit, as
 //
 //	msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>
 //
@@ -37,7 +37,7 @@ import (
 // worker's claim holds, which that worker is counting; one whose claim a later commit refused, a
 // count newer than the sweep's snapshot; one the definition already owes a count, by its issue mark
 // or by a raw mark it has not taken that names the issue, in the shared inbox or in its own queue
-// and never another definition's (backlink_owes_issue, a function of migration 20261207084500
+// and never another definition's (issue_backlink_owes_issue, a function of migration 20261207084500
 // that sets enable_seqscan = off for its call alone, reads the definition's own), which the mark
 // loop counts again whatever differs; one the test hold holds (HoldBacklinkIssues); and, while
 // the fill has not ended, one with no stored count, which is the fill's to count.
@@ -190,7 +190,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	var swept backlinkSwept
 	switch err := w.Pool.QueryRow(ctx, `
 		with now (at) as (select pg_catalog.clock_timestamp())
-		update public.backlink_count_definitions d
+		update public.issue_backlink_count_definitions d
 		set last_sweep_started_at = now.at,
 			first_sweep_started_at = case when d.first_sweep_ended_at is null then now.at else d.first_sweep_started_at end
 		from now where d.id = $1
@@ -231,7 +231,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	}
 	if err := w.Pool.QueryRow(ctx, `
 		with now (at) as (select pg_catalog.clock_timestamp())
-		update public.backlink_count_definitions d
+		update public.issue_backlink_count_definitions d
 		set last_sweep_ended_at = now.at, first_sweep_ended_at = coalesce(d.first_sweep_ended_at, now.at)
 		from now where d.id = $1
 		returning now.at
@@ -292,9 +292,9 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	var owed, filled, exists bool
 	if err := tx.QueryRow(ctx, `
-		select public.backlink_owes_issue($2, $1)
-			or exists (select 1 from public.backlink_marks m where $1 = any(m.issues)),
-			coalesce((select d.fill_ended_at is not null from public.backlink_count_definitions d where d.id = $2), false),
+		select public.issue_backlink_owes_issue($2, $1)
+			or exists (select 1 from public.issue_backlink_marks m where $1 = any(m.issues)),
+			coalesce((select d.fill_ended_at is not null from public.issue_backlink_count_definitions d where d.id = $2), false),
 			exists (select 1 from public.issues where key = $1)
 	`, issue, w.Definition).Scan(&owed, &filled, &exists); err != nil {
 		return nil, false, fmt.Errorf("read what the sweep of %s finds owed: %w", issue, err)
@@ -354,7 +354,7 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 		differences = append(differences, difference)
 	}
 	if len(differences) > 0 {
-		if _, err := tx.Exec(ctx, `select public.backlink_mark_issues(array[$1]::text[], $2)`, issue, backlinkSweepReason); err != nil {
+		if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1]::text[], $2)`, issue, backlinkSweepReason); err != nil {
 			return nil, false, fmt.Errorf("mark %s, whose backlink count differs: %w", issue, err)
 		}
 	}

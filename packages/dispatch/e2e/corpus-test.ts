@@ -222,7 +222,7 @@ export async function readStoredCounts(
   const list = issues.map((key) => `'${key}'`).join(",");
   const statement = `
     with latest_def as (
-      select id from backlink_count_definitions order by registered_at desc limit 1
+      select id from issue_backlink_count_definitions order by registered_at desc limit 1
     )
     select coalesce(json_object_agg(k.issue_key, json_build_object(
       'stored', c.issue_key is not null,
@@ -244,14 +244,14 @@ export async function readStoredCounts(
  *  It reads 0 once that work is quiet. A fill that has not started is work too: the server starts
  *  it once it registers the definition, and until the fill ends an issue may hold no stored count. */
 export const COUNT_WORK_SQL = `select
-  (select count(*) from public.backlink_marks)
-  + (select count(*) from public.backlink_mark_queue q
+  (select count(*) from public.issue_backlink_marks)
+  + (select count(*) from public.issue_backlink_mark_queue q
     where q.definition_id = (
-      select d.id from public.backlink_count_definitions d order by d.registered_at desc limit 1
+      select d.id from public.issue_backlink_count_definitions d order by d.registered_at desc limit 1
     ))
-  + (select count(*) from public.backlink_issue_marks)
+  + (select count(*) from public.issue_backlink_issue_marks)
   + (select count(*) from (
-      select * from public.backlink_count_definitions order by registered_at desc limit 1
+      select * from public.issue_backlink_count_definitions order by registered_at desc limit 1
     ) d
     where d.fill_ended_at is null
       or d.last_sweep_started_at > coalesce(d.last_sweep_ended_at, '-infinity'::timestamptz))`;

@@ -166,7 +166,7 @@ readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump com
 readonly wait_ready="docker exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres"
 # The mark of every issue's backlink count in each restored database: the first psql writes a
 # \connect to each database and restore-dispatch-dump.sh's call after it, and the second runs them.
-readonly mark_each_database="(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.backlink_mark_every_issue(text)'\'''\'') is not null then perform public.backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1)"
+readonly mark_each_database="(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.issue_backlink_mark_every_issue(text)'\'''\'') is not null then perform public.issue_backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1)"
 # The dump-and-restore sequence the refusal prints, every line in this order. The listing and the
 # count of tables and rows run twice, against the old container before the dump and the new one
 # after the restore; the dump's last comment is checked before the old container stops; and every
@@ -552,7 +552,7 @@ EOF
   chmod +x "${temporary_dir}/bin-pg/docker"
 
   # Builds the old cluster (a dispatch database holding 25 rows and a stand-in of the backlink
-  # count's mark of every issue, which records each call's reason in backlink_marks; and a
+  # count's mark of every issue, which records each call's reason in issue_backlink_marks; and a
   # database that refuses connections, as each template Dispatch's Go tests keep on the server
   # does), prints the refusal and replays every line it prints, in order, with the dump $1 (whole,
   # empty or cut) makes. Writes what the dump check printed to move-$1.trailer, what the listing
@@ -573,7 +573,7 @@ EOF
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -qc "create database dispatch"
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -d dispatch -qc \
       "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g" \
-      -c "create table backlink_marks (op text); create function backlink_mark_every_issue(reason text) returns void language sql as 'insert into public.backlink_marks (op) values (reason)'"
+      -c "create table issue_backlink_marks (op text); create function issue_backlink_mark_every_issue(reason text) returns void language sql as 'insert into public.issue_backlink_marks (op) values (reason)'"
     # pg_dumpall dumps no database that refuses connections, so a listing that named this one
     # before the dump would miss it after the restore of a whole dump.
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -q -c "create database kept_test_template" \
@@ -601,7 +601,7 @@ EOF
     done < <(sed -n 's/^dev-postgres:   //p' "$err")
     "${pg_bindir}/psql" -h "${rig}/new" -U postgres -d dispatch -Atc 'select count(*) from issues' \
       >"${rig}.rows" 2>/dev/null || echo none >"${rig}.rows"
-    "${pg_bindir}/psql" -h "${rig}/new" -U postgres -d dispatch -Atc 'select op from backlink_marks order by 1' \
+    "${pg_bindir}/psql" -h "${rig}/new" -U postgres -d dispatch -Atc 'select op from issue_backlink_marks order by 1' \
       >"${rig}.marks" 2>/dev/null || true
     for cluster in old new; do
       "${pg_bindir}/pg_ctl" -D "${rig}/${cluster}/data" -m immediate -w stop >/dev/null 2>&1 || true

@@ -143,7 +143,7 @@ func TestClaimIsNotACount(t *testing.T) {
 func requireClaimRows(t *testing.T, database *store.Store, issue string, want int) {
 	t.Helper()
 	var rows int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from backlink_count_claims where issue_key = $1`, issue).Scan(&rows); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issue_backlink_count_claims where issue_key = $1`, issue).Scan(&rows); err != nil {
 		t.Fatalf("read %s's claim rows: %v", issue, err)
 	}
 	if rows != want {
@@ -431,8 +431,8 @@ func TestNoticeOnlyAfterCommit(t *testing.T) {
 
 // On a settled seed, a write that changes ACME-2's count and one pass send one notice,
 // naming the generation stored; ACME-2 marked again with no write that changes any part
-// (backlink_mark_issues, as the claim hold and the sweep mark an issue) and one pass over that
-// mark send none and write no part row, so every part keeps the generation and counted_at the
+// (issue_backlink_mark_issues, as the claim hold and the sweep mark an issue) and one pass over
+// that mark send none and write no part row, so every part keeps the generation and counted_at the
 // first pass stored, and the pass still counts ACME-2 and acknowledges its mark. A notice is
 // proved absent by a later action's effect (testwait, "Proving an absence"): Postgres hands a
 // listener the notifications of the transactions it delivers them for in the order those
@@ -511,7 +511,7 @@ func TestAPassThatChangesNoPartSendsNoNotice(t *testing.T) {
 	}
 	var marks int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-2'
+		select count(*) from issue_backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-2'
 	`, worker.Definition).Scan(&marks); err != nil {
 		t.Fatalf("read ACME-2's issue marks: %v", err)
 	}

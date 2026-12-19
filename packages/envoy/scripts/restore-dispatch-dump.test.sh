@@ -42,7 +42,7 @@ if [[ -n "${PGPASSWORD+set}" ]]; then
 else
   printf 'PGPASSWORD unset\n'
 fi >>"${RESTORE_TEST_PASSWORDS:?}"
-if [[ "${0##*/}" == psql && "${RESTORE_TEST_FAIL_MARK:-}" == 1 && "$*" == *backlink_mark_every_issue* ]]; then
+if [[ "${0##*/}" == psql && "${RESTORE_TEST_FAIL_MARK:-}" == 1 && "$*" == *issue_backlink_mark_every_issue* ]]; then
   echo 'psql:<command-line>:1: ERROR:  the fake psql fails the mark' >&2
   exit 3
 fi
@@ -79,9 +79,9 @@ fi
 printf 'PASS: for an operator'"'"'s DISPATCH_ADMIN_URL the printed DATABASE_URL leaves its password out\n'
 
 # The mark of every issue, as the script sends it after its restore: one do block that marks only
-# where the restored database holds backlink_mark_every_issue, so a dump made before it restores
-# as before.
-readonly mark_sql="do \$\$ begin if to_regprocedure('public.backlink_mark_every_issue(text)') is not null then perform public.backlink_mark_every_issue('restore'); end if; end \$\$"
+# where the restored database holds issue_backlink_mark_every_issue, so a dump made before it
+# restores as before.
+readonly mark_sql="do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$"
 want_calls="psql postgres://operator@db.test:5432/postgres?sslmode=require --quiet --set=ON_ERROR_STOP=1 -c drop database if exists \"copy_db\" with (force) -c create database \"copy_db\""
 want_calls+=$'\n'"pg_restore --no-owner --no-privileges --dbname=postgres://operator@db.test:5432/copy_db?sslmode=require ${dump}"
 want_calls+=$'\n'"psql postgres://operator@db.test:5432/copy_db?sslmode=require --quiet --set=ON_ERROR_STOP=1 -c ${mark_sql}"

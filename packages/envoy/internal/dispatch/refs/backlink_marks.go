@@ -10,9 +10,9 @@ import (
 // counts again each issue a mark names, after the write has committed. Migration
 // 20261207084500_backlink_counts makes the marks: on each relation of backlinkCountedRelations, one
 // statement trigger after each of insert, update and delete, which reads the statement's own
-// transition rows alone and inserts at most one backlink_marks row naming what those rows name,
-// and one before truncate, which names every issue. A write so takes no lock a worker takes and
-// waits for no count.
+// transition rows alone and inserts at most one issue_backlink_marks row naming what those rows
+// name, and one before truncate, which names every issue. A write so takes no lock a worker takes
+// and waits for no count.
 //
 // A mark names the issues a changed row names itself, before and after the change, and the nodes
 // it names that are no issue: a block that cites, a node whose visibility changed. The worker

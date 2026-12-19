@@ -52,9 +52,9 @@ func BacklinkCount(t testing.TB, q store.Queryer, key string, credential any) in
 func BacklinkOwed(t testing.TB, q store.Queryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
-		select (select count(*) from backlink_marks)
-		         + (select count(*) from backlink_mark_queue where definition_id = $1),
-		       (select count(*) from backlink_issue_marks where definition_id = $1)
+		select (select count(*) from issue_backlink_marks)
+		         + (select count(*) from issue_backlink_mark_queue where definition_id = $1),
+		       (select count(*) from issue_backlink_issue_marks where definition_id = $1)
 	`, definition).Scan(&untaken, &issueMarks); err != nil {
 		t.Fatalf("read what definition %s owes: %v", definition, err)
 	}

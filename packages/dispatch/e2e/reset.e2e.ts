@@ -407,19 +407,19 @@ const countedIssueStatements = [
   `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
     values ('${countedIssue}', 'RCNT', 1, 'The count a reset leaves to the worker', 'todo', 1,
             '{"kind":"system","id":"e2e-seed"}', 'U')`,
-  "delete from backlink_mark_queue",
-  "delete from backlink_issue_marks",
-  "delete from backlink_count_claims",
+  "delete from issue_backlink_mark_queue",
+  "delete from issue_backlink_issue_marks",
+  "delete from issue_backlink_count_claims",
   "delete from issue_backlink_counts",
-  "delete from backlink_count_reports",
-  "delete from backlink_count_definitions",
-  "delete from backlink_marks",
+  "delete from issue_backlink_count_reports",
+  "delete from issue_backlink_count_definitions",
+  "delete from issue_backlink_marks",
 ];
 
 // The reset does not wait for the server to register its backlink count definition again
-// (`resetDatabase`, e2e/seed.ts): its delete empties backlink_count_definitions, and the server
-// registers its definition again at its identity timer's next read of the catalog, up to a second
-// later. A row that needs an issue's stored count waits for it with `untilCountSettled`
+// (`resetDatabase`, e2e/seed.ts): its delete empties issue_backlink_count_definitions, and the
+// server registers its definition again at its identity timer's next read of the catalog, up to a
+// second later. A row that needs an issue's stored count waits for it with `untilCountSettled`
 // (e2e/live-socket-watch.ts), and a count is stored only under a registered definition, so that
 // wait has to cover the registration. This row calls it at once after a reset, on an issue it
 // writes with the backlink count's tables emptied again in the same call: the reset settles its
@@ -438,7 +438,7 @@ test("untilCountSettled called at once after a reset returns only once the issue
   await sql(...countedIssueStatements);
   await untilCountSettled(countedIssue);
   const stored = (await readStoredCounts([countedIssue]))[countedIssue];
-  const definitions = await sql("SELECT count(*) FROM backlink_count_definitions");
+  const definitions = await sql("SELECT count(*) FROM issue_backlink_count_definitions");
   expect(
     stored,
     "untilCountSettled returned with no count of the issue stored: nothing references it, so its count is 0"
@@ -465,7 +465,7 @@ test("the count work reads a fill of the newest definition that has not started 
   const unfilled = sqlLiteral("e2e-reset-unfilled-definition");
   try {
     await sql(
-      `insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+      `insert into issue_backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
         values (${unfilled}, 'e2e', 'e2e', 'e2e', '{}', clock_timestamp(), clock_timestamp())`
     );
     expect(
@@ -473,6 +473,6 @@ test("the count work reads a fill of the newest definition that has not started 
       "the newest definition's fill, not started, is the one piece of count work left"
     ).toBe("1");
   } finally {
-    await sql(`delete from backlink_count_definitions where id = ${unfilled}`);
+    await sql(`delete from issue_backlink_count_definitions where id = ${unfilled}`);
   }
 });

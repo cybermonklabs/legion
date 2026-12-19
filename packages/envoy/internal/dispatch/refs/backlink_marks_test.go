@@ -50,7 +50,7 @@ func (reads statementReads) String() string {
 	return b.String()
 }
 
-// fingerprintRelations is the reads' relations as backlink_count_fingerprint_of takes them,
+// fingerprintRelations is the reads' relations as issue_backlink_count_fingerprint_of takes them,
 // `relation:column,column,...`.
 func (reads statementReads) fingerprintRelations() []string {
 	relations := make([]string, 0, len(reads.relations))
@@ -272,19 +272,19 @@ func (trigger markTrigger) String() string {
 // wantedMarkTriggers are the four triggers that mark relation, by name, as each table that holds
 // its rows carries them (backlinkMarkTriggers).
 func wantedMarkTriggers(relation backlinkMarkedRelation) map[string]markTrigger {
-	function := "public.backlink_mark_" + relation.name
-	prefix := "backlink_mark_" + relation.name + "_"
+	function := "public.issue_backlink_mark_" + relation.name
+	prefix := "issue_backlink_mark_" + relation.name + "_"
 	return map[string]markTrigger{
 		prefix + "insert":   {timing: "after", events: "insert", newTable: "new_rows", function: function, enabled: "O"},
 		prefix + "update":   {timing: "after", events: "update", oldTable: "old_rows", newTable: "new_rows", function: function, enabled: "O"},
 		prefix + "delete":   {timing: "after", events: "delete", oldTable: "old_rows", function: function, enabled: "O"},
-		prefix + "truncate": {timing: "before", events: "truncate", function: "public.backlink_mark_truncate", enabled: "O"},
+		prefix + "truncate": {timing: "before", events: "truncate", function: "public.issue_backlink_mark_truncate", enabled: "O"},
 	}
 }
 
-// markTriggersQuery is every trigger named backlink_mark_ of the table $1 names and of each of its
-// partitions, at any depth, with each such table once with no trigger, so a table with none is
-// read too.
+// markTriggersQuery is every trigger named issue_backlink_mark_ of the table $1 names and of each
+// of its partitions, at any depth, with each such table once with no trigger, so a table with none
+// is read too.
 const markTriggersQuery = `
 	with recursive tree (oid) as (
 		select pg_catalog.to_regclass($1)::oid
@@ -297,14 +297,14 @@ const markTriggersQuery = `
 	       coalesce(pg_catalog.cardinality(t.tgattr::int2[]), 0), t.tgqual is not null, coalesce(t.tgnargs::int, 0)
 	from tree
 	join pg_catalog.pg_class c on c.oid = tree.oid
-	left join pg_catalog.pg_trigger t on t.tgrelid = c.oid and not t.tgisinternal and t.tgname like 'backlink\_mark\_%'
+	left join pg_catalog.pg_trigger t on t.tgrelid = c.oid and not t.tgisinternal and t.tgname like 'issue\_backlink\_mark\_%'
 	left join pg_catalog.pg_proc p on p.oid = t.tgfoid
 	left join pg_catalog.pg_namespace pn on pn.oid = p.pronamespace`
 
 // markTriggerDifferences names every way table, and each of its partitions, differs from the four
 // triggers that mark relation: each of the four missing, each one whose timing, events, level,
 // transition tables, column list, when clause, arguments, function or mode differs, and each other
-// trigger named backlink_mark_. It is empty when they agree.
+// trigger named issue_backlink_mark_. It is empty when they agree.
 func markTriggerDifferences(t *testing.T, q store.Queryer, table string, relation backlinkMarkedRelation) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), markTriggersQuery, table)
@@ -432,11 +432,12 @@ func markedRelation(t *testing.T, name string) backlinkMarkedRelation {
 	return backlinkMarkedRelations[index]
 }
 
-// backlinkFingerprint is backlink_count_fingerprint_of over the build's own lists, read through q.
+// backlinkFingerprint is issue_backlink_count_fingerprint_of over the build's own lists, read
+// through q.
 func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 	t.Helper()
 	var fingerprint string
-	if err := q.QueryRow(context.Background(), `select public.backlink_count_fingerprint_of($1, $2, $3)`,
+	if err := q.QueryRow(context.Background(), `select public.issue_backlink_count_fingerprint_of($1, $2, $3)`,
 		backlinkCountRelations, backlinkCountViews, backlinkCountFunctions).Scan(&fingerprint); err != nil {
 		t.Fatalf("read the catalog's fingerprint: %v", err)
 	}
@@ -455,8 +456,8 @@ func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 // write into a leaf and one through the parent each leave their mark; missing-trigger-fails
 // drops a trigger, and leaves a leaf without its own, and requires the check to name each; and
 // fingerprint-covers-the-statement holds the build's dependency lists to the same reads and
-// shows both backlink_count_fingerprint_of and G2 itself, using the stored read's G2 SQL, move
-// with counted changes, while an unrelated table and an unread column move neither.
+// shows both issue_backlink_count_fingerprint_of and G2 itself, using the stored read's G2 SQL,
+// move with counted changes, while an unrelated table and an unread column move neither.
 func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -475,11 +476,11 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	if found.String() != captured.String() {
 		t.Errorf("the issue's count reads, as pg_depend names it:\n%s\nand %s holds:\n%s", found, backlinkCountReadsFixture, captured.String())
 	}
-	requireFunctionSource(t, database.Pool, "public.backlink_mark_truncate()", backlinkMarkTruncateSource, "backlinkMarkTruncateSource")
+	requireFunctionSource(t, database.Pool, "public.issue_backlink_mark_truncate()", backlinkMarkTruncateSource, "backlinkMarkTruncateSource")
 	// Read before partitioned-copy adds triggers of its own to this database, and held to another
 	// database's in fingerprint-covers-the-statement.
 	var elsewhere string
-	elsewhereErr := database.Pool.QueryRow(ctx, `select public.backlink_count_fingerprint_of($1, $2, $3)`,
+	elsewhereErr := database.Pool.QueryRow(ctx, `select public.issue_backlink_count_fingerprint_of($1, $2, $3)`,
 		backlinkCountRelations, backlinkCountViews, backlinkCountFunctions).Scan(&elsewhere)
 
 	marked := map[string]backlinkMarkedRelation{}
@@ -509,7 +510,7 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 			if differences := markTriggerDifferences(t, database.Pool, name, relation); len(differences) > 0 {
 				t.Errorf("%s's triggers differ from the four that mark it:\n%s", name, strings.Join(differences, "\n"))
 			}
-			requireFunctionSource(t, database.Pool, "public.backlink_mark_"+name+"()", backlinkMarkFunction(relation), "backlinkMarkFunction")
+			requireFunctionSource(t, database.Pool, "public.issue_backlink_mark_"+name+"()", backlinkMarkFunction(relation), "backlinkMarkFunction")
 		})
 	}
 
@@ -551,18 +552,18 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 
 	t.Run("missing-trigger-fails", func(t *testing.T) {
 		other := storetest.Open(t)
-		if _, err := other.Pool.Exec(ctx, `drop trigger backlink_mark_issue_links_update on public.issue_links`); err != nil {
+		if _, err := other.Pool.Exec(ctx, `drop trigger issue_backlink_mark_issue_links_update on public.issue_links`); err != nil {
 			t.Fatalf("drop a trigger of issue_links: %v", err)
 		}
 		differences := markTriggerDifferences(t, other.Pool, "issue_links", markedRelation(t, "issue_links"))
-		if len(differences) != 1 || !strings.HasPrefix(differences[0], "issue_links: missing backlink_mark_issue_links_update ") {
-			t.Errorf("with backlink_mark_issue_links_update dropped the check found %q, want that trigger named alone", differences)
+		if len(differences) != 1 || !strings.HasPrefix(differences[0], "issue_links: missing issue_backlink_mark_issue_links_update ") {
+			t.Errorf("with issue_backlink_mark_issue_links_update dropped the check found %q, want that trigger named alone", differences)
 		}
 		partitionedRefs(t, other, "refs_partitioned_issues")
 		differences = markTriggerDifferences(t, other.Pool, "refs_partitioned", markedRelation(t, "refs"))
 		var leaf []string
 		for _, difference := range differences {
-			if strings.HasPrefix(difference, "refs_partitioned_others: missing backlink_mark_refs_") {
+			if strings.HasPrefix(difference, "refs_partitioned_others: missing issue_backlink_mark_refs_") {
 				leaf = append(leaf, difference)
 			}
 		}
@@ -614,10 +615,10 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 			{"a-counted-column-made-nullable", `alter table public.refs alter column kind drop not null`, true},
 			{"a-counted-column-renamed", `alter table public.issue_links rename column target_key to target`, true},
 			{"a-counted-functions-body", `create or replace function public.block_ref_listed(to_types text[], to_id text) returns boolean language sql stable as $$ select $1 is null $$`, true},
-			{"a-mark-trigger-made-again", `drop trigger backlink_mark_refs_update on public.refs;
-				create trigger backlink_mark_refs_update after update on public.refs for each statement execute function public.backlink_mark_refs()`, true},
-			{"a-mark-triggers-function", `create or replace function public.backlink_mark_refs() returns trigger language plpgsql as $$ begin return null; end $$`, true},
-			{"a-mark-trigger-dropped", `drop trigger backlink_mark_issues_truncate on public.issues`, true},
+			{"a-mark-trigger-made-again", `drop trigger issue_backlink_mark_refs_update on public.refs;
+				create trigger issue_backlink_mark_refs_update after update on public.refs for each statement execute function public.issue_backlink_mark_refs()`, true},
+			{"a-mark-triggers-function", `create or replace function public.issue_backlink_mark_refs() returns trigger language plpgsql as $$ begin return null; end $$`, true},
+			{"a-mark-trigger-dropped", `drop trigger issue_backlink_mark_issues_truncate on public.issues`, true},
 			{"an-unrelated-table", `create table public.backlink_fingerprint_unrelated (id int primary key)`, false},
 			{"a-column-the-statement-does-not-read", `alter table public.issues add column backlink_fingerprint_unread text`, false},
 		} {
@@ -679,7 +680,7 @@ func (mark backlinkMark) String() string {
 // readMarks is every raw mark above after, in id order.
 func readMarks(t *testing.T, q store.Queryer, after int64) []backlinkMark {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select relation, op, issues, nodes from public.backlink_marks where id > $1 order by id`, after)
+	rows, err := q.Query(context.Background(), `select relation, op, issues, nodes from public.issue_backlink_marks where id > $1 order by id`, after)
 	if err != nil {
 		t.Fatalf("read the marks: %v", err)
 	}
@@ -698,7 +699,7 @@ func readMarks(t *testing.T, q store.Queryer, after int64) []backlinkMark {
 func lastMark(t *testing.T, q store.Queryer) int64 {
 	t.Helper()
 	var id int64
-	if err := q.QueryRow(context.Background(), `select coalesce(max(id), 0) from public.backlink_marks`).Scan(&id); err != nil {
+	if err := q.QueryRow(context.Background(), `select coalesce(max(id), 0) from public.issue_backlink_marks`).Scan(&id); err != nil {
 		t.Fatalf("read the last mark: %v", err)
 	}
 	return id
@@ -1185,19 +1186,19 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	})
 	run("marked-issues", []backlinkMark{newBacklinkMark("", "sweep", []string{"ACME-2", "ACME-9"})},
 		func(t *testing.T, tx pgx.Tx) {
-			execFixture(t, tx, "mark two issues", `select backlink_mark_issues(array['ACME-9', null, 'ACME-2', 'ACME-9'], 'sweep')`)
-			execFixture(t, tx, "mark none", `select backlink_mark_issues('{}', 'sweep')`)
+			execFixture(t, tx, "mark two issues", `select issue_backlink_mark_issues(array['ACME-9', null, 'ACME-2', 'ACME-9'], 'sweep')`)
+			execFixture(t, tx, "mark none", `select issue_backlink_mark_issues('{}', 'sweep')`)
 		})
 	// A key with a stored count that issues no longer holds is marked too, so its count is
 	// deleted.
 	run("every-issue", []backlinkMark{newBacklinkMark("", "restore", append(slices.Clone(every), "ACME-0"))},
 		func(t *testing.T, tx pgx.Tx) {
 			execFixture(t, tx, "store a count of a removed issue", `
-				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+				insert into issue_backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
 				values ('definition', 'build', 'catalog', 'rows', '{}', now(), now());
 				insert into issue_backlink_counts (issue_key, definition_id, part, count, counted_at, first_counted_at, generation)
 				values ('ACME-0', 'definition', '', 1, now(), now(), 1), ('ACME-1', 'definition', '', 1, now(), now(), 1)`)
-			execFixture(t, tx, "mark every issue", `select backlink_mark_every_issue('restore')`)
+			execFixture(t, tx, "mark every issue", `select issue_backlink_mark_every_issue('restore')`)
 		})
 
 	t.Run("rolled-back", func(t *testing.T) {
@@ -1226,7 +1227,7 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 			t.Fatalf("acquire a listener: %v", err)
 		}
 		defer listener.Release()
-		if _, err := listener.Exec(ctx, `listen dispatch_backlink_marks`); err != nil {
+		if _, err := listener.Exec(ctx, `listen dispatch_issue_backlink_marks`); err != nil {
 			t.Fatalf("listen: %v", err)
 		}
 		defer listener.Exec(ctx, `unlisten *`)
@@ -1239,8 +1240,8 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 		if err != nil {
 			t.Fatalf("wait for the write's notification: %v", err)
 		}
-		if notification.Channel != "dispatch_backlink_marks" || notification.Payload != "" {
-			t.Errorf("the write notified %q with %q, want dispatch_backlink_marks with no payload", notification.Channel, notification.Payload)
+		if notification.Channel != "dispatch_issue_backlink_marks" || notification.Payload != "" {
+			t.Errorf("the write notified %q with %q, want dispatch_issue_backlink_marks with no payload", notification.Channel, notification.Payload)
 		}
 	})
 }
@@ -1335,9 +1336,9 @@ func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testin
 		from pg_catalog.pg_class c
 		cross join pg_catalog.unnest($1::text[]) as setting(name)
 		left join lateral pg_catalog.pg_options_to_table(c.reloptions) o on o.option_name = setting.name
-		where c.oid = 'public.backlink_marks'::pg_catalog.regclass`, settings)
+		where c.oid = 'public.issue_backlink_marks'::pg_catalog.regclass`, settings)
 	if err != nil {
-		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
+		t.Fatalf("read issue_backlink_marks autovacuum settings: %v", err)
 	}
 	unread := slices.Clone(settings)
 	var name, value, source string
@@ -1351,7 +1352,7 @@ func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testin
 		} else {
 			number, err := strconv.Atoi(value)
 			if err != nil {
-				return fmt.Errorf("backlink_marks: read %s = %q from the %s as an integer: %w", name, value, source, err)
+				return fmt.Errorf("issue_backlink_marks: read %s = %q from the %s as an integer: %w", name, value, source, err)
 			}
 			switch {
 			case name == "autovacuum_vacuum_max_threshold" && number != -1 && number < 10_000:
@@ -1363,14 +1364,14 @@ func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testin
 			}
 		}
 		if want != "" {
-			t.Errorf("backlink_marks: %s = %s from the %s, want %s", name, value, source, want)
+			t.Errorf("issue_backlink_marks: %s = %s from the %s, want %s", name, value, source, want)
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
+		t.Fatalf("read issue_backlink_marks autovacuum settings: %v", err)
 	}
 	if len(unread) > 0 {
-		t.Fatalf("the query returned no row for backlink_marks' %s, so their bounds were not held", strings.Join(unread, ", "))
+		t.Fatalf("the query returned no row for issue_backlink_marks' %s, so their bounds were not held", strings.Join(unread, ", "))
 	}
 }
 

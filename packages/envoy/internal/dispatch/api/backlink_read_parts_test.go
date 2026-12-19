@@ -228,12 +228,12 @@ func backlinkState(t *testing.T, world *driveWorld) string {
 	var state string
 	if err := world.raw.Pool.QueryRow(context.Background(), `
 		select jsonb_build_object(
-		  'definitions', (select coalesce(jsonb_agg(to_jsonb(d) order by d.id), '[]') from backlink_count_definitions d),
+		  'definitions', (select coalesce(jsonb_agg(to_jsonb(d) order by d.id), '[]') from issue_backlink_count_definitions d),
 		  'counts', (select coalesce(jsonb_agg(to_jsonb(c) order by c.issue_key, c.definition_id, c.part), '[]') from issue_backlink_counts c),
-		  'marks', (select count(*) from backlink_marks),
-		  'queued', (select count(*) from backlink_mark_queue),
-		  'issue_marks', (select count(*) from backlink_issue_marks),
-		  'claims', (select count(*) from backlink_count_claims))::text`).Scan(&state); err != nil {
+		  'marks', (select count(*) from issue_backlink_marks),
+		  'queued', (select count(*) from issue_backlink_mark_queue),
+		  'issue_marks', (select count(*) from issue_backlink_issue_marks),
+		  'claims', (select count(*) from issue_backlink_count_claims))::text`).Scan(&state); err != nil {
 		t.Fatalf("read the count's state: %v", err)
 	}
 	return state

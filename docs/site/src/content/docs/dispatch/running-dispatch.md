@@ -896,7 +896,7 @@ two servers never count one issue at once, since each count takes that issue's o
   reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming
   the function, until the server that made the change replaces it in the roll.
   The timer reads the full fingerprint, a catalog-row stamp (G2), and the md5 of each listed function's and view's installed definition together.
-  G2 hashes database-local oids and `xmin` values for the counted columns, view rewrite rules, listed functions, the public `backlink_mark_*` triggers and their functions, and the fingerprint function; it omits `pg_class.xmin`, which also changes for unrelated work, but reads `pg_class.relnamespace` to scope the triggers.
+  G2 hashes database-local oids and `xmin` values for the counted columns, view rewrite rules, listed functions, the public `issue_backlink_mark_*` triggers and their functions, and the fingerprint function; it omits `pg_class.xmin`, which also changes for unrelated work, but reads `pg_class.relnamespace` to scope the triggers.
   Registration reads G2 and the fingerprint in one statement, so a catalog change cannot pair a new stamp with an old fingerprint.
   If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
   The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
@@ -908,23 +908,23 @@ two servers never count one issue at once, since each count takes that issue's o
   An unverifiable function or view logs its `process` and `object` once for each change observed until every md5 matches again; during a roll, the build whose migrations made that definition fills, and the older build counts nothing until replaced.
 - **The mark loop.** It counts the issues the marks name, woken by each write's commit and every 5
   seconds besides.
-  Marks notify `dispatch_backlink_marks` at commit.
+  Marks notify `dispatch_issue_backlink_marks` at commit.
   Registration of a definition the process did not hold wakes the mark loop and fill immediately.
-  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_backlink_counts` or the end of a round of its own fill that counted an issue; if still claimed, it waits for another such commit or the fallback tick.
-  The count takes the issue's `backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
-  Changed parts, including a first stored count, take the next generation, notify `dispatch_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
+  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts` or the end of a round of its own fill that counted an issue; if still claimed, it waits for another such commit or the fallback tick.
+  The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
+  Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.
 - **The fill.** After a deploy whose definition has no stored counts, the first deploy of this
   count among them, each server counts every issue that has none, the issues with the most links
   first, beside the mark loop. Until the fill reaches an issue, there is no stored count of it to
-  read. `backlink_count_definitions` records when the fill started and ended.
+  read. `issue_backlink_count_definitions` records when the fill started and ended.
   The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
   A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
   After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
 - **The report.** Once a minute each server reports how long the oldest mark of its definition
   has waited for its count, whether or not a mark waits: as the gauge
   `envoy_dispatch_backlink_mark_oldest_seconds` (Metrics, above), as a row of
-  `backlink_count_reports`, and as one INFO line of this form, which a queue-age alert reads:
+  `issue_backlink_count_reports`, and as one INFO line of this form, which a queue-age alert reads:
   `msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>`.
   `definition` is the definition's 64 lower-case hex digits and `oldest_mark_age_ms` the age in
   whole milliseconds, 0 when no mark waits. `marks_untaken` counts the marks of writes the server
@@ -947,10 +947,10 @@ two servers never count one issue at once, since each count takes that issue's o
   for seven days, such as an older version's after a roll, is removed with its counts and its
   queue. A server of that version that starts again within those days counts the marks its queue
   kept; one that starts later registers it again and fills it.
-  Distribution moves at most 500 committed raw marks per transaction under registration's advisory lock: one statement deletes them from `backlink_marks` and inserts each into every registered definition's `backlink_mark_queue`.
+  Distribution moves at most 500 committed raw marks per transaction under registration's advisory lock: one statement deletes them from `issue_backlink_marks` and inserts each into every registered definition's `issue_backlink_mark_queue`.
   No mark id is compared with another, so an earlier id committed after a later mark was taken is still distributed on the next pass.
   A definition registered after distribution needs none of the moved marks, because its fill counts after them.
-  Each definition reads only its own queue and `backlink_issue_marks`; the migration's queue-reading functions force index reads led by `definition_id` for their calls alone, under custom or generic plans, without changing the count's connection settings.
+  Each definition reads only its own queue and `issue_backlink_issue_marks`; the migration's queue-reading functions force index reads led by `definition_id` for their calls alone, under custom or generic plans, without changing the count's connection settings.
 - **The sweep.** Once each day (UTC), under one lease across the servers, with the first attempt
   at server start. Only a completed sweep serves the day.
   After a failed sweep, a missing definition, a held lease, or a failure to acquire the lease or
@@ -965,7 +965,7 @@ two servers never count one issue at once, since each count takes that issue's o
   logged, at WARN, as
   `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
   `none` for a part that is not there. It leaves an issue the server already owes a count, and,
-  while the fill runs, an issue the fill has not reached. `backlink_count_definitions` records when
+  while the fill runs, an issue the fill has not reached. `issue_backlink_count_definitions` records when
   the last sweep started and ended, and when the first one that ended started and ended; each
   sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
   the second with its `length`.
@@ -984,7 +984,7 @@ A write that fires no trigger leaves no mark, so the counts it changed are not c
   restore and before it prints the new database's `DATABASE_URL`, and fails, printing none, when
   that mark fails; a dump made before the backlink count existed holds no stored count, and is
   restored as before, its counts filled once a server migrates it. After a restore of your own, run
-  `psql "$DATABASE_URL" -c "select backlink_mark_every_issue('restore')"` on the restored database.
+  `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
 - **A bulk load with the triggers off**, under `session_replication_role = replica` or with
   `alter table … disable trigger`: end it by running
   `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.

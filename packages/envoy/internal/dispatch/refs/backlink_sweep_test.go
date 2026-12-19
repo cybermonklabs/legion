@@ -44,7 +44,7 @@ func loseBacklinkMarks(t *testing.T, database *store.Store, write func(tx pgx.Tx
 	if marks := markIDsAbove(t, database.Pool, before); len(marks) == 0 {
 		t.Fatal("the write left no raw mark, so there is no mark for the check to lose")
 	}
-	if _, err := database.Pool.Exec(context.Background(), `delete from backlink_marks where id > $1`, before); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `delete from issue_backlink_marks where id > $1`, before); err != nil {
 		t.Fatalf("lose the write's raw marks: %v", err)
 	}
 }
@@ -192,7 +192,7 @@ func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) b
 	var firstStarted, firstEnded, lastStarted, lastEnded *time.Time
 	if err := q.QueryRow(context.Background(), `
 		select first_sweep_started_at, first_sweep_ended_at, last_sweep_started_at, last_sweep_ended_at
-		from backlink_count_definitions where id = $1
+		from issue_backlink_count_definitions where id = $1
 	`, definition).Scan(&firstStarted, &firstEnded, &lastStarted, &lastEnded); err != nil {
 		t.Fatalf("read the sweep record of definition %s: %v", definition, err)
 	}

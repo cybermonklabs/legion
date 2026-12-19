@@ -156,13 +156,13 @@ const tables = [
   // issue whose key the next row's issue takes, and a stored count would answer that issue's
   // count. The deletes below leave marks of their own, which the reset deletes last
   // (backlinkMarks).
-  "backlink_mark_queue",
-  "backlink_issue_marks",
-  "backlink_count_claims",
+  "issue_backlink_mark_queue",
+  "issue_backlink_issue_marks",
+  "issue_backlink_count_claims",
   "issue_backlink_counts",
-  "backlink_count_reports",
-  "backlink_count_definitions",
-  "backlink_marks",
+  "issue_backlink_count_reports",
+  "issue_backlink_count_definitions",
+  "issue_backlink_marks",
   "user_sessions",
   // The stored projections, queues and memos of the rows above, keyed by an issue key, a
   // priority id, a document's or a text's uuid, a session id, a person or a pull request the fake
@@ -280,7 +280,7 @@ const tables = [
 // statement that deletes from graph_tuples or graph_nodes leaves a mark there through its trigger
 // (the `backlink_counts` migration), after the closure's deletes emptied it, so the reset deletes
 // it once more after them.
-const backlinkMarks = "backlink_marks";
+const backlinkMarks = "issue_backlink_marks";
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
 // 20261119050006). No foreign key ties writing_check_events or word_questions
@@ -711,9 +711,9 @@ async function resetDatabaseOnce(): Promise<void> {
         -- write another table: the delivery tables log their own deletions into delivery_changes,
         -- a delete of a text's references or blocks owes refs_forms_owed its source, a delete of
         -- an issue, a text or a document queues search_items_queue and search_term_queue, and
-        -- each relation the backlink count reads marks its deletions into backlink_marks, through
-        -- a statement trigger (the backlink_counts migration). So a pass that emptied a table
-        -- whose deletion fires one (pg_trigger's tgtype bit 8, which a statement trigger sets
+        -- each relation the backlink count reads marks its deletions into issue_backlink_marks,
+        -- through a statement trigger (the backlink_counts migration). So a pass that emptied a
+        -- table whose deletion fires one (pg_trigger's tgtype bit 8, which a statement trigger sets
         -- too) probes again. refs_forms_owed is such a table too (refs_forms_owed_decisions_relay,
         -- migration 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
         -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue

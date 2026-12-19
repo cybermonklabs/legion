@@ -117,13 +117,13 @@ func backlinkMarkNamesByRelation() map[string]backlinkMarkNames {
 	return names
 }
 
-// backlinkMarkFunction is the source of backlink_mark_<relation>(), the function the relation's
-// insert, update and delete triggers run, as pg_proc.prosrc holds it: the text between the
-// migration's dollar quotes. It reads the statement's transition rows alone, new_rows for an
-// insert, old_rows for a delete and both for an update, and inserts at most one backlink_marks
-// row: the issues and the node pairs the rows name, each sorted in byte order and given once,
-// none when the rows name nothing. It notifies dispatch_backlink_marks only when it inserted one.
-// The migration's definition of each such function also carries
+// backlinkMarkFunction is the source of issue_backlink_mark_<relation>(), the function the
+// relation's insert, update and delete triggers run, as pg_proc.prosrc holds it: the text between
+// the migration's dollar quotes. It reads the statement's transition rows alone, new_rows for an
+// insert, old_rows for a delete and both for an update, and inserts at most one
+// issue_backlink_marks row: the issues and the node pairs the rows name, each sorted in byte order
+// and given once, none when the rows name nothing. It notifies dispatch_issue_backlink_marks only
+// when it inserted one. The migration's definition of each such function also carries
 // `set plan_cache_mode = force_generic_plan`, which pg_proc.proconfig holds and prosrc does not.
 // That setting lets each parameterized insert use a generic plan from its first execution and
 // reuse it until Postgres invalidates it, as after a schema or statistics change.
@@ -164,7 +164,7 @@ func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 	b.WriteString(backlinkMarkStatement(relation, "old_rows", "delete"))
 	b.WriteString("  end if;\n")
 	b.WriteString("  if found then\n")
-	b.WriteString("    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');\n")
+	b.WriteString("    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');\n")
 	b.WriteString("  end if;\n")
 	b.WriteString("  return null;\n")
 	b.WriteString("end ")
@@ -211,7 +211,7 @@ func backlinkMarkStatement(relation backlinkMarkedRelation, rows, op string) str
 			"                        from " + rows + " r cross join lateral (values " + strings.Join(values, ", ") + ") n (kind, id)\n" +
 			"                        where n.id is not null) p)"
 	}
-	return "    insert into public.backlink_marks (relation, op, issues, nodes)\n" +
+	return "    insert into public.issue_backlink_marks (relation, op, issues, nodes)\n" +
 		"    select tg_table_name, '" + op + "', m.issues, m.nodes\n" +
 		"    from (select " + issues + " as issues,\n" +
 		"                 " + nodes + " as nodes) m\n" +
@@ -226,16 +226,16 @@ func guarded(name backlinkMarkedName) string {
 	return "case when " + name.when + " then " + name.id + " end"
 }
 
-// backlinkMarkTruncateSource is the source of backlink_mark_truncate(), the function every marked
-// relation's truncate trigger runs, before the relation is emptied: one mark naming every issue,
-// read before a truncate of issues itself empties it, since a truncate leaves no rows to name what
-// it removed. The worker counts each of them again, so a truncate of any one relation needs no
-// sweep.
+// backlinkMarkTruncateSource is the source of issue_backlink_mark_truncate(), the function every
+// marked relation's truncate trigger runs, before the relation is emptied: one mark naming every
+// issue, read before a truncate of issues itself empties it, since a truncate leaves no rows to
+// name what it removed. The worker counts each of them again, so a truncate of any one relation
+// needs no sweep.
 const backlinkMarkTruncateSource = `
 begin
-  insert into public.backlink_marks (relation, op, issues, nodes)
+  insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
-  perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
   return null;
 end `
 
@@ -246,8 +246,8 @@ end `
 // write through the parent through the parent's. Postgres takes transition tables only on a
 // trigger of one event, so insert, update and delete are three triggers running one function.
 func backlinkMarkTriggers(relation backlinkMarkedRelation, table string) string {
-	function := "public.backlink_mark_" + relation.name + "()"
-	name := "backlink_mark_" + relation.name
+	function := "public.issue_backlink_mark_" + relation.name + "()"
+	name := "issue_backlink_mark_" + relation.name
 	return "create trigger " + name + "_insert after insert on public." + table + "\n" +
 		"  referencing new table as new_rows\n" +
 		"  for each statement execute function " + function + ";\n" +
@@ -258,5 +258,5 @@ func backlinkMarkTriggers(relation backlinkMarkedRelation, table string) string 
 		"  referencing old table as old_rows\n" +
 		"  for each statement execute function " + function + ";\n" +
 		"create trigger " + name + "_truncate before truncate on public." + table + "\n" +
-		"  for each statement execute function public.backlink_mark_truncate();\n"
+		"  for each statement execute function public.issue_backlink_mark_truncate();\n"
 }

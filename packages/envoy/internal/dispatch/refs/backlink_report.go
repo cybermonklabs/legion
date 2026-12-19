@@ -17,8 +17,8 @@ import (
 
 // The report of the count kept in the background. Once a minute each process reports how long
 // the oldest mark of its definition that no count has acknowledged has waited: as a row of
-// backlink_count_reports, as the gauge envoy_dispatch_backlink_mark_oldest_seconds and as a line
-// the queue-age alert reads; and it refreshes its definition's seen_at, so a definition a live
+// issue_backlink_count_reports, as the gauge envoy_dispatch_backlink_mark_oldest_seconds and as a
+// line the queue-age alert reads; and it refreshes its definition's seen_at, so a definition a live
 // process holds is never retired (retireBacklinkDefinitions), whatever its worker does. It counts
 // nothing and takes no lease: each process reports its own queue, so two processes write two rows
 // and two lines a minute. Each report is two transactions:
@@ -74,15 +74,15 @@ var backlinkQueueAgeSQL string
 // shared inbox that no distribution has moved yet and those pending in its own queue, and of its
 // issue marks, null where there is none, each with how many there are. Neither reads another
 // definition's rows: each reads the definition's own through a function of migration
-// 20261207084500 that sets enable_seqscan = off for its call alone (backlink_queue_oldest,
-// backlink_issue_marks_oldest), which the fixed query does not call.
+// 20261207084500 that sets enable_seqscan = off for its call alone (issue_backlink_queue_oldest,
+// issue_backlink_issue_marks_oldest), which the fixed query does not call.
 const (
 	backlinkOldestUntakenSQL = `
-		select least((select m.at from public.backlink_marks m order by m.at limit 1), q.oldest_at),
-			(select pg_catalog.count(*) from public.backlink_marks) + q.marks
-		from public.backlink_queue_oldest($1) q`
+		select least((select m.at from public.issue_backlink_marks m order by m.at limit 1), q.oldest_at),
+			(select pg_catalog.count(*) from public.issue_backlink_marks) + q.marks
+		from public.issue_backlink_queue_oldest($1) q`
 	backlinkOldestIssueMarkSQL = `
-		select i.oldest_at, i.marks from public.backlink_issue_marks_oldest($1) i`
+		select i.oldest_at, i.marks from public.issue_backlink_issue_marks_oldest($1) i`
 )
 
 const (
@@ -243,7 +243,7 @@ func (r *BacklinkReporter) recordOnce(ctx context.Context, definition string) (b
 	}
 	// (c) The row.
 	if _, err := tx.Exec(ctx, `
-		insert into public.backlink_count_reports (definition_id, process, reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken)
+		insert into public.issue_backlink_count_reports (definition_id, process, reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken)
 		values ($1, $2, $3, $4, $5, $6, $7)
 	`, definition, r.identity.process, queue.at, queue.workerAge, queue.queryAge, queue.issueMarks, queue.marksUntaken); err != nil {
 		return queue, fmt.Errorf("record the backlink count queue of definition %s: %w", definition, err)
@@ -264,11 +264,11 @@ func (r *BacklinkReporter) refresh(ctx context.Context, definition string) error
 	}
 	defer tx.Rollback(context.Background())
 	if _, err := tx.Exec(ctx, `
-		delete from public.backlink_count_reports where definition_id = $1 and reported_at < pg_catalog.now() - `+backlinkReportsKept+`
+		delete from public.issue_backlink_count_reports where definition_id = $1 and reported_at < pg_catalog.now() - `+backlinkReportsKept+`
 	`, definition); err != nil {
 		return fmt.Errorf("delete the old report rows of backlink count definition %s: %w", definition, err)
 	}
-	if _, err := tx.Exec(ctx, `update public.backlink_count_definitions set seen_at = pg_catalog.now() where id = $1`, definition); err != nil {
+	if _, err := tx.Exec(ctx, `update public.issue_backlink_count_definitions set seen_at = pg_catalog.now() where id = $1`, definition); err != nil {
 		return fmt.Errorf("record the sight of backlink count definition %s: %w", definition, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

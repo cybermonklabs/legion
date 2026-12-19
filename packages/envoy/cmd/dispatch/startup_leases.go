@@ -139,8 +139,8 @@ func (startup *startupState) openLeasePool() {
 	//     duty.Hold, which delivery.StartIntakes takes), the Legion state intake (likewise under
 	//     its own durable's hold, legion.StartIntake) and the backlink count's mark loop and fill
 	//     (each raw mark the mark loop takes `for update skip locked`, and each issue either counts
-	//     by its row of backlink_count_claims, `for update skip locked`, which the workers of every
-	//     definition share).
+	//     by its row of issue_backlink_count_claims, `for update skip locked`, which the workers of
+	//     every definition share).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction

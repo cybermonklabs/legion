@@ -24,16 +24,16 @@ import (
 // the raw marks and the issue marks it keeps (requireBacklinkReadsBounded).
 
 // definitionRows is how many rows definition holds in each table that keys its rows by a
-// definition, by table: its row of backlink_count_definitions, and its rows of each table of the
-// count with a definition_id column (its stored counts, its issue marks, its queue of raw marks and
-// its report rows), each such table found in the catalog.
+// definition, by table: its row of issue_backlink_count_definitions, and its rows of each table of
+// the count with a definition_id column (its stored counts, its issue marks, its queue of raw marks
+// and its report rows), each such table found in the catalog.
 func definitionRows(t *testing.T, q store.Queryer, definition string) map[string]int {
 	t.Helper()
 	ctx := context.Background()
 	tables, err := q.Query(ctx, `
 		select c.relname::text from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relkind = 'r' and (c.relname like 'backlink\_%' or c.relname like 'issue\_backlink\_%')
+		where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'issue\_backlink\_%'
 		and exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = c.oid and a.attname = 'definition_id' and not a.attisdropped)
 		order by c.relname
 	`)
@@ -52,7 +52,7 @@ func definitionRows(t *testing.T, q store.Queryer, definition string) map[string
 		}
 		rows[table] = n
 	}
-	count("backlink_count_definitions", "id")
+	count("issue_backlink_count_definitions", "id")
 	for _, table := range names {
 		count(table, "definition_id")
 	}
@@ -60,7 +60,7 @@ func definitionRows(t *testing.T, q store.Queryer, definition string) map[string
 }
 
 // definitionMarkRows is how many rows definition holds of raw mark mark beside the raw marks,
-// read through q: its rows of each table whose name begins backlink_mark_ and that has both a
+// read through q: its rows of each table whose name begins issue_backlink_mark_ and that has both a
 // definition_id and a mark_id column, its queue of the raw marks it has not taken, each such table
 // found in the catalog.
 func definitionMarkRows(t *testing.T, q store.Queryer, definition string, mark int64) int {
@@ -69,7 +69,7 @@ func definitionMarkRows(t *testing.T, q store.Queryer, definition string, mark i
 	tables, err := q.Query(ctx, `
 		select c.relname::text from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'backlink\_mark\_%'
+		where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'issue\_backlink\_mark\_%'
 		and exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = c.oid and a.attname = 'definition_id' and not a.attisdropped)
 		and exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = c.oid and a.attname = 'mark_id' and not a.attisdropped)
 		order by c.relname
@@ -110,7 +110,7 @@ func filledBacklinkWorker(t *testing.T, database *store.Store, name string) *Bac
 func departBacklinkDefinition(t *testing.T, database *store.Store, definition string) {
 	t.Helper()
 	if tag, err := database.Pool.Exec(context.Background(), `
-		update backlink_count_definitions set seen_at = now() - interval '3 days' where id = $1
+		update issue_backlink_count_definitions set seen_at = now() - interval '3 days' where id = $1
 	`, definition); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("date the last sight of definition %s three days back: %v (%d rows)", definition, err, tag.RowsAffected())
 	}
@@ -136,18 +136,18 @@ func departedBacklinkDefinition(t *testing.T, database *store.Store, name string
 const backlinkBoundMargin = 10
 
 // backlinkMarkTablesReadSQL is how many rows the database's backends have read from each table
-// whose name begins backlink_mark, the raw marks and the tables beside them, by a sequential scan
-// or fetched through an index, as the statistics hold them.
+// whose name begins issue_backlink_mark, the raw marks and the tables beside them, by a sequential
+// scan or fetched through an index, as the statistics hold them.
 const backlinkMarkTablesReadSQL = `
 	select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint
-	from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname like 'backlink\_mark%'`
+	from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname like 'issue\_backlink\_mark%'`
 
 // backlinkOwedTablesReadSQL is backlinkMarkTablesReadSQL with the issue marks too, so it counts the
 // rows read from every table that holds what a definition owes.
 const backlinkOwedTablesReadSQL = `
 	select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint
 	from pg_catalog.pg_stat_user_tables
-	where schemaname = 'public' and (relname like 'backlink\_mark%' or relname = 'backlink_issue_marks')`
+	where schemaname = 'public' and (relname like 'issue\_backlink\_mark%' or relname = 'issue_backlink_issue_marks')`
 
 // backlinkOneConnection is a pool of one connection over database, closed when the check ends:
 // the passes a check measures run on it, so the statistics its measurements flush are theirs.
@@ -227,7 +227,7 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 	t.Helper()
 	ctx := context.Background()
 	var restore []string
-	for _, table := range []string{"backlink_mark_queue", "backlink_issue_marks"} {
+	for _, table := range []string{"issue_backlink_mark_queue", "issue_backlink_issue_marks"} {
 		name := pgx.Identifier{"public", table}.Sanitize()
 		var enabled *bool
 		if err := database.Pool.QueryRow(ctx, `
@@ -294,7 +294,7 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		t.Helper()
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 			execFixture(t, tx, fmt.Sprintf("mark %s %d times", issue, n),
-				`select backlink_mark_issues(array[$1]::text[], 'check') from generate_series(1, $2::int)`, issue, n)
+				`select issue_backlink_mark_issues(array[$1]::text[], 'check') from generate_series(1, $2::int)`, issue, n)
 		})
 		for {
 			moved, err := live.distribute(ctx)
@@ -322,9 +322,9 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		mark(retained)
 		takeBacklinks(t, retainer)
 		mark(retained)
-		analyze("backlink_mark_queue")
+		analyze("issue_backlink_mark_queue")
 		takeBacklinks(t, live)
-		analyze("backlink_issue_marks")
+		analyze("issue_backlink_issue_marks")
 		settleBacklinks(t, database, live)
 		untaken, issueMarks := backlinkOwed(t, database.Pool, departed)
 		if untaken < int64(retained) {
@@ -731,7 +731,7 @@ func TestEachStopOnTheWayToTheIssueMarksKeepsTheMark(t *testing.T) {
 	issueMarks := func() int {
 		var n int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from backlink_issue_marks where definition_id = $1 and mark_id = $2
+			select count(*) from issue_backlink_issue_marks where definition_id = $1 and mark_id = $2
 		`, live.Definition, mark).Scan(&n); err != nil {
 			t.Fatalf("read B's issue marks of the write's raw mark: %v", err)
 		}
@@ -799,11 +799,11 @@ func TestARetiredDefinitionFillsAgainOnReturn(t *testing.T) {
 	takeBacklinks(t, oldWorker)
 	citeFromTheComment(t, database, seed, "ACME-5")
 	settleBacklinks(t, database, other)
-	if rows := definitionRows(t, database.Pool, definition.ID); rows["backlink_issue_marks"] == 0 || rows["backlink_mark_queue"] != 1 {
+	if rows := definitionRows(t, database.Pool, definition.ID); rows["issue_backlink_issue_marks"] == 0 || rows["issue_backlink_mark_queue"] != 1 {
 		t.Fatalf("before its retirement the definition holds the rows %v, want issue marks of the first write and its queue's row of the second", rows)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		update backlink_count_definitions set seen_at = case id when $1 then now() - interval '7 days 1 minute' else now() - interval '6 days' end
+		update issue_backlink_count_definitions set seen_at = case id when $1 then now() - interval '7 days 1 minute' else now() - interval '6 days' end
 	`, definition.ID); err != nil {
 		t.Fatalf("date the definitions' last sight: %v", err)
 	}
@@ -816,7 +816,7 @@ func TestARetiredDefinitionFillsAgainOnReturn(t *testing.T) {
 	if kept != 0 {
 		t.Errorf("the retired definition keeps the rows %v", rows)
 	}
-	if rows := definitionRows(t, database.Pool, other.Definition); rows["backlink_count_definitions"] != 1 || rows["issue_backlink_counts"] == 0 {
+	if rows := definitionRows(t, database.Pool, other.Definition); rows["issue_backlink_count_definitions"] != 1 || rows["issue_backlink_counts"] == 0 {
 		t.Errorf("the definition seen six days ago keeps the rows %v, want its row and its stored counts", rows)
 	}
 	if marks := markIDsAbove(t, database.Pool, mark); len(marks) != 0 {
