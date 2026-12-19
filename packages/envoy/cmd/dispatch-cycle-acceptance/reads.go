@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 )
 
 // The statements collect and the probe run on the instance through the read login. Each names
@@ -16,16 +18,6 @@ import (
 // text names no measured index's table, and each reads the catalog, the statistics views, the
 // write counts or legion_read.activity(): no row of embeddings or meaning_vectors.
 const (
-	// sqlAges is each relation the freeze may vacuum (hnswfreeze.FreezePopulation's kinds, r, m
-	// and t, never a shared catalog), with the older of its own and its TOAST table's age. It names
-	// each relation as the freeze's lines do, format('%I.%I', schema, name), so a reading and its
-	// relation's lines share one name, a name that needs quotes included.
-	sqlAges = `select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text,
-       greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0))::bigint
-  from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  left join pg_class t on t.oid = c.reltoastrelid
- where c.relkind in ('r', 'm', 't') and not c.relisshared
- order by 1`
 	// sqlSharedAges is each catalog shared by every database, which the check reports and does not
 	// judge.
 	sqlSharedAges = `select n.nspname || '.' || c.relname, c.relkind::text, age(c.relfrozenxid)::bigint
@@ -77,6 +69,30 @@ const (
 	sqlRelationExists = `select to_regclass($1) is not null`
 	sqlFunctionExists = `select to_regprocedure($1) is not null`
 )
+
+// sqlAges is each relation the freeze may vacuum and the TOAST table of each, with the older of its
+// own and its TOAST table's age (hnswfreeze.Age). Its relations are hnswfreeze.FreezePopulation's,
+// asked of Dispatch's login ($1) by populationOf, so it holds no temporary table, no shared catalog
+// and no relation that login may not vacuum, none of which the freeze vacuums. It names each
+// relation as the freeze's lines do, format('%I.%I', schema, name), so a reading and its relation's
+// lines share one name, a name that needs quotes included.
+var sqlAges = `with population as (
+	select c.oid, c.reltoastrelid from pg_catalog.pg_class c where ` + populationOf(hnswfreeze.FreezePopulation) + `)
+select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text, ` + hnswfreeze.Age + `
+  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
+ where c.oid in (select oid from population union all select reltoastrelid from population)
+ order by 1`
+
+// populationOf is population, hnswfreeze.FreezePopulation, with each privilege it asks of the
+// session's own login asked of the login that $1 names instead: the check reads through the read
+// login, and what the freeze may vacuum is what Dispatch's login may.
+func populationOf(population string) string {
+	for _, call := range []string{"pg_catalog.has_table_privilege(", "pg_catalog.pg_has_role("} {
+		population = strings.ReplaceAll(population, call, call+"$1::name, ")
+	}
+	return population
+}
 
 // writeCountsTriggers are the write counts' three triggers, whose comments record their coverage
 // start.
@@ -130,10 +146,12 @@ func (l *statementLog) all() []Statement {
 	return append([]Statement(nil), l.statements...)
 }
 
-// reader runs the check's reads on q, recording each in log.
+// reader runs the check's reads on q, recording each in log. login is Dispatch's database login,
+// whose freeze's relations the daily ages read.
 type reader struct {
-	q   querier
-	log *statementLog
+	q     querier
+	log   *statementLog
+	login string
 }
 
 func (r reader) query(ctx context.Context, purpose, sql string, args ...any) (pgx.Rows, error) {
@@ -146,11 +164,12 @@ func (r reader) queryRow(ctx context.Context, purpose, sql string, args ...any) 
 	return r.q.QueryRow(ctx, sql, args...)
 }
 
-// ages reads the daily ages: each relation the freeze may vacuum, and the shared catalogs.
+// ages reads the daily ages: each relation the freeze may vacuum as r.login and its TOAST table,
+// and the shared catalogs.
 func (r reader) ages(ctx context.Context) (ages, shared []AgeReading, err error) {
-	read := func(purpose, sql string) ([]AgeReading, error) {
+	read := func(purpose, sql string, args ...any) ([]AgeReading, error) {
 		at := time.Now().UTC()
-		rows, err := r.query(ctx, purpose, sql)
+		rows, err := r.query(ctx, purpose, sql, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +182,7 @@ func (r reader) ages(ctx context.Context) (ages, shared []AgeReading, err error)
 		}
 		return readings, err
 	}
-	if ages, err = read("daily ages", sqlAges); err != nil {
+	if ages, err = read("daily ages", sqlAges, r.login); err != nil {
 		return nil, nil, fmt.Errorf("read the relations' ages: %w", err)
 	}
 	if shared, err = read("daily shared ages", sqlSharedAges); err != nil {

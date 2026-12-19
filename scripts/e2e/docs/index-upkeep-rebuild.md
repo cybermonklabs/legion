@@ -64,7 +64,7 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 
 ## The wrong builds
 
-`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes the wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`): the twenty-five Verification's negative control names and `cleanup-without-index-cleanup`, each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
+`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes the wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`): the twenty-six wrong builds Verification's negative control names, each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay, and the driver too where the table says so, and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.

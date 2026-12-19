@@ -221,7 +221,7 @@ func TestCollectRefusesAMissingPrivateName(t *testing.T) {
 	full := collectOptions{output: "/tmp/record", deadline: 20 * time.Hour, project: "example-project", instance: "example-instance",
 		logFilter: `resource.type="k8s_container"`, instanceLogFilter: `resource.type="cloudsql_database"`, apiURL: "https://dispatch.internal.example",
 		apiTokenFile: "/tmp/token", copyRun: "/tmp/copy.json", release: "0000000000000000000000000000000000000001", deployAt: "2026-12-22T00:30:00Z",
-		table: "public.embeddings", database: "dispatch", watchInterval: 12 * time.Second, poll: time.Minute}
+		table: "public.embeddings", database: "dispatch", dispatchLogin: "dispatch", watchInterval: 12 * time.Second, poll: time.Minute}
 	if err := full.validate(); err != nil {
 		t.Fatalf("a complete set of flags was refused: %v", err)
 	}

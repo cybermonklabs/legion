@@ -64,8 +64,8 @@ type AgeReading struct {
 	Age  int64  `json:"age"`
 }
 
-// Ages is the daily catalog reads: each relation the freeze may vacuum, as pg_class lists it with
-// relisshared false, read once each UTC day; or, for shared-ages.json, the shared catalogs.
+// Ages is the daily catalog reads: each relation the freeze may vacuum as Dispatch's login and its
+// TOAST table (sqlAges), read once each UTC day; or, for shared-ages.json, the shared catalogs.
 type Ages struct {
 	Readings []AgeReading `json:"readings"`
 }

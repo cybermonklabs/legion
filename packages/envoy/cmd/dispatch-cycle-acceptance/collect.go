@@ -47,7 +47,7 @@ var identifiedKinds = []struct{ kind, embeddingsKind string }{
 type collectOptions struct {
 	output, project, instance, database, table, logFilter, instanceLogFilter string
 	apiURL, apiTokenFile, copyRun, release, deployAt, accessTokenFile        string
-	searchWords                                                              string
+	searchWords, dispatchLogin                                               string
 	deadline, watchInterval, poll                                            time.Duration
 }
 
@@ -56,6 +56,7 @@ func collectFlags(flags *flag.FlagSet) *collectOptions {
 	flags.StringVar(&o.project, "project", "", "collect: the Google Cloud project of the instance and the logs (required)")
 	flags.StringVar(&o.instance, "instance", "", "collect: the Cloud SQL instance's id (required)")
 	flags.StringVar(&o.database, "database", "dispatch", "collect: the database the server serves")
+	flags.StringVar(&o.dispatchLogin, "dispatch-login", "dispatch", "collect: the server's database login, whose freeze's relations the daily ages read")
 	flags.StringVar(&o.table, "table", "public.embeddings", "collect: the named table whose first cycle the record follows")
 	flags.StringVar(&o.logFilter, "log-filter", "", "collect: the Cloud Logging filter of the server's own lines (required)")
 	flags.StringVar(&o.instanceLogFilter, "instance-log-filter", "", "collect: the Cloud Logging filter of the instance's PostgreSQL log (required)")
@@ -77,6 +78,7 @@ func (o collectOptions) validate() error {
 		{"--output", o.output}, {"--project", o.project}, {"--instance", o.instance}, {"--log-filter", o.logFilter},
 		{"--instance-log-filter", o.instanceLogFilter}, {"--api-url", o.apiURL}, {"--api-token-file", o.apiTokenFile},
 		{"--copy-run", o.copyRun}, {"--release", o.release}, {"--deploy-at", o.deployAt}, {"--table", o.table}, {"--database", o.database},
+		{"--dispatch-login", o.dispatchLogin},
 	} {
 		if strings.TrimSpace(flag.value) == "" {
 			missing = append(missing, flag.name)
@@ -570,7 +572,7 @@ func runCollect(ctx context.Context, o collectOptions, stdout io.Writer) error {
 			return fmt.Errorf("read %s: %w", fileState, err)
 		}
 	}
-	c.read = reader{q: pool, log: &statementLog{statements: c.state.Statements}}
+	c.read = reader{q: pool, log: &statementLog{statements: c.state.Statements}, login: o.dispatchLogin}
 	if c.state.LinesTo.IsZero() {
 		c.state.LinesTo = c.deployAt
 	}
