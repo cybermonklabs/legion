@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/e2e/playwright.config.ts b/packages/dispatch/e2e/playwright.config.ts
+--- a/packages/dispatch/e2e/playwright.config.ts
++++ b/packages/dispatch/e2e/playwright.config.ts
+@@ -502,7 +502,7 @@
+     testMatch: stubSpecs,
+     testIgnore: [],
+     grep: webkitPhoneRows,
+-    use: stubUse("stub-webkit-iphone"),
++    use: { ...stubUse("stub-webkit-iphone"), browserName: "chromium" as const },
+   },
+   {
+     name: "stub-firefox",

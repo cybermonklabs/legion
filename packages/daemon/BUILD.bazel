@@ -1,8 +1,10 @@
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -45,13 +47,20 @@ rig_binaries(
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads. merge-group-placement: the build ran only in the merge
-# group and the daily run before the graph chose CI's work, as the image job of the suite whose
-# tests need an image built at the head, and keeps that placement, which is no hold.
+# data hold only files the build reads. The build's one cache source is the registry cache that
+# worker-image.yaml's build writes on main, read at the digest that build saved under main's
+# Actions cache scope and never by a tag: a test-x86_64 leg restores that digest into
+# WORKER_IMAGE_CACHE_DIGEST, which the target inherits with GITHUB_REPOSITORY, and the wrapper names
+# `--cache-from type=registry,ref=ghcr.io/<GITHUB_REPOSITORY>/worker-image-cache@<digest>`, a
+# public package it pulls with no login; with no digest, every step builds. merge-group-placement:
+# the build ran only in the merge group and the daily run before the graph chose CI's work, as the
+# image job of the suite whose tests need an image built at the head, and keeps that placement,
+# which is no hold.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
 # keep
 step_test(
     name = "worker_image",
-    timeout = "eternal",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 925.1 s
     command = [
         "bash",
         "packages/daemon/worker-image.sh",
@@ -119,9 +128,11 @@ step_test(
     ],
     deadline = 3600,
     env_inherit = [
+        "GITHUB_REPOSITORY",
         "HOME",
         "PI_ENVOY_VERSION",
         "PI_LEGION_VERSION",
+        "WORKER_IMAGE_CACHE_DIGEST",
     ],
     tags = [
         "merge-group-placement",
@@ -146,6 +157,7 @@ sh_library(
 # keep
 harness_test(
     name = "worker_image_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "worker-image.test.sh",
     data = [
         "worker-image.sh",
@@ -164,7 +176,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 156.4 s
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -190,59 +202,290 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
+# The nogo vet of this module (bazel/go/vet.bzl) under the e2e tag, which its live proofs (the Stage
+# 4a harness among them) and their drivers carry and only their tagged tests build: for the leg's
+# platform and for darwin/arm64.
 # keep
-step_test(
-    name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
+go_vet(
+    name = "nogo",
     data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
+        "//packages/daemon/cmd/legion:legion_test_vet",
+        "//packages/daemon/internal/admit:admit_test_vet",
+        "//packages/daemon/internal/agenthistory:agenthistory_test_vet",
+        "//packages/daemon/internal/alertline:alertline_test_vet",
+        "//packages/daemon/internal/answer:answer_test_vet",
+        "//packages/daemon/internal/answerloop:answerloop_test_vet",
+        "//packages/daemon/internal/api:api_test_vet",
+        "//packages/daemon/internal/appauth:appauth_test_vet",
+        "//packages/daemon/internal/backoff:backoff_test_vet",
+        "//packages/daemon/internal/blockers:blockers_test_vet",
+        "//packages/daemon/internal/bootprobe:bootprobe_test_vet",
+        "//packages/daemon/internal/capabilities:capabilities_test_vet",
+        "//packages/daemon/internal/cipher:cipher_test_vet",
+        "//packages/daemon/internal/claim:claim_test_vet",
+        "//packages/daemon/internal/classify:classify_test_vet",
+        "//packages/daemon/internal/claudebridge:claudebridge_test_vet",
+        "//packages/daemon/internal/claudelaunch:claudelaunch_test_vet",
+        "//packages/daemon/internal/clock/clocktest:clocktest_test_vet",
+        "//packages/daemon/internal/config:config_test_vet",
+        "//packages/daemon/internal/controller:controller_test_vet",
+        "//packages/daemon/internal/credential:credential_test_vet",
+        "//packages/daemon/internal/daemon:daemon_test_vet",
+        "//packages/daemon/internal/dispatch:dispatch_test_vet",
+        "//packages/daemon/internal/dispatchtool:dispatchtool_test_vet",
+        "//packages/daemon/internal/envlisting:envlisting_test_vet",
+        "//packages/daemon/internal/execfile:execfile_test_vet",
+        "//packages/daemon/internal/experiment:experiment_test_vet",
+        "//packages/daemon/internal/fault:fault_test_vet",
+        "//packages/daemon/internal/fixtureenv:fixtureenv_test_vet",
+        "//packages/daemon/internal/fixturegit:fixturegit_test_vet",
+        "//packages/daemon/internal/fleetalert:fleetalert_test_vet",
+        "//packages/daemon/internal/ghbranch:ghbranch_test_vet",
+        "//packages/daemon/internal/ghconfig:ghconfig_test_vet",
+        "//packages/daemon/internal/ghrepo:ghrepo_test_vet",
+        "//packages/daemon/internal/ghroute:ghroute_test_vet",
+        "//packages/daemon/internal/ghtool:ghtool_test_vet",
+        "//packages/daemon/internal/githubproxy:githubproxy_test_vet",
+        "//packages/daemon/internal/githubrest:githubrest_test_vet",
+        "//packages/daemon/internal/githubtest:githubtest_test_vet",
+        "//packages/daemon/internal/intake:intake_test_vet",
+        "//packages/daemon/internal/issuelock:issuelock_test_vet",
+        "//packages/daemon/internal/launcher:launcher_test_vet",
+        "//packages/daemon/internal/leakguard:leakguard_test_vet",
+        "//packages/daemon/internal/lookpath:lookpath_test_vet",
+        "//packages/daemon/internal/memoryguard:memoryguard_test_vet",
+        "//packages/daemon/internal/modeltoken:modeltoken_test_vet",
+        "//packages/daemon/internal/natsauth:natsauth_test_vet",
+        "//packages/daemon/internal/notify:notify_test_vet",
+        "//packages/daemon/internal/notify/publishfixture:publishfixture_test_vet",
+        "//packages/daemon/internal/ompdirs:ompdirs_test_vet",
+        "//packages/daemon/internal/omplaunch:omplaunch_test_vet",
+        "//packages/daemon/internal/omprpc:omprpc_test_vet",
+        "//packages/daemon/internal/ompsessions:ompsessions_test_vet",
+        "//packages/daemon/internal/paneuser:paneuser_test_vet",
+        "//packages/daemon/internal/pause:pause_test_vet",
+        "//packages/daemon/internal/phase:phase_test_vet",
+        "//packages/daemon/internal/plan:plan_test_vet",
+        "//packages/daemon/internal/platform/pg:pg_test_vet",
+        "//packages/daemon/internal/pods:pods_test_vet",
+        "//packages/daemon/internal/podsafety:podsafety_test_vet",
+        "//packages/daemon/internal/procgroup:procgroup_test_vet",
+        "//packages/daemon/internal/programbound:programbound_test_vet",
+        "//packages/daemon/internal/projection:projection_test_vet",
+        "//packages/daemon/internal/promptrefs:promptrefs_test_vet",
+        "//packages/daemon/internal/prompts:prompts_test_vet",
+        "//packages/daemon/internal/record:record_test_vet",
+        "//packages/daemon/internal/redact:redact_test_vet",
+        "//packages/daemon/internal/registry:registry_test_vet",
+        "//packages/daemon/internal/registrywrite:registrywrite_test_vet",
+        "//packages/daemon/internal/reopenreport:reopenreport_test_vet",
+        "//packages/daemon/internal/repocache:repocache_test_vet",
+        "//packages/daemon/internal/repocache/fakegcs:fakegcs_test_vet",
+        "//packages/daemon/internal/reviewround:reviewround_test_vet",
+        "//packages/daemon/internal/rolefile:rolefile_test_vet",
+        "//packages/daemon/internal/runtime:runtime_test_vet",
+        "//packages/daemon/internal/runtime/fake:fake_test_vet",
+        "//packages/daemon/internal/runtime/sandbox:sandbox_test_vet",
+        "//packages/daemon/internal/runtime/shellprefix:shellprefix_test_vet",
+        "//packages/daemon/internal/runtime/tmux:tmux_test_vet",
+        "//packages/daemon/internal/runtime/workerbin:workerbin_test_vet",
+        "//packages/daemon/internal/sessionproxy:sessionproxy_test_vet",
+        "//packages/daemon/internal/shim:shim_test_vet",
+        "//packages/daemon/internal/shimwire:shimwire_test_vet",
+        "//packages/daemon/internal/signals:signals_test_vet",
+        "//packages/daemon/internal/store:store_test_vet",
+        "//packages/daemon/internal/store/migrations:migrations_test_vet",
+        "//packages/daemon/internal/store/storetext:storetext_test_vet",
+        "//packages/daemon/internal/stream:stream_test_vet",
+        "//packages/daemon/internal/subreaper:subreaper_test_vet",
+        "//packages/daemon/internal/supervise:supervise_test_vet",
+        "//packages/daemon/internal/termsafe:termsafe_test_vet",
+        "//packages/daemon/internal/testbin:testbin_test_vet",
+        "//packages/daemon/internal/testbuild:testbuild_test_vet",
+        "//packages/daemon/internal/testdoc:testdoc_test_vet",
+        "//packages/daemon/internal/testenvoy:testenvoy_test_vet",
+        "//packages/daemon/internal/testfifo:testfifo_test_vet",
+        "//packages/daemon/internal/testgolden:testgolden_test_vet",
+        "//packages/daemon/internal/testkernel:testkernel_test_vet",
+        "//packages/daemon/internal/testnats:testnats_test_vet",
+        "//packages/daemon/internal/testpg:testpg_test_vet",
+        "//packages/daemon/internal/testpg/pgplan:pgplan_test_vet",
+        "//packages/daemon/internal/testpg/testdb:testdb_test_vet",
+        "//packages/daemon/internal/testport:testport_test_vet",
+        "//packages/daemon/internal/testtmp:testtmp_test_vet",
+        "//packages/daemon/internal/testtypes:testtypes_test_vet",
+        "//packages/daemon/internal/textcheck:textcheck_test_vet",
+        "//packages/daemon/internal/timewords:timewords_test_vet",
+        "//packages/daemon/internal/volumestat:volumestat_test_vet",
+        "//packages/daemon/internal/wait:wait_test_vet",
+        "//packages/daemon/internal/wakepace:wakepace_test_vet",
+        "//packages/daemon/internal/websearch:websearch_test_vet",
+        "//packages/daemon/internal/workflow:workflow_test_vet",
+        "//packages/daemon/internal/workspace:workspace_test_vet",
+        "//packages/daemon/internal/xdgstate:xdgstate_test_vet",
+        "//packages/daemon/internal/yamlerr:yamlerr_test_vet",
     ],
-    deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    libraries = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
+        "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/answerloop",
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/apifixture",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/cipher",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/envlisting",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/fleetalert",
+        "//packages/daemon/internal/ghbranch",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghroute",
+        "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/githubproxy",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcher/reviewclonereplay",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/modeltoken",
+        "//packages/daemon/internal/natsauth",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishcapture",
+        "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/omprpc",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/paneuser/paneusertest",
+        "//packages/daemon/internal/pause",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/pods",
+        "//packages/daemon/internal/podsafety",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/projection",
+        "//packages/daemon/internal/promptrefs",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/registrywrite",
+        "//packages/daemon/internal/reopenreport",
+        "//packages/daemon/internal/repocache",
+        "//packages/daemon/internal/repocache/fakegcs",
+        "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs",
+        "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/sandbox",
+        "//packages/daemon/internal/runtime/sandbox/rolegitconfig",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/runtime/tmux",
+        "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/startwalk",
+        "//packages/daemon/internal/stateevent",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/noticelog",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/subreaper",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/supervise/supervisetest",
+        "//packages/daemon/internal/termsafe",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbinary",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testdoc",
+        "//packages/daemon/internal/testenvoy",
+        "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testgolden",
+        "//packages/daemon/internal/testkernel",
+        "//packages/daemon/internal/testlaunch",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/claimseed",
+        "//packages/daemon/internal/testpg/commitfixture",
+        "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testrank",
+        "//packages/daemon/internal/testrollback",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testtypes",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck",
+        "//packages/daemon/internal/timewords",
+        "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workspace",
+        "//packages/daemon/internal/xdgstate",
+        "//packages/daemon/internal/yamlerr",
     ],
-)
-
-# Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
-# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = ["exclusive"],
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": ["e2e"],
+        "host": ["e2e"],
+    },
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go version, which is
-# that gofmt's.
+# files in its runfiles, with the declared gofmt (the SDK's, which go.work selects).
 # keep
-harness_test(
+tool_harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
+    data = [":tree"],
+    tools = ["gofmt"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
@@ -429,6 +672,7 @@ filegroup(
         "//packages/daemon/internal/ghroute:all_files",
         "//packages/daemon/internal/ghroute/ghroutetest:all_files",
         "//packages/daemon/internal/ghtool:all_files",
+        "//packages/daemon/internal/githubproxy:all_files",
         "//packages/daemon/internal/githubrest:all_files",
         "//packages/daemon/internal/githubtest:all_files",
         "//packages/daemon/internal/intake:all_files",
@@ -502,6 +746,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlaunch:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
@@ -592,6 +837,7 @@ filegroup(
         "//packages/daemon/internal/ghroute:context_files",
         "//packages/daemon/internal/ghroute/ghroutetest:context_files",
         "//packages/daemon/internal/ghtool:context_files",
+        "//packages/daemon/internal/githubproxy:context_files",
         "//packages/daemon/internal/githubrest:context_files",
         "//packages/daemon/internal/githubtest:context_files",
         "//packages/daemon/internal/intake:context_files",
@@ -665,6 +911,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:context_files",
         "//packages/daemon/internal/testgolden:context_files",
         "//packages/daemon/internal/testkernel:context_files",
+        "//packages/daemon/internal/testlaunch:context_files",
         "//packages/daemon/internal/testlog:context_files",
         "//packages/daemon/internal/testnats:context_files",
         "//packages/daemon/internal/testnkeys:context_files",
@@ -702,6 +949,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -717,14 +965,17 @@ exports_files(
 # The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
 # command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
 # `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# The legion release path check lists legion's packages with the declared go in the tree of its
+# declared files (source_tree_git), so these sources must be all of what legion builds from for
+# every release target.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
