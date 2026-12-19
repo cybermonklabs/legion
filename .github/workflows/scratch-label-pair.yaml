@@ -1,0 +1,845 @@
+# Never merged: INFRA-8857's label pair (plan v54, "The small case: the label pair"), written by
+# label-pair-v56.py --stamp-release from ci.yaml. A push to the branch below runs only
+# the pair's labels, one job for each leg whose part lists one, as that leg of ci.yaml runs them.
+# The branch holds this workflow commit over the task's head and is never merged.
+name: Scratch label pair
+'on':
+  push:
+    branches:
+    - scratch/smoke-stamp
+permissions:
+  contents: read
+env:
+  CI_DAILY_PAIR: 'false'
+jobs:
+  select:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      test-arm64: ${{ steps.select.outputs.test-arm64 }}
+      test-x86_64: ${{ steps.select.outputs.test-x86_64 }}
+      test-browser: ${{ steps.select.outputs.test-browser }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Fetch HEAD's and main's history, without their files
+      timeout-minutes: 2
+      run: .github/scripts/fetch-main-history.sh
+    - name: Write the change base a dispatch computes
+      timeout-minutes: 1
+      run: |
+        mkdir -p "$RUNNER_TEMP/ci-targets"
+        GIT_NO_LAZY_FETCH=1 git merge-base HEAD refs/remotes/origin/main > "$RUNNER_TEMP/ci-targets/base.txt"
+        echo "change base: $(cat "$RUNNER_TEMP/ci-targets/base.txt"), the merge base of HEAD with origin/main"
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: packages/daemon/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - name: Set up Bazel
+      uses: ./.github/actions/setup-bazel
+      with:
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Select the legs that hold the pair's labels
+      id: select
+      shell: bash
+      run: |
+        cat > "$RUNNER_TEMP/ci-targets/impacted.txt" <<'LABELS'
+        //packages/envoy/image:listener_contents_test
+        //packages/envoy/image:heldport_contents_test
+        //packages/envoy:smoke_image_notices
+        //packages/envoy/internal/smoke:smoke_test
+        //packages/envoy/infra/host:host_pulumilive_test
+        LABELS
+        bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
+        python3 - <<'PY'
+        import json, os, shutil, subprocess, sys
+        from pathlib import Path
+
+        sys.path.insert(0, ".github/scripts/ci-targets")
+        import targets  # the routes' own rules: left_out, class_of, class_job, query_xml
+
+        NAMED = []
+        COMPARE = False
+        temp = Path(os.environ["RUNNER_TEMP"])
+        first = temp / "ci-targets"
+        pair = list(dict.fromkeys(line.strip() for line in (first / "impacted.txt").read_text().splitlines() if line.strip()))
+        execution = str(first / "ci-executed.json")
+
+
+        def select(out, route):
+            # targets.py writes the legs' limits to GITHUB_OUTPUT; each manifest's go to a file of its own.
+            limits_file = temp / f"{out.name}.limits"
+            command = [".github/scripts/ci-targets/targets.py", "select", *route, "--execution", execution, "--out", str(out)]
+            print("label pair: " + " ".join(command), flush=True)
+            if subprocess.run(command, env=dict(os.environ, GITHUB_OUTPUT=str(limits_file))).returncode != 0:
+                sys.exit(1)
+            limits = {}
+            for line in limits_file.read_text().splitlines():
+                key, _, value = line.partition("=")
+                limits[key] = json.loads(value)
+            numbers = json.loads((out / "selection.json").read_text())["legs"]
+            parts = {(job, leg): (out / "parts" / f"{job}-{leg}.txt").read_text().splitlines()
+                     for job in targets.JOBS for leg in sorted(numbers[job], key=int)}
+            return parts, limits
+
+
+        base = (first / "base.txt").read_text().strip()
+        parts, limits = select(first, ["--route", "pull_request", "--impacted", str(first / "impacted.txt"), "--base", base])
+        manifests = [("ci-targets", "", first, set(pair), parts, limits)]
+        kept = {label for part in parts.values() for label in part}
+        left = [label for label in pair if label not in kept]
+        try:
+            rules = targets.query_xml(targets.quoted_set(left)) if left else {}
+        except targets.Refusal as refusal:
+            print(f"::error::{refusal}", file=sys.stderr)
+            sys.exit(1)
+        dropped, why = {}, {}
+        for label in left:
+            rule = rules.get(label)
+            reason = targets.left_out(rule["tags"], "pull_request") if rule else None
+            if reason in ("slow", "merge-group-placement"):
+                why[label] = reason
+                dropped.setdefault(targets.class_job(targets.class_of(rule["tags"])), []).append(label)
+        for job in NAMED:
+            if job not in dropped:
+                print(f"label pair: the pull_request route leaves out no label of the pair in {job}'s class, so no named manifest of {job}")
+                continue
+            out = temp / f"ci-targets-named-{job}"
+            out.mkdir(parents=True)
+            (out / "impacted.txt").write_text("".join(f"{label}\n" for label in dropped[job]))
+            shutil.copy(first / "base.txt", out / "base.txt")
+            parts, limits = select(out, ["--route", "named", "--job", job, "--impacted", str(out / "impacted.txt")])
+            manifests.append((f"ci-targets-named-{job}", "named-", out, set(dropped[job]), parts, limits))
+
+        matrix = {job: [] for job in targets.JOBS}
+        listed = set()
+        for artifact, prefix, out, wanted, parts, limits in manifests:
+            for (job, leg), part in parts.items():
+                chosen = [label for label in part if label in wanted]
+                if not chosen:
+                    continue
+                listed.update(chosen)
+                (out / "pair").mkdir(exist_ok=True)
+                (out / "pair" / f"{job}-{leg}.txt").write_text("".join(f"{label}\n" for label in chosen))
+                key = f"{job}-{leg}"
+                row = {"manifest": artifact, "leg": int(leg), "id": f"{prefix}{leg}",
+                       "timeout": limits["timeouts"][key], "step": limits["ordinary-timeouts"][key]}
+                if COMPARE:
+                    row["daily"] = limits["daily-timeouts"][key]
+                matrix[job].append(row)
+                print(f"label pair: {job} leg {leg} of {artifact} ({len(part)} label(s) in its part) runs {' '.join(chosen)}")
+
+        unlisted = [label for label in pair if label not in listed]
+        for label in unlisted:
+            rule = rules.get(label)
+            if label in why:
+                job = targets.class_job(targets.class_of(rule["tags"]))
+                if job not in NAMED:
+                    reason = (f"the pull_request route leaves it out (tagged {why[label]}), and no --route-named-job names "
+                              f"its class's job: generate the workflow again with --route-named-job={job}")
+                else:
+                    reason = f"the named route of {job} lists it in no part"
+            elif rule is None:
+                reason = "bazel query answers no rule of that label"
+            elif not rule["kind"].endswith("_test"):
+                reason = f"it is a {rule['kind']}, no test"
+            elif "ci-step" in rule["tags"]:
+                reason = "it is tagged ci-step, which a leg runs as a step of its own and never in its part"
+            elif any(tag in rule["tags"] for tag in targets.HELD_TAGS):
+                reason = "it is an inner test, which only the test that holds it runs"
+            else:
+                reason = f"the pull_request route lists it in no part (its tags: {', '.join(rule['tags']) or 'none'})"
+            print(f"::error::label pair: {label}: no leg's part lists it: {reason}", file=sys.stderr)
+        if unlisted:
+            sys.exit(1)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
+            for job, rows in matrix.items():
+                handle.write(f"{job}={json.dumps(rows, separators=(',', ':'))}\n")
+            for job in NAMED:
+                handle.write(f"named-{job}={'true' if job in dropped else 'false'}\n")
+        PY
+    - name: Keep the pull_request route's selection for the pair jobs
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: ci-targets
+        path: ${{ runner.temp }}/ci-targets
+        if-no-files-found: error
+        retention-days: 90
+        overwrite: true
+  pair-test-arm64:
+    name: test-arm64 leg ${{ matrix.id }}
+    needs:
+    - select
+    if: ${{ needs.select.outputs.test-arm64 != '[]' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.test-arm64) }}
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+        - 5432:5432
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: --shm-size=1g --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+    - id: checkout
+      name: Check out this run's commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Fetch HEAD's and main's history, without their files
+      timeout-minutes: 2
+      run: .github/scripts/fetch-main-history.sh
+    - id: selection
+      name: Download this pair job's selection
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ matrix.manifest }}
+        path: ${{ runner.temp }}/ci-targets
+    - id: restores
+      name: Read what this leg's part needs
+      run: bash .github/scripts/ci-leg.sh restores test-arm64 "${{ matrix.leg }}"
+    - id: setup-go
+      if: steps.restores.outputs.empty != 'true'
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: packages/envoy/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - name: Make the module cache writable for the go-envoy-test restore
+      if: steps.restores.outputs.go-envoy-test == 'true'
+      run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+    - if: steps.restores.outputs.go-envoy-test == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+        restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+    - if: steps.restores.outputs.empty != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/elan
+        key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bun
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-jj
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-zsh
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-changie
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-crane
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-elan
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-model-tools
+      with:
+        java: 'true'
+    - name: Shadow the runner's copies of the declared tools for cacheable tests
+      if: steps.restores.outputs.empty != 'true'
+      run: sudo bash .github/scripts/undeclared-tool-stubs.sh /opt/legion-undeclared-tools
+    - id: setup-bazel
+      name: Set up Bazel
+      if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bazel
+      with:
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+        export-go-env: 'true'
+        test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+        repo-contents: 'true'
+    - name: Check the test Docker's contract
+      if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
+      run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+    - name: Read the service's settings back
+      if: steps.restores.outputs.empty != 'true'
+      timeout-minutes: 2
+      env:
+        WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+        WORKFLOW_SHA: ${{ job.workflow_sha }}
+      run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+    - name: Pull the test container images
+      if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/pull-test-images
+      with:
+        mode: start
+        consts: |
+          packages/envoy/internal/testnats/nats.go Image
+          packages/envoy/internal/testnats/nats.go HubImage
+          packages/envoy/internal/testnats/nats.go LegacyImage
+          packages/envoy/internal/testpg/testpg.go Image
+          packages/envoy/internal/tests3/seaweedfs.go Image
+        images: |
+          ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+    - name: Validate this leg's selection
+      run: bash .github/scripts/ci-leg.sh validate test-arm64 "${{ matrix.leg }}"
+    - name: Prepare this leg's tests
+      run: bash .github/scripts/ci-leg.sh prepare test-arm64 "${{ matrix.leg }}"
+    - name: Write and freeze this leg's runtime.bazelrc
+      run: bash .github/scripts/ci-leg.sh service test-arm64 "${{ matrix.leg }}"
+    - name: Wait for the test container images
+      if: steps.restores.outputs.empty != 'true'
+      timeout-minutes: 10
+      uses: ./.github/actions/pull-test-images
+      with:
+        mode: wait
+    - id: held-test
+      name: Start no tests for a group the queue no longer holds
+      run: .github/scripts/group-held.sh
+    - name: Run the pair's labels of this leg's part
+      id: pair-test
+      timeout-minutes: ${{ matrix.step }}
+      shell: bash
+      run: |
+        job=test-arm64 leg="${{ matrix.leg }}"
+        rc=$RUNNER_TEMP/runtime.bazelrc legdir=$RUNNER_TEMP/leg
+        mapfile -t labels < "$RUNNER_TEMP/ci-targets/pair/$job-$leg.txt"
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        export GITHUB_EVENT_NAME=workflow_dispatch
+        base=$(< "$RUNNER_TEMP/ci-targets/base.txt")
+        if [ "$base" = CI_COMPARISON_KIND=none ]; then
+          unset LEGION_BASE_SHA
+          export CI_COMPARISON_KIND=none
+        else
+          unset CI_COMPARISON_KIND
+          export LEGION_BASE_SHA=$base
+        fi
+        unset REGISTRY_BASE_SHA
+        export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+        route=$(jq -r .route "$RUNNER_TEMP/ci-targets/selection.json")
+        if [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+           { [ "$route" = group ] &&
+             [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+          export REGISTRY_MODE=merged-range
+        fi
+        if [ -n "${LEGION_BASE_SHA:-}" ]; then
+          export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+        fi
+        export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+        for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+          [ -f "$record" ] || continue
+          while read -r assignment _; do
+            export "${assignment?}"
+          done < "$record"
+        done
+        export LEGION_RUN_FUZZ_ITERS='' LEGION_KEPT_PROPERTY_RUNS=''
+
+        # runner_identity <run>, as ci-leg.sh writes it beside each run's BEP.
+        runner_identity() {
+          local name
+          {
+            if [ -z "${ImageOS:-}" ] && [ -z "${ImageVersion:-}" ] && [ -n "${BROWSER_IMAGE:-}" ]; then
+              printf 'BROWSER_IMAGE_DIGEST=%s\n' "${BROWSER_IMAGE##*@}"
+            else
+              printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+            fi
+            for name in LEGION_PLATFORM LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES; do
+              printf '%s=%s\n' "$name" "${!name:-}"
+            done
+          } > "$legdir/$1/runner-identity.txt"
+        }
+
+        # keep_testlogs <run> <bazel-testlogs>: each label's test logs, under leg/<run>/testlogs/.
+        keep_testlogs() {
+          local label path
+          for label in "${labels[@]}"; do
+            path=${label#//}
+            path=${path/://}
+            [ -d "$2/$path" ] || continue
+            mkdir -p "$legdir/$1/testlogs/$path"
+            cp -RL "$2/$path/." "$legdir/$1/testlogs/$path/"
+          done
+        }
+        mkdir -p "$legdir/ordinary"
+        runner_identity ordinary
+        echo "label pair: $job leg $leg runs ${#labels[@]} label(s) of the pair:"
+        printf '  %s\n' "${labels[@]}"
+        status=0
+        bazel --bazelrc="$rc" test --config=ci --stamp --workspace_status_command=bazel/image/status-release.sh --experimental_remote_cache_eviction_retries=0 \
+          --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+          --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
+          --nozip_undeclared_test_outputs "${labels[@]}" || status=$?
+        printf '%s\n' "$status" > "$legdir/ordinary/status"
+        if testlogs=$(bazel --bazelrc="$rc" info --config=ci bazel-testlogs); then
+          keep_testlogs ordinary "$testlogs"
+        else
+          echo "::warning::label pair: $job leg $leg: bazel info gave no bazel-testlogs, so the ordinary run's test logs are not kept"
+        fi
+        exit "$status"
+    - name: Keep this pair job's evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: pair-test-arm64-${{ matrix.id }}
+        path: ${{ runner.temp }}/leg
+        include-hidden-files: true
+        if-no-files-found: warn
+        retention-days: 90
+        overwrite: true
+  pair-test-x86_64:
+    name: test-x86_64 leg ${{ matrix.id }}
+    needs:
+    - select
+    if: ${{ needs.select.outputs.test-x86_64 != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.test-x86_64) }}
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+        - 5432:5432
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: --shm-size=1g --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5
+      nats:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
+        ports:
+        - 4222:4222
+        - 8222:8222
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+      GOPROXY: https://proxy.golang.org|direct
+      TWO_BUILDS_PREVIOUS: ${{ '' }}
+    steps:
+    - id: checkout
+      name: Check out this run's commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Fetch HEAD's and main's history, without their files
+      timeout-minutes: 2
+      run: .github/scripts/fetch-main-history.sh
+    - id: selection
+      name: Download this pair job's selection
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ matrix.manifest }}
+        path: ${{ runner.temp }}/ci-targets
+    - id: restores
+      name: Read what this leg's part needs
+      run: bash .github/scripts/ci-leg.sh restores test-x86_64 "${{ matrix.leg }}"
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/worker-image-cache
+    - id: setup-go
+      if: steps.restores.outputs.empty != 'true'
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: packages/envoy/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - if: steps.restores.outputs.empty != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+        restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+    - name: Make the module cache writable for the go-envoy-test restore
+      if: steps.restores.outputs.go-envoy-test == 'true'
+      run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+    - if: steps.restores.outputs.go-envoy-test == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+        restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+    - name: Make the module cache writable for the go-envoy-infra restore
+      if: steps.restores.outputs.go-envoy-infra == 'true'
+      run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+    - if: steps.restores.outputs.go-envoy-infra == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
+        restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
+    - name: Resolve the earlier Dispatch builds
+      if: steps.restores.outputs.dispatch-build-cache == 'true'
+      id: builds
+      run: |
+        for build in previous first-rollout; do
+          echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
+        done
+        echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout" >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: steps.restores.outputs.dispatch-build-cache == 'true'
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-previous
+        key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: steps.restores.outputs.dispatch-build-cache == 'true'
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-first-rollout
+        key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bun
+    - if: steps.restores.outputs.empty != 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-jj
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-tmux
+    - if: steps.restores.outputs.uv == 'true'
+      uses: ./.github/actions/install-uv
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-changie
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/install-pulumi
+    - name: Generate en_US.UTF-8 where the runner lacks it
+      if: steps.restores.outputs.empty != 'true'
+      run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
+    - if: steps.restores.outputs.empty != 'true'
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      with:
+        cleanup: false
+        driver-opts: |
+          provenance-add-gha=false
+          image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+    - name: Shadow the runner's copies of the declared tools for cacheable tests
+      if: steps.restores.outputs.empty != 'true'
+      run: sudo bash .github/scripts/undeclared-tool-stubs.sh /opt/legion-undeclared-tools
+    - id: setup-bazel
+      name: Set up Bazel
+      if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bazel
+      with:
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+        export-go-env: 'true'
+        test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+        repo-contents: 'true'
+    - name: Check the test Docker's contract
+      if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
+      run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+    - name: Read the service's settings back
+      if: steps.restores.outputs.empty != 'true'
+      timeout-minutes: 2
+      env:
+        WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+        WORKFLOW_SHA: ${{ job.workflow_sha }}
+      run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+    - name: Pull the test container images
+      if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/pull-test-images
+      with:
+        mode: start
+        consts: |
+          packages/envoy/internal/testnats/nats.go Image
+          packages/envoy/internal/testnats/nats.go HubImage
+          packages/envoy/internal/testnats/nats.go LegacyImage
+    - name: Validate this leg's selection
+      run: bash .github/scripts/ci-leg.sh validate test-x86_64 "${{ matrix.leg }}"
+    - name: Lay out Oh My Pi from Bazel's repository
+      run: bash .github/scripts/ci-leg.sh omp test-x86_64 "${{ matrix.leg }}"
+    - name: Prepare this leg's tests
+      run: bash .github/scripts/ci-leg.sh prepare test-x86_64 "${{ matrix.leg }}"
+    - name: Write and freeze this leg's runtime.bazelrc
+      run: bash .github/scripts/ci-leg.sh service test-x86_64 "${{ matrix.leg }}"
+    - name: Wait for the test container images
+      if: steps.restores.outputs.empty != 'true'
+      timeout-minutes: 10
+      uses: ./.github/actions/pull-test-images
+      with:
+        mode: wait
+    - id: held-test
+      name: Start no tests for a group the queue no longer holds
+      run: .github/scripts/group-held.sh
+    - name: Run the pair's labels of this leg's part
+      id: pair-test
+      timeout-minutes: ${{ matrix.step }}
+      shell: bash
+      run: |
+        job=test-x86_64 leg="${{ matrix.leg }}"
+        rc=$RUNNER_TEMP/runtime.bazelrc legdir=$RUNNER_TEMP/leg
+        mapfile -t labels < "$RUNNER_TEMP/ci-targets/pair/$job-$leg.txt"
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        export GITHUB_EVENT_NAME=workflow_dispatch
+        base=$(< "$RUNNER_TEMP/ci-targets/base.txt")
+        if [ "$base" = CI_COMPARISON_KIND=none ]; then
+          unset LEGION_BASE_SHA
+          export CI_COMPARISON_KIND=none
+        else
+          unset CI_COMPARISON_KIND
+          export LEGION_BASE_SHA=$base
+        fi
+        unset REGISTRY_BASE_SHA
+        export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+        route=$(jq -r .route "$RUNNER_TEMP/ci-targets/selection.json")
+        if [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+           { [ "$route" = group ] &&
+             [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+          export REGISTRY_MODE=merged-range
+        fi
+        if [ -n "${LEGION_BASE_SHA:-}" ]; then
+          export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+        fi
+        export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+        for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+          [ -f "$record" ] || continue
+          while read -r assignment _; do
+            export "${assignment?}"
+          done < "$record"
+        done
+        export LEGION_RUN_FUZZ_ITERS='' LEGION_KEPT_PROPERTY_RUNS=''
+
+        # runner_identity <run>, as ci-leg.sh writes it beside each run's BEP.
+        runner_identity() {
+          local name
+          {
+            if [ -z "${ImageOS:-}" ] && [ -z "${ImageVersion:-}" ] && [ -n "${BROWSER_IMAGE:-}" ]; then
+              printf 'BROWSER_IMAGE_DIGEST=%s\n' "${BROWSER_IMAGE##*@}"
+            else
+              printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+            fi
+            for name in LEGION_PLATFORM LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES; do
+              printf '%s=%s\n' "$name" "${!name:-}"
+            done
+          } > "$legdir/$1/runner-identity.txt"
+        }
+
+        # keep_testlogs <run> <bazel-testlogs>: each label's test logs, under leg/<run>/testlogs/.
+        keep_testlogs() {
+          local label path
+          for label in "${labels[@]}"; do
+            path=${label#//}
+            path=${path/://}
+            [ -d "$2/$path" ] || continue
+            mkdir -p "$legdir/$1/testlogs/$path"
+            cp -RL "$2/$path/." "$legdir/$1/testlogs/$path/"
+          done
+        }
+        mkdir -p "$legdir/ordinary"
+        runner_identity ordinary
+        echo "label pair: $job leg $leg runs ${#labels[@]} label(s) of the pair:"
+        printf '  %s\n' "${labels[@]}"
+        status=0
+        bazel --bazelrc="$rc" test --config=ci --stamp --workspace_status_command=bazel/image/status-release.sh --experimental_remote_cache_eviction_retries=0 \
+          --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+          --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
+          --nozip_undeclared_test_outputs "${labels[@]}" || status=$?
+        printf '%s\n' "$status" > "$legdir/ordinary/status"
+        if testlogs=$(bazel --bazelrc="$rc" info --config=ci bazel-testlogs); then
+          keep_testlogs ordinary "$testlogs"
+        else
+          echo "::warning::label pair: $job leg $leg: bazel info gave no bazel-testlogs, so the ordinary run's test logs are not kept"
+        fi
+        exit "$status"
+    - name: Keep this pair job's evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: pair-test-x86_64-${{ matrix.id }}
+        path: ${{ runner.temp }}/leg
+        include-hidden-files: true
+        if-no-files-found: warn
+        retention-days: 90
+        overwrite: true
+  pair-test-browser:
+    name: test-browser leg ${{ matrix.id }}
+    needs:
+    - select
+    if: ${{ needs.select.outputs.test-browser != '[]' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.test-browser) }}
+    permissions:
+      contents: read
+    env:
+      GOPROXY: https://proxy.golang.org|direct
+      BROWSER_IMAGE: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      BROWSER_CONTAINER_OPTIONS: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    steps:
+    - id: checkout
+      name: Check out this run's commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Fetch HEAD's and main's history, without their files
+      timeout-minutes: 2
+      run: .github/scripts/fetch-main-history.sh
+    - id: selection
+      name: Download this pair job's selection
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ matrix.manifest }}
+        path: ${{ runner.temp }}/ci-targets
+    - id: restores
+      name: Read what this leg's part needs
+      run: bash .github/scripts/ci-leg.sh restores test-browser "${{ matrix.leg }}"
+    - id: setup-go
+      if: steps.restores.outputs.empty != 'true'
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: packages/envoy/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bun
+    - id: setup-bazel
+      name: Set up Bazel
+      if: steps.restores.outputs.empty != 'true'
+      uses: ./.github/actions/setup-bazel
+      with:
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+        export-go-env: 'true'
+        test-docker: 'false'
+        repo-contents: 'true'
+    - name: Validate this leg's selection
+      run: bash .github/scripts/ci-leg.sh validate test-browser "${{ matrix.leg }}"
+    - name: Prepare this leg's tests
+      run: bash .github/scripts/ci-leg.sh prepare test-browser "${{ matrix.leg }}"
+    - name: Write and freeze this leg's runtime.bazelrc
+      run: bash .github/scripts/ci-leg.sh service test-browser "${{ matrix.leg }}"
+    - id: held-test
+      name: Start no tests for a group the queue no longer holds
+      run: .github/scripts/group-held.sh
+    - name: Run the pair's labels of this leg's part
+      id: pair-test
+      timeout-minutes: ${{ matrix.step }}
+      shell: bash
+      run: |
+        job=test-browser leg="${{ matrix.leg }}"
+        rc=$RUNNER_TEMP/runtime.bazelrc legdir=$RUNNER_TEMP/leg
+        mapfile -t labels < "$RUNNER_TEMP/ci-targets/pair/$job-$leg.txt"
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        export GITHUB_EVENT_NAME=workflow_dispatch
+        base=$(< "$RUNNER_TEMP/ci-targets/base.txt")
+        if [ "$base" = CI_COMPARISON_KIND=none ]; then
+          unset LEGION_BASE_SHA
+          export CI_COMPARISON_KIND=none
+        else
+          unset CI_COMPARISON_KIND
+          export LEGION_BASE_SHA=$base
+        fi
+        unset REGISTRY_BASE_SHA
+        export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+        route=$(jq -r .route "$RUNNER_TEMP/ci-targets/selection.json")
+        if [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+           { [ "$route" = group ] &&
+             [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+          export REGISTRY_MODE=merged-range
+        fi
+        if [ -n "${LEGION_BASE_SHA:-}" ]; then
+          export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+        fi
+        export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+        for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+          [ -f "$record" ] || continue
+          while read -r assignment _; do
+            export "${assignment?}"
+          done < "$record"
+        done
+        export LEGION_RUN_FUZZ_ITERS='' LEGION_KEPT_PROPERTY_RUNS=''
+
+        # runner_identity <run>, as ci-leg.sh writes it beside each run's BEP.
+        runner_identity() {
+          local name
+          {
+            if [ -z "${ImageOS:-}" ] && [ -z "${ImageVersion:-}" ] && [ -n "${BROWSER_IMAGE:-}" ]; then
+              printf 'BROWSER_IMAGE_DIGEST=%s\n' "${BROWSER_IMAGE##*@}"
+            else
+              printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+            fi
+            for name in LEGION_PLATFORM LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES; do
+              printf '%s=%s\n' "$name" "${!name:-}"
+            done
+          } > "$legdir/$1/runner-identity.txt"
+        }
+
+        # keep_testlogs <run> <bazel-testlogs>: each label's test logs, under leg/<run>/testlogs/.
+        keep_testlogs() {
+          local label path
+          for label in "${labels[@]}"; do
+            path=${label#//}
+            path=${path/://}
+            [ -d "$2/$path" ] || continue
+            mkdir -p "$legdir/$1/testlogs/$path"
+            cp -RL "$2/$path/." "$legdir/$1/testlogs/$path/"
+          done
+        }
+        mkdir -p "$legdir/ordinary"
+        runner_identity ordinary
+        echo "label pair: $job leg $leg runs ${#labels[@]} label(s) of the pair:"
+        printf '  %s\n' "${labels[@]}"
+        status=0
+        bazel --bazelrc="$rc" test --config=ci --stamp --workspace_status_command=bazel/image/status-release.sh --experimental_remote_cache_eviction_retries=0 \
+          --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+          --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
+          --nozip_undeclared_test_outputs "${labels[@]}" || status=$?
+        printf '%s\n' "$status" > "$legdir/ordinary/status"
+        if testlogs=$(bazel --bazelrc="$rc" info --config=ci bazel-testlogs); then
+          keep_testlogs ordinary "$testlogs"
+        else
+          echo "::warning::label pair: $job leg $leg: bazel info gave no bazel-testlogs, so the ordinary run's test logs are not kept"
+        fi
+        exit "$status"
+    - name: Keep this pair job's evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: pair-test-browser-${{ matrix.id }}
+        path: ${{ runner.temp }}/leg
+        include-hidden-files: true
+        if-no-files-found: warn
+        retention-days: 90
+        overwrite: true

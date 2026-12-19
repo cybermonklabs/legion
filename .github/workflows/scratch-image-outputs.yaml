@@ -1,0 +1,224 @@
+# Never merged: c-image-outputs' two comparisons for the listener and held-port images (INFRA-8857,
+# plan v56, t-smoke's loop), on each platform the release builds the listener for. A push to the
+# branch below runs it, beside scratch-label-pair.yaml's stamped pair of the image labels.
+#
+# build   one job for each platform and each of two output roots, a and b, on runners of their
+#         own: //packages/envoy/image:listener and :heldport built with --config=ci, as the
+#         release's legs build, in a fresh output root, with no remote cache and no disk cache,
+#         and each image's digest kept. In root a, the same two targets are then built with the
+#         release's stamp, and each stamped image is listed against its unstamped build with
+#         packages/envoy/image/image-listing.sh, file by file and label by label: every difference
+#         is printed, and any other than the stamped binaries and the revision label fails, as
+#         does a stamped binary that does not differ. It also reads the commit each stamped binary
+#         carries and each revision label.
+# compare each platform's two digests of each image, which must be equal.
+name: Scratch image outputs
+
+on:
+  push:
+    branches: [scratch/smoke-stamp]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.platform.arch }} root ${{ matrix.root }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+        root: [a, b]
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      ARCH: ${{ matrix.platform.arch }}
+      ROOT: ${{ matrix.root }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No remote-cache input, so the job reads no secret and no remote cache. The repository
+      # cache it restores holds downloads, each checked by its checksum, and no build output.
+      - uses: ./.github/actions/setup-bazel
+      - name: Build both images with no cache in this job's own output root
+        shell: bash
+        run: |
+          OUTPUTS=$RUNNER_TEMP/image-outputs
+          flags=(--config=ci --remote_cache= --disk_cache=)
+          b() { bazel --output_user_root="$RUNNER_TEMP/bazel-root-$ROOT" "$@"; }
+          mkdir -p "$OUTPUTS"
+          b build "${flags[@]}" //packages/envoy/image:listener //packages/envoy/image:heldport 2>&1 | tee "$OUTPUTS/build.log"
+          if grep -E '[0-9]+ (remote|disk) cache hit' "$OUTPUTS/build.log"; then
+            echo "::error::the build took results from a cache, so its digest proves nothing about a build from nothing"
+            exit 1
+          fi
+          root=$(b info "${flags[@]}" execution_root)
+          for image in listener heldport; do
+            layout=$(b cquery "${flags[@]}" --output=files "//packages/envoy/image:$image")
+            digest=$(jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end' "$root/$layout/index.json")
+            if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::$layout/index.json names no single sha256 manifest"
+              exit 1
+            fi
+            echo "$image $digest" | tee -a "$OUTPUTS/digests-$ARCH-$ROOT.txt"
+          done
+      # Each image loaded from the build just made, under a tag of its own, before the stamped
+      # build replaces its outputs; the loaded image must be the layout's (its ID the config digest).
+      - name: Load the unstamped images
+        if: matrix.root == 'a'
+        shell: bash
+        run: &load |
+          flags=(--config=ci --remote_cache= --disk_cache=)
+          kind=unstamped
+          if [ "$STAMP" = true ]; then
+            flags+=(--stamp --workspace_status_command=bazel/image/status-release.sh)
+            kind=stamped
+          fi
+          b() { bazel --output_user_root="$RUNNER_TEMP/bazel-root-$ROOT" "$@"; }
+          root=$(b info "${flags[@]}" execution_root)
+          for image in listener heldport; do
+            b run "${flags[@]}" "//packages/envoy/image:${image}_built_load"
+            layout=$(b cquery "${flags[@]}" --output=files "//packages/envoy/image:$image")
+            manifest=$(jq -r '.manifests[0].digest' "$root/$layout/index.json")
+            config=$(jq -r .config.digest "$root/$layout/blobs/sha256/${manifest#sha256:}")
+            loaded=$(docker image inspect --format '{{.Id}}' "legion-built/packages/envoy/image:$image")
+            if [ "$loaded" != "$config" ]; then
+              echo "::error::Docker holds $loaded at legion-built/packages/envoy/image:$image, not $config, the $kind build's image"
+              exit 1
+            fi
+            docker tag "legion-built/packages/envoy/image:$image" "image-outputs/$image:$kind"
+            echo "image-outputs/$image:$kind is $manifest (config $config)"
+          done
+        env:
+          STAMP: "false"
+      - name: Build both images with the release's stamp
+        if: matrix.root == 'a'
+        shell: bash
+        run: |
+          OUTPUTS=$RUNNER_TEMP/image-outputs
+          flags=(--config=ci --remote_cache= --disk_cache= --stamp --workspace_status_command=bazel/image/status-release.sh)
+          b() { bazel --output_user_root="$RUNNER_TEMP/bazel-root-$ROOT" "$@"; }
+          b build "${flags[@]}" //packages/envoy/image:listener //packages/envoy/image:heldport
+          root=$(b info "${flags[@]}" execution_root)
+          echo "the stamp the build read ($root/bazel-out/stable-status.txt):"
+          cat "$root/bazel-out/stable-status.txt"
+          for image in listener heldport; do
+            layout=$(b cquery "${flags[@]}" --output=files "//packages/envoy/image:$image")
+            echo "$image $(jq -r '.manifests[0].digest' "$root/$layout/index.json")" | tee -a "$OUTPUTS/stamped-$ARCH.txt"
+          done
+      - name: Load the stamped images
+        if: matrix.root == 'a'
+        shell: bash
+        run: *load
+        env:
+          STAMP: "true"
+      - name: Compare each stamped image with its unstamped build, file by file and label by label
+        if: matrix.root == 'a'
+        shell: bash
+        run: |
+          OUTPUTS=$RUNNER_TEMP/image-outputs
+          commit=$(git rev-parse HEAD)
+          declare -A expected=(
+            [listener]="config Labels|file /usr/local/bin/agent-secrets|file /usr/local/bin/envoy-broker|file /usr/local/bin/envoy-dispatch|file /usr/local/bin/envoy-listener"
+            [heldport]="config Labels|file /usr/local/bin/agent-secrets|file /usr/local/bin/envoy-broker|file /usr/local/bin/envoy-dispatch|file /usr/local/libexec/envoy-listener"
+          )
+          failed=0
+          for image in listener heldport; do
+            for kind in unstamped stamped; do
+              bash packages/envoy/image/image-listing.sh "image-outputs/$image:$kind" > "$OUTPUTS/$image-$kind.listing"
+            done
+            echo "::group::$image: every line the two listings do not share (- unstamped, + stamped)"
+            diff "$OUTPUTS/$image-unstamped.listing" "$OUTPUTS/$image-stamped.listing" | grep -E '^[<>]' | sed 's/^</-/; s/^>/+/' | tee "$OUTPUTS/$image.diff" || true
+            echo "::endgroup::"
+            # Each differing line's subject: a config field, a path, an account line or a package.
+            differing=$(sed -E 's/^[-+] //' "$OUTPUTS/$image.diff" | awk '
+              $1 == "config" || $1 == "file" { print $1, $2; next }
+              $1 == "package" { print $1, $2; next }
+              { print }' | sort -u)
+            wanted=$(tr '|' '\n' <<< "${expected[$image]}" | sort -u)
+            unexpected=$(comm -23 <(printf '%s\n' "$differing") <(printf '%s\n' "$wanted") | sed '/^$/d')
+            missing=$(comm -13 <(printf '%s\n' "$differing") <(printf '%s\n' "$wanted") | sed '/^$/d')
+            echo "$image: the stamped and unstamped builds differ in:"
+            sed 's/^/  /' <<< "$differing"
+            if [ -n "$unexpected" ]; then
+              echo "::error::$image: the stamped build differs from the unstamped one in what the stamp does not write: $(tr '\n' ';' <<< "$unexpected")"
+              failed=1
+            fi
+            if [ -n "$missing" ]; then
+              echo "::error::$image: the stamp did not change $(tr '\n' ';' <<< "$missing")"
+              failed=1
+            fi
+            for kind in unstamped stamped; do
+              revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "image-outputs/$image:$kind")
+              echo "$image $kind: org.opencontainers.image.revision=$revision"
+              want=""
+              [ "$kind" = stamped ] && want=$commit
+              if [ "$revision" != "$want" ]; then
+                echo "::error::$image $kind: the revision label is '$revision', not '$want'"
+                failed=1
+              fi
+              container=$(docker create "image-outputs/$image:$kind")
+              for path in $(tr '|' '\n' <<< "${expected[$image]}" | sed -n 's/^file //p'); do
+                docker cp "$container:$path" "$OUTPUTS/binary"
+                count=$(grep -c -a -F "$commit" "$OUTPUTS/binary" || true)
+                echo "$image $kind: $path carries $commit $count time(s)"
+                if { [ "$kind" = stamped ] && [ "$count" -eq 0 ]; } || { [ "$kind" = unstamped ] && [ "$count" -ne 0 ]; }; then
+                  echo "::error::$image $kind: $path carries the commit $count time(s)"
+                  failed=1
+                fi
+              done
+              rm -f "$OUTPUTS/binary"
+              docker rm "$container" > /dev/null
+            done
+          done
+          exit "$failed"
+      - name: Keep this job's digests and listings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-outputs-${{ matrix.platform.arch }}-${{ matrix.root }}
+          path: ${{ runner.temp }}/image-outputs
+          if-no-files-found: error
+          retention-days: 90
+
+  compare:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: image-outputs-*
+          path: ${{ runner.temp }}/image-outputs
+      - name: Compare each platform's two builds of each image
+        shell: bash
+        run: |
+          failed=0
+          for arch in amd64 arm64; do
+            a=$RUNNER_TEMP/image-outputs/image-outputs-$arch-a/digests-$arch-a.txt
+            b=$RUNNER_TEMP/image-outputs/image-outputs-$arch-b/digests-$arch-b.txt
+            for image in listener heldport; do
+              first=$(awk -v image="$image" '$1 == image { print $2 }' "$a" 2>/dev/null || true)
+              second=$(awk -v image="$image" '$1 == image { print $2 }' "$b" 2>/dev/null || true)
+              if [ -z "$first" ] || [ -z "$second" ]; then
+                echo "::error::$arch $image: a digest is missing: root a '$first', root b '$second'"
+                failed=1
+              elif [ "$first" = "$second" ]; then
+                echo "$arch $image: both builds give $first"
+              else
+                echo "::error::$arch $image: root a built $first and root b $second"
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
