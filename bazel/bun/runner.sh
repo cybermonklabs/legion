@@ -266,8 +266,17 @@ if [ "$junit" = true ]; then
 fi
 
 cd "$ws/$directory"
+# Bazel stops a test (its timeout, a cancelled build) with a signal to the test's whole process
+# group, the runner and its command, and kills what is left of the group once the runner has exited
+# (Bazel's tools/test/test-setup.sh); deadline.sh's timeout and a terminal's Ctrl-C signal the whole
+# group too. So the command has each signal already. The runner ignores TERM, INT and HUP while the
+# command runs, and passes none on, which would come again during the command's cleanup; it ends
+# after that cleanup, with the command's status and its --output-file files. The command starts
+# with the default action of each of the three.
+trap '' TERM INT HUP
 status=0
-"${command[@]}" || status=$?
+env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+trap - TERM INT HUP
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?

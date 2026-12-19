@@ -64,7 +64,10 @@ bun_test(
 
 # runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
 # file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
-# and one that is a source file, or of no known kind, is refused, link or real file.
+# and one that is a source file, or of no known kind, is refused, link or real file. And its run of
+# the command: the command reads the runner's input, a TERM, INT or HUP to the runner's process
+# group ends the run only after the command's own cleanup, with the command's status, and the runner
+# passes no signal on to the command.
 bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],
