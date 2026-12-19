@@ -18,6 +18,12 @@ import (
 
 const fixtureGCC = `#!/bin/sh
 case "$1" in
+-E)
+[ "$*" = '-E -Wp,-v -xc /dev/null' ] || exit 2
+printf '# 0 "/dev/null"\n'
+printf 'ignoring nonexistent directory "%s"\n#include "..." search starts here:\n %s\n#include <...> search starts here:\n %s\n %s\n %s\nEnd of search list.\n' \
+	"$FAKE_GCC_DIR/include-fixed" "$FAKE_GCC_DIR/quote" "$FAKE_GCC_DIR/include" "$FAKE_GCC_DIR/sub/../include" "$FAKE_GCC_DIR/missing-include" >&2
+;;
 -print-prog-name=cc1) printf '%s\n' "$FAKE_GCC_DIR/cc1" ;;
 -print-prog-name=lto1) printf '%s\n' "$FAKE_GCC_DIR" ;;
 -print-file-name=crtbegin.o) printf '%s\n' "$FAKE_GCC_DIR/link-crtbegin.o" ;;
@@ -37,6 +43,8 @@ const fixtureLDDOutput = "\tlinux-vdso.so.1 (0x00007ffc00000000)\n\tlibfake.so.1
 // executable lookup, the compiler's absolute, PATH and absent paths, symlinks followed before
 // "..", shared libraries and their symlinks, recursive and hidden tree files, a symlinked file
 // versus a symlinked directory, broken links, and hard links within and between the Git trees.
+// The fake gcc's include search lists name a quote directory, a directory beside a file no list
+// names (gcc/deep/stray.h), one reached through a symlink before "..", and one that is not there.
 func fixtureRunner(t *testing.T) (string, Host) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -61,6 +69,11 @@ func fixtureRunner(t *testing.T) (string, Host) {
 		{"gcc/deep/crtendS.o", "physical\n", 0o644},
 		{"gcc/libgcc.a", "!<arch>\n", 0o644},
 		{"gcc/liblto_plugin.so", "\x7fELF fake plugin\n", 0o755},
+		{"gcc/deep/stray.h", "outside every include directory\n", 0o644},
+		{"gcc/quote/quoted.h", "quoted\n", 0o644},
+		{"gcc/include/stddef.h", "lexical stddef\n", 0o644},
+		{"gcc/include/sys/types.h", "sys types\n", 0o644},
+		{"gcc/deep/include/stdio.h", "physical stdio\n", 0o644},
 		{"lib/libfake.so.1.2", "fake library\n", 0o644},
 		{"lib/ld-fake.so", "fake loader\n", 0o755},
 		{"helpers/git-add", "git-add\n", 0o755},
@@ -328,6 +341,44 @@ func TestAnAbsentProgramAndAPresentOneGiveDifferentIdentities(t *testing.T) {
 	writeFixture(t, root+"/bin2/codegraph", "codegraph bytes\n", 0o755)
 	if with := runnerIdentity(t, host); with == without {
 		t.Fatal("a codegraph on PATH gave the identity of a runner with none")
+	}
+}
+
+// A go command that compiles with cgo reads its headers from the directories GCC's preprocessor
+// searches, so a changed header in any of them, or one in a directory that was not there, changes
+// the runner identity, and a changed file outside them does not.
+func TestRunnerKeysTheHeadersInGCCsIncludeDirectories(t *testing.T) {
+	root, host := fixtureRunner(t)
+	before := runnerIdentity(t, host)
+	writeFixture(t, root+"/gcc/deep/stray.h", "changed\n", 0o644)
+	if outside := runnerIdentity(t, host); outside != before {
+		t.Errorf("a changed file outside GCC's include directories gave %s, not %s", outside, before)
+	}
+	for _, header := range []string{"gcc/quote/quoted.h", "gcc/include/sys/types.h", "gcc/deep/include/stdio.h"} {
+		original, err := os.ReadFile(root + "/" + header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, root+"/"+header, string(original)+"changed\n", 0o644)
+		if changed := runnerIdentity(t, host); changed == before {
+			t.Errorf("a changed %s did not change the runner identity", header)
+		}
+		writeFixture(t, root+"/"+header, string(original), 0o644)
+	}
+	writeFixture(t, root+"/gcc/missing-include/new.h", "new\n", 0o644)
+	if added := runnerIdentity(t, host); added == before {
+		t.Error("a header in an include directory that was not there did not change the runner identity")
+	}
+}
+
+// A runner whose gcc cannot list its include directories has headers the value cannot name, so
+// the value is an error rather than one without them.
+func TestAGCCThatCannotListItsIncludeDirectoriesFails(t *testing.T) {
+	root, host := fixtureRunner(t)
+	writeFixture(t, root+"/bin1/gcc", "#!/bin/sh\nif [ \"$1\" = -E ]; then echo 'cc1: fatal error: no input' >&2; exit 1; fi\nprintf '%s\\n' \"${1#*=}\"\n", 0o755)
+	_, err := Runner(host)
+	if err == nil || !strings.Contains(err.Error(), "-E -Wp,-v -xc /dev/null: exit status 1: cc1: fatal error: no input") {
+		t.Fatalf("got %v, want gcc's failure", err)
 	}
 }
 
@@ -773,4 +824,4 @@ func TestLookupAndKernelMachine(t *testing.T) {
 // Python's json.dumps (sort_keys, compact separators, ASCII escapes) of the value fixtureRunner's
 // layout gives; only its temporary absolute root has been replaced. No digest or projection is
 // computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_locales":null,"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"crane":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"docker":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"fish":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"getopt":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"groups":null,"gzip":null,"head":null,"helm":null,"iconv":null,"id":null,"initdb":null,"install":null,"ip":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"lake":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lsb_release":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mount":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_isready":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"pulumi":null,"pulumi-language-go":null,"pulumi-language-yaml":null,"python":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"stdbuf":null,"strace":null,"sudo":null,"systemd-run":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"test":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"tree":null,"true":null,"umount":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"yq":null,"zsh":null}}`
+const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"include_dirs":{"$ROOT/gcc/include":{"stddef.h":"1db292065fb2af0a39549f79c5b333bdc48ff19903af914d0d4065d3f84bf97f","sys/types.h":"8367f9e0c5f3ab823e62290ac096a24827fefaf30a2d564e4092e4226e1bc199"},"$ROOT/gcc/missing-include":null,"$ROOT/gcc/quote":{"quoted.h":"397dd405e8c16ba4613231614eb5a9bd970edea443132d66b725bfe33529a24b"},"$ROOT/gcc/sub/../include":{"stdio.h":"6bd211c75c541b9aaa5aa899549c57fec6e1a99948a704fbecb18e62f97770e8"}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_locales":null,"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"2f853a43cc7026a5cd495bf65a1b68fb249a7547e8a63129c160a8f286aee54c","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"crane":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"docker":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"fish":null,"flock":null,"gcc":{"bytes":"2f853a43cc7026a5cd495bf65a1b68fb249a7547e8a63129c160a8f286aee54c","libraries":{}},"getconf":null,"getent":null,"getopt":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"groups":null,"gzip":null,"head":null,"helm":null,"iconv":null,"id":null,"initdb":null,"install":null,"ip":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"lake":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lsb_release":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mount":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_isready":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"pulumi":null,"pulumi-language-go":null,"pulumi-language-yaml":null,"python":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"stdbuf":null,"strace":null,"sudo":null,"systemd-run":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"test":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"tree":null,"true":null,"umount":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"yq":null,"zsh":null}}`

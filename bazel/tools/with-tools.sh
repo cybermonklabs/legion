@@ -36,6 +36,18 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
+if [[ " ${LEGION_TOOL_DIRS:-} " == *" BUN_INSTALL_CACHE_DIR "* ]]; then
+  # carry_typescript: Bun refuses a read-only cache directory, and when it copies a package out of
+  # its cache it skips each symbolic link, which is what every file of a runfiles tree is. So the
+  # declared cache is copied, its links followed, into a writable directory of this test's own,
+  # which BUN_INSTALL_CACHE_DIR then names; an install from it reads no registry.
+  cache=${TEST_TMPDIR:?carry_typescript is copied under bazel test, which sets TEST_TMPDIR}/bun-install-cache
+  mkdir -p "$cache"
+  cp -RL "$BUN_INSTALL_CACHE_DIR/." "$cache/"
+  chmod -R u+w "$cache"
+  export BUN_INSTALL_CACHE_DIR=$cache
+fi
+
 if [ -n "${LEGION_GO_PROXY:-}" ]; then
   # The go tool's one module source, the declared tree of bazel/go/module_proxy.bzl, whose bytes
   # are the ones go.sum pins (so no checksum database is asked), and caches of this test's own:

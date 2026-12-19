@@ -1,11 +1,12 @@
 // Package runtimeinputs projects the inputs that a CI job's results depend on outside the
 // repository into the values whose identities (inputidentity.Identity) key those results: the
 // runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates, GCC's named helpers and support files, the files the runner's
-// python3 loads for PyYAML and libpq, and the PostgreSQL server programs installed off PATH with
-// the locale data their initdb lists; and the images and settings of the job's services. No
-// connection coordinate is an input: no container id, hostname, port, network or address reaches a
-// value.
+// Git's helpers and templates, GCC's named helpers and support files and every file under the
+// directories its preprocessor searches for a header, which a go command that compiles with cgo
+// reads, the files the runner's python3 loads for PyYAML and libpq, and the PostgreSQL server
+// programs installed off PATH with the locale data their initdb lists; and the images and settings
+// of the job's services. No connection coordinate is an input: no container id, hostname, port,
+// network or address reaches a value.
 package runtimeinputs
 
 import (
@@ -141,9 +142,10 @@ func CurrentHost() (Host, error) {
 }
 
 // Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory, a GCC file or a python3 import that is not there is null, and so are the host's
-// PostgreSQL and locale data where the host names no prefix. A tool's bytes and its libraries come
-// from its real path, every symlink resolved; a library ldd cannot resolve is an error.
+// directory, a GCC file or include directory or a python3 import that is not there is null, and so
+// are the host's PostgreSQL and locale data where the host names no prefix. A tool's bytes and its
+// libraries come from its real path, every symlink resolved; a library ldd cannot resolve is an
+// error.
 func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
 	var tools, helpers, templates, compiler, imports, postgresql, locales any
@@ -370,9 +372,12 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 	})
 }
 
-// compiler returns GCC's named helper programs and support files. GCC prints each one's path, or
+// compiler returns GCC's named helper programs and support files, and under include_dirs the tree
+// of each directory its preprocessor searches for a header, by the directory as GCC prints it: a
+// go command that compiles with cgo reads its headers there. GCC prints each named file's path, or
 // its bare name when it has none; a bare name is searched for on PATH and otherwise taken from
-// the working directory. A file that is not a regular file there is null.
+// the working directory. A file that is not a regular file there is null, and so is a directory
+// that is not there.
 func (r *runner) compiler(gcc string) (any, error) {
 	if gcc == "" {
 		return nil, nil
@@ -401,7 +406,40 @@ func (r *runner) compiler(gcc string) (any, error) {
 			inputs[name] = file
 		}
 	}
+	dirs, err := includeDirs(gcc)
+	if err != nil {
+		return nil, err
+	}
+	trees := make([]any, len(dirs))
+	if err := each(len(dirs), func(i int) (err error) { trees[i], err = r.tree(dirs[i]); return err }); err != nil {
+		return nil, err
+	}
+	includes := make(map[string]any, len(dirs))
+	for i, dir := range dirs {
+		includes[dir] = trees[i]
+	}
+	inputs["include_dirs"] = includes
 	return inputs, nil
+}
+
+// includeDirs returns the directories of GCC's "#include "..."" and "#include <...>" search lists.
+// GCC prints them on standard error, each indented by one space; it translates its other lines,
+// which start at the margin, so only the indent is read.
+func includeDirs(gcc string) ([]string, error) {
+	args := []string{"-E", "-Wp,-v", "-xc", "/dev/null"}
+	var stderr bytes.Buffer
+	cmd := exec.Command(gcc, args...)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s %s: %w: %s", gcc, strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	var dirs []string
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
+		if dir, ok := strings.CutPrefix(line, " "); ok {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, nil
 }
 
 // python3Imports returns the files python3 loads for PyYAML, each module's source and cached

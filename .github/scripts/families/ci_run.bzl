@@ -271,6 +271,7 @@ def ci_run_targets():
             "workflow_expressions.py",
             "//.github/actions:tree",
             "//:github_workflows",
+            "//bazel:bazel_patterns.py",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
     )
@@ -289,6 +290,7 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+            "//bazel:bazel_patterns.py",
         ],
     )
 

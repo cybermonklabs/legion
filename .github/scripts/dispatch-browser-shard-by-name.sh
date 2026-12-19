@@ -15,6 +15,12 @@
 # "Declare the browser runtime inputs" wrote them to GITHUB_ENV, and .bazelrc forwards them.
 # --nobuild_event_json_file_path_conversion keeps each output's file:// URI in the BEP file, which
 # dispatch-browser-shard-outputs.sh reads; with a remote cache Bazel would write bytestream:// URIs.
+#
+# The group targets are cached, and a test's environment is in its action key, so this passes
+# them no RUNNER_ or GITHUB_ name. Each group's runner writes its reports at the top of its
+# outputs, where dispatch-browser-shard-outputs.sh reads them, and the run identity's reader
+# (dispatch-browser-run-identity.sh) reads the file LEGION_BROWSER_IDENTITY_FILE names, which the
+# targets inherit, as ci-leg.sh names it for a ci.yaml leg.
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -35,9 +41,10 @@ if [ "${#labels[@]}" -eq 0 ]; then
   echo "::error::tests($suite) names no test target, so leg $leg of the $lane lane would run nothing" >&2
   exit 1
 fi
+export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 bazel test --config=ci \
-  --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
-  --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
+  --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG \
+  --nozip_undeclared_test_outputs \
   --build_event_json_file="$out/bep.json" \
   --nobuild_event_json_file_path_conversion \
   "${labels[@]}"

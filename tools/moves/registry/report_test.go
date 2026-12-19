@@ -196,7 +196,8 @@ func setRange(t *testing.T, mode, base, head string) {
 }
 
 // childTest runs the tests run names in a child of this binary, with none of this run's no-base
-// fact or range inputs and with the variables given, and returns its verbose output.
+// fact, range inputs or registry history (historyFacts) and with the variables given, and returns
+// its verbose output.
 func childTest(t *testing.T, run string, env ...string) (string, error) {
 	t.Helper()
 	self, err := os.Executable()
@@ -204,7 +205,7 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
-	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA="}
+	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA=", historyFacts + "="}
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
 	}), env...)

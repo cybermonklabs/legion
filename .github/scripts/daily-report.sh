@@ -21,6 +21,7 @@ record() { printf '%s\n' "$1" >> "$records"; }
 leg_record() {
   local job=$1 leg=$2 entry=$3
   local dir=$legs/bazel-bep-$job-$leg base
+  [ "bazel-bep-$job-$leg" != "$lone" ] || dir=$legs
   base=$(jq -c --arg job "$job" --arg leg "$leg" '{job: $job, leg: $leg, labels: .labels, daily: .daily,
     withheld: (.daily_withheld // {})}' <<< "$entry")
   if [ "$(jq '.labels | length' <<< "$entry")" -eq 0 ]; then
@@ -29,7 +30,11 @@ leg_record() {
   fi
   local reasons=()
   if [ ! -d "$dir" ]; then
-    reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
+    if [ "bazel-bep-$job-$leg" = "${stray%%$'\t'*}" ]; then
+      reasons+=("the one artifact downloaded is not read as this leg's: its ordinary results name ${stray#*$'\t'} (a build that stopped before its tests, or another leg's artifact), so its pair cannot be read")
+    else
+      reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
+    fi
   elif [ "$(jq '.daily | length' <<< "$entry")" -eq 0 ]; then
     if [ -f "$dir/daily/empty" ]; then
       record "$(jq -c '. + {state: "none owed: its daily set is empty", reasons: [], targets: []}' <<< "$base")"
@@ -95,6 +100,24 @@ elif [ -n "${GITHUB_RUN_ID:-}" ] && [ "$(jq -r '.run_id' "$selection")" != "$GIT
   run_unknown "the selection manifest is run $(jq -r '.run_id' "$selection")'s, and this is run $GITHUB_RUN_ID"
 else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
+  # actions/download-artifact extracts a pattern's lone match into its path, with no directory of
+  # the artifact's name. With one leg owed, an artifact there and no named one is that leg's only
+  # where the labels its ordinary run's test results name are that leg's labels. An empty leg's
+  # artifact, which ran no test, holds no such results; results that name other labels (a build
+  # that stopped before its tests, or another leg's run) are named as such, not as no artifact.
+  lone='' stray=''
+  owed=$(jq -c '[.legs | to_entries[] | .key as $job | .value | to_entries[] | select(.value.labels | length > 0)
+    | {artifact: "bazel-bep-\($job)-\(.key)", labels: (.value.labels | unique)}]' "$selection")
+  if [ "$(jq length <<< "$owed")" -eq 1 ] && [ -f "$legs/ordinary/test-results.jsonl" ] \
+    && ! compgen -G "$legs/bazel-bep-*" > /dev/null; then
+    found=$(jq -c -R -s '[split("\n")[] | fromjson? | .id.label | strings] | unique' "$legs/ordinary/test-results.jsonl")
+    if jq -e -n --argjson owed "$owed" --argjson found "$found" '$found == $owed[0].labels' > /dev/null; then
+      lone=$(jq -r '.[0].artifact' <<< "$owed")
+    else
+      stray=$(jq -r --argjson found "$found" '.[0] | .labels as $l
+        | "\(.artifact)\t\([$found[] | select(IN($l[]))] | length) of its \($l | length) label(s) and \([$found[] | select(IN($l[]) | not)] | length) other label(s)"' <<< "$owed")
+    fi
+  fi
   while IFS= read -r line; do
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"
   done < <(jq -c '.legs | to_entries[] | .key as $job | .value | to_entries[]

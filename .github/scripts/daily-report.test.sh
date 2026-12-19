@@ -38,6 +38,25 @@ leg_ran() {
   : > "$dir/fresh/cache-hits.txt"
 }
 
+# ran_ordinary <job> <leg> <label>...: the leg's ordinary/test-results.jsonl, one result of each
+# label, as leg-evidence.sh writes it from the ordinary run's BEP.
+ran_ordinary() {
+  local job=$1 leg=$2 label
+  shift 2
+  mkdir -p "$case/legs/bazel-bep-$job-$leg/ordinary"
+  for label in "$@"; do
+    jq -n -c --arg label "$label" '{id: {label: $label, run: 1, shard: 1, attempt: 1}, status: "PASSED", execution: "reused-remote"}'
+  done > "$case/legs/bazel-bep-$job-$leg/ordinary/test-results.jsonl"
+}
+
+# lone <job> <leg>: the case's one artifact, the leg's, as actions/download-artifact extracts a
+# pattern's lone match: into the legs directory itself, with no directory of the artifact's name.
+lone() {
+  mv "$case/legs/bazel-bep-$1-$2" "$case/flat"
+  rmdir "$case/legs"
+  mv "$case/flat" "$case/legs"
+}
+
 # compared <job> <leg> <label> <result> <origin> <cached status> <fresh status> [<problem>...]: the
 # comparator's comparison.json for the label, with the fields bazel-cache daily writes.
 compared() {
@@ -194,6 +213,72 @@ check "exits 1" "$(is "$status" 1)"
 check "counts its two targets not compared" "$(is "$(counts)" "5/1/1/0/0/0/2/1/2/0")"
 check "names the leg once" "$(contains "$err" "::error::daily comparison: UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read (2 of its targets not compared)")"
 check "and nothing more for it" "$(is "$(grep -c "test-arm64 leg 1" <<< "$err")" 1)"
+
+# actions/download-artifact extracts a pattern's lone match into its path, with no directory of the
+# artifact's name: a labelled dispatch that runs one leg uploads one artifact. It is that leg's only
+# where the labels its ordinary run's test results name are the leg's labels.
+ONE_LEG='{"test-arm64": {"1": {"labels": ["//a:one_test"], "daily": ["//a:one_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+
+new_case "the one owed leg's artifact extracted into the legs directory itself is read"
+selection "$ONE_LEG"
+leg_ran test-arm64 1 //a:one_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 //a:one_test
+lone test-arm64 1
+report
+check "exits 0" "$(is "$status" 0)"
+check "counts it compared and served" "$(is "$(counts)" "1/1/1/0/0/0/0/0/0/0")"
+check "annotates nothing" "$(is "$err" "")"
+
+new_case "with one leg owed, a lone artifact whose test results name other labels is read as no leg's"
+selection "$ONE_LEG"
+leg_ran test-arm64 1 //a:one_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 //x:other_test
+lone test-arm64 1
+report
+check "exits 1" "$(is "$status" 1)"
+check "names the artifact's results as another leg's or short, not the artifact missing" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 0 of its 1 label(s) and 1 other label(s)")"
+
+new_case "with one leg owed, a lone artifact whose results are short of the leg's labels names them short"
+selection '{"test-arm64": {"1": {"labels": ["//a:one_test", "//a:two_test"], "daily": ["//a:one_test", "//a:two_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+leg_ran test-arm64 1 //a:one_test //a:two_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 //a:one_test
+lone test-arm64 1
+report
+check "exits 1" "$(is "$status" 1)"
+check "names 1 of its 2 labels, not the artifact missing" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 1 of its 2 label(s) and 0 other label(s) (a build that stopped before its tests, or another leg's artifact), so its pair cannot be read")"
+check "and not as no artifact" "$(is "$(grep -c "no evidence artifact" <<< "$err")" 0)"
+
+new_case "with one leg owed, an empty leg's lone artifact, which ran no test, is read as no leg's"
+selection "$ONE_LEG"
+echo "0123456789abcdef" > "$case/legs/empty-part"
+report
+check "exits 1" "$(is "$status" 1)"
+check "names the owed leg's artifact missing" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read")"
+
+new_case "with more than one leg owed, an artifact extracted into the legs directory is read as no leg's"
+selection "$USUAL"
+usual_legs
+rm -rf "$case/legs/bazel-bep-test-x86_64-"*
+mv "$case/legs/bazel-bep-test-arm64-1"/* "$case/legs/"
+rmdir "$case/legs/bazel-bep-test-arm64-1"
+report
+check "exits 1" "$(is "$status" 1)"
+check "names each owed leg's artifact missing" \
+  "$(is "$(grep -c "no evidence artifact" <<< "$err")" 3)"
+
+new_case "with one leg owed and the download empty, the leg's artifact is missing"
+selection "$ONE_LEG"
+report
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read")"
 
 new_case "a leg with an empty daily set and no record is UNKNOWN"
 selection "$USUAL"

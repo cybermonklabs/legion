@@ -14,16 +14,26 @@ cache, and only where a test that holds it runs.
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in
 workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
-build of the workspace reads, and those a build of one module alone reads. go verifies every
-module zip and go.mod it downloads against the go.sum entries of those files, or against
-sum.golang.org where they hold none; the action then fails where go added or changed any entry of
-them, and where a module zip it kept has no `h1:` line of its module and version in the checked-in
-go.sum and go.work.sum files (go in module mode verifies such a zip against sum.golang.org and
-writes no sum), so the tree holds no module source the checked-in sums do not pin. A .mod file is
-held to its sum line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod
-and .zip files of the download cache, the form a GOPROXY serves, and writes each .info as
-{"Version":"<version>"} alone: the proxy's .info also carries a time and the module's VCS origin,
-which no checksum covers and no build reads.
+build of the workspace reads, and those a build of one module alone reads. Where the srcs hold a
+go.work, it also loads, in a copy, the module graph go work sync loads for each module of the
+workspace: the sync adds to each module's requirements, as go get would, every module that provides
+a package to the module or to a test of any package it loads, at the version the workspace selects,
+and so reads the go.mod of versions no build selects. The copy cannot learn those modules without
+the sources, so it requires every module whose `h1:` line the module's go.sum holds (go mod tidy
+keeps one for each of them) at the workspace's version, and runs `go get go@<its go line>`, which
+loads that graph as the sync's edit does; what that go get writes in the copy is dropped. It also
+downloads, outside any module, each module zip go.work.sum pins: go.work.sum holds what a download
+in another workspace of these modules needs, such as the worker image's (go.work less the modules
+its Dockerfile drops, .github/scripts/check-go-work-sum.sh), which selects versions no download
+above reads. go verifies every module zip and go.mod it downloads against the go.sum entries of
+those files, or against sum.golang.org where they hold none; the action then fails where go added
+or changed any entry of them in the scratch tree, and where a module zip it kept has no `h1:` line
+of its module and version in the checked-in go.sum and go.work.sum files (go in module mode
+verifies such a zip against sum.golang.org and writes no sum), so the tree holds no module source
+the checked-in sums do not pin. A .mod file is held to its sum line, or to sum.golang.org where the
+sums hold none, by go alone. It keeps the .mod and .zip files of the download cache, the form a
+GOPROXY serves, and writes each .info as {"Version":"<version>"} alone: the proxy's .info also
+carries a time and the module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
@@ -59,8 +69,33 @@ while IFS= read -r mod; do
   (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
 done < <(find . -name go.mod | LC_ALL=C sort)
 if ! diff -r "$work/declared" "$work/src" >&2; then
-  echo "go_module_proxy: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+  echo "go_module_proxy: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so commit the sums a download needs: for a module's go.sum, run go mod tidy in that module; for go.work.sum, run go mod download all at the repository root with the checksum database on, as .github/scripts/check-go-work-sum.sh advises" >&2
   exit 1
+fi
+if [ -f go.work ]; then
+  cp -R "$work/declared" "$work/sync"
+  (
+    cd "$work/sync"
+    "$go" list -m -f '{{if .Version}}{{.Path}} {{.Version}}{{end}}' all > "$work/selected"
+    "$go" list -m -f '{{.Dir}}' > "$work/uses"
+    while IFS= read -r dir; do
+      [ -f "$dir/go.sum" ] || continue
+      awk 'NR == FNR { if (substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod") h1[$1] = 1; next }
+        $1 in h1 { print "-require=" $1 "@" $2 }' "$dir/go.sum" "$work/selected" > "$work/requires"
+      cd "$dir"
+      xargs -r -a "$work/requires" "$go" mod edit
+      GOWORK=off "$go" get "go@$(sed -n 's/^go //p' go.mod)"
+    done < "$work/uses"
+  )
+fi
+# go.work.sum also pins what a download in another workspace of these modules reads: the worker
+# image's, go.work less the modules its Dockerfile drops (.github/scripts/check-go-work-sum.sh),
+# selects versions that no download above reads. So each module zip go.work.sum pins is fetched
+# too, outside any module, where go verifies it against sum.golang.org.
+if [ -f "$work/declared/go.work.sum" ]; then
+  mkdir "$work/pinned"
+  awk 'substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod" { print $1 "@" $2 }' "$work/declared/go.work.sum" > "$work/work-sum-zips"
+  (cd "$work/pinned" && GOWORK=off xargs -r -a "$work/work-sum-zips" "$go" mod download)
 fi
 download=$GOMODCACHE/cache/download
 # Every zip kept is pinned by an h1: line of the checked-in sums (bazel/tools/go-module-pinned.sh,

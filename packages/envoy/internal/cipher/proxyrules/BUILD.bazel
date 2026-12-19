@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "proxyrules",
@@ -22,9 +23,9 @@ go_test(
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
-# without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
-# data, so a change to the Lean sources reaches them. They are in the data of :formal_model_airlock,
-# which runs them through the models command (`models run airlock`).
+# without it they skip, as proxyrules_test's run of them does. They hold the Lean sources in their
+# data, so a change to them reaches the rows. They are in the data of :formal_model_airlock, which
+# runs them through the models command (`models run airlock`).
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -38,7 +39,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
+    data = glob(["testdata/**"]) + [":lean_sources"],
 )
 
 # The airlock model's 120 s fuzz of the model, in :formal_model_airlock's data as the rows above
@@ -58,34 +59,44 @@ go_test_part(
         "-test.fuzzcachedir",
         "/tmp/proxyrules-fuzzcache",
     ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
+    data = glob(["testdata/**"]) + [":lean_sources"],
     tags = ["exclusive"],
 )
 
-# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/), as a target, which the two Go targets above hold: it runs from the checkout, outside the
-# sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
-# lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
-# REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean. It is in :formal_model_airlock's data, which builds the model and
-# prints its theorems' axioms through the models command (`models run airlock`).
+# The Lean project: the sources, lakefile.toml, lean-toolchain and Axioms.lean.
 # keep
-step_test(
-    name = "airlock_model",
-    timeout = "long",
-    command = [
-        "bash",
-        "-c",
-        "lake build && test -x .lake/build/bin/airlock-model",
-    ],
-    data = glob(
+filegroup(
+    name = "lean_sources",
+    srcs = glob(
         ["lean/**"],
         exclude = ["lean/lake-manifest.json"],
     ),
-    directory = "packages/envoy/internal/cipher/proxyrules/lean",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+)
+
+# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
+# lean/) with the pinned Lean toolchain, in source_tree's writable copy of the Lean project, where
+# .lake is written. lake runs from the declared toolchain, so no elan is asked for one. The script
+# is one shell-quoted word: Bazel splits a test's args at spaces as a Bourne shell does.
+# keep
+with_tools_test(
+    name = "airlock_model",
+    timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy/internal/cipher/proxyrules/lean",
+        "--",
+        "bash",
+        "-c",
+        "'lake build && test -x .lake/build/bin/airlock-model'",
+    ],
+    data = [
+        ":lean_sources",
+        "//:bazel_pins",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "lean",
+        "source_tree",
     ],
 )
 
@@ -94,9 +105,8 @@ step_test(
 # build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
 # comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
 # copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
-# comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
-# deadline.
+# comparison rows, the fuzz, this package's tree (the Lean project and the mutants), the manifest
+# and the models command; exclusive, so it runs alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_airlock",
@@ -108,7 +118,6 @@ step_test(
         "airlock",
     ],
     data = [
-        ":airlock_model",
         ":proxyrules_airlock_test",
         ":proxyrules_fuzz_test",
         ":tree",

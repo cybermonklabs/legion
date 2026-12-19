@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The airlock model's Lean build test, `//packages/envoy/internal/cipher/proxyrules:airlock_model`,
+    runs `lake build` with the pinned Lean 4.35.0 toolchain in a copy of the declared Lean project,
+    inside the sandbox with no network. It no longer fetches a toolchain through elan or writes
+    `.lake` into the checkout, so Bazel caches its result. The comparison rows and the fuzz hold the
+    Lean sources rather than the model's build target.
+time: 2026-12-18T23:45:00Z
+custom:
+    Issue: INFRA-8855

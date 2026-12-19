@@ -26,8 +26,8 @@
 #
 # Each target owns its store and private runtime, on ports the OS picks. Bazel-built inputs reach
 # a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
-# Reports and records are undeclared test outputs: under leg-report/ where the caller set
-# RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
+# Reports and records are undeclared test outputs, at the top of the outputs, where the nightly's
+# collector (dispatch-browser-shard-outputs.sh) and a ci.yaml leg read them.
 set -euo pipefail
 # The readiness wait below is bash 5.1's `wait -n -p`: refuse an older bash before anything starts.
 if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
@@ -133,21 +133,15 @@ if [ "$stack" = real ]; then
   : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
-# Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
-# temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
-had_runner_temp=0
-if [ -n "${RUNNER_TEMP:-}" ]; then
-  had_runner_temp=1
-  RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
-else
-  RUNNER_TEMP=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
-fi
+# Keep socket paths short enough for the harness's Postgres Unix sockets: Bazel's TEST_TMPDIR can
+# exceed the socket path limit.
+RUNNER_TEMP=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
 export RUNNER_TEMP
 work=$RUNNER_TEMP
 report=$RUNNER_TEMP/leg-report
 leg="$lane-shard-$shard"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$root}"
+export GITHUB_WORKSPACE=$root
 export TMPDIR="$RUNNER_TEMP"
 export DISPATCH_E2E_KEEP_LOGS=1
 scripts="$GITHUB_WORKSPACE/.github/scripts"
@@ -287,11 +281,7 @@ finish() {
   if [ -n "${leg:-}" ] && [ -d "$RUNNER_TEMP/leg-report/rows" ]; then
     printf '%s\n' "$SECONDS" > "$RUNNER_TEMP/leg-report/rows/$leg.seconds" || cleanup_status=$?
   fi
-  if [ "$had_runner_temp" = 1 ]; then
-    mv "$RUNNER_TEMP/leg-report" "$outputs/" || cleanup_status=$?
-  else
-    cp -R "$RUNNER_TEMP/leg-report/." "$outputs/" || cleanup_status=$?
-  fi
+  cp -R "$RUNNER_TEMP/leg-report/." "$outputs/" || cleanup_status=$?
   mv "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
   if [ -d "$RUNNER_TEMP/test-results" ]; then
     mv "$RUNNER_TEMP/test-results" "$outputs/" || cleanup_status=$?

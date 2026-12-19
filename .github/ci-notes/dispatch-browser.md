@@ -839,9 +839,8 @@ first line of a multi-line path is translated into the container's own filesyste
 `${{ runner.temp }}` is the runner's `/home/runner/work/_temp` where the job writes the
 container's `/__w/_temp` - and upload-artifact reported `there will be 1 file uploaded`
 for a four-line path whose four files all existed (runs 42407623876 and 42409479235).
-The browser target writes blob-report/ and rows/ into one cached output directory, restored before upload, so the
-artifact holds the same two entries under the same names, which is what
-.github/scripts/dispatch-browser-latest-blobs.sh and the merge job read.
+The browser targets write blob-report/ and rows/ at the top of their cached outputs, and the step after the browser step (.github/scripts/dispatch-browser-shard-outputs.sh) copies both into `$RUNNER_TEMP/leg-report`, the one directory this upload names.
+So the artifact holds the same two entries under the same names, which is what .github/scripts/dispatch-browser-latest-blobs.sh and the merge job read.
 
 ## What the shard job collects after a run
 

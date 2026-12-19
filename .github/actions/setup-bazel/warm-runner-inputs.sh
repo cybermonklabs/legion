@@ -23,5 +23,9 @@ mapfile -t libraries < <({ printf '%s\n' "${programs[@]}"; find /usr/lib/postgre
   xargs -r -d '\n' -n 16 -P 8 ldd 2> /dev/null |
   awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && NF == 2 { print $1 }' | xargs -r -d '\n' readlink -e | sort -u)
 mapfile -t compiler < <(for name in cc1 lto1; do gcc -print-prog-name="$name" 2> /dev/null; done | xargs -r -d '\n' readlink -e)
-printf '%s\n' "${programs[@]}" "${libraries[@]}" "${compiler[@]}" "${postgresql[@]}" | xargs -r -d '\n' -n 16 -P 32 cat > /dev/null 2>&1
-echo "warm-runner-inputs: read ${#programs[@]} programs, ${#libraries[@]} libraries, ${#compiler[@]} compiler files and ${#postgresql[@]} PostgreSQL and locale files in $((($(date +%s%N) - started) / 1000000)) ms"
+# Every file under the directories GCC's preprocessor searches for a header, which runner.go's
+# includeDirs reads from the same command's standard error, each line indented by one space.
+mapfile -t headers < <(gcc -E -Wp,-v -xc /dev/null 2>&1 > /dev/null | sed -n 's/^ //p' |
+  xargs -r -d '\n' -I{} find {} -type f 2> /dev/null)
+printf '%s\n' "${programs[@]}" "${libraries[@]}" "${compiler[@]}" "${postgresql[@]}" "${headers[@]}" | xargs -r -d '\n' -n 16 -P 32 cat > /dev/null 2>&1
+echo "warm-runner-inputs: read ${#programs[@]} programs, ${#libraries[@]} libraries, ${#compiler[@]} compiler files, ${#headers[@]} headers and ${#postgresql[@]} PostgreSQL and locale files in $((($(date +%s%N) - started) / 1000000)) ms"

@@ -145,29 +145,29 @@ check "says it has no store log where the directory holds none" "$(contains "$ou
 # group_outputs <dir> <lane> <n> <real|stub> <executed|local|remote>: one group target's run in a
 # leg's Bazel output directory <dir>, as dispatch-browser-shard-by-name.sh leaves it: its label
 # appended to targets.txt, and one PASSED result appended to bep.json whose undeclared outputs lie
-# under source/<lane>-shard-<n>/. A real group starts a file store, so it also leaves weed.log and
-# its two file-store records; a stub group leaves none.
+# under source/<lane>-shard-<n>/, its blob-report/ and rows/ at their top, where the group's runner
+# writes them. A real group starts a file store, so it also leaves
+# weed.log and its two file-store records; a stub group leaves none.
 group_outputs() {
   local dir=$1 lane=$2 n=$3 stack=$4 kind=$5 identity label source
   local -a names
   identity="$lane-shard-$n"
   label="//packages/dispatch:e2e_${lane//-/_}_shard_$n"
   source="$dir/source/$identity"
-  mkdir -p "$source/leg-report/blob-report" "$source/leg-report/rows" \
+  mkdir -p "$source/blob-report" "$source/rows" \
     "$source/dispatch-e2e-record/workers/worker-0" "$source/test-results"
-  printf '%s blob\n' "$identity" > "$source/leg-report/blob-report/report-$identity.zip"
-  echo 4 > "$source/leg-report/rows/$identity.txt"
-  echo 37 > "$source/leg-report/rows/$identity.seconds"
-  printf '{"group":"%s"}\n' "$identity" > "$source/leg-report/rows/$identity.selection.jsonl"
-  cp "$source/leg-report/rows/$identity.selection.jsonl" "$source/leg-report/rows/$identity.ran.jsonl"
+  printf '%s blob\n' "$identity" > "$source/blob-report/report-$identity.zip"
+  echo 4 > "$source/rows/$identity.txt"
+  echo 37 > "$source/rows/$identity.seconds"
+  printf '{"group":"%s"}\n' "$identity" > "$source/rows/$identity.selection.jsonl"
+  cp "$source/rows/$identity.selection.jsonl" "$source/rows/$identity.ran.jsonl"
   echo "$identity worker log" > "$source/dispatch-e2e-record/workers/worker-0/postgres.log"
   echo "$identity memory samples" > "$source/dispatch-e2e-record/memory-samples.txt"
   echo "$identity trace" > "$source/test-results/trace.zip"
   echo "$identity test log" > "$source/test.log"
   names=(
-    "leg-report/blob-report/report-$identity.zip" "leg-report/rows/$identity.txt"
-    "leg-report/rows/$identity.seconds"
-    "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"
+    "blob-report/report-$identity.zip" "rows/$identity.txt" "rows/$identity.seconds"
+    "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"
     dispatch-e2e-record/workers/worker-0/postgres.log dispatch-e2e-record/memory-samples.txt
     test-results/trace.zip
   )
@@ -245,8 +245,8 @@ for kind in executed local remote; do
   for identity in "$lane-shard-$real" "$lane-shard-$stub"; do
     for file in "blob-report/report-$identity.zip" "rows/$identity.txt" "rows/$identity.seconds" \
       "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"; do
-      check "restores $identity's leg-report/$file byte for byte" \
-        "$(same "$dir/source/$identity/leg-report/$file" "$dir/restored/leg-report/$file")"
+      check "restores $identity's $file byte for byte to leg-report/$file" \
+        "$(same "$dir/source/$identity/$file" "$dir/restored/leg-report/$file")"
     done
     for file in workers/worker-0/postgres.log memory-samples.txt; do
       check "restores $identity's record $file under its identity" \
@@ -270,42 +270,42 @@ done
 for file in report-full-shard-5.zip full-shard-5.txt full-shard-5.seconds \
   full-shard-5.selection.jsonl full-shard-5.ran.jsonl; do
   case "$file" in report-*) file="blob-report/$file" ;; *) file="rows/$file" ;; esac
-  echo "case: a result missing required leg-report/$file is refused"
+  echo "case: a result missing required $file is refused"
   dir=$(outputs_fixture "missing-${file//\//-}" full remote 5+ 201)
   # shellcheck disable=SC2016 # $name is the jq program's own variable
   bep_edit "$dir" '.testResult.testActionOutput |= map(select(.name != $name))' \
-    --arg name "test.outputs/leg-report/$file"
+    --arg name "test.outputs/$file"
   run_outputs "$dir" 2 full
   check "fails" "$(is "$status" 1)"
   check "names the target, its identity and the missing output" \
-    "$(contains "$out" "//packages/dispatch:e2e_full_shard_5 (full-shard-5): missing required cached output leg-report/$file")"
+    "$(contains "$out" "//packages/dispatch:e2e_full_shard_5 (full-shard-5): missing required cached output $file")"
   check "while the manifest still names both groups" \
     "$(is "$(cat "$dir/restored/leg-report/rows/shard-2.targets")" "$(printf '%s\n' full-shard-5 full-shard-201)")"
   check "and the other group's report is restored" \
-    "$(same "$dir/source/full-shard-201/leg-report/blob-report/report-full-shard-201.zip" \
+    "$(same "$dir/source/full-shard-201/blob-report/report-full-shard-201.zip" \
       "$dir/restored/leg-report/blob-report/report-full-shard-201.zip")"
 done
 
 for file in blob-report/report-full-shard-7.zip rows/full-shard-7.txt rows/full-shard-7.seconds \
   rows/full-shard-7.selection.jsonl rows/full-shard-7.ran.jsonl; do
-  echo "case: an empty required leg-report/$file is refused where the count is not 0"
+  echo "case: an empty required $file is refused where the count is not 0"
   dir=$(outputs_fixture "empty-${file//\//-}" full executed 7+)
-  : > "$dir/source/full-shard-7/leg-report/$file"
+  : > "$dir/source/full-shard-7/$file"
   run_outputs "$dir" 1 full
   check "fails" "$(is "$status" 1)"
   check "names the target, its identity and the empty output" \
-    "$(contains "$out" "//packages/dispatch:e2e_full_shard_7 (full-shard-7): empty required cached output leg-report/$file")"
+    "$(contains "$out" "//packages/dispatch:e2e_full_shard_7 (full-shard-7): empty required cached output $file")"
 done
 
 echo "case: a group whose row lists are empty fails by name, since a full-lane group selects rows"
 dir=$(outputs_fixture group-empty full executed 5+ 201)
-echo 0 > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.txt"
-: > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.selection.jsonl"
-: > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.ran.jsonl"
+echo 0 > "$dir/source/full-shard-201/rows/full-shard-201.txt"
+: > "$dir/source/full-shard-201/rows/full-shard-201.selection.jsonl"
+: > "$dir/source/full-shard-201/rows/full-shard-201.ran.jsonl"
 run_outputs "$dir" 4 full
 check "fails" "$(is "$status" 1)"
 check "names the group and its empty selection list" \
-  "$(contains "$out" "//packages/dispatch:e2e_full_shard_201 (full-shard-201): empty required cached output leg-report/rows/full-shard-201.selection.jsonl")"
+  "$(contains "$out" "//packages/dispatch:e2e_full_shard_201 (full-shard-201): empty required cached output rows/full-shard-201.selection.jsonl")"
 
 echo "case: a group that left no output is owed by the manifest and fails by name"
 dir=$(outputs_fixture left-nothing full executed 7+ 301)
@@ -343,29 +343,35 @@ check "names the target, its identity and the status" \
   "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): Bazel test result is FAILED')"
 check "and keeps its blob" "$([ -s "$dir/restored/leg-report/blob-report/report-full-shard-7.zip" ] && echo true || echo false)"
 
-echo "case: a leg-report output named for another group is refused"
+echo "case: a report output named for another group is refused"
 dir=$(outputs_fixture other-identity full executed 7+ 301)
 # shellcheck disable=SC2016 # $source is the jq program's own variable
 bep_edit "$dir" 'if .id.testResult.label == "//packages/dispatch:e2e_full_shard_7" then
-  .testResult.testActionOutput += [{name: "test.outputs/leg-report/rows/full-shard-12.txt",
-    uri: ("file://" + $source + "/leg-report/rows/full-shard-7.txt")}]
+  .testResult.testActionOutput += [{name: "test.outputs/rows/full-shard-12.txt",
+    uri: ("file://" + $source + "/rows/full-shard-7.txt")},
+    {name: "test.outputs/blob-report/report-full-shard-12.zip",
+    uri: ("file://" + $source + "/blob-report/report-full-shard-7.zip")}]
   else . end' --arg source "$dir/source/full-shard-7"
 run_outputs "$dir" 1 full
 check "fails" "$(is "$status" 1)"
 check "names the target and the output" \
-  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output leg-report/rows/full-shard-12.txt')"
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output rows/full-shard-12.txt')"
 check "and copies it nowhere" "$(is "$(test -e "$dir/restored/leg-report/rows/full-shard-12.txt" && echo copied || echo none)" none)"
+check "names another group's blob report too" \
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output blob-report/report-full-shard-12.zip')"
+check "and copies it nowhere" \
+  "$(is "$(test -e "$dir/restored/leg-report/blob-report/report-full-shard-12.zip" && echo copied || echo none)" none)"
 
 echo "case: another group's seconds file is refused like any of its report outputs"
 dir=$(outputs_fixture foreign-seconds full executed 7+)
 bep_edit "$dir" 'if .id.testResult.label == "//packages/dispatch:e2e_full_shard_7" then
-  .testResult.testActionOutput += [{name: "test.outputs/leg-report/rows/full-shard-12.seconds",
-    uri: ("file://" + $source + "/leg-report/rows/full-shard-7.seconds")}]
+  .testResult.testActionOutput += [{name: "test.outputs/rows/full-shard-12.seconds",
+    uri: ("file://" + $source + "/rows/full-shard-7.seconds")}]
   else . end' --arg source "$dir/source/full-shard-7"
 run_outputs "$dir" 1 full
 check "fails" "$(is "$status" 1)"
 check "names the target and the output" \
-  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output leg-report/rows/full-shard-12.seconds')"
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output rows/full-shard-12.seconds')"
 
 echo "case: a second copy of one output is refused"
 dir=$(outputs_fixture duplicate-output full executed 7+)
@@ -373,14 +379,19 @@ bep_edit "$dir" '.testResult.testActionOutput += [.testResult.testActionOutput[]
 run_outputs "$dir" 1 full
 check "fails" "$(is "$status" 1)"
 check "names the duplicate" "$(contains "$out" '(full-shard-7): duplicate output test-results/trace.zip')"
+dir=$(outputs_fixture duplicate-report full executed 7+)
+bep_edit "$dir" '.testResult.testActionOutput += [.testResult.testActionOutput[] | select(.name == "test.outputs/rows/full-shard-7.txt")]'
+run_outputs "$dir" 1 full
+check "a second copy of a report output fails too" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" '(full-shard-7): duplicate output rows/full-shard-7.txt')"
 
 echo "case: an output named in the BEP is not materialized"
 dir=$(outputs_fixture unmaterialized full remote 7+)
-rm "$dir/source/full-shard-7/leg-report/blob-report/report-full-shard-7.zip"
+rm "$dir/source/full-shard-7/blob-report/report-full-shard-7.zip"
 run_outputs "$dir" 1 full
 check "fails" "$(is "$status" 1)"
 check "names the unmaterialized output and its target" \
-  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): Bazel did not materialize test.outputs/leg-report/blob-report/report-full-shard-7.zip')"
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): Bazel did not materialize test.outputs/blob-report/report-full-shard-7.zip')"
 check "keeps available diagnostic logs" \
   "$(is "$(cat "$dir/restored/dispatch-e2e-record/full-shard-7/weed.log")" "full-shard-7 store log")"
 

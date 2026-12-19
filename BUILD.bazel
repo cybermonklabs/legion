@@ -265,9 +265,15 @@ filegroup(
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# In a git worktree or a jj workspace .git is a file, which REPO.bazel's ignore_directories (a list
+# of directories) does not leave out; no target reads it, and a source_tree copy of //:tree cannot
+# copy it in the sandbox.
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
