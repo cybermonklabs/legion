@@ -1,12 +1,12 @@
 # GitHub's answers to a dispatch of worker-image.yaml, for dispatch-worker-image.test.sh
 
 These files hold what GitHub answered to the dispatch of `.github/workflows/worker-image.yaml` and to the reads of its runs and of their jobs, which the stand-in gh of the harness `.github/scripts/dispatch-worker-image.test.sh` answers with.
-The implementer of INFRA-7989 captured them on 2026-12-05 from cybermonklabs/legion, through `gh api`, at 17:59Z, and the dispatched run's later reads at 18:07Z (in progress) and 18:18Z (completed); the lists of jobs come from 2026-12-06, as their section says.
+The implementer of INFRA-7989 captured them on 2026-12-05 from cybermonklabs/legion, through `gh api`, at 17:59Z, and the dispatched run's later reads at 18:07Z (in progress) and 18:18Z (completed); the lists of jobs come from 2026-12-06, and the push job's from 2026-12-19, as their sections say.
 The dispatch is the one hand dispatch of worker-image.yaml that INFRA-7989's plan makes, on the branch legion/INFRA-7989 at a commit that main does not hold.
 
 Each file keeps a few fields of GitHub's answer, with the values GitHub gave, compacted with `jq -c`: the `workflow_run_id`, `run_url` and `html_url` of a dispatch's answer; the `id`, `head_sha`, `status`, `conclusion` and `html_url` of a run; the `total_count` of a list of runs and those five fields of each run in it; the `total_count` of a list of jobs and the `id`, `name`, `head_sha`, `status`, `conclusion` and `html_url` of each job in it; and the message and exit status of a refused dispatch.
-Of those, `.github/scripts/dispatch-worker-image.sh` reads a dispatch's `workflow_run_id` and `html_url`, a run's `head_sha`, `status`, `conclusion` and `html_url`, each page's `total_count`, the `id`, `status`, `conclusion` and `html_url` of each run in a list, and the `name`, `status`, `conclusion` and `html_url` of each job in a list.
-A dispatch's `run_url`, a run's `id`, the `head_sha` of each run in a list, and the `id` and `head_sha` of each job stay so that each answer still names its run or job and its commit.
+Of those, `.github/scripts/dispatch-worker-image.sh` reads a dispatch's `workflow_run_id` and `html_url`, a run's `head_sha`, `status`, `conclusion` and `html_url`, each page's `total_count`, the `id`, `status`, `conclusion` and `html_url` of each run in a list, and the `name`, `status`, `conclusion`, `id` and `html_url` of each job in a list.
+A dispatch's `run_url`, a run's `id`, the `head_sha` of each run in a list, and the `head_sha` of each job stay so that each answer still names its run or job and its commit.
 A whole run object holds the head commit's message, its author and the actor, which this public repository does not carry, so every other field was dropped.
 A whole job holds its steps, its runner and its labels, which the script reads none of, so every other field of a job was dropped too.
 No file holds a credential.
@@ -109,7 +109,7 @@ The stand-in answers each list as the jobs of the dispatched run, 47550988866, s
 
 The other jobs files were made by hand from jobs-47589722506.json.
 The implementer read the same list of run 47589722506 through `gh api` three times before that capture, at 00:54:42Z, 01:21:35Z and 01:25:12Z, and saved none of those answers.
-jobs-build-queued.hand-made.json and jobs-build-success-attest-queued.hand-made.json each list the jobs one of those reads listed, with the status and conclusion that read gave each, and the `total_count` of each is the number of those jobs; every other field is the capture's.
+jobs-build-queued.hand-made.json lists the jobs the read at 00:54:42Z listed, with the status and conclusion that read gave each, and its `total_count` is the number of those jobs; every other field is the capture's.
 jobs-build-in-progress.hand-made.json mirrors no read: it holds the `build` job as it stood between its `started_at`, 01:03:29Z, and its `completed_at`, 01:11:39Z, which GitHub's list of the run's jobs gave once the run had ended, before GitHub listed `attest`, which it created at 01:11:39Z.
 jobs-none.hand-made.json mirrors no read: it is the capture with every job taken out and `total_count` 0, and stands for a queued run whose jobs GitHub lists none of yet, or a run that ended before GitHub listed a `build` job.
 
@@ -119,6 +119,29 @@ jobs-none.hand-made.json mirrors no read: it is the capture with every job taken
 | jobs-46778929729.json | the capture, 01:49:14Z | `build` (143111673261) completed, failure; `attest` (143112817740) completed, skipped | the capture |
 | jobs-build-queued.hand-made.json | the read at 00:54:42Z | `build` queued, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-in-progress.hand-made.json | none: the `build` job from 01:03:29Z to 01:11:39Z | `build` in_progress, null; no `attest` listed | the `build` job of jobs-47589722506.json |
-| jobs-build-success-attest-queued.hand-made.json | the read at 01:21:35Z | `build` completed, success; `attest` queued, null | the `build` and `attest` jobs of jobs-47589722506.json |
 | jobs-build-cancelled.hand-made.json | none: the `build` job as GitHub ends one it cancelled while pending, when a newer run of its commit queued its own | `build` completed, cancelled; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-none.hand-made.json | none | no job | jobs-47589722506.json's keys, with no job in its list |
+
+worker-image.yaml had no `push` job when these lists were captured, so jobs-47589722506.json also stands for the jobs of a run whose `build` job succeeded and that lists no `push` job.
+
+## The push job
+
+worker-image.yaml's `push` job pushes the image its `build` job built, and no run of worker-image.yaml with that job had run when these files were made.
+The `targets` and `push` jobs of the files below are two jobs of release-envoy-listener.yaml run 50513166214, a push run of main at 9021eea7d34e53091f1de9125acd68d006d6021e, read at 17:46:03Z on 2026-12-19 by the implementer of INFRA-8857: its `targets` job (155861750604) as it is, and its `docker push (amd64)` job (155864420070), the job that pushes that workflow's image archive with skopeo, under the name `push`.
+
+```sh
+gh api 'repos/cybermonklabs/legion/actions/runs/50513166214/jobs?per_page=100'
+```
+
+Each file below was made by hand: it lists those two jobs with jobs-47589722506.json's `build` job and, where the `push` job has completed, its `attest` job, in the order GitHub lists a run's jobs, with the status and conclusion its row gives the `push` and `attest` jobs, and a `total_count` of the jobs it lists; every other field is the job's own.
+GitHub lists a job once the jobs it needs have completed, as jobs-build-in-progress.hand-made.json's row says of `attest`, so no file lists `attest` before `push` has completed.
+The stand-in answers each list as the jobs of the dispatched run, so the `html_url` of each job names the run it came from, as above.
+
+| File | Its jobs, with each one's status and conclusion |
+| --- | --- |
+| jobs-build-success-push-queued.hand-made.json | `targets` and `build` completed, success; `push` queued, null; no `attest` listed |
+| jobs-build-success-push-in-progress.hand-made.json | `targets` and `build` completed, success; `push` in_progress, null; no `attest` listed |
+| jobs-push-success-attest-queued.hand-made.json | `targets`, `build` and `push` completed, success; `attest` queued, null |
+| jobs-push-success.hand-made.json | `targets`, `build`, `push` and `attest` completed, success |
+| jobs-push-skipped.hand-made.json | `targets` and `build` completed, success; `push` and `attest` completed, skipped: a `build` job that kept the image its commit's tag already names |
+| jobs-push-failure.hand-made.json | `targets` and `build` completed, success; `push` completed, failure; `attest` completed, skipped |

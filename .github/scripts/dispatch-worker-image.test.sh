@@ -5,8 +5,8 @@
 # It refuses incomplete, capped or otherwise invalid history before it can dispatch a moved REF.
 # It reuses a successful run, else the oldest queued or in-progress run, including one on a later page.
 # Otherwise, it dispatches worker-image.yaml on REF. It refuses a run at another commit.
-# It waits for the run's build job, or another listed build after cancellation or while queued,
-# and passes only on success.
+# It waits for the run's push job, or for a build job that kept the image its tag names, or for
+# another listed build after cancellation or while queued, and passes only on success.
 #
 # Each case runs the script with a stand-in `gh` first on PATH.
 # The stand-in uses captured answers from testdata/dispatch-worker-image or synthetic run-list envelopes.
@@ -43,24 +43,24 @@
 #
 # The cases:
 #   1. no run of SHA listed, and a dispatched run whose jobs list no build job while the run is
-#      queued, then a build job that goes from queued through in_progress to completed/success
-#      while the attest job is queued: exit 0, the dispatched run's id, its html_url and the
-#      build job's printed, one dispatch, the list read at first and in the round the build job
-#      was listed queued, the run read at first and once while its jobs listed no build job, and
-#      the jobs read until the build job succeeded and not after;
+#      queued, then a build job that goes from queued through in_progress to completed/success,
+#      and a push job that succeeds while the attest job is queued: exit 0, the dispatched run's
+#      id, its html_url and the build and push jobs' printed, one dispatch, the list read at first
+#      and in the round the build job was listed queued, the run read at first and once while its
+#      jobs listed no build job, and the jobs read until the push job succeeded and not after;
 #   2. a first read of the list, of the run and of its jobs, each refused with a 502, are read
 #      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
 #      it, and no dispatch; the same refusals after each read printed a staged list (one with a
 #      successful run of SHA, or an empty one) on stdout: exit 1 with the transport cause, no
 #      reuse and no dispatch; jobs whose every read is refused: exit 1 naming the run;
 #   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
-#      its jobs read until the build job succeeded: exit 0;
+#      its jobs read until the push job succeeded: exit 0;
 #   4. a listed run of SHA that succeeded: no dispatch, exit 0;
 #   5. a listed run of SHA that failed: one dispatch, exit 0 on the success of the dispatched
-#      run's build job;
+#      run's push job;
 #   6. a run whose head_sha is not SHA: exit 1 naming both, at the first read, without waiting
 #      and without reading its jobs;
-#   7. a build job that succeeded while the attest job is still queued: exit 0, the run's
+#   7. a push job that succeeded while the attest job is still queued: exit 0, the run's
 #      html_url printed, and no read after the success;
 #   8. a build job that failed: exit 1, one ::error:: line naming failure and the job's html_url,
 #      and no read after it;
@@ -78,7 +78,7 @@
 #  14. a 404 on a reused run's read or on its first read of its jobs, or on a read of a
 #      dispatched run's jobs after one succeeded: exit 1 at that read, with no pause;
 #  15. a dispatched run whose build job is cancelled while the list read again names a newer run
-#      of SHA in progress, whose build job then succeeds: exit 0, both runs named, one dispatch,
+#      of SHA in progress, whose push job then succeeds: exit 0, both runs named, one dispatch,
 #      and no read of the cancelled run's jobs after the cancellation;
 #  16. a cancelled build job whose list, read again MOVE_READS times, names no run of SHA but that
 #      one: exit 1, the build job's ::error:: line, each read's runs printed, and the reads
@@ -87,7 +87,7 @@
 #      cancelled: exit 1, one ::error:: line naming each run in turn, oldest first, and no list
 #      read after the last cancellation;
 #  18. a cancelled build job whose list read again names no run to wait on until the last read
-#      MOVE_READS allows, which names a newer run in progress: exit 0 on that run's build job,
+#      MOVE_READS allows, which names a newer run in progress: exit 0 on that run's push job,
 #      the reads WAIT_SECONDS apart, each read's runs printed;
 #  19. a cancelled build job whose list read again holds an older run in progress and a newer one
 #      queued: it waits on the older one; one that also holds a success between them: exit 0,
@@ -97,17 +97,28 @@
 #      the list, read in the first round, and the success ending the wait in the next, with two
 #      reads in each round;
 #  21. a build job in progress while the list names such a success: no list read, and exit 0 on
-#      its own build job's success;
-#  22. a queued build job while the list names another run of SHA in progress, whose build job
+#      its own push job's success;
+#  22. a queued build job while the list names another run of SHA in progress, whose push job
 #      then succeeds while its attest job is queued: exit 0 in the next round, naming that run and
-#      its build job, with two reads in each round: its jobs and the list, then its jobs and that
+#      its push job, with two reads in each round: its jobs and the list, then its jobs and that
 #      run's jobs;
-#  23. the same, with that run's build job in progress at first: the wait goes on, with a pause,
-#      and ends in the round that build job has succeeded;
-#  24. the same, with that run's build job failing: the next round reads the list again, and the
-#      wait goes on to its own build job's success;
+#  23. the same, with that run's build job in progress at first, then succeeded with its push job
+#      queued: the wait goes on, with a pause, and ends in the round that push job has succeeded;
+#      with that run's build job having kept its image, its push job skipped: exit 0, naming that
+#      run;
+#  24. the same, with that run's build job failing, or its push job failing: the next round reads
+#      the list again, and the wait goes on to its own push job's success;
 #  25. an incomplete or invalid history: exit 1 with its cause, without a dispatch or a head-mismatch error;
-#  26. a complete two-page history: reuse the successful run on page two, without a dispatch.
+#  26. a complete two-page history: reuse the successful run on page two, without a dispatch;
+#  27. a build job that succeeded while its push job is queued, then in progress: the wait goes on,
+#      reading no list, and ends at the push job's success;
+#  28. a build job that succeeded having kept the image, with the push job skipped: exit 0, naming
+#      the build job's keep, and no read after it;
+#  29. a push job that failed: exit 1, one ::error:: line naming the push job, failure and its
+#      html_url, and no read after it;
+#  30. a build job that succeeded while the jobs list no push job: the run read in that round; the
+#      wait goes on while the run is in progress, and a run that completed fails with exit 1,
+#      naming the missing result of its push job.
 # WAIT_SECONDS and GH_RETRY_SECONDS are 0 in every case, and NEW_RUN_WAIT_SECONDS is 7, so a case
 # can tell a pause after a 404 from the others in what the stand-in sleep records (it waits none).
 # Every case runs under `timeout`, so a script that waits for ever fails its case rather than
@@ -144,6 +155,9 @@ other_sha=3bd4f67cdafc5f2aff8bb1653f43216b72524756
 # 46778929729's, which failed. The stand-in answers either list as the jobs of run $run_id.
 build_job_url="https://github.com/$repo/actions/runs/47589722506/job/145892998128"
 failed_build_job_url="https://github.com/$repo/actions/runs/46778929729/job/143111673261"
+# The push job of the hand-made lists: release-envoy-listener.yaml run 50513166214's push job,
+# which the fixture README names.
+push_job_url="https://github.com/$repo/actions/runs/50513166214/job/155864420070"
 
 mkdir -p "$work/bin" "$work/stage"
 cat > "$work/bin/gh" <<GH
@@ -439,24 +453,25 @@ error_count() {
   grep -c '^::error::' <<<"$out" || true
 }
 
-echo "case: no run of SHA listed, and a dispatch whose build job goes from queued through in_progress to success"
-JOBS="jobs-none.hand-made.json jobs-build-queued.hand-made.json jobs-build-in-progress.hand-made.json jobs-build-success-attest-queued.hand-made.json jobs-47589722506.json" \
+echo "case: no run of SHA listed, and a dispatch whose build job goes from queued through in_progress to success, and whose push job then succeeds"
+JOBS="jobs-none.hand-made.json jobs-build-queued.hand-made.json jobs-build-in-progress.hand-made.json jobs-push-success-attest-queued.hand-made.json jobs-push-success.hand-made.json" \
   drive legion/INFRA-7989 "$head_sha" accepted run-queued.json
 check "exits 0" "$(is "$status" 0)"
 check "prints the run's html_url" "$(contains "$out" "$run_url")"
 check "prints the build job's html_url" "$(contains "$out" "$build_job_url")"
+check "prints the push job's html_url" "$(contains "$out" "$push_job_url")"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "reads the list of SHA's runs at first and in the round its build job was listed queued, not while none was listed" "$(is "$(count list-calls)" 2)"
 check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
 check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "reads the run twice: at first, and once while its jobs listed no build job" "$(is "$(count run-calls)" 2)"
-check "reads the jobs past no build job, queued and in_progress, to the build job's success, and not after it" \
+check "reads the jobs past no build job, queued and in_progress, to the push job's success, and not after it" \
   "$(is "$(count jobs-calls)" 4)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a read of the list of runs, of the run and of its jobs, each refused once, are read again"
 REFUSE_LIST_READS=1 REFUSE_READS=1 REFUSE_JOBS_READS=1 \
-  JOBS="jobs-build-in-progress.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-push-success-attest-queued.hand-made.json" \
   drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 0" "$(is "$status" 0)"
 check "the refused list read was made" "$(is "$(count refused-list-calls)" 1)"
@@ -464,7 +479,7 @@ check "and the list was read again" "$(is "$(count list-calls)" 1)"
 check "the refused read of the run was made" "$(is "$(count refused-run-calls)" 1)"
 check "and the run was read again" "$(is "$(count run-calls)" 1)"
 check "the refused read of the jobs was made" "$(is "$(count refused-jobs-calls)" 1)"
-check "and the jobs were read again, to the build job's success" "$(is "$(count jobs-calls)" 2)"
+check "and the jobs were read again, to the push job's success" "$(is "$(count jobs-calls)" 2)"
 check "  printing the run's html_url" "$(contains "$out" "$run_url")"
 check "dispatches once all the same" "$(is "$(count dispatch-calls)" 1)"
 
@@ -536,7 +551,7 @@ jq -nc --slurpfile captured "$fixtures/runs-list-success.json" --arg sha "$head_
   {total_count: 101, workflow_runs: [range(1; 101) | {id: ., head_sha: $sha,
     status: "completed", conclusion: "failure", html_url: "https://github.com/example/repo/actions/runs/1"}]},
   {total_count: 101, workflow_runs: $captured[0].workflow_runs}' > "$work/history.json"
-RUNS_LIST="$work/history.json" JOBS="jobs-47589722506.json" \
+RUNS_LIST="$work/history.json" JOBS="jobs-push-success.hand-made.json" \
   drive feature/complete "$head_sha" accepted run-success.json
 check "uses the complete second page" "$(is "$status" 0)"
 check "reuses its successful build" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
@@ -544,7 +559,7 @@ check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
 check "reads the reused build's jobs once" "$(is "$(count jobs-calls)" 1)"
 
 echo "case: a run's jobs GitHub refuses at every read"
-REFUSE_JOBS_READS=3 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+REFUSE_JOBS_READS=3 JOBS="jobs-push-success.hand-made.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
 check "  naming the run whose jobs it could not read" "$(error_names "$run_id" jobs)"
@@ -553,7 +568,7 @@ check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a listed run of SHA in progress is waited on, and nothing is dispatched"
 RUNS_LIST=runs-list-in-progress.json \
-  JOBS="jobs-build-in-progress.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-push-success-attest-queued.hand-made.json" \
   drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 0" "$(is "$status" 0)"
 check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
@@ -563,7 +578,7 @@ check "reads its jobs until the build job succeeded" "$(is "$(count jobs-calls)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a listed run of SHA that succeeded is taken, and nothing is dispatched"
-RUNS_LIST=runs-list-success.json JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+RUNS_LIST=runs-list-success.json JOBS="jobs-push-success.hand-made.json" drive legion/INFRA-7989 "$head_sha" accepted run-success.json
 check "exits 0" "$(is "$status" 0)"
 check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
 check "prints the reuse, naming the run's id" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
@@ -575,20 +590,20 @@ check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 # with run-failure.json's status and conclusion, and dispatch.json names the same run.
 echo "case: a listed run of SHA that failed is not taken: a new build is dispatched"
 RUNS_LIST=runs-list-failure.json \
-  JOBS="jobs-build-queued.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-push-success-attest-queued.hand-made.json" \
   drive legion/INFRA-7989 "$head_sha" accepted run-queued.json
-check "exits 0, on the success of the dispatched run's build job" "$(is "$status" 0)"
+check "exits 0, on the success of the dispatched run's push job" "$(is "$status" 0)"
 check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
 check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "reads the dispatched run's jobs until its build job succeeded" "$(is "$(count jobs-calls)" 2)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a run whose head_sha is not SHA"
-JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-success-other-sha.json
+JOBS="jobs-push-success.hand-made.json" drive legion/INFRA-7989 "$head_sha" accepted run-success-other-sha.json
 check "exits 1, though the run succeeded" "$(is "$status" 1)"
 check "names both commits" "$(error_names "$head_sha" "$other_sha")"
 check "reads none of its jobs" "$(is "$(count jobs-calls)" 0)"
-JOBS="jobs-build-queued.hand-made.json jobs-47589722506.json" \
+JOBS="jobs-build-queued.hand-made.json jobs-push-success.hand-made.json" \
   drive legion/INFRA-7989 "$other_sha" accepted run-queued.json run-in-progress.json run-success.json
 check "a run of another commit exits 1" "$(is "$status" 1)"
 check "  naming both commits" "$(error_names "$other_sha" "$head_sha")"
@@ -597,22 +612,23 @@ check "  and reads none of its jobs" "$(is "$(count jobs-calls)" 0)"
 
 # The jobs answer after the success is the same run's later one, with the attest job's success
 # too: a script that read the jobs again would find it.
-echo "case: a build job that succeeded while the run's attest job is still queued"
-JOBS="jobs-build-success-attest-queued.hand-made.json jobs-47589722506.json" \
+echo "case: a push job that succeeded while the run's attest job is still queued"
+JOBS="jobs-push-success-attest-queued.hand-made.json jobs-push-success.hand-made.json" \
   drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 0, without waiting for the attest job" "$(is "$status" 0)"
 check "prints the run's html_url" "$(contains "$out" "$run_url")"
 check "prints the build job's html_url" "$(contains "$out" "$build_job_url")"
+check "prints the push job's html_url" "$(contains "$out" "$push_job_url")"
 check "says the proof does not wait for the run's attest job" "$(contains "$out" "does not wait for the run's attest job")"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
-check "reads the jobs once: no read after the build job's success" "$(is "$(count jobs-calls)" 1)"
+check "reads the jobs once: no read after the push job's success" "$(is "$(count jobs-calls)" 1)"
 check "reads the run once" "$(is "$(count run-calls)" 1)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 # run-failure.json and jobs-46778929729.json both come from run 46778929729. The jobs answer after
-# the failure is a build job's success: a script that read the jobs again would pass on it.
+# the failure is a push job's success: a script that read the jobs again would pass on it.
 echo "case: a build job that failed"
-JOBS="jobs-46778929729.json jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-failure.json
+JOBS="jobs-46778929729.json jobs-push-success.hand-made.json" drive legion/INFRA-7989 "$head_sha" accepted run-failure.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
 check "  naming the build job's conclusion, failure, and its html_url" "$(error_names failure "$failed_build_job_url")"
@@ -622,7 +638,7 @@ check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 for conclusion in failure cancelled; do
   echo "case: a run that completed with conclusion $conclusion while its jobs list no build job"
-  JOBS="jobs-none.hand-made.json jobs-47589722506.json" \
+  JOBS="jobs-none.hand-made.json jobs-push-success.hand-made.json" \
     drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json "run-$conclusion.json"
   check "exits 1" "$(is "$status" 1)"
   check "prints one ::error:: line" "$(is "$(error_count)" 1)"
@@ -655,7 +671,7 @@ check "  and makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 for code in 401 403 410; do
   echo "case: a fresh dispatch first run read permanently refuses HTTP $code"
-  PERMANENT_RUN_STATUS=$code JOBS=jobs-47589722506.json \
+  PERMANENT_RUN_STATUS=$code JOBS=jobs-push-success.hand-made.json \
     drive fixture-branch "$head_sha" accepted run-success.json
   check "fails with status 1 after one refused metadata read, no queued success answer or redispatch" \
     "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)|$(count jobs-calls)" '1|1|0|1|0')"
@@ -663,16 +679,16 @@ for code in 401 403 410; do
 done
 
 echo "case: successful empty jobs keep post-dispatch polling"
-JOBS="jobs-none.hand-made.json jobs-47589722506.json" \
+JOBS="jobs-none.hand-made.json jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-in-progress.json
 check "success after two jobs reads and one dispatch" "$(is "$status|$(count jobs-calls)|$(count dispatch-calls)" '0|2|1')"
 
 echo "case: a transient run 502 recovers without redispatch"
-REFUSE_READS=1 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+REFUSE_READS=1 JOBS=jobs-push-success.hand-made.json drive fixture-branch "$head_sha" accepted run-success.json
 check "one refused and one successful run read" "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)" '0|1|1|1')"
 
 echo "case: transient run 502 exhaustion preserves all three attempts"
-REFUSE_READS=3 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+REFUSE_READS=3 JOBS=jobs-push-success.hand-made.json drive fixture-branch "$head_sha" accepted run-success.json
 check "three refusals, failure with status 1, no jobs or redispatch" \
   "$(is "$status|$(count refused-run-calls)|$(count jobs-calls)|$(count dispatch-calls)" '1|3|0|1')"
 check "two unchanged transient pauses" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 ')"
@@ -680,15 +696,15 @@ check "two unchanged transient pauses" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '
 # A run GitHub has just created can answer 404 for a second or so: the first read of the run the
 # script dispatched, and the first read of its jobs, each wait through a 404 for four reads.
 echo "case: the dispatched run's first read answered 404, and the next 200"
-PERMANENT_RUN_STATUS=404 JOBS=jobs-47589722506.json \
+PERMANENT_RUN_STATUS=404 JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
-check "exits 0, on the success of its build job" "$(is "$status" 0)"
+check "exits 0, on the success of its push job" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "reads the run twice: the 404, then the run" "$(is "$(count refused-run-calls)|$(count run-calls)" '1|1')"
 check "  with one pause of NEW_RUN_WAIT_SECONDS between the two" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '7 ')"
 check "reads the jobs once, and dispatches once" "$(is "$(count jobs-calls)|$(count dispatch-calls)" '1|1')"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
-PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
+PERMANENT_JOBS_STATUS=404 JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
 check "its first read of the jobs answered 404, and the next 200, exits 0" "$(is "$status" 0)"
 check "  printing no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
@@ -698,15 +714,15 @@ check "  reading the run once, and dispatching once" "$(is "$(count run-calls)|$
 check "  and making no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: the dispatched run's first read answered 404 three times, and 200 at the fourth, the last read the bound allows"
-PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=3 JOBS=jobs-47589722506.json \
+PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=3 JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
-check "exits 0, on the success of its build job" "$(is "$status" 0)"
+check "exits 0, on the success of its push job" "$(is "$status" 0)"
 check "reads the run four times: three 404s, then the run" "$(is "$(count refused-run-calls)|$(count run-calls)" '3|1')"
 check "  with three pauses of NEW_RUN_WAIT_SECONDS between them" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '7 7 7 ')"
 check "prints no ::error:: line, and dispatches once" "$(is "$(contains "$out" '^::error::')|$(count dispatch-calls)" 'false|1')"
 
 echo "case: the dispatched run's first read answered 404 at each of the four reads"
-PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 JOBS=jobs-47589722506.json \
+PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
@@ -716,7 +732,7 @@ check "reads the run four times, each answered 404, and no more" "$(is "$(count 
 check "  with three pauses of NEW_RUN_WAIT_SECONDS between them" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '7 7 7 ')"
 check "reads no jobs, lists once, dispatches once" "$(is "$(count jobs-calls)|$(count list-calls)|$(count dispatch-calls)" '0|1|1')"
 check "asks no rate limit, and makes no other call" "$(is "$(count rate-calls)|$(cat "$work/unexpected")" '0|')"
-PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 JOBS=jobs-47589722506.json \
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
 check "its first read of the jobs answered 404 at each of the four reads exits 1" "$(is "$status" 1)"
 check "  printing one ::error:: line" "$(is "$(error_count)" 1)"
@@ -728,19 +744,19 @@ check "  reading the run once, and dispatching once" "$(is "$(count run-calls)|$
 check "  asking no rate limit, and making no other call" "$(is "$(count rate-calls)|$(cat "$work/unexpected")" '0|')"
 
 echo "case: a 404 on a reused run's reads, or on a read of the jobs after one succeeded, ends the script at once"
-PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
 check "a reused run whose read is answered 404 exits 1" "$(is "$status" 1)"
 check "  printing one ::error:: line, naming the run" "$(is "$(error_count)|$(error_names "worker-image.yaml run $run_id" 'refused every read')" '1|true')"
 check "  after that one read, with no pause and no dispatch" \
   "$(is "$(count refused-run-calls)|$(count run-calls)|$(count sleeps)|$(count dispatch-calls)" '1|0|0|0')"
-PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-push-success.hand-made.json \
   drive fixture-branch "$head_sha" accepted run-success.json
 check "a reused run whose first read of its jobs is answered 404 exits 1" "$(is "$status" 1)"
 check "  after that one read, with no pause and no dispatch" \
   "$(is "$(count refused-jobs-calls)|$(count jobs-calls)|$(count sleeps)|$(count dispatch-calls)" '1|0|0|0')"
 PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_AT=2 PERMANENT_JOBS_READS=99 \
-  JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-in-progress.json
 check "the dispatched run, whose second read of its jobs is answered 404, exits 1" "$(is "$status" 1)"
 check "  after that one read" "$(is "$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|1')"
@@ -752,17 +768,18 @@ check "  and asking no rate limit" "$(is "$(count rate-calls)" 0)"
 # the list again and waits on the oldest run there it has not waited on yet; the lists read again
 # name newer runs of SHA in progress.
 newer_run_id=48520315144
-echo "case: the build job of the run it waits on is cancelled while a newer run of SHA runs, whose build job then succeeds"
+echo "case: the build job of the run it waits on is cancelled while a newer run of SHA runs, whose push job then succeeds"
 RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
-  JOBS="jobs-build-queued.hand-made.json jobs-build-cancelled.hand-made.json jobs-47589722506.json" \
-  OTHER_JOBS="jobs-build-in-progress.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-cancelled.hand-made.json jobs-push-success.hand-made.json" \
+  OTHER_JOBS="jobs-build-in-progress.hand-made.json jobs-push-success-attest-queued.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
-check "exits 0, on the success of the newer run's build job" "$(is "$status" 0)"
+check "exits 0, on the success of the newer run's push job" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "names both runs: the one whose build job was cancelled, and the one it waits on instead" \
   "$(contains "$out" "^the build job of worker-image.yaml run $run_id .*cancelled.* worker-image.yaml run $newer_run_id")"
 check "  with the newer run's html_url" "$(contains "$out" "https://github.com/$repo/actions/runs/$newer_run_id")"
-check "says the newer run's build job built the image" "$(contains "$out" "^worker-image.yaml run $newer_run_id's build job built")"
+check "says the newer run's build job built the image and its push job pushed it" \
+  "$(contains "$out" "^worker-image.yaml run $newer_run_id's build job built and probed the image of $head_sha: .*, and its push job pushed it: $push_job_url\$")"
 check "dispatches once, and reads the list three times: at first, while its build job was queued, and after the cancellation" \
   "$(is "$(count dispatch-calls)|$(count list-calls)" '1|3')"
 check "reads the cancelled run's jobs no more after the cancellation" "$(is "$(count jobs-calls)" 2)"
@@ -776,7 +793,7 @@ check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 # between them.
 echo "case: the build job of the run it waits on is cancelled, and none of the MOVE_READS reads of the list after it names another run of SHA"
 RUNS_LIST="runs-list-none.json runs-list-in-progress.json" \
-  JOBS="jobs-build-cancelled.hand-made.json jobs-47589722506.json" \
+  JOBS="jobs-build-cancelled.hand-made.json jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
@@ -813,9 +830,9 @@ check "dispatches once, and makes no other call" "$(is "$(count dispatch-calls)|
 # MOVE_READS allows.
 echo "case: the build job of the run it waits on is cancelled, and a newer run of SHA is listed only at the last read MOVE_READS allows"
 RUNS_LIST="runs-list-none.json runs-list-none.json runs-list-in-progress.json runs-list-none.json runs-list-in-progress.json runs-list-none.json runs-list-in-progress.json runs-list-newer-in-progress.hand-made.json" \
-  JOBS="jobs-build-cancelled.hand-made.json jobs-47589722506.json" OTHER_JOBS="jobs-47589722506.json" \
+  JOBS="jobs-build-cancelled.hand-made.json jobs-push-success.hand-made.json" OTHER_JOBS="jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
-check "exits 0, on the success of the newer run's build job" "$(is "$status" 0)"
+check "exits 0, on the success of the newer run's push job" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "names both runs: the one whose build job was cancelled, and the one it waits on instead" \
   "$(contains "$out" "^the build job of worker-image.yaml run $run_id .*cancelled.* worker-image.yaml run $newer_run_id")"
@@ -837,9 +854,9 @@ check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 # on the older one.
 echo "case: the list read again after a cancellation holds an older run in progress and a newer one queued"
 RUNS_LIST="runs-list-none.json runs-list-queued-in-progress.hand-made.json" \
-  JOBS="jobs-build-cancelled.hand-made.json" OTHER_JOBS="jobs-47589722506.json" \
+  JOBS="jobs-build-cancelled.hand-made.json" OTHER_JOBS="jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
-check "exits 0, on the success of the older run's build job" "$(is "$status" 0)"
+check "exits 0, on the success of the older run's push job" "$(is "$status" 0)"
 check "waits instead on 48520251307, the older run, in progress" \
   "$(contains "$out" "^the build job of worker-image.yaml run $run_id .*cancelled.* waiting instead on worker-image.yaml run 48520251307")"
 check "reads that run and its jobs once each, and neither of 48520315144, the newer one, queued" \
@@ -892,34 +909,34 @@ check "  making no other call" "$(is "$(cat "$work/unexpected")" "")"
 # Once its build job has started, the script reads no list and waits on that build job alone.
 echo "case: a build job in progress while another run of SHA the list names has completed with success"
 RUNS_LIST="runs-list-none.json runs-list-newer-success.hand-made.json" \
-  JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-push-success.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
-check "exits 0, on its own build job's success" "$(is "$status" 0)"
-check "  printing that build job's success" "$(contains "$out" "^worker-image.yaml run $run_id's build job built")"
+check "exits 0, on its own push job's success" "$(is "$status" 0)"
+check "  printing that push job's success" "$(contains "$out" "^worker-image.yaml run $run_id's build job built")"
 check "  and no other run's" "$(is "$(contains "$out" 'is a successful build of')" false)"
 check "reads the list once, at first, and the jobs twice, with one pause" \
   "$(is "$(count list-calls)|$(count jobs-calls)|$(count sleeps)" '1|2|1')"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 # While its build job has not started, the script waits on the holder too: the oldest other run of
-# SHA queued or in progress that it has not waited on, since a successful build job of SHA built
-# or kept its image, and the holder completes only after its attest job. The list read in the
-# round the build job is queued names that run, 48520315144, in progress, and the later rounds
-# read that run's jobs instead of the list. A script that kept waiting would read its own build
-# job's failure.
+# SHA queued or in progress that it has not waited on, since a successful push job of SHA pushed
+# its image, and the holder completes only after its attest job. The list read in the round the
+# build job is queued names that run, 48520315144, in progress, and the later rounds read that
+# run's jobs instead of the list. A script that kept waiting would read its own build job's
+# failure.
 holder_id=48520315144
 holder_url="https://github.com/$repo/actions/runs/$holder_id"
-echo "case: a build job queued behind another run of SHA in progress, whose build job succeeds while its attest job is queued"
+echo "case: a build job queued behind another run of SHA in progress, whose push job succeeds while its attest job is queued"
 RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
   JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-46778929729.json" \
-  OTHER_JOBS="jobs-build-success-attest-queued.hand-made.json" \
+  OTHER_JOBS="jobs-push-success-attest-queued.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
-check "exits 0, on that run's build job's success, though the run is in progress" "$(is "$status" 0)"
-check "prints the holder run ID, build job ID and build job URL on one line" \
-  "$(contains "$(grep -F -- "$holder_id" <<<"$out" | grep -F -- "$build_job_url" || true)" \
-    '[[:space:]]145892998128[[:space:]]')"
+check "exits 0, on that run's push job's success, though the run is in progress" "$(is "$status" 0)"
+check "prints the holder run ID, push job ID and push job URL on one line" \
+  "$(contains "$(grep -F -- "$holder_id" <<<"$out" | grep -F -- "$push_job_url" || true)" \
+    '[[:space:]]155864420070[[:space:]]')"
 check "  and that run's html_url" \
-  "$(contains "$out" "^run $holder_id is a run of $head_sha whose build job succeeded, so this job waits no more on run $run_id.*; the run: $holder_url\$")"
+  "$(contains "$out" "^run $holder_id is a run of $head_sha whose push job succeeded, so this job waits no more on run $run_id.*; the run: $holder_url\$")"
 check "  printing no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "names that run as the oldest other run of SHA queued or in progress, once the list names it" \
   "$(contains "$out" "^worker-image.yaml run $holder_id is the oldest dispatched build of $head_sha listed that is queued or in progress and that this job has not waited on, while run $run_id's build job has not started;.*: $holder_url\$")"
@@ -929,19 +946,37 @@ check "  so the list twice, that run's jobs once and that run never, with one pa
   "$(is "$(count list-calls)|$(calls_of "$holder_id" jobs)|$(calls_of "$holder_id" run)|$(count sleeps)" '2|1|0|1')"
 check "dispatches once, and makes no other call" "$(is "$(count dispatch-calls)|$(cat "$work/unexpected")" '1|')"
 
-echo "case: a build job queued behind another run of SHA whose build job is in progress, then succeeds"
+# The holder's build job succeeds while its push job is queued: a successful build job alone has
+# pushed nothing, so the wait goes on until that push job has succeeded.
+echo "case: a build job queued behind another run of SHA whose build job is in progress, then succeeds with its push job queued, whose push job then succeeds"
 RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
-  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-46778929729.json" \
-  OTHER_JOBS="jobs-build-in-progress.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-46778929729.json" \
+  OTHER_JOBS="jobs-build-in-progress.hand-made.json jobs-build-success-push-queued.hand-made.json jobs-push-success-attest-queued.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "goes on waiting while that run's build job is in progress, printing it" \
   "$(contains "$out" "^run $run_id's build job is queued, and run $holder_id's build job 145892998128 is in_progress: $build_job_url; reading")"
-check "  with a pause after each round before that build job's success" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 ')"
-check "exits 0 in the round that build job has succeeded" "$(is "$status" 0)"
-check "makes two reads in each round: its jobs and the list, then twice its jobs and that run's jobs" \
-  "$(is "$(reads_per_round)" '2 2 2')"
-check "  so the list twice, that run's jobs twice and that run never" \
-  "$(is "$(count list-calls)|$(calls_of "$holder_id" jobs)|$(calls_of "$holder_id" run)" '2|2|0')"
+check "  and while that run's build job has succeeded and its push job is queued, printing both" \
+  "$(contains "$out" "^run $run_id's build job is queued, and run $holder_id's build job 145892998128 succeeded and its push job 155864420070 is queued: $push_job_url; reading")"
+check "  with a pause after each round before that push job's success" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 0 ')"
+check "exits 0 in the round that push job has succeeded" "$(is "$status" 0)"
+check "makes two reads in each round: its jobs and the list, then three times its jobs and that run's jobs" \
+  "$(is "$(reads_per_round)" '2 2 2 2')"
+check "  so the list twice, that run's jobs three times and that run never" \
+  "$(is "$(count list-calls)|$(calls_of "$holder_id" jobs)|$(calls_of "$holder_id" run)" '2|3|0')"
+check "prints no ::error:: line, dispatches once, and makes no other call" \
+  "$(is "$(contains "$out" '^::error::')|$(count dispatch-calls)|$(cat "$work/unexpected")" 'false|1|')"
+
+# The holder's build job kept the image its tag already names, so its push job skipped: that run
+# holds SHA's image, and the wait ends.
+echo "case: a build job queued behind another run of SHA whose build job kept its image, its push job skipped"
+RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-46778929729.json" \
+  OTHER_JOBS="jobs-push-skipped.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-queued.json
+check "exits 0, on that run's build job's keep" "$(is "$status" 0)"
+check "  printing that run and its build job's keep" \
+  "$(contains "$out" "^run $holder_id is a run of $head_sha whose build job kept the image its tag already names, so this job waits no more on run $run_id.*; the run: $holder_url\$")"
+check "  after two rounds, that run's jobs read once" "$(is "$(reads_per_round)|$(calls_of "$holder_id" jobs)" '2 2|1')"
 check "prints no ::error:: line, dispatches once, and makes no other call" \
   "$(is "$(contains "$out" '^::error::')|$(count dispatch-calls)|$(cat "$work/unexpected")" 'false|1|')"
 
@@ -949,7 +984,7 @@ check "prints no ::error:: line, dispatches once, and makes no other call" \
 # completed with failure and no other run queued or in progress; the build job starts and succeeds.
 echo "case: a build job queued behind another run of SHA whose build job fails: the list is read again"
 RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json runs-list-newer-failure.hand-made.json" \
-  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-in-progress.hand-made.json jobs-push-success.hand-made.json" \
   OTHER_JOBS="jobs-46778929729.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "prints that run's build job's failure, and that the next round reads the list again" \
@@ -958,10 +993,87 @@ check "reads that run's jobs once and that run never, and the list three times: 
   "$(is "$(calls_of "$holder_id" jobs)|$(calls_of "$holder_id" run)|$(count list-calls)" '1|0|3')"
 check "makes two reads in each round while its build job is queued, and one once it is in progress" \
   "$(is "$(reads_per_round)" '2 2 2 1 1')"
-check "exits 0 on its own build job's success" "$(is "$status" 0)"
-check "  printing that build job's success" "$(contains "$out" "^worker-image.yaml run $run_id's build job built")"
+check "exits 0 on its own push job's success" "$(is "$status" 0)"
+check "  printing that push job's success" "$(contains "$out" "^worker-image.yaml run $run_id's build job built")"
 check "  after a pause in each of the four rounds before it" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 0 0 ')"
 check "prints no ::error:: line, dispatches once, and makes no other call" \
   "$(is "$(contains "$out" '^::error::')|$(count dispatch-calls)|$(cat "$work/unexpected")" 'false|1|')"
+
+# That run's push job fails, so it pushed nothing: the next round reads the list again, which then
+# names that run completed with failure and no other run queued or in progress.
+echo "case: a build job queued behind another run of SHA whose push job fails: the list is read again"
+RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json runs-list-newer-failure.hand-made.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-queued.hand-made.json jobs-build-in-progress.hand-made.json jobs-push-success.hand-made.json" \
+  OTHER_JOBS="jobs-push-failure.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-queued.json
+check "prints that run's push job's failure, and that the next round reads the list again" \
+  "$(contains "$out" "^the push job 155864420070 of worker-image.yaml run $holder_id completed with conclusion failure, not success: $push_job_url; this job reads the list of runs of $head_sha again in the next round\$")"
+check "reads that run's jobs once and the list three times, and exits 0 on its own push job's success" \
+  "$(is "$(calls_of "$holder_id" jobs)|$(count list-calls)|$status" '1|3|0')"
+check "prints no ::error:: line, dispatches once, and makes no other call" \
+  "$(is "$(contains "$out" '^::error::')|$(count dispatch-calls)|$(cat "$work/unexpected")" 'false|1|')"
+
+# A build job that succeeded has written the image's archive, and only the push job pushes it: a
+# script that ended the wait at the build job's success would start the proof before the tag names
+# the image.
+echo "case: a build job that succeeded while its push job is queued, then in progress"
+JOBS="jobs-build-success-push-queued.hand-made.json jobs-build-success-push-in-progress.hand-made.json jobs-push-success-attest-queued.hand-made.json jobs-push-success.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "goes on waiting while the push job is queued, printing it" \
+  "$(contains "$out" "^run $run_id's build job succeeded, and its push job is queued; reading")"
+check "  and while it is in progress" \
+  "$(contains "$out" "^run $run_id's build job succeeded, and its push job is in_progress; reading")"
+check "exits 0 on the push job's success, printing its html_url" \
+  "$(is "$status|$(contains "$out" "$push_job_url")" '0|true')"
+check "reads the jobs once in each of three rounds, with a pause after each of the first two, and the list only at first" \
+  "$(is "$(reads_per_round)|$(tr '\n' ' ' < "$work/sleeps")|$(count list-calls)" '1 1 1|0 0 |1')"
+check "prints no ::error:: line, and makes no other call" \
+  "$(is "$(contains "$out" '^::error::')|$(cat "$work/unexpected")" 'false|')"
+
+# A build job that kept the image its commit's tag already names pushes nothing, so the run's push
+# job skips: the tag already names the image the proof reads.
+echo "case: a build job that succeeded having kept the image, with the push job skipped"
+JOBS="jobs-push-skipped.hand-made.json jobs-push-success.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "exits 0" "$(is "$status" 0)"
+check "says the build job kept the image its tag already names, with that job's html_url" \
+  "$(contains "$out" "^worker-image.yaml run $run_id's build job kept the image its tag already names, so its push job skipped: $build_job_url\$")"
+check "reads the jobs once: no read after it" "$(is "$(count jobs-calls)" 1)"
+check "prints no ::error:: line, and makes no other call" \
+  "$(is "$(contains "$out" '^::error::')|$(cat "$work/unexpected")" 'false|')"
+
+# The answer after the push job's failure is a push job's success: a script that read the jobs
+# again would pass on it.
+echo "case: a push job that failed"
+JOBS="jobs-push-failure.hand-made.json jobs-push-success.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "exits 1" "$(is "$status" 1)"
+check "prints one ::error:: line" "$(is "$(error_count)" 1)"
+check "  naming the push job, its conclusion, failure, and its html_url" \
+  "$(error_names "push job of worker-image.yaml run $run_id" "completed with conclusion failure, not success: $push_job_url")"
+check "reads the jobs once: no read after the failure" "$(is "$(count jobs-calls)" 1)"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# GitHub lists a job once the jobs it needs have completed, so the push job can be missing for a
+# moment after the build job's success: that round reads the run, and the wait goes on while the
+# run has not completed. A run that completed while its jobs list no push job ended with no result
+# of it; jobs-47589722506.json, a run's jobs from before worker-image.yaml had a push job, is such a
+# list, on which a script that ended the wait at the build job's success would pass.
+echo "case: a build job that succeeded while the run's jobs list no push job"
+JOBS="jobs-47589722506.json jobs-push-success.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json run-in-progress.json
+check "a run in progress goes on waiting, printing it" \
+  "$(contains "$out" "^run $run_id's build job succeeded, and its jobs list no push job yet; reading")"
+check "  and exits 0 on the push job's success in the next round" "$(is "$status" 0)"
+check "  reading its jobs and the run in the first round, and its jobs alone in the next" \
+  "$(is "$(reads_per_round)|$(count run-calls)" '2 1|2')"
+JOBS="jobs-47589722506.json jobs-push-success.hand-made.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json run-success.json
+check "a run that completed so exits 1" "$(is "$status" 1)"
+check "  printing one ::error:: line" "$(is "$(error_count)" 1)"
+check "  naming the run and that it ended with no result of its push job" \
+  "$(error_names "worker-image.yaml run $run_id" "no result of its push job")"
+check "  after one read of its jobs and a second read of the run" "$(is "$(count jobs-calls)|$(count run-calls)" '1|2')"
+check "  making no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 summary "dispatch-worker-image.sh"

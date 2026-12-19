@@ -124,7 +124,7 @@ jobs:
           persist-credentials: false
 
       - name: Build this head's worker image
-        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
+        timeout-minutes: 42 # the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30 and its push job 10, and 2 more for runners (30 + 10 + 2)
         env:
           STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
