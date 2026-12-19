@@ -40,7 +40,10 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  CheckStateChangedEventPayloadSchema,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
@@ -442,10 +445,14 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
- *  of the deciding input that the server answers no tree for and the event's line draws as
- *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  Three fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists; a check state event's `reason`, while it holds one of
+ *  the words `checkStateReasons` lists (`no_result`, `fail` and the rest, the cause Dispatch
+ *  computed for the state, for which the server answers no tree since a `check.state_changed`
+ *  holds no body and no ask: `eventPayloadTexts`); and an attribution move's `reason`, a fixed
+ *  description of the deciding input that the server answers no tree for and the event's line
+ *  draws as characters (`attribution-move-reason`, `rendered: false`, in
+ *  `DISPATCH_READING_SURFACES`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -456,6 +463,17 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
   return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+}
+
+const checkStateReasons = new Set<string>(
+  CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
+);
+
+function isCheckStateReason(event: RecordedEvent, at: string): boolean {
+  if (at !== "payload.reason" || event.type !== "check.state_changed") return false;
+  const payload = event.payload;
+  if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
+  return typeof payload.reason === "string" && checkStateReasons.has(payload.reason);
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -567,7 +585,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
+        if (isClaimReason(event, at) || isCheckStateReason(event, at)) continue;
         if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
           continue;
         }
@@ -660,6 +678,20 @@ describe("every committed recording answers what the generated contract declares
       )
     ).toBe(false);
     expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+  });
+
+  test("a check state event's reason word carries no tree, and a written reason still does", () => {
+    const changed = { id: 1, payload: { reason: "no_result" }, type: "check.state_changed" };
+    expect(checkStateReasons.size).toBeGreaterThan(1);
+    expect(isCheckStateReason(changed, "payload.reason")).toBe(true);
+    expect(
+      isCheckStateReason(
+        { ...changed, payload: { reason: "the runner lost its disk" } },
+        "payload.reason"
+      )
+    ).toBe(false);
+    expect(isCheckStateReason({ ...changed, type: "issue.claimed" }, "payload.reason")).toBe(false);
+    expect(isCheckStateReason(changed, "payload.body")).toBe(false);
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
