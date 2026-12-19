@@ -116,8 +116,8 @@ type ConsumerSpec struct {
 	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
 	// default-branch subject of each event of each entry, also for a repository it hears nothing
 	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
-	// as its workflow's open alert (watchedRunAlert), which a successful run closes: never a fact,
-	// and never a notice of the controller. None watches none.
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
@@ -1234,8 +1234,8 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
 	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
 	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one. A successful run closes its
-	// workflow's open alert (watchedFolds.end), so the workflow's next failed run alerts anew.
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {
 		spec.watched.folds.end(completed, spec.Now)

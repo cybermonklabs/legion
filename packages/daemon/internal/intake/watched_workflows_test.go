@@ -491,26 +491,40 @@ func foldSpec(t *testing.T, replaced func(context.Context, WatchedRun) (bool, er
 		}}
 }
 
-// foldedText is run's own alert text followed by what a workflow's open alert adds from its second
-// run on: count failed runs share it since since.
-func foldedText(run WatchedRun, count int, since string) string {
-	return run.alert("ACME", "").Text + fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, this run the last heard", count, since)
+// foldedText is run's own alert text followed by what an alert that count failed runs share adds:
+// since, when the first of them ended, and newest, which names the newest of them (thisNewest, or
+// "the newest " and that run's link).
+func foldedText(run WatchedRun, count int, since, newest string) string {
+	return run.alert("ACME", "").Text + fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, %s", count, since, newest)
 }
 
-// foldStep is a failed run given to watchedRunAlert, and the key and the text its alert is to have.
+// thisNewest is how a shared alert's text names its newest run where that is the run it is of.
+const thisNewest = "this run the newest"
+
+// runLink is run's GitHub link.
+func runLink(run WatchedRun) string {
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", run.Workflow.Repository.String(), run.RunID)
+}
+
+// foldStep is a failed run given to watchedRunAlert, and the key, the text and the link its alert
+// is to have, an empty link standing for the run's own (runLink).
 type foldStep struct {
 	run  WatchedRun
 	key  string
 	text string
+	link string
 }
 
 // assertFolds gives each step's run to watchedRunAlert in turn and checks that it alerts with the
-// step's key and text, linking the run itself.
+// step's key, text and link.
 func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {
 		alert, alerts := watchedRunAlert(context.Background(), spec, step.run)
-		link := fmt.Sprintf("https://github.com/%s/actions/runs/%d", step.run.Workflow.Repository.String(), step.run.RunID)
+		link := step.link
+		if link == "" {
+			link = runLink(step.run)
+		}
 		if !alerts || alert.Key != step.key || alert.Text != step.text || alert.URL != link {
 			t.Errorf("run %d alerts %t keyed %q linking %q with %q; want keyed %q linking %q with %q",
 				step.run.RunID, alerts, alert.Key, alert.URL, alert.Text, step.key, link, step.text)
@@ -521,9 +535,10 @@ func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 // Failed runs of one watched workflow that end within 15 minutes of the first are one alert: each
 // is keyed as the first run's alert is, so the alert sink, which posts one line for each key and
 // UTC day, posts one line for them all. From the second run on, the text is the run's own, naming
-// and linking it, followed by how many failed runs share the alert and when the first ended. A run
-// delivered again is counted once. A run that ends 15 minutes or more after the first opens a new
-// alert, keyed by its own run, which the runs after it then share.
+// and linking it, followed by how many failed runs share the alert, when the first ended and which
+// is the newest by end, whose link the alert carries. A run delivered again counts once and leaves
+// the newer run that link. A run that ends 15 minutes or more after the first opens a new alert,
+// keyed by its own run, which the runs after it then share.
 func TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -534,15 +549,51 @@ func TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert(t *testing.
 	after := foldedRun(nightly, 75, "failure", 16*time.Minute)
 	assertFolds(t, foldSpec(t, nil, nightly), []foldStep{
 		{first, "run/acme/gadgets/71/1",
-			"acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: https://github.com/acme/gadgets/actions/runs/71"},
+			"acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: https://github.com/acme/gadgets/actions/runs/71", ""},
 		{second, "run/acme/gadgets/71/1",
 			"acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended timed_out: https://github.com/acme/gadgets/actions/runs/72; " +
-				"2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the last heard"},
-		{third, "run/acme/gadgets/71/1", foldedText(third, 3, "2026-11-30T05:00:00Z")},
-		{second, "run/acme/gadgets/71/1", foldedText(second, 3, "2026-11-30T05:00:00Z")},
-		{late, "run/acme/gadgets/74/1", late.alert("ACME", "").Text},
-		{after, "run/acme/gadgets/74/1", foldedText(after, 2, "2026-11-30T05:15:00Z")},
+				"2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the newest", ""},
+		{third, "run/acme/gadgets/71/1", foldedText(third, 3, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{second, "run/acme/gadgets/71/1",
+			foldedText(second, 3, "2026-11-30T05:00:00Z", "the newest https://github.com/acme/gadgets/actions/runs/73"), runLink(third)},
+		{late, "run/acme/gadgets/74/1", late.alert("ACME", "").Text, ""},
+		{after, "run/acme/gadgets/74/1", foldedText(after, 2, "2026-11-30T05:15:00Z", thisNewest), ""},
 	})
+}
+
+// A run delivered again keeps the alert it first shared, even after a later window opened a new
+// alert, so a run whose publish failed is posted again under its own window's key. A failed run
+// that ended before every alert of its workflow opens an alert of its own. A run whose event gives
+// no end is placed at the time it is first heard, and a delivery of it again later moves neither
+// the run nor the alert it opened: the next run past that alert's window opens a new one.
+func TestAWatchedRunDeliveredAgainKeepsTheAlertItShared(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	first := foldedRun(nightly, 71, "failure", 0)
+	next := foldedRun(nightly, 72, "failure", 16*time.Minute)
+	following := foldedRun(nightly, 73, "failure", 17*time.Minute)
+	earlier := foldedRun(nightly, 70, "failure", -time.Minute)
+	assertFolds(t, foldSpec(t, nil, nightly), []foldStep{
+		{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""},
+		{next, "run/acme/gadgets/72/1", next.alert("ACME", "").Text, ""},
+		{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""},
+		{following, "run/acme/gadgets/72/1", foldedText(following, 2, "2026-11-30T05:16:00Z", thisNewest), ""},
+		{earlier, "run/acme/gadgets/70/1", earlier.alert("ACME", "").Text, ""},
+	})
+
+	unended := func(id int) WatchedRun {
+		run := foldedRun(nightly, id, "failure", 0)
+		run.EndedAt = time.Time{}
+		return run
+	}
+	clock := time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC)
+	spec := foldSpec(t, nil, nightly)
+	spec.Now = func() time.Time { return clock }
+	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
+	clock = clock.Add(20 * time.Minute)
+	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
+	clock = clock.Add(time.Minute)
+	assertFolds(t, spec, []foldStep{{unended(82), "run/acme/gadgets/82/1", unended(82).alert("ACME", "").Text, ""}})
 }
 
 // Failed runs of two watched workflows are two alerts, even of one repository and within one
@@ -558,63 +609,68 @@ func TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts(t *testing.T) {
 	widgetsRun := foldedRun(widgets, 91, "failure", 2*time.Minute)
 	again := foldedRun(nightly, 72, "failure", 3*time.Minute)
 	assertFolds(t, foldSpec(t, nil, nightly, deploy, widgets), []foldStep{
-		{nightlyRun, "run/acme/gadgets/71/1", nightlyRun.alert("ACME", "").Text},
-		{deployRun, "run/acme/gadgets/81/1", deployRun.alert("ACME", "").Text},
-		{widgetsRun, "run/acme/widgets/91/1", widgetsRun.alert("ACME", "").Text},
-		{again, "run/acme/gadgets/71/1", foldedText(again, 2, "2026-11-30T05:00:00Z")},
+		{nightlyRun, "run/acme/gadgets/71/1", nightlyRun.alert("ACME", "").Text, ""},
+		{deployRun, "run/acme/gadgets/81/1", deployRun.alert("ACME", "").Text, ""},
+		{widgetsRun, "run/acme/widgets/91/1", widgetsRun.alert("ACME", "").Text, ""},
+		{again, "run/acme/gadgets/71/1", foldedText(again, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
 	})
 }
 
-// A successful run of a watched workflow closes the workflow's open alert, so its next failed run
-// opens a new one, though within 15 minutes of the first; a success of another workflow closes
-// nothing of it. A success that ended before the open alert's first run, delivered late, closes
-// nothing: the failed run after it still shares the open alert.
-func TestASuccessfulRunClosesItsWatchedWorkflowsOpenAlert(t *testing.T) {
+// A successful run of a watched workflow ends the sharing of its alert: a failed run that ends
+// after the success opens a new alert, though within 15 minutes of the first, while a failed run
+// that ended before the success, delivered after it, still shares the alert it belongs to. A
+// success of another workflow, and one that ended before an alert's first run, delivered late,
+// end nothing.
+func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
 	deploy := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "deploy.yaml", Events: []string{"schedule"}}
 	spec := foldSpec(t, nil, nightly, deploy)
 	first := foldedRun(nightly, 71, "failure", 0)
-	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text}})
-	spec.watched.folds.end(foldedRun(nightly, 72, "success", 2*time.Minute), spec.Now)
-	reopened := foldedRun(nightly, 73, "failure", 3*time.Minute)
-	assertFolds(t, spec, []foldStep{{reopened, "run/acme/gadgets/73/1", reopened.alert("ACME", "").Text}})
-	spec.watched.folds.end(foldedRun(deploy, 82, "success", 4*time.Minute), spec.Now)
-	shared := foldedRun(nightly, 74, "failure", 5*time.Minute)
-	assertFolds(t, spec, []foldStep{{shared, "run/acme/gadgets/73/1", foldedText(shared, 2, "2026-11-30T05:03:00Z")}})
-	spec.watched.folds.end(foldedRun(nightly, 70, "success", time.Minute), spec.Now)
-	stillShared := foldedRun(nightly, 75, "failure", 6*time.Minute)
-	assertFolds(t, spec, []foldStep{{stillShared, "run/acme/gadgets/73/1", foldedText(stillShared, 3, "2026-11-30T05:03:00Z")}})
+	delayed := foldedRun(nightly, 73, "failure", 2*time.Minute)
+	reopened := foldedRun(nightly, 74, "failure", 5*time.Minute)
+	shared := foldedRun(nightly, 75, "failure", 7*time.Minute)
+	stillShared := foldedRun(nightly, 76, "failure", 8*time.Minute)
+	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""}})
+	spec.watched.folds.end(foldedRun(nightly, 72, "success", 4*time.Minute), spec.Now)
+	assertFolds(t, spec, []foldStep{
+		{delayed, "run/acme/gadgets/71/1", foldedText(delayed, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{reopened, "run/acme/gadgets/74/1", reopened.alert("ACME", "").Text, ""},
+	})
+	spec.watched.folds.end(foldedRun(deploy, 82, "success", 6*time.Minute), spec.Now)
+	assertFolds(t, spec, []foldStep{{shared, "run/acme/gadgets/74/1", foldedText(shared, 2, "2026-11-30T05:05:00Z", thisNewest), ""}})
+	spec.watched.folds.end(foldedRun(nightly, 70, "success", -time.Minute), spec.Now)
+	assertFolds(t, spec, []foldStep{{stillShared, "run/acme/gadgets/74/1", foldedText(stillShared, 3, "2026-11-30T05:05:00Z", thisNewest), ""}})
 }
 
 // The fold keeps the cancelled run's own rule: a cancelled run a newer run replaced is quiet and
-// counts in no alert, and one no newer run replaced shares its workflow's open alert as any other
+// counts in no alert, and one no newer run replaced shares its workflow's alert as any other
 // failed run does.
-func TestACancelledRunANewerRunReplacedCountsInNoFoldedAlert(t *testing.T) {
+func TestACancelledRunANewerRunReplacedCountsInNoSharedAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
 	spec := foldSpec(t, func(_ context.Context, run WatchedRun) (bool, error) {
 		return run.RunID == 72, nil
 	}, nightly)
 	first := foldedRun(nightly, 71, "failure", 0)
-	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text}})
+	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""}})
 	if alert, alerts := watchedRunAlert(context.Background(), spec, foldedRun(nightly, 72, "cancelled", time.Minute)); alerts {
 		t.Errorf("the cancelled run a newer run replaced alerts keyed %q with %q, want it quiet", alert.Key, alert.Text)
 	}
 	second := foldedRun(nightly, 73, "failure", 2*time.Minute)
 	kept := foldedRun(nightly, 74, "cancelled", 3*time.Minute)
 	assertFolds(t, spec, []foldStep{
-		{second, "run/acme/gadgets/71/1", foldedText(second, 2, "2026-11-30T05:00:00Z")},
-		{kept, "run/acme/gadgets/71/1", foldedText(kept, 3, "2026-11-30T05:00:00Z")},
+		{second, "run/acme/gadgets/71/1", foldedText(second, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{kept, "run/acme/gadgets/71/1", foldedText(kept, 3, "2026-11-30T05:00:00Z", thisNewest), ""},
 	})
 }
 
 // Through the GitHub consumer, failed runs of a watched workflow within 15 minutes of the first
 // are one alert until the workflow succeeds: each failed run is its own alert line and its own
 // publish, all keyed by the first run, so the alert sink posts one line for them, and the second's
-// text counts two runs and links the second. The successful run after them closes that alert, so
-// the failed run after it is a new alert keyed by its own run. The control is an alert line and a
-// publish for each failed run: a fold that dropped a run would show fewer.
+// text counts two runs and names and links the second. The successful run after them ends that
+// alert's sharing, so the failed run after it is a new alert keyed by its own run. The control is
+// an alert line and a publish for each failed run: a fold that dropped a run would show fewer.
 func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -646,7 +702,7 @@ func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
 	const ended = "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: " + runs
 	want := []struct{ key, url, text string }{
 		{"run/acme/gadgets/91/1", runs + "91", ended + "91"},
-		{"run/acme/gadgets/91/1", runs + "92", ended + "92; 2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the last heard"},
+		{"run/acme/gadgets/91/1", runs + "92", ended + "92; 2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the newest"},
 		{"run/acme/gadgets/94/1", runs + "94", ended + "94"},
 	}
 	alerts := alertLines(t, logs.String())

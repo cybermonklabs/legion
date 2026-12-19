@@ -32,12 +32,19 @@ const replacedReadBound = 20 * time.Second
 // replacedErrorRunes is how much of the read's error a cancelled run's alert keeps.
 const replacedErrorRunes = 300
 
-// foldWindow is how long after the first failed run of a watched workflow's open alert the
-// workflow's later failed runs share that alert (watchedFolds). One outage, such as hosted runners
-// that cannot reach GitHub, fails every run of a workflow while it lasts; folded, it is one alert
-// for each window rather than one for each run, and a workflow that keeps failing alerts again
-// once a window has passed.
+// foldWindow is how long after the first failed run of a watched workflow's alert the workflow's
+// later failed runs share that alert (watchedFolds). One outage, such as hosted runners that cannot
+// reach GitHub, fails every run of a workflow while it lasts; folded, it is one alert for each
+// window rather than one for each run, and a workflow that keeps failing alerts again once a
+// window has passed.
 const foldWindow = 15 * time.Minute
+
+// foldKept is how long before a run's end a watched workflow's alerts and successful runs are kept
+// (watchedFolds), so a run delivered again or late keeps the alert it belongs to: a day, longer
+// than the intake delivers a failing message again before it gives it up (defaultGiveUpAfter). A
+// run delivered later than that opens an alert of its own, and the alert sink posts a key again on
+// a later UTC day anyway.
+const foldKept = 24 * time.Hour
 
 // watchedTopic is one event of one entry of the project's `watched_workflows`.
 type watchedTopic struct {
@@ -48,8 +55,8 @@ type watchedTopic struct {
 // watchedRuns is the project's watched workflows as the GitHub consumer hears them: subjects is
 // the default-branch subject of each event of each entry (watchedRunSubject), in the file's order
 // and each once, topics is the entries and events of each subject, and folds is each workflow's
-// open alert, nil where the project watches none. Two entries whose names differ only where a
-// subject writes `_` for a dot have one subject.
+// alerts (watchedFolds), nil where the project watches none. Two entries whose names differ only
+// where a subject writes `_` for a dot have one subject.
 type watchedRuns struct {
 	subjects []string
 	topics   map[string][]watchedTopic
@@ -61,7 +68,7 @@ func newWatchedRuns(workflows []config.WatchedWorkflow) watchedRuns {
 	if len(workflows) == 0 {
 		return watchedRuns{}
 	}
-	runs := watchedRuns{topics: map[string][]watchedTopic{}, folds: &watchedFolds{open: map[string]*watchedFold{}}}
+	runs := watchedRuns{topics: map[string][]watchedTopic{}, folds: &watchedFolds{workflows: map[string]*workflowFolds{}}}
 	for _, workflow := range workflows {
 		for _, event := range workflow.Events {
 			subject := watchedRunSubject(workflow.Repository, workflow.File, event)
@@ -214,8 +221,8 @@ func (r WatchedRun) alert(project, note string) alertline.Alert {
 	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Detail: detail, URL: runURL, Key: key, Text: text}
 }
 
-// watchedRunAlert is the alert run is, as its workflow's open alert (watchedFolds.fold), and
-// whether it alerts at all (watchedRunNote).
+// watchedRunAlert is the alert run is, as the alert of its workflow it shares (watchedFolds.fold),
+// and whether it alerts at all (watchedRunNote).
 func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (alertline.Alert, bool) {
 	note, alerts := watchedRunNote(ctx, spec, run)
 	if !alerts {
@@ -254,67 +261,126 @@ func watchedRunNote(ctx context.Context, spec ConsumerSpec, run WatchedRun) (str
 	return "", true
 }
 
-// watchedFold is the open alert of one watched workflow: the key of the alert of its first failed
-// run, that run's end, and the key of the alert of each failed run it counts.
+// watchedFold is one alert of a watched workflow: the key of its first failed run's alert, that
+// run's end, the key of the alert of each failed run it counts, and the alert of the newest of
+// those runs by end, with that run's end.
 type watchedFold struct {
-	key    string
-	opened time.Time
-	runs   map[string]struct{}
+	key      string
+	opened   time.Time
+	runs     map[string]struct{}
+	newest   alertline.Alert
+	newestAt time.Time
 }
 
-// watchedFolds is the open alert of each watched workflow, by its name (WatchedRun.workflow): one
-// for each workflow, which the first run of a later window replaces. It is held in memory alone: a
-// daemon started again opens a workflow's alert anew at its next failed run.
+// workflowFolds is one watched workflow's alerts and the ends of its successful runs.
+type workflowFolds struct {
+	alerts    []*watchedFold
+	successes []time.Time
+}
+
+// watchedFolds is each watched workflow's alerts and successful runs of the last foldKept, by the
+// workflow's name (WatchedRun.workflow). It is held in memory alone: a daemon started again opens
+// a workflow's alert anew at its next failed run.
 type watchedFolds struct {
-	mu   sync.Mutex
-	open map[string]*watchedFold
+	mu        sync.Mutex
+	workflows map[string]*workflowFolds
 }
 
-// fold is alert, the alert of run, a failed run of a watched workflow, as the workflow's open
-// alert. That alert keeps the key of its first run's alert, so the alert sink, which posts one
-// line for each key and UTC day, posts the window's later runs on no new line; and once it counts
-// more than one run, its text is run's followed by how many failed runs it counts and when the
-// first ended. Each run's own alert line, naming that run, is still written as the alert is
-// delivered. It opens a new alert where the workflow has none open, or where run ended foldWindow
-// or more after the open alert's first run, a run's end being now where the event gives none. A
-// run delivered again is counted once. A nil fold, of a spec normalizedSpec did not make, answers
-// alert as it is.
+// fold is alert, the alert of run, a failed run of a watched workflow, as the alert of its
+// workflow that run belongs to (workflowFolds.alertOf), or as a new one keyed by run's own where
+// it belongs to none. That alert keeps the key of its first run's alert, so the alert sink, which
+// posts one line for each key and UTC day, posts its later runs on no new line. Its link is its
+// newest run's; once it counts more than one run, run's own text is followed by how many failed
+// runs share it, when the first of them ended and which is the newest, so each run's alert line
+// still names that run. A run counts once, however often it is delivered, and a run's end is now
+// where the event gives none. A nil fold, of a spec normalizedSpec did not make, answers alert as
+// it is.
 func (f *watchedFolds) fold(run WatchedRun, alert alertline.Alert, now func() time.Time) alertline.Alert {
 	if f == nil {
 		return alert
 	}
 	at := run.ended(now)
-	name := run.workflow()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	open := f.open[name]
-	if open == nil || at.Sub(open.opened) >= foldWindow {
-		open = &watchedFold{key: alert.Key, opened: at, runs: map[string]struct{}{}}
-		f.open[name] = open
+	workflow := f.kept(run, at)
+	shared := workflow.alertOf(alert.Key, at)
+	if shared == nil {
+		shared = &watchedFold{key: alert.Key, opened: at, runs: map[string]struct{}{}}
+		workflow.alerts = append(workflow.alerts, shared)
 	}
-	open.runs[alert.Key] = struct{}{}
-	if count := len(open.runs); count > 1 {
-		alert.Text += fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, this run the last heard",
-			count, open.opened.UTC().Format(time.RFC3339))
+	if _, counted := shared.runs[alert.Key]; !counted {
+		shared.runs[alert.Key] = struct{}{}
+		if len(shared.runs) == 1 || !at.Before(shared.newestAt) {
+			shared.newest, shared.newestAt = alert, at
+		}
 	}
-	alert.Key = open.key
-	return alert
+	folded := alert
+	folded.Key, folded.URL = shared.key, shared.newest.URL
+	if count := len(shared.runs); count > 1 {
+		newest := "the newest " + shared.newest.URL
+		switch {
+		case shared.newest.Key == alert.Key:
+			newest = "this run the newest"
+		case shared.newest.URL == "":
+			newest = "the newest one with no run number"
+		}
+		folded.Text += fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, %s",
+			count, shared.opened.UTC().Format(time.RFC3339), newest)
+	}
+	return folded
 }
 
-// end closes the open alert of run's workflow, run being one that succeeded, so the workflow's
-// next failed run opens a new alert. A success that ended before that alert's first run, delivered
-// late, closes nothing. A nil fold has nothing to close.
+// end records run, a successful run of a watched workflow, so that the workflow's next failed run
+// opens a new alert: a failed run that ends after it shares no alert whose first run ended before
+// it. A failed run that ended before it, delivered late, still shares the alert it belongs to. A
+// nil fold records nothing.
 func (f *watchedFolds) end(run WatchedRun, now func() time.Time) {
 	if f == nil {
 		return
 	}
 	at := run.ended(now)
-	name := run.workflow()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if open := f.open[name]; open != nil && !at.Before(open.opened) {
-		delete(f.open, name)
+	workflow := f.kept(run, at)
+	if !slices.ContainsFunc(workflow.successes, at.Equal) {
+		workflow.successes = append(workflow.successes, at)
 	}
+}
+
+// kept is the alerts and successful runs of run's workflow, with those that began more than
+// foldKept before at let go. f.mu is held.
+func (f *watchedFolds) kept(run WatchedRun, at time.Time) *workflowFolds {
+	name := run.workflow()
+	workflow := f.workflows[name]
+	if workflow == nil {
+		workflow = &workflowFolds{}
+		f.workflows[name] = workflow
+	}
+	horizon := at.Add(-foldKept)
+	workflow.alerts = slices.DeleteFunc(workflow.alerts, func(alert *watchedFold) bool { return alert.opened.Before(horizon) })
+	workflow.successes = slices.DeleteFunc(workflow.successes, func(ended time.Time) bool { return ended.Before(horizon) })
+	return workflow
+}
+
+// alertOf is the alert of the workflow that a failed run, whose own alert is keyed key and which
+// ended at at, belongs to: the alert that counts it already, so a run delivered again keeps its
+// alert; else the latest-opened alert whose first run ended at or before at and less than
+// foldWindow before it, with no successful run of the workflow ending after that first run and by
+// at; else none.
+func (w *workflowFolds) alertOf(key string, at time.Time) *watchedFold {
+	var belongs *watchedFold
+	for _, alert := range w.alerts {
+		if _, counted := alert.runs[key]; counted {
+			return alert
+		}
+		if at.Before(alert.opened) || at.Sub(alert.opened) >= foldWindow || (belongs != nil && !alert.opened.After(belongs.opened)) {
+			continue
+		}
+		if !slices.ContainsFunc(w.successes, func(ended time.Time) bool { return ended.After(alert.opened) && !ended.After(at) }) {
+			belongs = alert
+		}
+	}
+	return belongs
 }
 
 // cutRunes is text cut to at most limit runes.

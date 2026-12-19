@@ -976,11 +976,12 @@ What each part is for:
   The failed runs of one workflow that end within 15 minutes of the first share the first run's
   alert and its key, so an outage that fails every run posts one line rather than one for each run.
   From the second run on, the alert's text is that run's, followed by how many failed runs share
-  the alert and when the first of them ended.
+  the alert, when the first of them ended and which is the newest, whose link the alert carries.
+  A run delivered again keeps the alert it shared.
   A failed run 15 minutes or more after the first opens a new alert, and so does the first failed
-  run after a successful run of the workflow.
-  The daemon keeps these open alerts in memory, so after it starts again a workflow's next failed
-  run opens a new alert.
+  run that ends after a successful run of the workflow.
+  The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
+  opens a new alert.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
