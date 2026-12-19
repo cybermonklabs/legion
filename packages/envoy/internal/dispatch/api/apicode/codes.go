@@ -451,10 +451,10 @@ var (
 	// RFC 3339 time, an integer in range, or one value for a key that may not repeat.
 	// Decoded routes use [InvalidLimit] and [InvalidOffset] for their pagination bounds.
 	// See apiRoute.decoded for which routes use the decoder. Delivery reads in both versions
-	// can instead report this code in their handlers:
-	// a query key named more than once that the read does not declare a list, an invalid
-	// RFC 3339 from, to or at, or a window that is empty or exceeds api.maxDeliveryWindow,
-	// gets this code.
+	// answer this code for a query key named more than once that the read does not declare a
+	// list, which the route layer refuses before the handler (refuseRepeatedQueryKeys), and
+	// can instead report it in their handlers: an invalid RFC 3339 from, to or at, or a window
+	// that is empty or exceeds api.maxDeliveryWindow, gets this code.
 	InvalidQuery       = both("INVALID_QUERY", http.StatusBadRequest)
 	InvalidReference   = both("INVALID_REFERENCE", http.StatusBadRequest)
 	InvalidRepository  = both("INVALID_REPOSITORY", http.StatusBadRequest)
