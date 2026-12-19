@@ -359,17 +359,15 @@ baseline_read_extra_env() {
 }
 
 # listening_addr LOG: prints the address the first listening line of LOG names, the line a Dispatch
-# server writes once it serves, and fails where LOG holds none yet. The line is read in either form
-# a build writes: one JSON object of this tree's server
+# server writes once it serves, and fails where LOG holds none yet. The line is read by its fields
+# (lib.sh's `line_fields`) in either form a build writes: one JSON object of this tree's server
 # ({"message":"dispatch: listening","addr":"127.0.0.1:<port>",…}), or the slog text line of an
 # earlier build (msg="dispatch: listening" addr=127.0.0.1:<port>), which a base build a driver boots
 # writes. A JSON line still being written does not parse, so it is read on a later call.
 listening_addr() {
   local addr
-  addr="$(jq -Rrn 'first(inputs
-    | if startswith("{") then fromjson? | objects | select(.message == "dispatch: listening") | .addr
-      else capture("(^| )msg=\"dispatch: listening\" (.* )?addr=(?<addr>[^ ]+)") | .addr end
-    | strings)' "$1" 2>/dev/null)" || return 1
+  addr="$(jq -Rrn "$entry_fields"'first(inputs | line_fields
+    | select(.message == "dispatch: listening") | .addr | strings)' "$1" 2>/dev/null)" || return 1
   [[ -n "$addr" ]] || return 1
   printf '%s\n' "$addr"
 }

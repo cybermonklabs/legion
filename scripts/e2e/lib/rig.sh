@@ -316,11 +316,15 @@ start_kept() {
 
 # dispatch_listening is the PATTERN report_port takes for Dispatch's listening line, in each form
 # a Dispatch server writes it: one JSON object,
-# `"message":"dispatch: listening","addr":"127.0.0.1:<port>"`, and the slog text line of an
-# earlier build, `msg="dispatch: listening" addr=127.0.0.1:<port>`, which a caller's run-server.sh
-# runs where DISPATCH_E2E_SERVER_BIN names one or the checkout is an older one.
+# `{…"message":"dispatch: listening",…"addr":"127.0.0.1:<port>",…}`, and the slog text line of an
+# earlier build, `msg="dispatch: listening" … addr=127.0.0.1:<port>`, which a caller's
+# run-server.sh runs where DISPATCH_E2E_SERVER_BIN names one or the checkout is an older one.
+# report_port reads an extended regular expression, not a line's fields, so the pattern holds to
+# the order both handlers write: NewCloudHandler writes `time`, `severity` and `message`, then
+# every attribute, and slog's text handler `msg` before every attribute, so `addr` stands after
+# the message wherever it stands among the attributes, and the pattern takes it there.
 # shellcheck disable=SC2034 # read by the scripts that source this file
-dispatch_listening='(msg="dispatch: listening" addr=|"message":"dispatch: listening","addr":")127\.0\.0\.1:'
+dispatch_listening='(msg="dispatch: listening" (.* )?addr=|"message":"dispatch: listening",(.*,)?"addr":")127\.0\.0\.1:'
 
 # dispatch_log_lines LOG MESSAGE [KEY=VALUE]... prints each line of Dispatch's log LOG whose
 # `message` is MESSAGE and whose field KEY holds VALUE for each KEY=VALUE: a string field as its

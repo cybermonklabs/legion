@@ -6,9 +6,11 @@
  *  lines, the bash functions every stand-in runs as, an access log line in each form a build of the
  *  server writes it and the Cloud Logging entry of a line, the entry of the fleet's announcement and
  *  the message it carries, the `gcloud logging read` a look runs, the line that ends a probe, the
- *  reads of what the stand-ins recorded, and the environment a look runs in. It starts no process;
- *  each test file runs its look itself, through `runBounded`. Each helper that writes takes a
- *  directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
+ *  reads of what the stand-ins recorded, and the environment a look runs in. It also reads the
+ *  Cloud Logging entries of the head server's own lines (`fixtures/dispatch-cloud-lines.json`),
+ *  which `excerpt-log-lines.test.ts` takes its JSON lines from as well. It starts no process; each
+ *  test file runs its look itself, through `runBounded`. Each helper that writes takes a directory
+ *  of the test file's own `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -306,34 +308,88 @@ export function requestLine(line: {
   return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
 }
 
-/** `line`, one a build before this tree's writes through slog's text handler, as this tree's
- *  server writes it (packages/envoy/internal/logging's NewCloudHandler): one JSON object of
- *  `time`, `severity` (slog's WARN is Cloud Logging's WARNING), `message`, and each other field
- *  in its order, a quoted value unquoted and a bare whole number a number. */
-export function jsonForm(line: string): string {
-  const fields: Record<string, unknown> = {};
+/** The Cloud Logging entries of lines the head's server wrote, as `gcloud logging read
+ *  --format=json` prints them, every name of the deployment a placeholder: an access line (a
+ *  signed-in person's read of an ask from a dashboard page), the previous shared token's warning
+ *  and the fleet's announcement, each captured from a local start of the head's build, and the two
+ *  events of a graph excerpt that holds the task form's comment, rendered from their writer's own
+ *  message and attributes (`logExcerptComments`) through logging.NewCloudHandler. */
+const cloudLines = JSON.parse(
+  readFileSync(new URL("./fixtures/dispatch-cloud-lines.json", import.meta.url), "utf8")
+) as LogEntry[];
+
+/** The entry of `cloudLines` whose line's message is `message`. */
+export function capturedEntry(message: string): LogEntry {
+  const entry = cloudLines.find(
+    (each) => (each.jsonPayload as Record<string, unknown> | undefined)?.message === message
+  );
+  if (entry === undefined)
+    throw new Error(`fixtures/dispatch-cloud-lines.json holds no ${message}`);
+  return entry;
+}
+
+/** `entry`, an entry of `cloudLines`, with each member of `values` set in its line, where it
+ *  stands, and its timestamps the line's `time` where `values` sets it. A member the line does not
+ *  hold is refused: a row varies the values of a line the server wrote, never its members. */
+export function withValues(entry: LogEntry, values: Readonly<Record<string, unknown>>): LogEntry {
+  const line = entry.jsonPayload as Record<string, unknown>;
+  for (const key of Object.keys(values)) {
+    if (!(key in line)) throw new Error(`the captured line ${line.message} holds no ${key}`);
+  }
+  const { time } = values;
+  return {
+    ...entry,
+    jsonPayload: { ...line, ...values },
+    ...(time === undefined ? {} : { receiveTimestamp: time, timestamp: time }),
+  };
+}
+
+/** The line the server wrote to stderr that `entry` holds: its time, its severity, which Logging
+ *  lifts out of the line, its message, then its other members in their order. */
+export function stderrLine(entry: LogEntry): string {
+  const { time, message, ...rest } = entry.jsonPayload as Record<string, unknown>;
+  return JSON.stringify({ time, severity: entry.severity, message, ...rest });
+}
+
+/** The captured line each level of `inForm`'s text lines stands for in the JSON form: the access
+ *  line, and the warning whose message starts with the access line's, as the near misses do. */
+const capturedByLevel: Readonly<Record<string, string>> = {
+  INFO: "dispatch: request",
+  WARN: "dispatch: request authenticated with a previous shared agent token",
+};
+
+/** The entry of `line`, a text line of a build before this tree's, as this tree's server writes
+ *  it: the captured entry of its level (`capturedByLevel`), with its time in the form
+ *  NewCloudHandler writes it and each member both lines hold set to `line`'s value, a number where
+ *  the captured value is one. A member only `line` holds is left out, and one only the captured
+ *  line holds keeps its captured value. */
+export function jsonForm(line: string): LogEntry {
+  const fields: Record<string, string> = {};
   for (const [, key = "", value = ""] of line.matchAll(
     /(?:^| )([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g
   )) {
-    fields[key] = value.startsWith('"')
-      ? JSON.parse(value)
-      : /^\d+$/.test(value)
-        ? Number(value)
-        : value;
+    fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
   }
-  const { time, level, msg, ...rest } = fields;
-  return JSON.stringify({
-    time,
-    severity: level === "WARN" ? "WARNING" : level,
-    message: msg,
-    ...rest,
-  });
+  const { time = "", level = "", ...named } = fields;
+  const message = capturedByLevel[level];
+  if (message === undefined) throw new Error(`no captured line stands for the level of ${line}`);
+  const entry = capturedEntry(message);
+  const captured = entry.jsonPayload as Record<string, unknown>;
+  const values: Record<string, unknown> = {
+    time: time.replace(/\.(\d*?)0*Z$/, (_, digits: string) =>
+      digits === "" ? "Z" : `.${digits}Z`
+    ),
+  };
+  for (const [key, value] of Object.entries(named)) {
+    if (key in captured) values[key] = typeof captured[key] === "number" ? Number(value) : value;
+  }
+  return withValues(entry, values);
 }
 
 /** `lines` in `form`: as a build before this tree's writes them (text), as this tree's server
  *  writes them (json, `jsonForm`), or every other line in each (mixed), as production holds them
  *  through a rollout. An empty line stays as it is. */
-export function inForm(lines: readonly string[], form: "text" | "json" | "mixed"): string[] {
+export function inForm(lines: readonly string[], form: "text" | "json" | "mixed"): LogLine[] {
   return lines.map((line, index) =>
     line === "" || form === "text" || (form === "mixed" && index % 2 === 0) ? line : jsonForm(line)
   );
@@ -478,8 +534,8 @@ export function entryTime(seconds: number, nanoseconds = 0): string {
 
 /** The entry of the fleet's announcement of `commit` (`logEntry`), whose time is `entryTime`'s, in
  *  `form`: the text line of a build before this tree's, in the shape of production's own entry of
- *  2026-12-18, whose own time holds the milliseconds of the entry's; or the JSON line a local start
- *  of this tree wrote, its commit and time replaced. */
+ *  2026-12-18, whose own time holds the milliseconds of the entry's; or the captured JSON line of
+ *  a local start of the head's build (`capturedEntry`), its commit and time set. */
 export function announcementEntry(
   seconds: number,
   commit: string,
@@ -487,11 +543,7 @@ export function announcementEntry(
   form: "text" | "json" = "text"
 ): LogEntry {
   const time = entryTime(seconds, nanoseconds);
-  if (form === "json") {
-    return logEntry(
-      `{"time":"${time}","severity":"INFO","message":"${announcedMessage}","commit":"${commit}","seq":1,"processes":1}`
-    );
-  }
+  if (form === "json") return withValues(capturedEntry(announcedMessage), { commit, time });
   const written = `${stamp(seconds).slice(0, -1)}.${String(Math.floor(nanoseconds / 1e6)).padStart(3, "0")}Z`;
   return {
     ...logEntry(`time=${written} level=INFO ${announcedMsg} commit=${commit} seq=53 processes=2`),

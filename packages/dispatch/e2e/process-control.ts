@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { jsonLogFields } from "./dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
@@ -186,20 +187,12 @@ export function processLogLines(
   }
 }
 
-/** The fields of one line of `processLogLines`: the JSON object of `logging.NewCloudHandler` that
- *  this tree's server writes for each log line, or undefined for any other line. A row reads the
- *  lines of a process that runs this tree's build; a process given another `binary` writes them
- *  in the form of its own build. */
+/** The fields of one line of `processLogLines`, which a row reads of a process that runs this
+ *  tree's build: the JSON object of `logging.NewCloudHandler` that this tree's server writes for
+ *  each log line, or undefined for any other line (`jsonLogFields`). A process given another
+ *  `binary` writes them in the form of its own build. */
 export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  if (!line.startsWith("{")) return undefined;
-  try {
-    const fields: unknown = JSON.parse(line);
-    return typeof fields === "object" && fields !== null && !Array.isArray(fields)
-      ? (fields as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return jsonLogFields(line);
 }
 
 /** Starts every stopped Dispatch process of this worker's stack and restarts any process serving a

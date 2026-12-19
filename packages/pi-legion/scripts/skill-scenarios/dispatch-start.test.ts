@@ -11,8 +11,10 @@ const rig = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 const library = path.join(root, "scripts/e2e/lib/rig.sh");
 const works = temporaryDirectories("dispatch-start");
 
-// The listening line a local start of one tree wrote, built twice: this tree's JSON line, and the
-// slog text line of an earlier build, which a label's older checkout runs.
+// The lines around the listening line a local start of one tree wrote, built twice: this tree's
+// JSON line, and the slog text line of an earlier build, which a label's older checkout runs
+// (packages/dispatch/e2e/__tests__/fixtures/dispatch-listening, the one capture every reader of the
+// listening line reads).
 const forms = [
   { form: "text", port: "17431" },
   { form: "json", port: "17432" },
@@ -23,9 +25,8 @@ test.each(forms)(
   ({ form, port }) => {
     const work = works();
     const listening = path.join(
-      import.meta.dir,
-      "testdata",
-      "dispatch-listening",
+      root,
+      "packages/dispatch/e2e/__tests__/fixtures/dispatch-listening",
       `${form}.stderr`
     );
     const checkout = path.join(work, "label");

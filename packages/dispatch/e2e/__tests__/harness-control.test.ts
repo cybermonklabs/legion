@@ -9,7 +9,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 
-import type { HarnessListener } from "../harness-listeners";
+import { type HarnessListener, printedPort } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
 import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
@@ -192,7 +192,7 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",
-      report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
+      report: printedPort(/^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /),
     },
     {
       argv: ["bash", launcherPath],
@@ -204,7 +204,7 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
       id: "dispatch-a",
       key: "dispatchA",
       name: "Dispatch A",
-      report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+      report: printedPort(/msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/),
     },
     {
       argv: ["bash", launcherPath],
@@ -216,7 +216,7 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
       id: "dispatch-b",
       key: "dispatchB",
       name: "Dispatch B",
-      report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+      report: printedPort(/msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/),
     },
   ];
 }

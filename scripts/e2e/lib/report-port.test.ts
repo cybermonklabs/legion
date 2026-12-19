@@ -6,13 +6,15 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 // lib/rig.sh's dispatch_listening, the pattern plan-pointer-drive.sh and the skill scenarios'
 // start_dispatch hand report_port, over the lines a local start of one tree wrote built twice:
-// once with the slog text handler an earlier build writes, once with this tree's JSON handler.
-// A host without bash or grep skips the row by name outside CI and fails it under GITHUB_ACTIONS.
+// once with the slog text handler an earlier build writes, once with this tree's JSON handler
+// (packages/dispatch/e2e/__tests__/fixtures/dispatch-listening, the one capture every reader of
+// the listening line reads). A host without bash or grep skips the row by name outside CI and
+// fails it under GITHUB_ACTIONS.
 const host = hostGate({ programs: ["bash", "grep"] });
 
 const root = join(import.meta.dir, "..", "..", "..");
 const captured = (form: "text" | "json") =>
-  join(import.meta.dir, "testdata", "dispatch-listening", `${form}.stderr`);
+  join(root, "packages/dispatch/e2e/__tests__/fixtures/dispatch-listening", `${form}.stderr`);
 const logs = temporaryDirectories("report-port");
 
 /** The rig as a drive sources it, with the note and the fail every drive defines; $1 is the

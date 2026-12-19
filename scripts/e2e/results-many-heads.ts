@@ -35,6 +35,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "nats";
+import { dispatchLogLine } from "./lib/dispatch-log-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -637,23 +638,38 @@ interface AccessLine {
   readonly bytes: number | null;
 }
 
-function accessLinesOf(log: string, from: number): AccessLine[] {
+/** The access line of each read of the results route or the v2 checks route in `log` from byte
+ *  `from` on, in either form a Dispatch writes it (`dispatchLogLine`): the head writes the JSON
+ *  form, and the baseline build that serves the oracle cells can write slog's text line, so each
+ *  cell's access list, its cell.json, its notes and the summary hold the lines of both servers. */
+export function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");
-  const field = (line: string, name: string) => {
-    const value = line.match(new RegExp(`\\b${name}=(\\d+)`))?.[1];
-    return value === undefined ? null : Number(value);
+  const whole = (value: unknown) => {
+    const digits = typeof value === "number" ? String(value) : value;
+    return typeof digits === "string" && /^\d+$/.test(digits) ? Number(digits) : null;
   };
-  return text
-    .split("\n")
-    .filter((line) => /route=\/api\/v[12]\/issues\/\{key\}\/(results|checks) /.test(line))
-    .map((line) => ({
-      bytes: field(line, "bytes"),
-      db_calls: field(line, "db_calls"),
-      elapsed_ms: field(line, "elapsed_ms"),
-      line,
-      status: field(line, "status"),
-    }));
+  return text.split("\n").flatMap((line) => {
+    const read = dispatchLogLine(line);
+    const route = read?.fields.route;
+    if (
+      read?.message !== "dispatch: request" ||
+      typeof route !== "string" ||
+      !/^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/.test(route)
+    ) {
+      return [];
+    }
+    const { bytes, db_calls, elapsed_ms, status } = read.fields;
+    return [
+      {
+        bytes: whole(bytes),
+        db_calls: whole(db_calls),
+        elapsed_ms: whole(elapsed_ms),
+        line,
+        status: whole(status),
+      },
+    ];
+  });
 }
 
 /** One answer of the results route (or the v2 checks route) a read's client got. */
@@ -1892,23 +1908,27 @@ function report(): number {
 
 // --- main --------------------------------------------------------------------------------------
 
-if (mode === "cells") {
-  for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
-  process.exit(0);
-}
-if (mode === "released") {
-  for (const label of [...releasedClients, wordsClient]) console.log(label);
-  process.exit(0);
-}
-if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
-requireEnvironment();
-if (mode === "report") process.exit(report());
-const [first, second] = args;
-if (first === undefined || (mode === "cell" && second === undefined)) usage();
-if (mode === "seed") {
-  await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
-} else {
-  await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
-    stopped(`cell ${first}`, error)
-  );
+// The modes run only when bun runs this file, so lib/results-many-heads.test.ts can import
+// accessLinesOf.
+if (import.meta.main) {
+  if (mode === "cells") {
+    for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+    process.exit(0);
+  }
+  if (mode === "released") {
+    for (const label of [...releasedClients, wordsClient]) console.log(label);
+    process.exit(0);
+  }
+  if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
+  requireEnvironment();
+  if (mode === "report") process.exit(report());
+  const [first, second] = args;
+  if (first === undefined || (mode === "cell" && second === undefined)) usage();
+  if (mode === "seed") {
+    await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
+  } else {
+    await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
+      stopped(`cell ${first}`, error)
+    );
+  }
 }

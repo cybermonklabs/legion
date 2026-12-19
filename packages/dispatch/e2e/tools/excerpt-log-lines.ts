@@ -17,6 +17,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { logFields } from "../dispatch-log-line";
+
 /** One line of the server's log: its message and every other field as text, quotes taken off. */
 export interface ServerLine {
   readonly line: string;
@@ -27,37 +29,18 @@ export interface ServerLine {
   readonly exactTime: boolean;
 }
 
-/** The fields of a server log line in either form it takes: one JSON object of
- *  `logging.NewCloudHandler` (`message`, a string member as it is and any other as its JSON
- *  text), or a `log/slog` text handler line (`msg`, `key=value`, a value with a space quoted as Go
- *  quotes it), which a pinned earlier build writes (a two-process run's B). Undefined for a line
- *  that is no such record. */
+/** The fields of a server log line in either form it takes (`logFields`): one JSON object of
+ *  `logging.NewCloudHandler`, or a `log/slog` text handler line, which a pinned earlier build
+ *  writes (a two-process run's B), each field as text, a JSON value that is no string as its JSON
+ *  text. Undefined for a line that is no such record, or one with no time or message. */
 export function parseServerLine(line: string): ServerLine | undefined {
-  if (line.startsWith("{")) return parseJSONServerLine(line);
-  const fields: Record<string, string> = {};
-  const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
-  for (const [, key, raw] of line.matchAll(field)) {
-    fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
-  }
-  if (fields.time === undefined || fields.msg === undefined) return undefined;
-  return { exactTime: false, fields, line, msg: fields.msg };
-}
-
-function parseJSONServerLine(line: string): ServerLine | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const parsed = logFields(line);
+  if (typeof parsed?.time !== "string" || typeof parsed.message !== "string") return undefined;
   const fields: Record<string, string> = {};
   for (const [key, value] of Object.entries(parsed)) {
     fields[key] = typeof value === "string" ? value : JSON.stringify(value);
   }
-  const { message, time } = parsed as Record<string, unknown>;
-  if (typeof time !== "string" || typeof message !== "string") return undefined;
-  return { exactTime: true, fields, line, msg: message };
+  return { exactTime: line.startsWith("{"), fields, line, msg: parsed.message };
 }
 
 interface OwedEvent {

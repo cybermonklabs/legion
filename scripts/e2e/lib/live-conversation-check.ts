@@ -5,6 +5,7 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import { type DispatchLogLine, dispatchLogLine } from "./dispatch-log-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -1154,53 +1155,6 @@ export class MainReference {
   }
 }
 
-/** One line of Dispatch's log: its severity, its message and its other fields. */
-export interface DispatchLogLine {
-  /** The line's level by Cloud Logging's name: DEBUG, INFO, WARNING or ERROR. */
-  readonly severity: string;
-  readonly message: string;
-  /** Every other field: a JSON line's values as JSON gives them, a text line's as strings. */
-  readonly fields: Readonly<Record<string, unknown>>;
-}
-
-/**
- * A line of Dispatch's log in either form a Dispatch the rig runs writes: one JSON object of
- * `logging.NewCloudHandler` (`severity`, `message`, then each field), or the slog text of an
- * earlier build (`level=… msg="…" key=value`, a value with a space quoted as Go quotes it), which
- * `--older-dispatch` runs. Undefined for any other line.
- */
-export function dispatchLogLine(line: string): DispatchLogLine | undefined {
-  if (line.startsWith("{")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return undefined;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const { severity, message, ...fields } = parsed as Record<string, unknown>;
-    if (typeof severity !== "string" || typeof message !== "string") return undefined;
-    return { fields, message, severity };
-  }
-  const fields: Record<string, string> = {};
-  for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
-    if (key === undefined || value === undefined) continue;
-    fields[key] = value.startsWith('"') ? goQuoted(value) : value;
-  }
-  const { level, msg, ...rest } = fields;
-  if (level === undefined || msg === undefined) return undefined;
-  return { fields: rest, message: msg, severity: level === "WARN" ? "WARNING" : level };
-}
-
-/** A value slog quoted as Go quotes it, unquoted; one with an escape JSON lacks keeps its text. */
-function goQuoted(value: string): string {
-  try {
-    return JSON.parse(value) as string;
-  } catch {
-    return value.slice(1, -1);
-  }
-}
-
 /** Whether `parsed` names an HTTP answer of 400 to 599 in its `status`. */
 function refusedStatus(parsed: DispatchLogLine): boolean {
   const status = Number(parsed.fields.status);
@@ -1210,7 +1164,8 @@ function refusedStatus(parsed: DispatchLogLine): boolean {
 /**
  * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
  * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx,
- * in either form `dispatchLogLine` reads.
+ * in either form `dispatchLogLine` (./dispatch-log-line.ts) reads: a run's older Dispatch
+ * (`--older-dispatch`) writes slog's text line.
  */
 export function dispatchLogRefusals(log: string): string[] {
   return log.split("\n").filter((line) => {

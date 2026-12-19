@@ -55,22 +55,49 @@ function head(index: number): string {
   return printf("%-26s %-11s %s %s:", ...fields(index));
 }
 
-/** A request-log entry of routes[index] whose line carries only the keys given, as `gcloud logging
- *  read --format=json` prints an entry: the slog text line of a build before this tree's as its
- *  textPayload (text), or the JSON line of this tree's server as its jsonPayload (json). */
+/** The Cloud Logging entry of an access line the head's server wrote at a local start, a signed-in
+ *  person's read of an ask from a dashboard page (`web_build`), in the shape `gcloud logging read
+ *  --format=json` prints, every name of the deployment a placeholder: the one fixture of the
+ *  head's lines in Logging that the dispatch package's production looks read too. */
+const capturedRequest = (
+  JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../../packages/dispatch/e2e/__tests__/fixtures/dispatch-cloud-lines.json"
+      ),
+      "utf8"
+    )
+  ) as { jsonPayload?: Record<string, unknown> }[]
+).find((entry) => entry.jsonPayload?.message === "dispatch: request");
+if (capturedRequest?.jsonPayload === undefined) throw new Error("the fixture holds no access line");
+
+/** The keys a row gives a line, or leaves out of it. */
+const timings = ["elapsed_ms", "db_ms", "db_wait_ms", "db_calls"];
+
+/** A request-log entry of routes[index] whose line carries, of the keys the script reads, only
+ *  the keys given, as `gcloud logging read --format=json` prints an entry: the slog text line of a
+ *  build before this tree's as its textPayload (text), or the captured JSON line of this tree's
+ *  server (`capturedRequest`) as its jsonPayload (json), with the route's method and route, status
+ *  200, the given keys' values and its web_build where the route's cohort is the web app's. */
 function entry(
   index: number,
   keys: Record<string, number | string>,
   form: "text" | "json" = "text"
 ): string {
   const [, method, route, web] = routes[index];
-  const values = { method, route, status: 200, ...keys, ...(web ? { web_build: "test" } : {}) };
   if (form === "json") {
-    return JSON.stringify({
-      jsonPayload: { time: "2026-12-01T10:00:00Z", message: "dispatch: request", ...values },
-      severity: "INFO",
-    });
+    const set: Record<string, unknown> = { method, route, status: 200, ...keys };
+    const jsonPayload = Object.fromEntries(
+      Object.entries(capturedRequest?.jsonPayload ?? {}).flatMap(([key, value]) => {
+        if (key in set) return [[key, set[key]]];
+        if (timings.includes(key) || (key === "web_build" && !web)) return [];
+        return [[key, value]];
+      })
+    );
+    return JSON.stringify({ ...capturedRequest, jsonPayload });
   }
+  const values = { method, route, status: 200, ...keys, ...(web ? { web_build: "test" } : {}) };
   const words = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   return JSON.stringify({
     severity: "ERROR",

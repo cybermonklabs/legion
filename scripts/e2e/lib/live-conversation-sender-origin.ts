@@ -2,14 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { dispatchLogLine } from "./dispatch-log-line";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
-import {
-  type Check,
-  checkPhase,
-  dispatchLogLine,
-  type Report,
-  unreportedFailures,
-} from "./live-conversation-check";
+import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
 import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversation-native-sender";
 import {
   Journal,

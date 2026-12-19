@@ -11,11 +11,11 @@ const captured = (form: "text" | "json") =>
     .split("\n")
     .filter((line) => line !== "");
 
-/** The port of the first line the report matches, as e2e/harness-start.ts reads it. */
+/** The port of the first line the report reads one of, as e2e/harness-start.ts reads it. */
 function reportedPort(lines: readonly string[]): number | undefined {
   for (const line of lines) {
-    const match = dispatchListening.exec(line);
-    if (match !== null) return Number(match[1]);
+    const port = dispatchListening(line);
+    if (port !== undefined) return port;
   }
   return undefined;
 }
@@ -36,5 +36,14 @@ describe("the Dispatch server's listening report", () => {
       line.replace("127.0.0.1:", "127.0.0.2:"),
     ]);
     expect(nearMisses.filter((line) => reportedPort([line]) !== undefined)).toEqual([]);
+  });
+
+  test("it reads no port of a JSON line still being written, cut inside its address", () => {
+    const [listening = ""] = captured("json").filter((line) =>
+      line.includes("dispatch: listening")
+    );
+    const cut = listening.slice(0, listening.indexOf("17432") + 4);
+    expect(reportedPort([cut])).toBeUndefined();
+    expect(reportedPort([cut, listening])).toBe(17432);
   });
 });

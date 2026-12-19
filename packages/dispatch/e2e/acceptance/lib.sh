@@ -554,17 +554,19 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
-# The jq definitions every read of Dispatch's lines in production's container logs takes, which a
-# read of `gcloud logging read --format=json` prefixes to its program. `fields` is an entry's
-# line as its fields, in either form a build of the server writes it. This tree's server writes
-# each line as one JSON object (packages/envoy/internal/logging's NewCloudHandler), which Logging
-# stores as the entry's jsonPayload; an earlier build writes slog's text line, the entry's
-# textPayload, whose `key=value` fields `text_fields` reads, a quoted value unquoted, with `msg` as
-# `message`. Production holds both forms through a rollout and after a rollback. `record` is a
-# list of values as one line of a shell's read, split by the unit separator (0x1f), each value
-# empty where it is null and with no control character, each made a space, so no separator or
-# newline stands inside one: a read split at tabs would lose an empty value, since bash's read
-# takes a tab for a space.
+# The jq definitions every read of Dispatch's lines takes, which a read of `gcloud logging read
+# --format=json`, or of a server's own stderr, prefixes to its program. `fields` is an entry's
+# line as its fields, and `line_fields` a line of a server's stderr as its fields, each in either
+# form a build of the server writes it. This tree's server writes each line as one JSON object
+# (packages/envoy/internal/logging's NewCloudHandler), which Logging stores as the entry's
+# jsonPayload; an earlier build writes slog's text line, the entry's textPayload, whose
+# `key=value` fields `text_fields` reads, a quoted value unquoted, with `msg` as `message`.
+# Production holds both forms through a rollout and after a rollback, and a driver boots base
+# builds beside this tree's (lib-baseline.sh). A JSON line still being written does not parse,
+# so `line_fields` gives it no fields. `record` is a list of values as one line of a shell's read,
+# split by the unit separator (0x1f), each value empty where it is null and with no control
+# character, each made a space, so no separator or newline stands inside one: a read split at tabs
+# would lose an empty value, since bash's read takes a tab for a space.
 # Not readonly: a driver that sources lib-baseline.sh sources this file twice.
 # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
 entry_fields='
@@ -576,6 +578,7 @@ def fields:
   if (.jsonPayload | type) == "object" then .jsonPayload
   elif (.textPayload | type) == "string" then .textPayload | text_fields
   else {} end;
+def line_fields: if startswith("{") then fromjson? | objects else text_fields end;
 def record: map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f");
 '
 

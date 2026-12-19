@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { matchAbsentLines, matchOwedLines } from "../tools/excerpt-log-lines";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { capturedEntry, stderrLine, withValues } from "./production-look-fixture";
 
 const COMMENT_EVENT = "dispatch: a graph excerpt's cut holds the task form's empty comment";
 const MISS_EVENT =
@@ -95,27 +96,19 @@ describe("matchAbsentLines", () => {
   });
 });
 
-/** The line `logging.NewCloudHandler` writes for an excerpt event (`logExcerptComments`): its
- *  time to the nanosecond, then each attribute in the writer's order, numbers as numbers. */
+/** The line `logging.NewCloudHandler` wrote for an excerpt event: the event's entry of the
+ *  fixture (`capturedEntry`, rendered from `logExcerptComments`' own message and attributes
+ *  through the handler) at `time`, with `attrs` set, as the server writes it to stderr. */
 function jsonLine(time: string, message: string, attrs: Record<string, string | number>): string {
-  return JSON.stringify({ time, severity: "INFO", message, ...attrs });
+  return stderrLine(withValues(capturedEntry(message), { time, ...attrs }));
 }
 
 describe("the JSON form of this tree's server, beside the text form of a pinned build", () => {
+  // The fixture's two events are this node's, at the instants of the text lines above.
   const jsonLog = [
     "  ✓  1 [chromium] › e2e/task-comment-drawing.e2e.ts › a row",
-    jsonLine("2026-12-12T23:21:24.859301442Z", COMMENT_EVENT, {
-      node_kind: "block",
-      node,
-      comments: 1,
-      hidden: 0,
-    }),
-    jsonLine("2026-12-12T23:21:24.859318003Z", MISS_EVENT, {
-      cause: "no proven whole text",
-      node_kind: "block",
-      node,
-      comments: 1,
-    }),
+    stderrLine(capturedEntry(COMMENT_EVENT)),
+    stderrLine(capturedEntry(MISS_EVENT)),
   ];
 
   test("finds the server's own JSON line of each owed event of the node", () => {

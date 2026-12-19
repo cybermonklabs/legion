@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { dispatchLogLine } from "./dispatch-log-line";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
   checkPhase,
-  dispatchLogLine,
   dispatchLogRefusals,
   type HistoryProbeRecord,
   historyProbeExcused,
