@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,15 +110,12 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		}
 	}
 	if len(delivering) > 0 {
-		var claims []record.IssueClaim
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
-			claims, err = r.records.IssueClaims(ctx, tx, r.project, issue.Key)
-			return err
-		}); err != nil {
+		over, err := r.overClaimsOf(ctx, issue.Key)
+		if err != nil {
 			return fmt.Errorf("read the claims of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
 		}
 		for _, held := range delivering {
-			if !slices.ContainsFunc(claims, func(c record.IssueClaim) bool { return c.Token == held.Token && c.Over }) {
+			if !over[held.Token] {
 				return wait.Errorf("the removal of task %s's working copy of %s waits for claim %s (%s), whose delivery %s is on %s",
 					payload.Task, issue.Key, held.Token, held.State, held.Pending.ID, payload.Branch)
 			}

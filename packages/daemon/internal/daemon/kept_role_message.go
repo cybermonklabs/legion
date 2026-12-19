@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -125,27 +124,42 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 
 // claimNotComing says, in the claim words, why no session of view's claim will hold its role
 // again, and is "" for every other claim: "failed to start" for a failed claim, and "is over" for
-// an over one, a queued claim whose issue left the workflow for good, which the store marks
-// (claims.over, read with the issue's claims, record.Store.IssueClaims). A queued claim that is
-// not over holds its role, and its next start brings a session of it back. A claim the store holds
-// no row of is not over.
+// an over one (overClaimsOf). A queued claim that is not over holds its role, and its next start
+// brings a session of it back.
 func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (string, error) {
 	switch view.State {
 	case supervise.StateFailed:
 		return "failed to start", nil
 	case supervise.StateQueued:
-		var claims []record.IssueClaim
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
-			claims, err = r.records.IssueClaims(ctx, tx, r.project, view.Issue)
-			return err
-		}); err != nil {
+		over, err := r.overClaimsOf(ctx, view.Issue)
+		if err != nil {
 			return "", fmt.Errorf("read whether claim %s is over: %w", view.Token, err)
 		}
-		if slices.ContainsFunc(claims, func(c record.IssueClaim) bool { return c.Token == view.Token && c.Over }) {
+		if over[view.Token] {
 			return "is over", nil
 		}
 	}
 	return "", nil
+}
+
+// overClaimsOf is the set of issue's claims that the store marks over (claims.over, read with the
+// issue's claims, record.Store.IssueClaims): each a queued claim whose issue left the workflow for
+// good, which holds no role. A claim the store holds no row of is not over.
+func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Token]bool, error) {
+	var claims []record.IssueClaim
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		claims, err = r.records.IssueClaims(ctx, tx, r.project, issue)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	over := make(map[claim.Token]bool)
+	for _, c := range claims {
+		if c.Over {
+			over[c.Token] = true
+		}
+	}
+	return over, nil
 }
 
 // publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
