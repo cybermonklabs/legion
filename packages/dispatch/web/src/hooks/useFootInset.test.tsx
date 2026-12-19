@@ -478,8 +478,8 @@ test("the frame's pass gives a float whose box stands as it was the same end roo
 // React holds, as a composer's is, replaces its own text node at each keystroke, since React
 // writes the box's default value; that adds and removes no element and moves nothing under a
 // float, so it asks for no pass and runs no hit test. A box of rows that joins the page under the
-// float does ask for one. Two frames follow the last change, since the observer's call that asks
-// for the pass comes after the change's own task.
+// float does ask for one. Two frames follow the last change: the test asks for its next frame
+// before the observer's microtask asks for the pass's frame, so the pass runs in the second.
 
 /** `main`, which the document scrolls, holding a line under the float, a reply box whose text
  *  React holds and, while `listed`, a box of rows that scrolls. */
