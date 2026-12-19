@@ -297,7 +297,7 @@ real_codex_holds_build() {
 }
 
 # real_codex_record_installed STAGE PROBLEM: <evidence>/codex-plugins.json, which the step-6 driver
-# (lib/live-conversation-codex-stages.ts) reads after each move: each stage's commit and label;
+# (lib/live-conversation-codex-stage-install.ts) reads after each move: each stage's commit and label;
 # `installed`, the commit of the stage whose build the installed copy holds whole
 # (real_codex_holds_build), STAGE's first since two stages can build alike, or "" where it is no
 # stage's build; and `problem`, PROBLEM, why STAGE's install failed, or "". A copy left from an

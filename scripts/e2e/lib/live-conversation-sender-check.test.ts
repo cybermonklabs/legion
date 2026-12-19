@@ -67,18 +67,19 @@ import {
 } from "./live-conversation-codex";
 import { contextRecord, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
 import {
-  installedPluginProblem,
   judgeEarlier,
   judgeLive,
+  type StageFacts,
+  stepSixCases,
+} from "./live-conversation-codex-stage-cases";
+import { installedPluginProblem } from "./live-conversation-codex-stage-install";
+import {
   pairContextProblems,
   pairContexts,
-  rolloutLines,
-  type StageFacts,
   soleCarrier,
-  stagesDriven,
-  stepSixCases,
-  typePrompt,
-} from "./live-conversation-codex-stages";
+} from "./live-conversation-codex-stage-pairs";
+import { rolloutLines, typePrompt } from "./live-conversation-codex-stage-thread";
+import { stagesDriven } from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
@@ -124,6 +125,7 @@ import {
 import {
   busyPaneFailure,
   countedReports,
+  type PaneDelivery,
   paneCardRow,
   paneDelivery,
   paneSendRow,
@@ -2787,7 +2789,7 @@ test("Plugins answer history pages where they are built from the first revision 
   );
 });
 
-test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in, nor a row of the card's words no inbox line names", () => {
+test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in, and no row of the card's words that no inbox line names or while the card's own row has none", () => {
   const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const card = [
     "Envoy message from conversation-driver",
@@ -2829,13 +2831,15 @@ test("A pasted card's case reads the pane's row written after the Send, never th
   const ofCard = (row: TranscriptRow) =>
     paneCardRow(row, event, 6, "card-line", lines[text(row.uuid)]);
   expect([cardRow, redelivered, pasted].filter(ofCard)).toEqual([cardRow, redelivered]);
-  // Where the watch mapped the card's own row to no line, a row of the card's words that no line
-  // names is still the card's redelivery, and the paste the watch mapped to its own line is the
-  // Send's; where the watch mapped nothing at all, no row is the Send's.
+  // Where the watch mapped the card's own row to no line, no line tells the person's paste from
+  // the bridge's redelivery of the card, so no row of the card's words is the Send's: not a
+  // redelivery the card's inbox line put in, nor the paste the watch mapped to a line of its own.
   const unmapped = { uuid: "card-row", event, line: undefined };
+  const cardUnmapped = { "pasted-row": "send-line", "redelivered-row": "card-line" };
   const pasteOnly = { "pasted-row": "send-line" };
-  expect(select([cardRow, redelivered], unmapped, pasteOnly)).toBeUndefined();
-  expect(select([cardRow, redelivered, pasted], unmapped, pasteOnly)).toBe(pasted);
+  expect(select([cardRow, redelivered], unmapped, cardUnmapped)).toBeUndefined();
+  expect(select([cardRow, redelivered, pasted], unmapped, cardUnmapped)).toBeUndefined();
+  expect(select([cardRow, redelivered, pasted], unmapped, pasteOnly)).toBeUndefined();
   expect(select([cardRow, redelivered, pasted], unmapped, {})).toBeUndefined();
 });
 
@@ -2951,6 +2955,90 @@ test("Each report of a pane Send whose bridge deliveries are unknown fails, nami
   expect(reports.map((counted) => counted.evidence)).toEqual(
     reports.map(({ operation }) => ({ ...evidence, delivery: recorded.get(operation) }))
   );
+});
+
+test("The Send of a card's text fails its reports, naming the card's own row, where the inputs watch mapped that row to no line, though it mapped the bridge's redelivery of the card", () => {
+  const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
+  const card = [
+    "Envoy message from conversation-driver",
+    `  id: ${event}`,
+    "CONVERSATION-ORIGIN-PANE-CARD-1a2b3c4d",
+  ].join("\n");
+  const userRow = (line: number, uuid: string): TranscriptRow => ({
+    line,
+    type: "user",
+    uuid,
+    message: { role: "user", content: [{ type: "text", text: card }] },
+  });
+  // The card's own row, then, after the person sent the card's words when the journal held 6
+  // lines, the bridge's redelivery of the card by its inbox line and the person's paste.
+  const rows = [userRow(4, "card-row"), userRow(8, "redelivered-row"), userRow(9, "pasted-row")];
+  const bridge = [
+    "[claude-bridge] Envoy delivery card-line starts a turn\n[claude-bridge] Envoy delivery send-line waits for the next step\n",
+  ];
+  const sendId = "019b2c4e-0000-7000-8000-000000000003";
+  // What the step's count holds of the Send by the watch's map of each row to its inbox line.
+  const counted = (watched: Record<string, string>) => {
+    const line = watched["card-row"];
+    const carriers = rows.filter((row) =>
+      paneSendRow(row, card, 6, { uuid: "card-row", event, line }, watched[text(row.uuid)])
+    );
+    return paneDelivery(
+      sendId,
+      carriers.flatMap((row) => watched[text(row.uuid)] ?? []),
+      bridge,
+      "",
+      carriers.length,
+      line === undefined ? "card-row" : undefined
+    );
+  };
+  const operation = "person's pasted Envoy card of the card just taken to the pane";
+  const judged = (delivery: PaneDelivery) =>
+    countedReports(
+      [
+        {
+          baseline: "missing",
+          failures: [],
+          kind: operation,
+          operation,
+          phase: "Claude Code senders from the delivery",
+          verdict: "shown",
+        },
+      ],
+      new Map([[operation, delivery]]),
+      {}
+    ).map(({ failures, verdict }) => [failures, verdict]);
+  const unmapped = counted({ "redelivered-row": "card-line", "pasted-row": "send-line" });
+  expect(unmapped).toEqual({
+    deliveryId: sendId,
+    lines: [],
+    bridgeDeliveries: "unknown",
+    unmappedCard: "card-row",
+    accepts: [],
+    transcriptRows: 0,
+  });
+  expect(judged(unmapped)).toEqual([
+    [
+      [
+        `the bridge's deliveries of the Send ${sendId} are unknown: the inputs watch mapped the card's own row card-row to no inbox line of the plugin's, so no row of the card's words tells the person's paste from the bridge's redelivery of the card`,
+      ],
+      undefined,
+    ],
+  ]);
+  // With the card's own row mapped, the paste alone is the Send's, and its count stands.
+  const mapped = counted({
+    "card-row": "card-line",
+    "redelivered-row": "card-line",
+    "pasted-row": "send-line",
+  });
+  expect(mapped).toEqual({
+    deliveryId: sendId,
+    lines: ["send-line"],
+    bridgeDeliveries: 1,
+    accepts: [],
+    transcriptRows: 1,
+  });
+  expect(judged(mapped)).toEqual([[[], "shown"]]);
 });
 
 test("An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id", async () => {
