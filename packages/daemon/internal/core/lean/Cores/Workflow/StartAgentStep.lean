@@ -579,11 +579,10 @@ end StartAgentStep
 /-! ## The per-agent statement over a step function -/
 
 /-- At most one live start per agent at any time: every event the step takes, from a state that meets the invariant,
-leaves at most one live start per agent. The merger's start is left out of the hand-off: a merge reserves no agent,
-and its hand-off may take a merge already made, which is row 5's rule. -/
+leaves at most one live start per agent. The merger's hand-off is one of those events, and a merge reserves its
+merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed 03:02Z). -/
 def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), AgentInv s → (e.kind = EventAwaitAgent → e.agentStart.phase ≠ Merging) →
-    OneLiveStartPerAgent (stepFn s e).1
+  ∀ (s : State) (e : Event), AgentInv s → OneLiveStartPerAgent (stepFn s e).1
 
 /-! ## A late report behind its role's entry (rule 8c, "HANDOFF_STALE_ENTRY")
 

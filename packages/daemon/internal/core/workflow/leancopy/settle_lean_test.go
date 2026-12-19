@@ -147,6 +147,23 @@ func TestLean_Faults_StaleEntryReowes_control(t *testing.T) {
 	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.control")
 }
 
+var mergeReservesNothing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeReservesNothing",
+	"Workflow.Faults.MergeReservesNothing.copy_decides", "Workflow.Faults.MergeReservesNothing.fires",
+	"Workflow.Faults.MergeReservesNothing.refutes", "Workflow.Faults.MergeReservesNothing.control")
+
+func TestLean_Faults_MergeReservesNothing_copy_decides(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.copy_decides")
+}
+func TestLean_Faults_MergeReservesNothing_fires(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.fires")
+}
+func TestLean_Faults_MergeReservesNothing_refutes(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.refutes")
+}
+func TestLean_Faults_MergeReservesNothing_control(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.control")
+}
+
 var startAlwaysWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartAlwaysWaits",
 	"Workflow.Faults.StartAlwaysWaits.fires", "Workflow.Faults.StartAlwaysWaits.control",
 	"Workflow.Faults.StartAlwaysWaits.refutes")

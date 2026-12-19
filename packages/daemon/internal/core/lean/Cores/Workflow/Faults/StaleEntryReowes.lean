@@ -201,7 +201,7 @@ theorem fires :
 late report leaves two live starts of one agent. -/
 theorem refutes : ¬ StepKeepsOneLiveStart step := by
   intro h
-  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv (fun he => absurd he (by decide)))
+  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv)
 
 /-- The control: on a task that runs with no wait the plant is the copy. -/
 theorem control : step running (NewReport 200 late) = Workflow.step running (NewReport 200 late) := by
