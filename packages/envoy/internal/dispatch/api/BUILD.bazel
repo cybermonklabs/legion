@@ -1789,6 +1789,7 @@ go_test(
         "route_callers_capture_test.go",
         "route_callers_db_test.go",
         "route_callers_requests_test.go",
+        "route_callers_table_test.go",
         "route_callers_test.go",
         "route_callers_world_test.go",
         "route_callers_writes_test.go",

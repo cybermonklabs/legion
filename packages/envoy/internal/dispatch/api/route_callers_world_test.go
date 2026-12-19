@@ -19,14 +19,12 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -43,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -435,14 +432,13 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 // callerWritesGitHub is the writes' world's GitHub: the tour's (tourGitHub), and beside it two
 // repositories a write the tour's GitHub cannot answer reads whole. callerArchRepo is an
 // architecture source holding archFiles at shaArch, which a save proves and a sync of that one
-// source reads (fakeGitHubApp's shapes); specResultsRepository is the repository of a CI job's
-// run, whose check run, spec files and workflow file specGitHub answers, as the results route
-// reads them. Every installation token is minted as the tour's App mints one, unless a step
-// tells the tour's GitHub otherwise.
+// source reads, as fakeGitHubApp answers it; specResultsRepository is the repository of a CI
+// job's run, whose check run, spec files and workflow file specGitHub answers, as the results
+// route reads them. fakeGitHubApp mints every installation token too, a ghs_fake_ token its
+// repository read holds callerArchRepo's to: the server keeps the first token it mints, and a
+// tour step that tells the tour's GitHub to mint another could otherwise be the first.
 func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	t.Helper()
-	tour.answer(http.MethodPost, "/app/installations/77/access_tokens",
-		callerGitHubJSON(fmt.Sprintf(`{"token":"ghs_callers","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))))
 	results := &specGitHub{
 		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
 		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
@@ -452,43 +448,15 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	if err != nil {
 		t.Fatalf("read the results repository's GitHub address: %v", err)
 	}
-	files := archFiles()
-	repo := "/repos/" + callerArchRepo
+	arch := (&fakeGitHubApp{
+		installations: map[string]string{callerArchRepo: "read"},
+		repos:         map[string]*fakeArchitectureRepo{callerArchRepo: {commit: shaArch, files: archFiles()}},
+	}).handler(t)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+specResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
-	mux.HandleFunc("GET "+repo+"/installation", callerGitHubJSON(`{"id":77,"app_slug":"dispatch-callers","permissions":{"contents":"read"}}`))
-	mux.HandleFunc("GET "+repo, callerGitHubJSON(fmt.Sprintf(`{"full_name":%q,"default_branch":"main"}`, callerArchRepo)))
-	mux.HandleFunc("GET "+repo+"/git/ref/heads/main",
-		callerGitHubJSON(fmt.Sprintf(`{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, shaArch)))
-	mux.HandleFunc("GET "+repo+"/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Accept") == "application/vnd.github.sha" {
-			w.Header().Set("Content-Type", "application/vnd.github.sha")
-			_, _ = io.WriteString(w, shaArch)
-			return
-		}
-		callerGitHubJSON(fmt.Sprintf(`{"sha":%q}`, shaArch))(w, r)
-	})
-	mux.HandleFunc("GET "+repo+"/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, _ := strings.Cut(r.PathValue("ref"), ":"); dir != architecture.SourceDir {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		digest := sha256.New()
-		var entries []map[string]any
-		for _, name := range slices.Sorted(maps.Keys(files)) {
-			fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(files[name])})
-		}
-		WriteJSON(w, http.StatusOK, map[string]any{"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries})
-	})
-	mux.HandleFunc("GET "+repo+"/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		content, ok := files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		WriteJSON(w, http.StatusOK, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
-	})
+	mux.Handle("POST /app/installations/{id}/access_tokens", arch)
+	mux.Handle("/repos/"+callerArchRepo, arch)
+	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.serve)
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }

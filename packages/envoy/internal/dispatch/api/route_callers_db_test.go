@@ -6,11 +6,11 @@ package api
 // holds every 401 and 403 the base gives a caller, and its 409 LOGIN_CHANGED: each is either a
 // refusal the router makes before the handler (a credential that does not resolve, the
 // limited-token gate, the login and sign-in checks of a write, the route's caller rule, the
-// project check and E1's sight gate), which keeps the caller from the handler and answers as the
-// base did, or a check of one value of the request that callerValueChecks names, which answers the
-// same caller otherwise once that value changes, or the test fails. Pass (c) holds each refusal the
-// router makes before any layer reads the request to that refusal whatever the request's query,
-// body and path ids.
+// project check and the sight gate, holdToSight), which keeps the caller from the handler and
+// answers as the base did, or a check of one value of the request that callerValueChecks names,
+// which answers the same caller otherwise once that value changes, or the test fails. Pass (c)
+// holds each refusal the router makes before any layer reads the request to that refusal whatever
+// the request's query, body and path ids.
 
 import (
 	"cmp"
@@ -40,13 +40,13 @@ const (
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 )
 
-// The decided differences that change a row of the base's table, each by the decision that took
-// it: the architect's comments 1ab99368, its point 4 on the order of E1's sight gate, and a3958e8a
-// on the Legion daemon's rules. The base's handlers already refuse a request with no credential on
-// every test hook, so the decision of 1ab99368's point 3 changes no row of it.
+// The decided differences that change a row of the base's table: the caller gate answers a
+// caller its rule refuses before the sight gate (holdToSight), and a Legion daemon's rule refuses
+// a credential that holds person before the project check. The base's handlers already refuse a
+// request with no credential on every test hook, so the decided 401 there changes no row.
 const (
-	decisionBeforeSight  = "decided difference 1ab99368 point 4: the caller gate answers a member before E1's sight gate"
-	decisionDaemonPerson = "decided difference a3958e8a: a Legion daemon's rule refuses a credential that holds person before the project check"
+	decisionBeforeSight  = "decided difference: the caller gate answers a member before the sight gate"
+	decisionDaemonPerson = "decided difference: a Legion daemon's rule refuses a credential that holds person before the project check"
 )
 
 // callerDecided is the decided difference that changes the base's answer want for kind on mount,
@@ -133,7 +133,7 @@ var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTok
 // every layer that reads the request; the route's caller rule's refusal
 // (callerMount.refusedByRule), which its late part gives once the body is read or the project
 // check has answered where the rule says so (callerRule.refusalIsLate); and the project check's
-// 403 PROJECT_SCOPE and PROJECT_SCOPE_DEPLOYMENT, which R1 keeps after the layers that read the
+// 403 PROJECT_SCOPE and PROJECT_SCOPE_DEPLOYMENT, which stays after the layers that read the
 // request (withinProjectScope), so the probe alone tells it from a handler's copy of it.
 func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
 	switch {
@@ -156,7 +156,7 @@ func (mount callerMount) routerRefusal(reply callerReply, credential callerCrede
 	case reply.code == mount.codeName(apicode.ProjectScope) || reply.code == mount.codeName(apicode.ProjectScopeDeployment):
 		return "the project check, 403 " + reply.code, false
 	case reply.code == mount.codeName(apicode.RestrictedMember):
-		return "E1's sight gate, 403 " + reply.code, false
+		return "the sight gate, 403 " + reply.code, false
 	}
 	return "", false
 }
@@ -267,7 +267,7 @@ var callerValueChecks = []callerValueCheck{
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.target)
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
-		value: "the verified principal the browser's sign-in names", why: "the architect's decision 1ab99368 point 2 keeps that check in the handler beside the browser rule",
+		value: "the verified principal the browser's sign-in names", why: "the browser rule admits any person at a browser, and the handler alone reads whether that browser holds a verified principal",
 		mounts: []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			var person model.Actor
@@ -534,7 +534,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			return
 		}
 		run.fail(passGate, "%s: the base answered %s to a caller whose credential resolves, which is neither a refusal of the router's "+
-			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, E1's sight gate) nor a check of a request value "+
+			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, the sight gate) nor a check of a request value "+
 			"that callerValueChecks names, nor a decided difference", where, want, rule.Kind)
 		return
 	}
