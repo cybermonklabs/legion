@@ -7,14 +7,17 @@ import Cores.Workflow.C5
 /-!
 # A report keeps the invariant within a fact (`reportKeeps`)
 
-`report` (`Step.lean:561-727`) refuses, repeats, owes a run's entry again, or takes the report. A refusal and a repeat
-write only the applied keys and add a refusal (`refuse`, `refuseSpent`). A report behind its role's entry owes that
-entry again where the entry's task runs free at its place (LEGION 2026-12-16 16:31Z): the owe is of a run of the
-record (`entry_spec`), so it keeps `OwesApart` (`RunsApart`) and `EntriesBelow`. A taken report writes its row, its key,
-the time, its evidence, its task's joined head and inputs, the merger's receipt and tells, and closes the owed tasks
-of its run (`C5Reach.Pre`), each of whose task has its run open (`EventOK`'s report clause); then it moves its task
-where its task runs at a step and the report is of its current run (`Moves`, `Current`), and settles the attestations
-(`ProgressAttestPass`).
+`report` (`Step.lean:601-767` on #10082's core) refuses, repeats, owes a run's entry again, or takes the report. A
+refusal and a repeat write only the applied keys and add a refusal (`refuse`, `refuseSpent`). A report behind its
+role's entry owes that entry again where the entry's task runs free at its place (LEGION 2026-12-16 16:31Z): the owe
+is of a run of the record (`entry_spec`), so it keeps `OwesApart` (`RunsApart`) and `EntriesBelow`. A taken report
+writes its row, its key, the time, its evidence, its task's joined head and inputs, the merger's receipt and tells, and
+closes the owed tasks of its run (`C5Reach.Pre`), each of whose task has its run open (`EventOK`'s report clause);
+then it moves its task where its task runs at a step and the report is of its current run (`Moves`, `Current`), and
+settles the attestations (`ProgressAttestPass`). #10082's report has no `HANDOFF_HEAD_REQUIRED` refusal, writes its
+completion at the event's time, and moves an implementation where its pull request `appliesImplementation`; the
+refusals of a completion on a settled pull request and of a current failure of merged inputs are among the later
+refusals (`RefusedLater`), so the proof reads them through `C5Reach.report_takenAt` and `report_later`.
 -/
 
 namespace Workflow.ProgressReport

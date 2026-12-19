@@ -7,7 +7,8 @@ import Cores.Workflow.C5Reach
 task's line, the role's run of the highest entry on the issue (`roleEntryRun`): `Case.entry`. Where it found one, that
 run is a run of the record, of the reporting role, and its entry is at most the role's highest (`highestEntry`); where
 it found none, it is the zero run, of entry 0. A report behind its role's entry owes that run's entry again
-(`Step.lean:613-620`), so these are what the owe keeps of `Contract` (`OwesApart`, `EntriesBelow`, `RunsApart`).
+(`Step.lean:644-661` on #10082's core), so these are what the owe keeps of `Contract` (`OwesApart`, `EntriesBelow`,
+`RunsApart`).
 -/
 
 namespace Workflow.ProgressReport

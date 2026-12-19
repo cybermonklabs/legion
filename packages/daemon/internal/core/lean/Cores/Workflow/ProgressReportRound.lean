@@ -3,14 +3,14 @@ import Cores.Workflow.ProgressEntryMoves
 /-!
 # The review round keeps the invariant within a fact (`settleRound_keeps`)
 
-`settleRound` (`Step.lean:438-459`) reads the round of the reviewer's completion. A rejection that returns work writes
-the failing evidence (`rejectedAttestation`) and returns the task (`returnWork`, to the step `returnPlace` names); one
-that returns nothing tells the reviewer once (`tellRejection`). An approval writes the passing evidence
-(`approveAttestation`) and moves the task on (`moveOn`), or waits. A stuck round tells the owner and the reviewer, and
-writes the round's row or linked pull request (`tellStuckMergeState`, `stuckRound`). Each exit that moves no task opens
-the round (`openRound`, an effect where the task is due). Each write but the moves keeps every field the invariant reads
-(`ProgressEntry.Fr`); the moves are `ProgressEntry`'s, of the round's task, which the writes before them leave as it
-was.
+`settleRound` (`Step.lean:446-467` on #10082's core) reads the round of the reviewer's completion. A rejection that
+returns work writes the failing evidence (`rejectedAttestation`) and returns the task (`returnWork`, to the step
+`returnPlace` names); one that returns nothing tells the reviewer once (`tellRejection`). An approval writes the
+passing evidence (`approveAttestation`) and moves the task on (`moveOn`), or waits. A stuck round tells the owner and
+the reviewer, and writes the round's row or linked pull request (`tellStuckMergeState`, `stuckRound`). Each exit that
+moves no task opens the round (`openRound`, an effect where the task is due). Each write but the moves keeps every
+field the invariant reads (`ProgressEntry.Fr`); the moves are `ProgressEntry`'s, of the round's task, which the writes
+before them leave as it was.
 -/
 
 namespace Workflow.ProgressReport
