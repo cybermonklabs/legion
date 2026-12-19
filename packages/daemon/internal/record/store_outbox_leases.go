@@ -247,18 +247,16 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 	return err
 }
 
-// CarryOwedStart moves the start of the workflow core's owed effect owedEffect from generation
-// from to generation to, in tree, where a re-admission carries that owe (the core's carry_owe):
-// each queued start of issue that carries the owed effect and that no live lease holds serves the
-// new generation and the tree the issue roots, its obligation of that generation, so the outbox's
-// generation fence runs it; and the start error recorded against the owed start at from is kept
-// against it at to, which the obligation's end clears (ClearStartFailure). A start a live lease
-// holds is a lane's already, which runs it as it read it.
+// CarryOwedStart carries the queued start of the owed effect to the issue's
+// new generation and tree. A leased row is queued again: the lane that read
+// its old payload keeps its lease, but its finish frees the new payload rather
+// than deleting it. The lane's old-generation delivery is fenced separately
+// by the workflow core's delivery door.
 func (s *Postgres) CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue string, owedEffect int64, from, to uint64, tree string) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('generation', $3::bigint, 'tree', $4::text)
-			|| case when payload ? 'obligationGeneration' then jsonb_build_object('obligationGeneration', $3::bigint) else '{}'::jsonb end
-		where kind = $5 and issue = $1 and payload->>'op' = 'start' and (payload->>'owedEffect')::bigint = $2
-			and not coalesce(lease_token <> '' and lease_until > now(), false)`,
+			|| case when payload ? 'obligationGeneration' then jsonb_build_object('obligationGeneration', $3::bigint) else '{}'::jsonb end,
+			lease_token = `+queueAgainLeaseSQL+`
+		where kind = $5 and issue = $1 and payload->>'op' = 'start' and (payload->>'owedEffect')::bigint = $2`,
 		issue, owedEffect, int64(to), tree, string(OutboxKindSupervise)); err != nil {
 		return fmt.Errorf("carry the start of %s's owed effect %d to run %d: %w", issue, owedEffect, to, err)
 	}
@@ -268,6 +266,22 @@ func (s *Postgres) CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue
 		return fmt.Errorf("carry the start error of %s's owed effect %d to run %d: %w", issue, owedEffect, to, err)
 	}
 	return nil
+}
+
+// LiveStepObligationGeneration reads the generation of an open workflow step
+// episode. The caller holds the fact lock so a concurrent carry cannot move
+// it between this read and the delivery event.
+func (s *Postgres) LiveStepObligationGeneration(ctx context.Context, tx pgx.Tx, issue string, episode int64) (uint64, bool, error) {
+	var generation int64
+	err := tx.QueryRow(ctx, `select generation from core_live_obligations
+		where core = 'workflow' and kind = 'step' and issue = $1 and episode = $2`, issue, episode).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the live generation of %s's owed effect %d: %w", issue, episode, err)
+	}
+	return uint64(generation), true, nil
 }
 
 // LeftOwes is an issue that owes a start of a generation it has left: the issue and each such

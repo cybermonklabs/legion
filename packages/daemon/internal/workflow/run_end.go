@@ -235,17 +235,16 @@ func (e *Engine) openGenerations(ctx context.Context, tx pgx.Tx, runs *factRuns)
 // re-admission that carries an orphan's owes calls it once it has carried the orphan's plan and open
 // runs, so the owes it carries, and their queued starts, are of the new generation before anything
 // else of its fact reads them (admission's repair of the starts of another generation among it,
-// finishFencedStarts). The fact's settle opens every other generation the fact opened. A write no
-// fact holds keeps no opening (record.WithIssueWrites), and none is handed here; the boot's
-// OpenLeftGenerations opens what such a write left.
+// finishFencedStarts). The fact's settle opens every other generation the fact opened.
+// It refuses a call outside a fact or before that fact recorded an opening.
 func (e *Engine) OpenGeneration(ctx context.Context, tx pgx.Tx, key string) error {
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok {
-		return nil
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
 	}
 	generation, ok := record.GenerationsOpened(ctx)[key]
 	if !ok {
-		return nil
+		return fmt.Errorf("open %s's generation: the fact recorded no opening", key)
 	}
 	return e.openGeneration(ctx, tx, runs, key, generation)
 }
@@ -429,8 +428,9 @@ func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) boo
 // the record for the start after it. Before each, the core ends the issue's own runs that are over,
 // the run of the start's place among them (settleStart), as the engine's own start did before it
 // wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
-// entry, the fact already left, which would otherwise stand as the start's own live start. The
-// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
+// entry, the fact already left, which would otherwise stand as the start's own live start. A
+// carried start skips this settle so the core can see the owe the opening carried with its run.
+// The hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
 // that waits for its agent, and one the core made nothing of, which is no start any more, each log
 // a line naming the step and its agent. Once it holds no start of an issue, the parts of its moves
 // that read their starts run (afterStarts), in the order the fact held them, and a start one of them
@@ -452,8 +452,10 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
-		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
-			return err
+		if !h.marks.carried {
+			if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
+				return err
+			}
 		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
 		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,

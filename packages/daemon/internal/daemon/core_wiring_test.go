@@ -52,7 +52,7 @@ func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workf
 // own: it tells the workflow core nothing of an owed start the outbox delivered or is done with,
 // so the core keeps owing it. A test that needs the core told builds the outbox over a runtime
 // (workflowRuntime.newOutbox, coreRuntime) or gives it the runtime's owedTaskDelivered.
-func tellCoreNothing(context.Context, string, core.EffectID, time.Time) error { return nil }
+func tellCoreNothing(context.Context, string, core.EffectID, uint64, time.Time) error { return nil }
 
 // errNoCorePoint is refuseCorePoint's answer: the core_point row is retried on its backoff.
 var errNoCorePoint = errors.New("no workflow core takes the point this outbox was given")
@@ -198,7 +198,7 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 
 	const owed = core.EffectID(9)
 	before := applied()
-	if err := started().owedTaskDelivered(ctx, issues[0], owed, time.Now()); err != nil {
+	if err := started().owedTaskDelivered(ctx, issues[0], owed, 1, time.Now()); err != nil {
 		t.Fatalf("tell the core of %s of the delivery of effect %d: %v", issues[0], owed, err)
 	}
 	if wrote := applied() - before; wrote != 1 {

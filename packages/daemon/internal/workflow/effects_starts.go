@@ -396,6 +396,11 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
+	return e.startPromotedWorker(ctx, tx, s, role, carriedSlot, readmission, false)
+}
+
+func (e *Engine) startPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
+	readmission *record.Readmission, carried bool) (held bool, err error) {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return false, err
@@ -408,7 +413,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		return held, err
 	}
 	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
-	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
+	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission, carried: carried}
 	if role == claim.RoleArchitect {
 		// The member's own architect at accepting is no step's worker the core starts: the core
 		// hands no architect's start back, and the promotion brings that architect back with the
@@ -423,27 +428,27 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }
 
-// StartCarriedAgentWaits makes, at issue's generation, the start of each task whose step waited for
-// its agent at generation from, the generation a re-admitted orphan's carry copied its run from
-// (admit's readmit, record.Store.CarryPlan). The carry ends such a wait, which is the workflow
-// core's of the generation that opened it, and keeps none of its start on the new row; so the start
-// that wait kept on the task's row at from (record.PlanTask.WaitedStart: the report and reason of
-// the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
-// at that place, and handed to the core, which owes it at once where the step's agent is free and
-// holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds, and any start in a tree that lingers, is not made, as the hand-on of a
-// waiting step makes none there.
-func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
-	left, err := e.store.Plan(ctx, tx, issue.Key, from)
-	if err != nil || left == nil {
+// StartCarriedSteps hands each carried orphan's running step back to the core
+// in the re-admission fact. A former agent wait uses its saved start; other
+// steps use their promotion resume task. A carried owe stays in place, while
+// the core owes a new start or holds an agent wait where none exists. Starts
+// that need a slot remain queued until admission grants it. Members of the old
+// tree are owed their return and start when their tree runs, not here.
+func (e *Engine) StartCarriedSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
+	carried, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || carried == nil {
 		return err
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 	if err != nil || lingers {
 		return err
 	}
-	for _, row := range left.Tasks {
-		if row.State != record.TaskRunning || row.StepWait != record.StepWaitAgent {
+	left, err := e.store.Plan(ctx, tx, issue.Key, from)
+	if err != nil {
+		return err
+	}
+	for _, row := range carried.Tasks {
+		if row.State != record.TaskRunning {
 			continue
 		}
 		s, err := e.scopeOf(ctx, tx, issue, row.Task)
@@ -451,11 +456,19 @@ func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue re
 			return err
 		}
 		w := s.walk
-		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone ||
+		role := w.endingRole(w.placePhase())
+		if w.State != record.TaskRunning || w.Wait != record.StepWaitNone || role == "" || role == claim.RoleArchitect ||
 			record.StartHeldByChildren(issue, s.plan, row.Task, w.placePhase()) {
 			continue
 		}
-		if err := e.startWaited(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, startMarks{}); err != nil {
+		if waited, ok := left.TaskOf(row.Task); ok && waited.State == record.TaskRunning && waited.StepWait == record.StepWaitAgent &&
+			waited.Place == w.Place {
+			if err := e.startWaited(ctx, tx, s, role, waited.WaitedStart, startMarks{carried: true}); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := e.startPromotedWorker(ctx, tx, s, role, false, issue.Readmitted(), true); err != nil {
 			return err
 		}
 	}

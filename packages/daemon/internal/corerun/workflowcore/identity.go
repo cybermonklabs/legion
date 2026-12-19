@@ -79,7 +79,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 			if err := tx.QueryRow(ctx, `select generation from core_live_obligations
 				where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6`,
 				Name, project, subject, ref.Kind, ref.Subject, ref.Episode).Scan(&generation); err != nil {
-				return fmt.Errorf("read original generation of resent effect %d: %w", effect.ID, err)
+				return fmt.Errorf("read live generation of resent effect %d: %w", effect.ID, err)
 			}
 		} else {
 			points := map[composed.Point]bool{}
@@ -116,7 +116,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 			generation = uint64(before.Issues[0].Generation)
 		}
 		if generation == 0 {
-			return fmt.Errorf("owed effect %d has no original generation", effect.ID)
+			return fmt.Errorf("owed effect %d has no live generation", effect.ID)
 		}
 		queue.identities[effect.ID] = owedIdentity{ref: record.ObligationRef{Kind: ref.Kind, Subject: ref.Subject, Episode: ref.Episode},
 			generation: generation}
