@@ -152,7 +152,7 @@ func run(pass *analysis.Pass, census Census) error {
 			continue
 		}
 		if handler == nil {
-			program.Report(pass, declaration.Site, "the rule cannot read the handler %s of %s, a /api/v2 route the rules bind", declaration.Handler, names(mounted))
+			program.Report(pass, declaration.Site, "the rule cannot read the handler %s of %s, a /api/v2 route the rules bind", declaration.HandlerName(), names(mounted))
 		}
 		v2Handlers++
 		byV2.from(handler)

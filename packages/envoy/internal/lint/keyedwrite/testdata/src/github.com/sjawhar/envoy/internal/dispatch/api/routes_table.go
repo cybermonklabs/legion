@@ -15,6 +15,7 @@ type routeDecl struct {
 	Method   string
 	Pattern  string
 	Handler  func(*server, http.ResponseWriter, *http.Request)
+	Recovery func(*server) recoveryRoute
 	TestHook bool
 }
 
@@ -22,6 +23,7 @@ type routeRow struct {
 	Method     string
 	Pattern    string
 	Handler    http.HandlerFunc
+	Recovery   recoveryRoute
 	Versions   routeVersions
 	OfINFRA979 bool
 }
@@ -71,3 +73,14 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRoute(routeDecl{Method: http.MethodPut, Pattern: "/api/v1/_test/clock", Handler: (*server).setClock, TestHook: true})
 
 var _ = declareRoute(routeDecl{Method: http.MethodDelete, Pattern: "/api/v1/_test/clock", Handler: (*server).clearClock, TestHook: true})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/replies", Recovery: func(s *server) recoveryRoute {
+	return bindRecoveryRoute(recoveryHandle[replyPoint]{}, s.createReply, s.replayReply, nil)
+}})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/replies", Versions: onlyV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[replyPoint]{}, s.createReplyV2, s.replayReply, nil).onlyWhen(hasReply),
+	}
+})

@@ -1,84 +1,31 @@
 //go:build !race
 
-// The test is static: it reads the store's migrations as text, so the race detector adds nothing
-// to it.
+// The test is static: it compares two lists of names, so the race detector adds nothing to it.
 
 package api
 
 import (
-	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
-var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
-
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
-func writingFunctions(root string) ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("no migrations under %s", root)
-	}
-	slices.Sort(paths)
-	bodies := map[string]string{}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
-		}
-	}
-	writing := map[string]bool{}
-	for changed := true; changed; {
-		changed = false
-		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (keyedwrite.WriteStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(writing)), nil
-}
-
-// writingCallOf matches a call of any of functions, nil when there are none.
-func writingCallOf(functions []string) *regexp.Regexp {
-	if len(functions) == 0 {
-		return nil
-	}
-	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
-}
-
 // TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList holds keyedwrite.WritingSQLFunctions to
-// the migrations. The code-rule analyzer keyedwrite (internal/lint/keyedwrite) refuses a bare pool
-// statement that a keyed route's handler reaches when the statement writes a row, and a statement
-// that calls a SQL function of that list writes one as surely as an insert does, so a select of
-// it is refused too: what KEY_COMMITTED rests on (markRequestKeyCommitted). The list must be
-// every SQL function the store's migrations create whose body, as the latest migration to define
-// it leaves it, writes a row (writingFunctions): a migration that adds such a function, or makes
-// one write or stop writing, fails here until the list says the same.
+// store.WritingSQLFunctions. The code-rule analyzer keyedwrite (internal/lint/keyedwrite) refuses a
+// bare pool statement that a keyed route's handler reaches when the statement writes a row, and a
+// statement that calls a SQL function of that list writes one as surely as an insert does, so a
+// select of it is refused too: what KEY_COMMITTED rests on (markRequestKeyCommitted). The list must
+// be every SQL function the store's migrations leave defined whose body writes a row, which is the
+// store's generated list: functionlist.Read reads it from the migrations
+// (internal/dispatch/store/internal/functionlist), and store's
+// TestTheMigrationsFunctionListIsTheMigrations holds the generated file to them. A migration that
+// adds such a function, or makes one write or stop writing, fails here until the analyzer's list
+// says the same.
 func TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList(t *testing.T) {
 	t.Parallel()
-	writing, err := writingFunctions(moduleRoot)
-	if err != nil {
-		t.Fatalf("read the SQL functions the migrations define: %v", err)
-	}
+	writing := store.WritingSQLFunctions()
 	listed := keyedwrite.WritingSQLFunctions
 	if slices.Equal(writing, listed) {
 		return
@@ -94,6 +41,6 @@ func TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList(t *testing.T) {
 			stale = append(stale, name)
 		}
 	}
-	t.Fatalf("keyedwrite.WritingSQLFunctions is not the %d SQL functions the migrations define that write a row: "+
+	t.Fatalf("keyedwrite.WritingSQLFunctions is not the %d SQL functions the migrations define that write a row (store.WritingSQLFunctions): "+
 		"add %q, remove %q, and keep the list sorted with each name once", len(writing), missing, stale)
 }

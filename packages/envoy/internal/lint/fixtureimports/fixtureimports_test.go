@@ -47,3 +47,11 @@ func TestTheCensusExemptsTheOneFixture(t *testing.T) {
 		t.Errorf("issuecolumns.Writers exempts %d writers as imported by no package of the server, and the rule's rows hold one", count)
 	}
 }
+
+// A server program that holds no package api, the one that serves every request, is reported at
+// the server's package clause: the rule would judge a program that serves nothing and pass by
+// seeing no import of the fixture.
+func TestAServerProgramWithoutTheAPIIsReported(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "noapi"), Analyzer, "github.com/sjawhar/envoy/cmd/dispatch")
+}
