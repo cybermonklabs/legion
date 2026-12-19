@@ -20,5 +20,6 @@ func taskStateFixture(t *testing.T) State {
 }
 
 func TestIssueTaskRecordGolden(t *testing.T) {
+	t.Parallel()
 	stateGolden(t, "issue-task-record.json", taskStateFixture(t).Issues[recordGoldenIssue])
 }

@@ -26,6 +26,7 @@ func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.Res
 // any claim is touched. The refusal is the one the machine makes (supervise.ErrForeignUpdateRound),
 // rendered by claimFailure as every claim refusal is.
 func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -93,6 +94,7 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 // for it — the answer is a request the claim's state did not allow, as every other refused
 // request of it is, and the next task the daemon sends is what the worker works.
 func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"

@@ -58,11 +58,13 @@ func init() {
 // wait.json is a declared wait as `claims/wait` answers it, and wait-news.json is the news of a
 // wait that ended with an update asked for, each key the answer can carry.
 func TestStepRunWaitAnswerGoldens(t *testing.T) {
+	t.Parallel()
 	golden(t, "wait.json", WaitResponse{Wait: waitContractView()})
 	golden(t, "wait-news.json", WaitNewsResponse{Ended: true, UpdateAsk: true})
 }
 
 func TestDeclaredWaitKeysAreAbsentBelowTheirContract(t *testing.T) {
+	t.Parallel()
 	entry := entryNumber(stepRunWaitsContract)
 	issue := Issue{Waits: []*WaitView{waitContractView()}}
 	for _, contract := range []int{entry - 1, entry} {

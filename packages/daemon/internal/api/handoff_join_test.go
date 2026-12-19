@@ -86,6 +86,7 @@ func seedJoin(t *testing.T, h *harness, key string) {
 // handoff reading the join's reviewer as past its phase, under which the completion naming its
 // record is refused HANDOFF_NOT_CURRENT_PHASE).
 func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	const key = "LEGION-231"
 	seedJoin(t, h, key)

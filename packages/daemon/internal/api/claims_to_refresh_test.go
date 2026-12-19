@@ -18,6 +18,7 @@ func claimsToRefreshState() State {
 // never a missing key, since a reader that found the key absent would have been served the
 // stripped body of a caller below the contract and could tell neither case from the other.
 func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, claimsToRefreshState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	count, carried := claimsToRefreshServed(t, body)
 	if !carried || count != 7 {
@@ -47,6 +48,7 @@ func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
 // knows that plugin by the pod the request came from. The key is left off rather than zeroed,
 // because that reader refuses it when it is 0 as surely as when it names a number.
 func TestTheCountOfClaimsLeftToRefreshIsStrippedBelowItsContract(t *testing.T) {
+	t.Parallel()
 	state := claimsToRefreshState()
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(claimsToRefreshContract-1))
 	if count, carried := claimsToRefreshServed(t, behind); carried {
@@ -75,6 +77,7 @@ func TestTheCountOfClaimsLeftToRefreshIsStrippedBelowItsContract(t *testing.T) {
 // refused whole. The band between them is read here too, because a caller served exactly one of
 // the two is what a shape carrying both shadows at once would get wrong.
 func TestABodyWithBothStripsCarriesNeitherKey(t *testing.T) {
+	t.Parallel()
 	state := claimsToRefreshState()
 	state.WakesWaiting = []WakeWaiting{{Claim: "legion-legion-legion-208-planner", Issue: "LEGION-208", Role: "planner", Kind: "plugin-refresh"}}
 
@@ -113,6 +116,7 @@ func TestABodyWithBothStripsCarriesNeitherKey(t *testing.T) {
 // claimsToRefreshContract is the contract whose entry in version.go added the count, and this
 // daemon's own contract is never below it: a caller at this contract is served the number.
 func TestClaimsToRefreshContractIsTheContractThatAddedTheCount(t *testing.T) {
+	t.Parallel()
 	const addedClaimsToRefresh = 73
 	if claimsToRefreshContract != addedClaimsToRefresh {
 		t.Fatalf("claimsToRefreshContract = %d, want %d, the contract whose entry in version.go added the count of claims the stale-plugin lane has left",

@@ -86,6 +86,7 @@ func entryTimesServed(t *testing.T, body []byte) map[string]struct {
 // no handshake is served the two numbers and neither time, which is what a root of the release
 // before this one reads as.
 func TestTheStateRouteServesARootsArchitectHandshake(t *testing.T) {
+	t.Parallel()
 	queued := time.Date(2026, 11, 12, 9, 15, 0, 0, time.UTC)
 	confirmed := queued.Add(41 * time.Second)
 	body := stateFrom(t, architectHandshakeState(queued, confirmed), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
@@ -127,6 +128,7 @@ func TestTheStateRouteServesARootsArchitectHandshake(t *testing.T) {
 // plugin by the pod the request came from. The two entry numbers are contract 94's and stay: a
 // pod between the two contracts is served them and no time.
 func TestTheArchitectHandshakeTimesDowngradeBelowTheirContract(t *testing.T) {
+	t.Parallel()
 	queued := time.Date(2026, 11, 12, 9, 15, 0, 0, time.UTC)
 	confirmed := queued.Add(41 * time.Second)
 	state := architectHandshakeState(queued, confirmed)
@@ -159,6 +161,7 @@ func TestTheArchitectHandshakeTimesDowngradeBelowTheirContract(t *testing.T) {
 // see as something of that contract to take away (the bool withoutEntryTimes returns); a strip
 // that looked for the times alone would serve the key to the strict reader that refuses it.
 func TestTheArchitectStallArmsDowngradeWithTheEntryTimes(t *testing.T) {
+	t.Parallel()
 	state := State{Issues: map[string]Issue{
 		"LEGION-50": {Key: "LEGION-50", Phase: phase.Admitted, Status: "in_progress", Tree: "LEGION-50",
 			Workers: map[claim.Role]PhaseView{}, ArchitectStalls: []record.ArchitectStallArm{record.ArchitectClaimUnreachable}},
@@ -178,6 +181,7 @@ func TestTheArchitectStallArmsDowngradeWithTheEntryTimes(t *testing.T) {
 // entryTimesContract is the contract whose entry in version.go added the two times, and this
 // daemon's own contract is never below it: a caller at this contract is served them.
 func TestTheArchitectHandshakeTimesContractIsTheOneThatAddedThem(t *testing.T) {
+	t.Parallel()
 	const addedEntryTimes = 146
 	if entryTimesContract != addedEntryTimes {
 		t.Fatalf("entryTimesContract = %d, want %d, the contract whose entry in version.go added the issues' entry queued and confirmed times",

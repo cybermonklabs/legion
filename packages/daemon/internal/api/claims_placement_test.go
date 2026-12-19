@@ -25,6 +25,7 @@ import (
 // read of every claim of the project; a body whose tree holds a NUL is refused by its decoder,
 // 400.
 func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
+	t.Parallel()
 	h := newCredentialHarness(t, &tokenSource{})
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registration := h.registered(boot, "ses_implementer")
@@ -90,6 +91,7 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 // case makes the one read it names, and its pod's lowest and highest contracts are its own
 // claims', not those of another issue's claim recorded in the same pod.
 func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pgplan.ClaimsFixture)
 	long := "LEGION-" + strings.Repeat("7", 70)
@@ -164,6 +166,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 // that issue's entry in the whole state answered to the same caller, and is the entry a caller
 // stating that contract is served.
 func TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState(t *testing.T) {
+	t.Parallel()
 	const other = "LEGION-210"
 	retired := claimInPod("legion-legion-legion-208-implementer", statePodUID, ServingFloor)
 	retired.State = supervise.StateRetired

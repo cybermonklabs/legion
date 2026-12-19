@@ -17,6 +17,7 @@ import (
 // The 500 FACT_APPLY_FAILED answer names no cause, so the daemon's log is the one place an
 // operator can read why PostgreSQL refused the fact.
 func TestAFactRouteWhoseApplyFailsLogsItsCause(t *testing.T) {
+	t.Parallel()
 	refusedByPostgres := errors.New(`ERROR: new row for relation "defects" violates check constraint "defects_carried_task_check" (SQLSTATE 23514)`)
 	var logged testlog.Buffer
 	testServer := &server{
