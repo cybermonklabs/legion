@@ -626,7 +626,7 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 					tr.unstored[variable] = at
 				}
 			} else {
-				into.fault(at, describe(variable)+", which a concatenation joins into an event's type: a package that stores in it would be checked against the value unjoined")
+				// control (w): no fault for an exported field or variable a concatenation joins
 			}
 		} else if len(stored) == 0 {
 			into.fault(at, describe(variable)+", which the package stores no value in")
@@ -681,7 +681,7 @@ func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) 
 	}
 	if !method && fn.Exported() {
 		if tr.joining > 0 {
-			into.fault(at, "a parameter of the exported "+name+", which a concatenation joins into an event's type: a package that calls it would be checked against the value unjoined")
+			// control (w): no fault for an exported function's parameter a concatenation joins
 		} else {
 			if _, held := tr.sinkParams[fn]; !held {
 				tr.sinkParams[fn] = map[int]token.Pos{}
