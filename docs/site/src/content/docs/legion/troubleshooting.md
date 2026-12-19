@@ -478,9 +478,11 @@ Check, in order:
    Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
    a Dispatch release before the one board order decides priority bands.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   The daemon waits for a current decision from Dispatch before it starts an issue from the line.
-   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
-   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
+   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
+   It still starts the issues that the last decision ranks, in that decision's order.
+   It starts no issue that the last decision does not rank.
+   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
+   It logs `delivery rank fallback` at each such read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -609,7 +611,9 @@ root's own version. `basis` names the ancestor `issue`, its `artifactId`, the ap
 the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
 registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
 version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. On a root, `treeRuns` says whether its tree runs:
+ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
+daemon then drops the read of the request it had queued, and a read that runs after the wait ended
+reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
 
@@ -1733,10 +1737,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   agent never registered` for an agent that never registered). A prompt retirement waits the same
   way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
   <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: timer` with `timer=turn` for a prompt that started no turn, `supervise: prompt
-  outcome` for a prompt the agent refused, and `supervise: an event failed` with
-  `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
-  tree has closed.
+  `supervise: timer` with `timer=turn`, a prompt that started no turn and drew no answer, the one
+  prompt failure that is charged. Nothing to do: the lines stop once the tree has closed.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
@@ -2493,9 +2495,12 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   consumer that is caught up.
 - **`oldest`** (`oldestAt`, `oldestAgeSeconds`) is how long ago the oldest waiting message was
   stored: how long the event at the back of the line has waited. Seconds are normal. Minutes that
-  keep growing are a consumer behind its stream, and once it handles a message stored more than
-  five minutes before, the daemon logs `intake: a durable consumer is behind its stream; …`
-  ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)).
+  keep growing are a consumer behind its stream, and once it handles the first delivery of a
+  message stored more than five minutes before, the daemon logs `intake: a durable consumer is
+  behind its stream; …` ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)). They can
+  also be one event that keeps failing: a retried event keeps the time it was first stored, and the
+  consumer hands on every event stored after it while it waits out its retry, so only that event
+  waits.
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
@@ -2866,13 +2871,16 @@ tells nothing: that completion decides the issue.
   of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
   is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
-  it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
-  handling events JetStream stored more than five minutes before; it says so at most once a minute
-  per consumer. `pending` near zero with `delivered` above one is most often one event retried
-  after failures, not a backlog: a retried event keeps the time it was first stored. It can also
-  be a second delivery of one event, which raises `delivered` with no failure of its own ([a
-  handling that outlives its window](#a-handling-that-outlives-its-window)); the line `an intake
-  fact was delivered again and dropped as already applied` is what names one.
+  it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`, which is always 1).
+  The daemon is handling the first delivery of events JetStream stored more than five minutes
+  before; it says so at most once a minute per consumer. An event delivered again writes no such
+  line, however old: it keeps the time it was first stored, so its age is its own, and the consumer
+  hands on the events stored after it while it waits out its retry. Each failure of such an event
+  writes the warning with `retry_in` and `delivered` instead, and a wait that is no failure writes
+  `an intake fact waits and is applied again after its delay` at INFO
+  ([GitHub events wait](#github-events-wait)); a
+  second delivery of an event that had already applied writes `an intake fact was delivered again
+  and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
   or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
@@ -3139,16 +3147,22 @@ tells nothing: that completion decides the issue.
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
-  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
+  A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
+  Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
+  A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`). One of the daemon's durable consumers was gone when the daemon
-  opened it, at boot or when the project's repositories changed (deleted by hand, or its stream
-  recreated), and the daemon created it again starting at the stream time of the last message it
-  applied, so the messages published while it was missing are delivered; the one at `start`,
-  applied already, is dropped as a duplicate. Nothing to do. A consumer the daemon has no applied
-  message recorded for starts at the next message instead, with no line.
+  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
+  consumers was gone when the daemon opened it, at boot or when the project's repositories changed
+  (deleted by hand, or its stream recreated), and the daemon created it again starting at the
+  stream time of the last message it applied, so the messages published while it was missing are
+  delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
+  consumer the daemon has no applied message recorded for starts at the next message instead, with
+  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a missing durable consumer's last applied message is older than the stream's first
   message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
   of messages, and the last message the consumer applied is older than the oldest it still holds.
@@ -3158,6 +3172,64 @@ tells nothing: that completion decides the issue.
   missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
   have moved waits for its next event, or for the daemon's own read of its pull request at that
   issue's next handoff.
+- **`intake: a durable consumer's physical name could not be settled`** (an error line with
+  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
+  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
+  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
+  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
+  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
+  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
+  update of the selected consumer,
+  `connect` and `info` are the dial of one name's own connection and a read on it, and
+  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
+  narrows a later restart, stops the boot. The same line from a later step does not stop the
+  daemon: a repositories change is tried again, the state route's lag says the consumer is
+  unavailable, and the poll of a held release reads again. The `error` says why:
+  - `consumer names: the cutover has not run`: the project's sentinel row
+    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
+    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
+    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
+    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
+  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
+    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
+    the row.
+  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
+    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
+    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
+    identity, and stops at its boot until it is written.
+  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
+    position for the logical name and `intake_consumers` no row, so the record was lost; a new
+    consumer at the next message would skip what the daemon had not applied. The operator gives it
+    a start with `envoy-infra consumer-names replay`.
+  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
+    start for one made again (no saved start, no floor read from that consumer on this stream).
+    The daemon never creates it by time or at the next message; the operator's `replay` gives it
+    a start.
+  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
+    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
+    and that connection was not admitted. The connection presents the daemon's own credential and
+    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
+    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
+    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
+    fixed name did not land, so the replace is still open and the stream still holds the fixed
+    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
+    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
+    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
+    and the next boot closes the replace.
+
+  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
+  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
+  it.
+- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
+  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
+  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
+  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
+  would run the race the cutover removed. The daemon reads the marker at its start and again after
+  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
+  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
+  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

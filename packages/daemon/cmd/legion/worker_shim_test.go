@@ -73,6 +73,7 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		{"an unreadable providers directory", append([]string{"--connect", connect, "--boot-token-file", token, "--provider-env-dir", filepath.Join(dir, "absent")}, omp...), 1, []string{"--provider-env-dir " + filepath.Join(dir, "absent") + " is unreadable"}},
 		{"no wrapped command", []string{"--connect", connect, "--boot-token-file", token, "--"}, 1, []string{"no wrapped command"}},
 		{"--agent-secrets-key-dir alone", append([]string{"--connect", connect, "--boot-token-file", token, "--agent-secrets-key-dir", dir}, omp...), 1, []string{"given together or not at all"}},
+		{"--github-forwarder without the agent-secrets flags", append([]string{"--connect", connect, "--boot-token-file", token, "--github-forwarder", token}, omp...), 1, []string{"--github-forwarder needs --agent-secrets-key-dir"}},
 		{"--socket mode, which is not ported", append([]string{"--socket", socket}, omp...), 2, []string{"-socket"}},
 		// A word before -- is no flag of the shim's and no part of the agent's command: Go's flag
 		// package passed it on as the command's first word, and here it is a usage error.

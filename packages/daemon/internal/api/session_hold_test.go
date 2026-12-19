@@ -329,16 +329,17 @@ func (e *enrollmentRecorder) calls() int {
 	return len(e.enrollments) + e.revocations + e.asked
 }
 
-// enrolledAs is the session of every enrollment the claim's role made, in order: an issue pod's
-// role enrolls under its pod's uid with a slot of its own role and process generation
-// (supervise's ensureEnrolled), and the claims of these tests are of one role each.
+// enrolledAs is the session of every enrollment the claim made, in order: an issue pod's claim
+// enrolls under its pod's uid in the slot its agent runs in and its process generation,
+// `<agent>-g<generation>` (supervise's ensureEnrolled), so the agent is the slot up to its last
+// "-g".
 func (e *enrollmentRecorder) enrolledAs(token claim.Token) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	role, _ := token.Slot()
+	agent, _ := token.Slot()
 	var sessions []string
 	for _, p := range e.enrollments {
-		if strings.HasPrefix(p.Slot, string(role)+"-g") {
+		if cut := strings.LastIndex(p.Slot, "-g"); cut >= 0 && p.Slot[:cut] == string(agent) {
 			sessions = append(sessions, p.Session)
 		}
 	}

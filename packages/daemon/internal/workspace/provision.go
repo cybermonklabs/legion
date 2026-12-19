@@ -557,7 +557,10 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // make or configure the clone. A working copy that is there already is brought up to date as
 // Provision brings an issue's (update-stale, its git worktree entry, and a checkout that never
 // finished, which CheckedOut reads), so a caller calls it for every use of the working copy, and a
-// checkout that a stop or a bound cut short is finished by the next.
+// checkout that a stop or a bound cut short is finished by the next. Where the working copy was
+// stale, its update leaves the edits that no jj command had recorded in a commit that is not
+// checked out, and log names each such commit (updateStale), which `legion working-copy` prints
+// for the role that runs it.
 //
 // Two provisions of one working copy take turns on its own lock (lockTaskCopy), which a provision
 // takes first, before any jj or git command on the working copy and before the clone's lock, and
@@ -699,9 +702,14 @@ func provisionCopy(ctx, checkout context.Context, run Runner, task Workspace, br
 	}
 	// update-stale can wait for jj's lock of the working copy, held by a jj command of the task's
 	// role, so it runs before the clone's lock is taken, and before the restore of the git worktree
-	// entry, as Provision runs it.
+	// entry, as Provision runs it. The commits it left the edits no jj command had recorded in are
+	// named in the log, before any failure of the update is answered (updateStale).
 	if exists {
-		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+		edits, err := updateStale(ctx, run, task)
+		if len(edits) > 0 {
+			log(staleEditsLine(task.Dir, edits))
+		}
+		if err != nil {
 			return false, err
 		}
 	}

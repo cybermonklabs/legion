@@ -196,9 +196,9 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 // waiting (tryLockTaskCopy) and then reads the working-copy commit, which snapshots it, as
 // ReadWork's first command does the issue's. Where another holder has the lock (such as a
 // ProvisionTask checkout), the read fails rather than waiting on jj's working-copy lock while
-// holding jj's git lock of the clone, so the pod is kept. An error other than a missing directory
-// fails the recording, so the caller answers no read rather than one that says the disk holds no
-// work.
+// holding jj's git lock of the clone, a read that cannot be made, which keeps the pod except in an
+// update round over a drift that breaks it. An error other than a missing directory fails the
+// recording, so the caller answers no read rather than one that says the disk holds no work.
 func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)

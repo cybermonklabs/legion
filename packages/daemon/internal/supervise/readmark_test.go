@@ -93,13 +93,13 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 		t.Fatalf("pending after the late refusal = %+v, want the delivered mark gone", after)
 	}
 	// The bound already charged this prompt and already re-queued the task: the refusal changes
-	// what the daemon knows about the task, not its id and not its budget. Charging it again would
-	// make one slow-then-refused prompt cost one or two depending only on when the answer landed.
+	// what the daemon knows about the task, not its id. It is the agent's answer, so it ends the
+	// run of silent charges the bound began rather than adding a second charge for one prompt.
 	if after.ID != queued.ID {
 		t.Fatalf("pending id = %s after the late refusal, want the id the bound queued, %s", after.ID, queued.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the late refusal, want the bound's one", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v after the late refusal, want the bound's charge ended by the answer", budgets)
 	}
 }
 
@@ -337,7 +337,8 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 // The answer to a prompt this machine gave up on can arrive after the task has been sent again: a
 // send verifies the workspace and adopts it before it writes its frame, so a failure answering
 // the earlier prompt has a real window to land in. That answer is about the prompt the bound
-// already charged, so it charges nothing more, and the task keeps its one id.
+// already charged, so it charges nothing more, the task keeps its one id, and the answer ends the
+// run of silent charges the bound began (waitedOutAnswer, answeredLive).
 func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -358,8 +359,8 @@ func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	if p := h.pending(); p.ID != resent.ID {
 		t.Fatalf("pending id = %s after the old prompt's refusal, want the send in flight's %s", p.ID, resent.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d, want the one the bound charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v, want the bound's charge ended by the answer and nothing charged for it", budgets)
 	}
 }
 
@@ -421,7 +422,9 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 // A refusal of the prompt the bound gave up on can also be read while the next send is still in
 // flight. It names the first prompt's request, a send whose outcome the machine has read, so it is
 // not the answer of the send in flight: that send's acknowledgement, when it comes, marks the task
-// read and arms the wait for its turn, and nothing more is charged.
+// read and arms the wait for its turn. The refusal is the agent's answer to the waited-out prompt,
+// so it is charged nothing and ends the silent charge the bound made (waitedOutAnswer,
+// answeredLive).
 func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -453,7 +456,7 @@ func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T)
 	if !h.armed(TimerTurn) {
 		t.Fatal("the next send's acknowledgement armed no wait for its turn")
 	}
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 }
 
 // A refusal of the prompt the bound gave up on is emitted before the next send reaches the
@@ -574,7 +577,8 @@ func TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark(t *testing.T) {
 // send of the task from its record of that prompt (acked), the agent in no prompt, which armed a
 // wait for that prompt's turn again. The refusal says the prompt never ran: its mark goes, the
 // wait the shim's answer armed goes with it, and nothing more is charged, since the bound charged
-// the prompt already. The next sweep sends the task again, and that send reaches Oh My Pi, whose
+// the prompt already; the refusal is the agent's answer, so it ends that silent charge
+// (answeredLive). The next sweep sends the task again, and that send reaches Oh My Pi, whose
 // refusal ended the shim's record.
 func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 	t.Parallel()
@@ -602,7 +606,7 @@ func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 		t.Fatal("the wait the shim's answer armed for the refused prompt is still armed")
 	}
 	h.advance(testRPC)
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 
 	h.observe(runtime.Alive)
 	if sent := h.wantPrompts(base + 3)[base+2]; sent.DeliveryID != first.DeliveryID {
@@ -641,8 +645,9 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 // The old process's refusal can also land while the relaunched process's send of the task is still
 // in flight, before that send's acknowledgement takes the mark over. The task carries its one id on
 // both prompts, so only the connection the refusal arrived on says it answers the old prompt, which
-// the wait for its turn charged already: it charges nothing more, and the send in flight still
-// waits for its own answer, whose acknowledgement marks the task read.
+// the wait for its turn charged already: it charges nothing more, the answer ends that silent
+// charge (answeredLive), and the send in flight still waits for its own answer, whose
+// acknowledgement marks the task read.
 func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -672,8 +677,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 		Error: "the model provider refused the request", ConnSequence: old}); err != nil {
 		t.Fatal(err)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the old process's refusal, want the one the wait charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets.PromptFailures != 0 {
+		t.Fatalf("prompt failures = %d after the old process's refusal, want the wait's charge ended by the answer", budgets.PromptFailures)
 	}
 
 	gated.release <- struct{}{}

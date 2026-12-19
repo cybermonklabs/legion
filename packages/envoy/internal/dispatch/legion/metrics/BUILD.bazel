@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "metrics_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 104.3 s
     srcs = [
         "ask_scope_test.go",
         "breakdown_test.go",
@@ -77,6 +78,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

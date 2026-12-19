@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "ghroute_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "help_read_test.go",
         "help_walk_test.go",
@@ -42,6 +43,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":ghroute"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

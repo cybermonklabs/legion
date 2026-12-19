@@ -13,7 +13,7 @@ import (
 )
 
 // sliceRoundTripVersions are the migrations the p-agents slice's (A) layer adds (20261218150000 to
-// 20261218153000) and, of the earlier migrations whose tests that slice's change moved, each whose
+// 20261219200827) and, of the earlier migrations whose tests that slice's change moved, each whose
 // header carries a way back that gives back the schema before it.
 // TestEachWayBackRestoresTheDatabaseBeforeItsMigration holds each of them to going up, back and up
 // again with nothing lost.
@@ -28,6 +28,7 @@ var sliceRoundTripVersions = []int{
 	idleReleaseRemovedVersion, suspensionRemovedVersion, backstopWakesRemovedVersion,
 	claimSuspensionRemovedVersion, branchStartMarkRemovedVersion, silenceDeadlinesVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
+	leftEditsRemovedVersion,
 }
 
 // deliveryShimRecordVersion is 20261215202014_delivery_shim_record.up.sql, which tests outside its

@@ -10,13 +10,13 @@ import (
 )
 
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
-// for a refusal and for nothing else, because the two failures are charged differently: an agent
-// that refuses prompts spends its prompt budget (a worker that refused every prompt would
-// otherwise be retried forever), while a prompt lost to the transport was never the agent's
-// answer and is sent again at no charge. A refusal also carries the words Oh My Pi gave
+// for a refusal and for nothing else, because the supervisor logs and handles the two failures
+// apart: a refusal is the agent's answer, which says it is live, while a prompt lost to the
+// transport was never the agent's answer. Neither is charged to the prompt budget, which only a
+// prompt acknowledged and never answered spends. A refusal also carries the words Oh My Pi gave
 // (RefusalReason), for the log, and the stream's refusal carries the outcome it minted from the
 // code beside them (RefusalOutcome, stream.RefusedError), since one of them — a turn already
-// running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
+// running — is no refusal of the work.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The

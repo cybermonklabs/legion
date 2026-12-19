@@ -115,6 +115,11 @@ The daemon renders the placement of a microVM pod, an issue pod or the controlle
 
 - The annotation `io.katacontainers.config.hypervisor.default_memory: "<default_memory>"`, `"256"` where the block names none, by which the pod asks Kata for the memory its guest boots with (`podTemplate`, `manifest.go`).
 
+- The annotation `io.katacontainers.config.hypervisor.kernel_params: "virtio_net.gso=0"`, by which the pod asks Kata to turn off its guest NIC's TCP segmentation offload (`podTemplate`, `manifest.go`).
+  On GKE Sandbox nodes the host drops each segmentation-offload packet a guest sends to another node, while single packets pass, so with the offload on the pod's TCP sends to another node stall.
+  With it off the guest's own stack cuts each packet to the MTU, which costs the guest CPU and caps a pod's sends below those of a gVisor or runc pod.
+  No key of the block changes it, and it is not part of the pod's recorded shape ("Drift", below), so a microVM pod built before it carries it only from its next build.
+
 - The node selector is a gVisor pod's, the operator's `scheduling.node_selector`, with `cloud.google.com/compute-class` set to `microvm.compute_class`.
   That entry replaces any class the operator's selector names, and every other entry stays.
 
@@ -133,6 +138,8 @@ A microVM pod, an issue pod or the controller's, carries the label `legion.dev/s
 It is the label a NetworkPolicy selects the microVM pods by: `podSelector: {matchLabels: {legion.dev/sandbox: microvm}}`.
 It is on the pod template alone, so on the pod, and never on the Sandbox or its Secrets, which carry the labels they carry in gVisor.
 A Sandbox is kept across its pods, and each of them can run in either sandbox, while the daemon builds the template again for each pod.
+Under gVisor and in a microVM alike, each project controller pod and each issue pod whose record resolves to P0 also carries the pod-template label `legion.dev/gateway-class: high` beside its fencing counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `names.go`).
+Both sit on `spec.podTemplate.metadata` alone — never on the Sandbox, its Secrets or any volume claim template — and no repository cache or image probe pod carries the label ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
 
 **The disk.**
 A microVM issue pod's workspace volume, its generic ephemeral volume, is of `microvm.storage_class`, else of `storage_class`, at `issue_volume` (`claimSpec`, `manifest.go`).
@@ -153,7 +160,7 @@ A role there runs without a PID namespace or a `/proc` of its own, with its home
 **The stop-eviction annotations.**
 A microVM issue pod carries the annotations a gVisor issue pod carries, by the same rule: `karpenter.sh/do-not-disrupt: "true"` and `legion.dev/pod-shape` always, and `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while its reservation is `Guaranteed` (`podKind.asksExtendedRunTime`, `podkind.go`); a microVM controller's pod carries the three a gVisor controller's pod carries, its safe-to-evict annotation whatever its reservation.
 The rule reads the pod's reservation and never its runtime, so a `Burstable` microVM issue pod carries no safe-to-evict annotation, as a `Burstable` gVisor issue pod carries none ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
-Every microVM pod also carries one annotation that no gVisor pod carries, `io.katacontainers.config.hypervisor.default_memory` ("Where a microVM pod runs", above).
+Every microVM pod also carries two annotations that no gVisor pod carries, `io.katacontainers.config.hypervisor.default_memory` and `io.katacontainers.config.hypervisor.kernel_params` ("Where a microVM pod runs", above).
 On the nodes of a custom ComputeClass neither stop-eviction annotation holds a node upgrade off the way GKE Autopilot's extended duration does ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
 The cluster's maintenance window decides when such a node is upgraded, and a pod the upgrade evicts ends as a pod whose node goes does ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A kept volume stays through that end, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).

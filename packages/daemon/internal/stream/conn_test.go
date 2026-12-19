@@ -141,8 +141,8 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	}
 }
 
-// The supervisor charges a prompt the agent refused, and re-sends at no charge what the transport
-// lost, telling them apart by runtime.ErrPromptRefused alone. So a refusal is the
+// The supervisor reads a prompt the agent refused as an answer, and a failure the transport lost
+// as no answer, telling them apart by runtime.ErrPromptRefused alone. So a refusal is the
 // sentinel of the command it refused and of no other: OMP's `{success:false}` for the prompt itself
 // is ErrPromptRefused, and a refused negotiation, a refused get_state, a close, the RPC timeout and
 // the caller's own deadline are not.
@@ -1417,8 +1417,8 @@ func answerRead(t *testing.T, p *peer) runtime.WorkspaceWork {
 // A shim built before the workspace read sends the frame on to Oh My Pi, which refuses it in a
 // `response` frame. That frame says the shim cannot read: the error is
 // runtime.ErrShimCannotReadWorkspace, and also a *RefusedError that carries Oh My Pi's words. It is
-// never a workspace with no work, and never a refused prompt, which the supervisor would charge to
-// the claim's prompt budget. The connection keeps the answer: a second read returns the same error
+// never a workspace with no work, and never a refused prompt, which the supervisor would read as
+// the agent's answer to a prompt. The connection keeps the answer: a second read returns the same error
 // at once and writes no frame, so the shim is asked once on this connection.
 func TestAnOlderShimsRefusalOfTheReadIsKnownByItsFrameAndAskedOnce(t *testing.T) {
 	h := startListener(t, harnessOptions{})

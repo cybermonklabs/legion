@@ -52,6 +52,7 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/yamlerr",
+        "//packages/envoy/consumernames",
         "//packages/envoy/fileerr",
         "//packages/envoy/natsurl",
         "//packages/envoy/pgdsn",
@@ -65,6 +66,7 @@ go_library(
 
 go_test(
     name = "config_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "admission_p0_bound_test.go",
         "age_bound_test.go",
@@ -76,6 +78,7 @@ go_test(
         "backends_test.go",
         "childenv_test.go",
         "config_test.go",
+        "consumer_names_test.go",
         "controller_launch_test.go",
         "controller_only_exchange_test.go",
         "controller_p0_test.go",
@@ -90,6 +93,7 @@ go_test(
         "git_origin_relative_test.go",
         "git_origin_test.go",
         "github_graphql_share_test.go",
+        "github_proxy_test.go",
         "hooks_test.go",
         "keytable_test.go",
         "kubernetes_test.go",
@@ -110,6 +114,7 @@ go_test(
         "providerkeys_test.go",
         "repository_renames_test.go",
         "retired_pod_release_test.go",
+        "review_on_github_test.go",
         "roleconfig_test.go",
         "roleprompts_test.go",
         "roles_test.go",
@@ -156,6 +161,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/consumernames",
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
     ],

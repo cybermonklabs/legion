@@ -36,9 +36,12 @@ const (
 	oldHeldMerger oldSubcase = "old-held-merger"
 )
 
-// oldTurnHoldLog is the line an OLD release logs when it holds a claim's phase task while another
-// claim of the issue is in a turn.
-const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+// oldTurnHoldLog is the start of the line an OLD release logs when it holds a claim's phase task
+// while another claim of the issue is in a turn. An OLD release ends that line "adopt the working
+// copy they share", or "adopt or start the working copy they share" where its hold also covers a
+// start at the issue's branch, and daemonMessages matches a line by its start, so the check reads
+// the OLD tree's line whichever of the two it writes.
+const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt"
 
 type twoTreeOldTurn struct {
 	merger, retro twoTreePane

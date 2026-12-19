@@ -97,6 +97,11 @@ type Config struct {
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
 	AgentSecrets *AgentSecrets
+	// GitHubForwarder is the role's GitHub forwarder's argv (`legion forwarder …`), which the
+	// shim starts once the role's key exists and keeps running until its loop ends
+	// (startForwarder); nil starts none: a tmux pane, an unenrolled pod, and a role whose GitHub
+	// secrets the deployment does not put behind the broker's proxy. It needs AgentSecrets.
+	GitHubForwarder []string
 	// ReapOrphans makes the shim the child subreaper of everything it starts and reaps every
 	// exited child it does not wait for itself (subreaper.Guard.Serve): `legion worker-shim
 	// --reap-orphans`, which the controller pod's launcher passes when it runs the shim as its own
@@ -194,8 +199,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	s.commands, s.cancelCommands = context.WithCancel(ctx)
 	context.AfterFunc(s.loop, s.endCommands)
 	// Deferred in this order so that they run in reverse: the loop ends, which ends the commands
-	// the daemon asked for and which the wait behind it reaps; and the renewer ends with the loop
-	// as well.
+	// the daemon asked for and which the wait behind it reaps; and the renewer and the GitHub
+	// forwarder end with the loop as well.
+	defer s.forwarders.Wait()
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
@@ -294,10 +300,13 @@ type shim struct {
 	childExited chan struct{}
 	thumbprint  string // agent-secrets keygen's thumbprint, generated once per shim
 	renewing    bool   // the agent-secrets renewer goroutine has been started
+	forwarding  bool   // the GitHub forwarder goroutine has been started
 
-	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), reaped by
-	// Run's deferred Wait before it returns.
-	renewers sync.WaitGroup
+	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), and forwarders
+	// the GitHub forwarder's (startForwarder), each reaped by Run's deferred Wait before it
+	// returns.
+	renewers   sync.WaitGroup
+	forwarders sync.WaitGroup
 
 	once sync.Once
 	code int

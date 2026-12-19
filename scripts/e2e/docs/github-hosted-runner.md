@@ -3,7 +3,7 @@
 [`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `relaunch-plugin-contract.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 `shared-review-kind.sh` also uses that pinned build for its reviewer sessions.
 `plan-guidance.sh` needs that installed build for the startup tool probe that `legion config check` runs.
 None of them needs a secret, and none there may:
@@ -67,6 +67,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `FORWARD_COUNT_CONTROL_EVIDENCE_DIR`
 
+- `GATEWAY_CLASS_EVIDENCE_DIR`
+
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
 - `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR`
@@ -103,6 +105,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_ROLES_EVIDENCE_DIR`
 
+- `POD_AIRLOCK_EVIDENCE`
+
 - `POD_UPDATE_SCHEDULING_EVIDENCE_DIR`
 
 - `PREPUSH_STRACE_EVIDENCE_DIR`
@@ -112,6 +116,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
+
+- `RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR`
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR`
 
@@ -127,9 +133,13 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
+- `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
+
 - `SHARED_CLONE_EVIDENCE_DIR`
 
 - `SHARED_REVIEW_EVIDENCE_DIR`
+
+- `SILENT_WORKER_STOPPED_EVIDENCE_DIR`
 
 - `STEP_RECORDS_EVIDENCE_DIR`
 

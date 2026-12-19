@@ -279,6 +279,50 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 // `worker-died`, which is what the architect hears of a claim that died rather than stalled.
 const stallBackstopNotice = "worker-stalled"
 
+// promptAnswersReached tells the architect that owns the claim's notices that its pending task
+// keeps failing with an answer while the worker is kept (supervise's Deps.PromptAnswersReached):
+// the machine counts the answers and decides when to tell, and this writes the `worker-stalled`
+// notice (tellOwner). A row the store refuses is logged and not written again, as a
+// provider-error run's notice is not (providerErrorRunReached): the task is sent again at each
+// sweep either way.
+func (s *supervision) promptAnswersReached(c supervise.Claim, reason string) {
+	s.tellOwner(c, reason, ownerNoticeLines{
+		noOwner:      "supervise: a pending task keeps failing with an answer, and there is no owner to tell",
+		failed:       "supervise: tell the owner that a pending task keeps failing with an answer",
+		otherProject: "supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
+	})
+}
+
+// ownerNoticeLines are the log lines of one kind of notice tellOwner writes: the line of a claim
+// with no owner to tell, of a write that failed, and of an issue of another project's.
+type ownerNoticeLines struct{ noOwner, failed, otherProject string }
+
+// tellOwner writes reason as a `worker-stalled` notice to the architect that owns c's notices,
+// through the stall notice's own rows (enqueueStallNotice), so the same architect reads it. No
+// stop was made and no claim failed (the zero StallBackstopStop), so the architect is told alone,
+// with no controller row. The machine calls it inside its decision, so the row is written on a
+// goroutine of its own, bounded by stallNoticeBudget, and lines name what is logged where the row
+// is not written.
+func (s *supervision) tellOwner(c supervise.Claim, reason string, lines ownerNoticeLines) {
+	if c.Issue == "" || s.plan.enqueue == nil {
+		s.log.Warn(lines.noOwner, "claim", c.Token, "issue", c.Issue, "reason", reason)
+		return
+	}
+	go func() {
+		// This goroutine runs beside the machine that started it and every other, so it takes a
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), stallNoticeBudget)
+		defer cancel()
+		written, err := s.enqueueStallNotice(ctx, c, supervise.StallBackstopStop{}, reason)
+		switch {
+		case err != nil:
+			s.log.Error(lines.failed, "claim", c.Token, "issue", c.Issue, "error", err)
+		case !written:
+			s.log.Warn(lines.otherProject, "claim", c.Token, "issue", c.Issue, "reason", reason)
+		}
+	}()
+}
+
 // stallBackstopRecord is what the owner is told and what the log line carries: the record the
 // daemon read, in one sentence, and what it did about it. It is the same text either way, so a
 // deployment with no workflow leaves the same account in its log as the notice would have

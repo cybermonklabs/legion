@@ -84,7 +84,8 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 // an in-flight ProvisionTask checkout, is returned as an error rather than waited on: the workspace
 // read (SnapshotTaskWorkingCopies) takes this before snapshotting a task's working copy so it
 // never waits on jj's working-copy lock while holding jj's git import and export lock of the whole
-// clone, and treats a busy lock as a read that cannot be made, so the pod is kept.
+// clone, and treats a busy lock as a read that cannot be made, which keeps the pod except in an
+// update round over a drift that breaks it.
 func tryLockTaskCopy(dir string) (func(), error) {
 	file, err := openTaskCopyLock(dir)
 	if err != nil {

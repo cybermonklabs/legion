@@ -1,0 +1,23 @@
+-- 20261219200827_claim_left_edits_removed.up.sql — a claim records no commits that a stale working
+-- copy's update left a role's edits in.
+--
+-- 20261128034924_claim_left_edits added claims.left_edits for the daemon's adoption of the working
+-- copy before a phase task: where the adoption brought a stale working copy up to date, the shim
+-- named the commits that held the edits no jj command had recorded, and the claim kept them until a
+-- prompt that named them reached the role. The daemon adopts no working copy now: each agent session
+-- works in a working copy of its own, which the role makes or starts with `legion working-copy`. So
+-- nothing writes or reads the column, and it is dropped. A record that no prompt had told yet goes
+-- with it: its commits stay in the issue's repository, and no prompt names them. Dropping the column
+-- rewrites no row, and no index reads it.
+--
+-- Run the way back with every daemon sharing the database stopped, in its place among the ways back
+-- the store's recorded application order determines ("The ways back a rollback runs" in
+-- docs/kubernetes.md). It adds the column back as 20261128034924_claim_left_edits made it, with no
+-- default, so it is null on every claim: the release before reads null as a claim no adoption left
+-- edits for.
+--
+-- begin;
+-- alter table claims add column if not exists left_edits jsonb;
+-- delete from schema_version where version = 20261219200827;
+-- commit;
+alter table claims drop column if exists left_edits;

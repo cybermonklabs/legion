@@ -300,3 +300,18 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 	}
 	return supervise.NewPodStarts(clock)
 }
+
+// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
+// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
+// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
+// under it the boot queues no row for the mark, no launch tells of one, no runner of the
+// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
+// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
+// this one rule, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
+}

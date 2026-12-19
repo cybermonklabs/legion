@@ -117,7 +117,9 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // own branch the issue's workspace, checked out whole where this release provisioned it with no
 // file; it was made now where its files were written now. The lock waits and the commands before
 // the checkout share one slow-command budget; the checkout gets workspace.CheckoutTimeout, since a
-// whole checkout outlives that budget.
+// whole checkout outlives that budget. Each line the provision logs goes to stderr, where the role
+// that runs the command reads it: a wait for a lock, and each commit in which bringing a stale copy
+// up to date left the edits that no jj command had recorded, which are no longer on disk.
 func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string, agent legionclaim.Agent) (string, bool, error) {
 	target := ""
 	if agent != "" {
