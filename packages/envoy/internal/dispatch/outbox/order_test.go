@@ -1444,16 +1444,20 @@ type claimCost struct {
 //
 // A reset is taken only where the backend accepts invalidation messages: where it reads from the
 // client with a catch-up signal pending (postgres.c:512-513), and where it calls
-// AcceptInvalidationMessages, which parsing a statement that names a relation does
-// (RangeVarGetRelidExtended), and so does locking a relation in a mode the transaction does not
-// hold it in yet (LockRelationOid, lmgr.c:107-139). Run 1 may take one: it parses the claim, takes
-// the locks the claim and the counters need, and loads every cache the claim's planning reads.
-// Runs 2 and 3 cannot. The claim is a static statement of the function, which PL/pgSQL parses once
-// and keeps prepared (exec_prepare_plan), so they parse nothing; every lock they take the
-// transaction has held since run 1, in the same mode, so taking it accepts no invalidation; and the
-// backend reads no client message until the call returns. A reset posted while the call runs is
-// taken after it, so runs 2 and 3 read the same, and the figure of the third is the claim's own
-// reads, on a machine where another database's catalog is busy as well as on a quiet one.
+// AcceptInvalidationMessages, which opening a relation by name to parse a statement does whatever
+// locks the transaction holds (relation_openrv_extended, relation.c:181-182, from
+// parse_relation.c:1473), and so does locking a relation in a mode the transaction does not hold
+// it in yet (LockRelationOid, lmgr.c:107-139). PL/pgSQL parses each statement of the function the
+// first time it runs and keeps it prepared (exec_prepare_plan, pl_exec.c:4226), so run 1 parses
+// the counters' read before the claim, the claim and the counters' read after it, in that order. A
+// reset posted while run 1 runs can be taken at its last parse, the read after its claim, and run 2
+// then pays for it: runs 1 and 2 may absorb a reset, and the figure is the third run's. Run 3
+// cannot: from run 2 on every statement of the function is prepared, so none parses; every lock
+// run 3 takes the transaction already holds in the same mode, from run 1 or from a run 2 that
+// planned again, so taking it accepts no invalidation; and the backend reads no client message
+// until the call returns. So a reset that runs 1 and 2 did not take is taken after the call, and
+// the figure of the third run is the claim's own reads, on a machine where another database's
+// catalog is busy as well as on a quiet one.
 func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, indexBlocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1633,12 +1637,13 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 			rowsRead, secondRowsRead)
 	}
 	// The blocks are as steady as the rows once the dead entries the scan's publish left are
-	// vacuumed away (above), and once each measurement is a run of the claim that no reset of this
-	// backend's caches can reach (claimReads): 37 on both measurements of each size, in all 12
+	// vacuumed away (above), and once each measurement is the third run of the claim in one call,
+	// which no reset of this backend's caches reaches, since runs 1 and 2 absorb any reset the call
+	// takes (claimReads): 37 on both measurements of each size, in all 12
 	// readings of 3 runs of the healthy claim on 2026-11-09, and 56 and 113 on both of the mutated
 	// one; 49 on both of each size on 2026-11-26, events having gained indexes since.
 	if indexBlocks != secondIndexBlocks {
-		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the third run of the claim in one call, which no reset of this backend's caches can reach, and no claim whose own reads are steady gives two such figures",
+		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the third run of the claim in one call, after runs 1 and 2, which may absorb a reset of this backend's caches while run 3 cannot, and no claim whose own reads are steady gives two such figures",
 			indexBlocks, secondIndexBlocks)
 	}
 	if rowsRead == 0 && secondRowsRead == 0 {
