@@ -7976,7 +7976,7 @@ It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is 
 ## Access log
 
 Dispatch writes one line per served request, always, with no setting to turn it off.
-It is written at INFO when the request ends, as one JSON object on stderr, by the server's log constructor `logging.NewCloudHandler`, so Cloud Logging stores it as a structured entry at its own severity:
+It is written at INFO when the request ends, as one JSON object on stderr, through `logging.NewCloudHandler` on a logger of its own (the rest of stderr is still slog's text), so Cloud Logging stores it as a structured entry at its own severity:
 
 ```json
 {"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0,"credential":"shared-token"}
@@ -7985,7 +7985,7 @@ It is written at INFO when the request ends, as one JSON object on stderr, by th
 `time` is the request's end in UTC, and `severity` and `message` take the places of slog's own `level` and `msg`; each field below is a member of its own.
 `status`, `elapsed_ms`, `bytes`, the four timings, `github_calls`, `plugin_receipt_to_accept_ms`, `artifact_version` and the three `inbox_` counts are JSON numbers, `aborted` is `true`, and every other member is text.
 In Cloud Logging the members are the entry's `jsonPayload`, and `severity` is the entry's own.
-A build before this form wrote the same fields as one slog text line (`time=... level=INFO msg="dispatch: request" method=POST ...`, the entry's `textPayload`), and a rollback writes it again, so every reader in this repository takes both forms and reads each field by its name.
+A build before this form wrote the same fields as one slog text line (`time=... level=INFO msg="dispatch: request" method=POST ...`, the entry's `textPayload`), and a rollback writes it again, so every reader of stored or production lines in this repository takes both forms and reads each field by its name.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
@@ -8230,7 +8230,7 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there.
+The four timings and `github_calls` after `bytes` are on every request's own line, `0` when the request spent nothing there.
 A reader takes each field by its name, never by its place in the line.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
