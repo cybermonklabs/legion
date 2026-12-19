@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -10,7 +11,7 @@ const scratch = temporaryDirectories("test-environment")
 // Why a test process holds none of these: the header of `./no-outside-services-preload.ts`.
 test("a test of this package started with a Legion pod's environment holds none of its broker, Dispatch, Envoy or NATS variables, and keeps its test database", () => {
   const home = scratch()
-  writeFileSync(join(home, "machine-token"), "a pod's token\n")
+  writeFileSync(join(home, "machine-token"), `${fixtureSecret("tok")}\n`)
   const origin = refusingOrigin()
   const pod = {
     DISPATCH_URL: origin,
@@ -19,7 +20,7 @@ test("a test of this package started with a Legion pod's environment holds none 
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "machine-token"),
     ENVOY_URL: origin,
-    NATS_NKEY_SEED: "a pod's seed",
+    NATS_NKEY_SEED: fixtureSecret("seed"),
     DISPATCH_TEST_DATABASE_URL: `postgres://${new URL(origin).host}/test`,
   }
   const probe = Bun.spawnSync(
