@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Harness for bazel/cache-fill.sh: the platforms and repository verbs over a fixture ci.yaml (with
-# a called workflow), the checkout's own ci-targets/targets.py, whose HELD_TAGS the fill reads, and
-# a stand-in Bazel, which logs each call and answers the class query from the classes its
-# expression names. Verifies that the fill emits one shared repository cache per OS and
-# architecture, read from the jobs that restore it through setup-bazel, and that each platform's
-# fill analyses //... and then its own class population, one case per class.
+# a called workflow) and a stand-in Bazel, which logs each call and answers the class query from
+# the classes its expression names. Verifies that the fill emits one shared repository cache per
+# OS and architecture, read from the jobs that restore it through setup-bazel, and that each
+# platform's fill analyses //... and then its own class population, one case per class.
 #
 # Run from anywhere: bash bazel/cache-fill.test.sh
 set -euo pipefail
@@ -40,6 +39,7 @@ jobs:
 YAML
   cp "$script_dir/cache-fill.sh" "$root/bazel/cache-fill.sh"
   chmod +x "$root/bazel/cache-fill.sh"
+  # The checkout's own targets.py, whose HELD_TAGS the fill's class population leaves out.
   mkdir -p "$root/.github/scripts/ci-targets"
   cp "$repo_root/.github/scripts/ci-targets/targets.py" "$root/.github/scripts/ci-targets/targets.py"
   cat > "$root/stub-bazel" <<SH
