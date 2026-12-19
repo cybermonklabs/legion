@@ -9,7 +9,7 @@ A new target gets a preparation by declaring its tag; no list of names in a scri
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).
-A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout and base builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
+A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout, base, retry-rollback and rank-first builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
@@ -28,7 +28,7 @@ Several x86_64 tests run the host go outside the sandbox, so that go reads the l
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
 pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
 
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`.
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)).
 The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
 The restore reads an entry that already exists: it adds no fill and no job.
 
@@ -47,8 +47,13 @@ No new route or label override admits it there.
 
 ## The listener image
 
+The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the eight Dispatch Playwright targets that run on the host (tagged leg-prepare:dispatch-host).
+Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
+Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
+A leg whose part is empty skips its setup, as on the arm64 legs.
+
 Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
-In `.github/ci/test-times.json` these readers are `//packages/envoy/internal/smoke:smoke_test` (77.9 s uncached), `//packages/envoy:smoke_image_notices` (1.4 s) and `//packages/envoy/infra/host:host_pulumilive_test` (353.5 s): one leg holds them.
+The readers are the tests whose `env_inherit` names one of those variables, and `.github/ci/test-times.json` holds their times: one leg holds them.
 The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.
 It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
 Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.

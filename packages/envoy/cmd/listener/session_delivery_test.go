@@ -49,7 +49,16 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 
 func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil, sessionOptions...)
+	return newSessionConsumerRigAt(t, client, url, nil, sessionOptions...)
+}
+
+// newSessionConsumerRigAt is newSessionConsumerRigOn with both of its harness's registries on now,
+// a clock the row moves itself (newListenerDeliveryHarnessAt), and on the harness's own clock where
+// now is nil. A row that drives the registration time opens the rig here rather than through
+// session.WithSessionClock, which would leave the claim registry on another clock.
+func newSessionConsumerRigAt(t *testing.T, client *bus.Client, url string, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, now, sessionOptions...)
 }
 
 // newSessionConsumerRigWithConnections is newSessionConsumerRigOn with the session-consumer
@@ -58,7 +67,14 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 // are held (heldClient), unless their options set their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+	return newSessionConsumerRigWithConnectionsAt(t, client, observerURL, deliveryURL, observerOptions, deliveryOptions, nil, sessionOptions...)
+}
+
+// newSessionConsumerRigWithConnectionsAt is newSessionConsumerRigWithConnections with both of its
+// harness's registries on now (newSessionConsumerRigAt says why).
+func newSessionConsumerRigWithConnectionsAt(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessAt(t, client, now, nil, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
 }
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
@@ -482,11 +498,11 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// The gap a registration reports is the gap any pass of it found, and the pass that finds one is
-// the pass that creates the consumer: a later pass finds that consumer and reports none
-// (bus.SessionConsumers.Ensure). A session returning from a long absence, whose row another
-// writer rewrites while it registers, is told by this answer and by nothing else that messages
-// it would have been delivered are gone, so the flag has to survive the re-plan. The re-plan
+// A gap from the consumer's start must survive every pass of the registration: only the pass that
+// creates it reports that gap, and a later pass finds it already made (bus.SessionConsumers.Ensure).
+// A session returning from a long absence, whose row another writer rewrites while it registers,
+// is told by this answer and by nothing else that messages it would have been delivered are gone,
+// so the flag has to survive the re-plan. The re-plan
 // here is the refused compare-and-swap: the unsubscribe in the window removes a topic the plan
 // merged, so the write at that plan's revision is refused and the route plans, filters and
 // writes again.
