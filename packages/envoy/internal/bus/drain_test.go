@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // connectWithHandler connects a client with opts, whose JetStream requests wait to the test's
@@ -160,7 +161,7 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 // its subscription before it forwards, so both forwards are published after the drain has begun;
 // both are stored on the holder's agent subject, which the stream captures and acknowledges as a
 // forward needs. The row needs both forwards acknowledged, so each forward's window is the time
-// left to the test's give-up (testwait.UntilGiveUp): a fixed window a loaded machine can outlast
+// left to the test's give-up (stallwait.UntilGiveUp): a fixed window a loaded machine can outlast
 // would fail a drain that did nothing wrong. For the same reason Drain's deadline and its
 // deliveries' share of it run on the client's clock (WithClock), a fake whose Now stands still
 // until the test's give-up (bus.MovedAtTheGiveUp), so the timers Drain arms from it do not end
@@ -199,7 +200,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t), bus.Keep{})
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), stallwait.UntilGiveUp(t), bus.Keep{})
 		if err != nil {
 			forwards <- err
 			return

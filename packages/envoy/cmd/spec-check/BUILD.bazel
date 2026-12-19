@@ -154,9 +154,11 @@ go_test(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testwait/stallwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/testwait/stallwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -169,9 +171,11 @@ go_test(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/testwait/stallwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait/stallwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [

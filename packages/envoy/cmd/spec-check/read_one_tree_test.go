@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // A reader of the spec files reads one tree: the files as they were before a run of print or as
@@ -128,7 +129,7 @@ func TestAReaderReadsTheTreeBeforeAnExchangeOrAfterIt(t *testing.T) {
 					default:
 					}
 					if ctx.Err() != nil {
-						testwait.NoteGaveUp(t)
+						stallwait.NoteGaveUp(t)
 						t.Fail()
 						gaveUp = true
 						break

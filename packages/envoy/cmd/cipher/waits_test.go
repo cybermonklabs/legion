@@ -2,10 +2,10 @@
 //
 // The waits this package's tests share. A test waits for a fact it expects: a line on a terminal,
 // a process's end, a file, a request a fake saw. Such a wait has one bound, the moment every such
-// wait gives up (waitsGaveUp, testwait.UntilGiveUp), and no span of its own. A row whose claim is
+// wait gives up (waitsGaveUp, stallwait.UntilGiveUp), and no span of its own. A row whose claim is
 // that code in this process honours a deadline of its own, or waits for nothing, times that code
 // against its deadline instead, allowing for the time this process was held up meanwhile
-// (requireOnTime, endsByItsDeadline, over testwait.StallMeter).
+// (requireOnTime, endsByItsDeadline, over stallwait.StallMeter).
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // waitMargin is how long before the test binary's deadline (go test's -timeout) every wait for a
@@ -31,35 +32,35 @@ import (
 const waitMargin = testwait.Margin
 
 // waitsGaveUp reports whether the moment every wait for a fact in these tests gives up has passed
-// (testwait.UntilGiveUp). Under -timeout 0 it never has. The prompt job helper has the deadline
+// (stallwait.UntilGiveUp). Under -timeout 0 it never has. The prompt job helper has the deadline
 // helperTimeout gives it, so its waits give up before the test's. When it has passed, it notes so
-// on stderr (testwait.NoteGaveUp) before the caller fails the test with its own text.
+// on stderr (stallwait.NoteGaveUp) before the caller fails the test with its own text.
 func waitsGaveUp(t *testing.T) bool {
-	if testwait.UntilGiveUp(t) > 0 {
+	if stallwait.UntilGiveUp(t) > 0 {
 		return false
 	}
-	testwait.NoteGaveUp(t)
+	stallwait.NoteGaveUp(t)
 	return true
 }
 
 // endsByItsDeadline waits for in-process code and checks its own deadline, through
-// testwait.EndsByItsDeadline.
-func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration, ch <-chan T) T {
+// stallwait.EndsByItsDeadline.
+func endsByItsDeadline[T any](t *testing.T, meter *stallwait.StallMeter, what string, start time.Time, deadline time.Duration, ch <-chan T) T {
 	t.Helper()
-	return testwait.EndsByItsDeadline(t, meter, what, start, deadline, ch)
+	return stallwait.EndsByItsDeadline(t, meter, what, start, deadline, ch)
 }
 
-// requireOnTime is onTimeWithin for code in this process (testwait.LateSlack).
+// requireOnTime is onTimeWithin for code in this process (stallwait.LateSlack).
 //
 // A command in another process is not timed this way: the machine can starve it without holding
 // this process up, which the meter cannot count.
-func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
+func requireOnTime(t *testing.T, meter *stallwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
-	return onTimeWithin(t, meter, what, start, deadline, testwait.LateSlack)
+	return onTimeWithin(t, meter, what, start, deadline, stallwait.LateSlack)
 }
 
-// onTimeWithin checks an in-process operation's deadline through testwait.OnTimeWithin.
-func onTimeWithin(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
+// onTimeWithin checks an in-process operation's deadline through stallwait.OnTimeWithin.
+func onTimeWithin(t *testing.T, meter *stallwait.StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
-	return testwait.OnTimeWithin(t, meter, what, start, deadline, slack)
+	return stallwait.OnTimeWithin(t, meter, what, start, deadline, slack)
 }

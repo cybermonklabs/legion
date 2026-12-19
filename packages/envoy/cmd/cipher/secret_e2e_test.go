@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // rigOperator is the person ciphertest's rig enrolls sessions for and whose secrets it holds.
@@ -426,7 +427,7 @@ func TestSecretE2EWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
 			t.Fatalf("create with no broker identity: exit %d, stdout %q, stderr %q; want 0 and the reread sent with no proof", code, stdout, stderr)
 		}
 		logBrokerAnswer(t, stdout, "broker: rereading FRESH_KEY from ", "create", "FRESH_KEY")
-		if !testwait.HeldBeforeGiveUp(t, func() bool {
+		if !stallwait.HeldBeforeGiveUp(t, func() bool {
 			_, served := rig.Policy.Get().Secrets["FRESH_KEY"]
 			return served
 		}) {

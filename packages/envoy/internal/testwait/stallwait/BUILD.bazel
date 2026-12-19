@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "stallwait",
+    srcs = ["stall.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testwait/stallwait",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
+
+go_test(
+    name = "stallwait_test",
+    srcs = ["site_test.go"],
+    deps = [
+        ":stallwait",
+        "//packages/envoy/internal/testwait",
+    ],
+)

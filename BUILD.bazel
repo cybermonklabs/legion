@@ -1134,6 +1134,7 @@ filegroup(
         "//packages/envoy/internal/testsocks5:all_files",
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",
+        "//packages/envoy/internal/testwait/stallwait:all_files",
         "//packages/envoy/internal/textcheck:all_files",
         "//packages/envoy/internal/topology:all_files",
         "//packages/envoy/internal/topology/realhub:all_files",

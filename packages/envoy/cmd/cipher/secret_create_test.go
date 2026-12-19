@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // hungCreate is a Secrets Manager whose CreateSecret answers nothing until release is closed, and
@@ -121,7 +121,7 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 				code   int
 			}
 			done := make(chan result, 1)
-			meter := testwait.StartStallMeter(t)
+			meter := stallwait.StartStallMeter(t)
 			start := time.Now()
 			go func() {
 				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")

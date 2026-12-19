@@ -309,15 +309,17 @@ func watcherKey(t testing.TB) any {
 func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
 // callerSite is the source line, as file:line, that asked a package for a bound: the first frame
-// outside this package and outside prefix. A member that takes its bound from another member of
-// its package so names its own caller's line, at whatever depth the bound was taken. It reads the
-// first 32 frames, and is "an unknown line" where none of them is such a frame.
+// outside this package, outside prefix and outside stallwait. A member that takes its bound from
+// another member of its package so names its own caller's line, at whatever depth the bound was
+// taken, and so does a stallwait member, which takes its bounds from internal/testwait's. It reads
+// the first 32 frames, and is "an unknown line" where none of them is such a frame.
 func callerSite(prefix string) string {
+	const stallwait = "github.com/sjawhar/envoy/internal/testwait/stallwait."
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		if !strings.HasPrefix(frame.Function, packagePrefix) && !strings.HasPrefix(frame.Function, prefix) {
+		if !strings.HasPrefix(frame.Function, packagePrefix) && !strings.HasPrefix(frame.Function, prefix) && !strings.HasPrefix(frame.Function, stallwait) {
 			return filepath.Base(frame.File) + ":" + fmt.Sprint(frame.Line)
 		}
 		if !more {

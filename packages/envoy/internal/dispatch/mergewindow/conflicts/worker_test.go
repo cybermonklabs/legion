@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -1133,7 +1134,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	// The meter starts here, and OnTimeWithin counts only the stalls between moved and git
 	// merge-tree's return, none of the setup's. moved is read before the move ends the context,
 	// and os/exec arms its wait for the output only once it sees that end.
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	moved := time.Now()
 	fake.Set(respondBy)
 	// From the move on the test waits here first, so it reads the end where the pair's answer is
@@ -1145,7 +1146,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	// timer, the close of the pipes and the pair's return each wait for a goroutine to run: a few
 	// ms in all, each wait shorter than the meter's 5 ms tick, which it does not count. 20 ms of
 	// slack covers them, a fifth of the 100 ms that a wait of twice its bound adds.
-	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
+	took := stallwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
 	// A git merge-tree whose output was held the whole wait returns no sooner than gitWaitDelay
 	// after moved, since its wait begins after moved: a sooner return waited less than its bound,
 	// or for no held output.

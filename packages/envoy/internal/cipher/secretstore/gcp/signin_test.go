@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -73,9 +73,9 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 // under its shell wrapper - ends at the writer's deadline on each store call, here 300ms, so
 // a stalled refresh cannot outlast the store call it serves; the error names the account and the
 // deadline. The refresh is timed against that deadline, less the time this process was held up
-// (testwait.EndsByItsDeadline).
+// (stallwait.EndsByItsDeadline).
 func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.EndsByItsDeadline).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (stallwait.EndsByItsDeadline).
 	dir := t.TempDir()
 	gcloud := filepath.Join(dir, "gcloud")
 	if err := testexec.WriteFile(gcloud, []byte("#!/bin/sh\nsleep 3600\n"), 0o755); err != nil {
@@ -84,13 +84,13 @@ func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) 
 	expired := &oauth2.Token{AccessToken: "old", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
 	source := oauth2.ReuseTokenSource(expired, gcp.GcloudTokenForTest(context.Background(), gcloud, gcptest.Run, secretstore.CallDeadline(300*time.Millisecond), "ada@example.com"))
 	done := make(chan error, 1)
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	start := time.Now()
 	go func() {
 		_, err := source.Token()
 		done <- err
 	}()
-	err := testwait.EndsByItsDeadline(t, meter, "the refresh of an expired token whose gcloud never answers", start, 300*time.Millisecond, done)
+	err := stallwait.EndsByItsDeadline(t, meter, "the refresh of an expired token whose gcloud never answers", start, 300*time.Millisecond, done)
 	if err == nil || !strings.Contains(err.Error(), "ada@example.com") || !strings.Contains(err.Error(), "did not answer within 300ms") {
 		t.Fatalf("Token() = %v; want a failure naming the account and the 300ms deadline", err)
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 type rig struct {
@@ -185,7 +186,7 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 // default, whose deadlines only a move of the fake can end (registerWaits).
 func exchangeUntilGiveUp(t *testing.T, srv *Server) {
 	if srv.Clock == nil {
-		srv.ExchangeBound = testwait.UntilGiveUp(t)
+		srv.ExchangeBound = stallwait.UntilGiveUp(t)
 	}
 }
 

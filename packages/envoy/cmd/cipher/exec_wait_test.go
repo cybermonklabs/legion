@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // waitRequestID is the one request waitBroker serves, and waitValue the value its grant releases
@@ -38,7 +38,7 @@ const (
 // from the read that answered granted.
 type waitBroker struct {
 	*httptest.Server
-	meter     *testwait.StallMeter
+	meter     *stallwait.StallMeter
 	client    chan int        // the client's pid, once runWaiting has started it
 	clock     *clocktest.Fake // nil keeps the real clock for the held-read latency tests
 	mu        sync.Mutex
@@ -67,7 +67,7 @@ type waitMark struct {
 
 func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool, grantAfter time.Duration, clock *clocktest.Fake) *waitBroker {
 	t.Helper()
-	b := &waitBroker{meter: testwait.StartStallMeter(t), client: make(chan int, 1), clock: clock}
+	b := &waitBroker{meter: stallwait.StartStallMeter(t), client: make(chan int, 1), clock: clock}
 	var publicURL string
 	verified := func(w http.ResponseWriter, r *http.Request) bool {
 		if err := key.verify(r, publicURL); err != nil {
@@ -249,7 +249,7 @@ func (b *waitBroker) waits() []string {
 
 // requireReleaseFromTheGrantedRead fails t unless the client released the value straight from the
 // answer of its last status read, the one that answered granted: the release, timed from that
-// answer, was not late on its own (requireClientStep) by more than testwait.LateSlack. Timing from the
+// answer, was not late on its own (requireClientStep) by more than stallwait.LateSlack. Timing from the
 // read's answer rather than from the grant leaves out what the fake itself took to answer, this
 // process's own wake. It answers that read. b.mu is held.
 func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
@@ -261,7 +261,7 @@ func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	if !last.granted {
 		t.Fatalf("the last status read answered pending (waits %q); want the release to follow the read that answered granted", b.waits())
 	}
-	b.requireClientStep(t, "the release after the read that answered granted", last.answered, b.release, testwait.LateSlack)
+	b.requireClientStep(t, "the release after the read that answered granted", last.answered, b.release, stallwait.LateSlack)
 	return last
 }
 
@@ -419,7 +419,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 	if len(b.reads) != 2 || b.reads[0].wait != full || b.reads[0].granted {
 		t.Fatalf("the broker served status reads with waits %q; want 2, the first asking %s, the whole wait, and answered pending", b.waits(), full)
 	}
-	b.requireClientStep(t, "the read after the full hold", b.reads[0].answered, b.reads[1].reached, testwait.LateSlack)
+	b.requireClientStep(t, "the read after the full hold", b.reads[0].answered, b.reads[1].reached, stallwait.LateSlack)
 	b.requireReleaseFromTheGrantedRead(t)
 }
 

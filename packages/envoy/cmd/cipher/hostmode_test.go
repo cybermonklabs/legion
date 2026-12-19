@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // TestBuildSignerSelectsMode covers the Signer abstraction's mode selection: file mode when
@@ -310,7 +311,7 @@ func TestHelperSignerSignsRequestObjects(t *testing.T) {
 	if err != nil || ro != "eyJ.fake.request" {
 		t.Fatalf("sign-request: %q %v", ro, err)
 	}
-	req, ok := testwait.Received(t, reqs)
+	req, ok := stallwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
 	}
@@ -354,7 +355,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	if err != nil || ro != carried {
 		t.Fatalf("sign-request of a target the helper signed: %v; want the helper's object back", err)
 	}
-	req, ok := testwait.Received(t, reqs)
+	req, ok := stallwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
 	}
@@ -380,7 +381,7 @@ func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
 	var stdout, stderr bytes.Buffer
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	start := time.Now()
 	code := cmdRegister(nil, &stdout, &stderr)
 	requireOnTime(t, meter, "register with no helper socket, which should wait for nothing", start, 0)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // A pause asked while the boot round holds its publish transaction and the issue's owner lock is
@@ -28,7 +29,7 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 	bounds := taskProgressLimits
 	// This row judges the pause barrier, not transaction timeouts. Its parked publish must
 	// outlast any test-side scheduling delay and is released before the reconciliation's cleanup.
-	bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
+	bounds.transaction, bounds.idle = stallwait.UntilGiveUp(t), 0
 	service.taskProgressTest = &taskProgressTest{
 		bounds:    &bounds,
 		inPublish: func(_ context.Context, pid uint32) { publish.park(pid) },

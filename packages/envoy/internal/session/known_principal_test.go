@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // storedPrincipal is the principal the bucket itself holds on sessionID's record, read past the
@@ -58,7 +59,7 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 func openKnownHeld(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
 	conn := bustest.Fixture(bustest.HeldClient(t, testnats.URL(t)).Connection())
-	return openKnownOn(t, conn, now, WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
+	return openKnownOn(t, conn, now, WithKnownSessionOpenWait(stallwait.UntilGiveUp(t)), WithKnownSessionServeWait(stallwait.UntilGiveUp(t)))
 }
 
 // A record keeps the principal its session last registered as through every write that is no
