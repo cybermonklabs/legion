@@ -1008,15 +1008,19 @@ apply to that server and to the daemon's sessions and windows.
 
 ## What a pane's Dispatch credential is
 
-A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_file` once at boot
-(`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and writes the value to
-`<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
-of the pane user's group under a pane user), with
+A pane's Dispatch bearer is the file `dispatch_token_file` names, never the daemon's own
+credential: the daemon's own Dispatch calls present the token it trades at the secrets broker under
+`dispatch_token_broker`, which a daemon that configures `dispatch_url` must set
+(`docs/kubernetes.md`, "The daemon's own Dispatch credential"). The daemon reads
+`dispatch_token_file` once at boot (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and
+writes the value to `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in
+a 02750 directory of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
 `prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
-environment. So a pane holds the daemon's own credential, not one of its own.
+environment. So every pane holds the same bearer, neither the daemon's credential nor one of its
+own.
 
 The Envoy listener bearer reaches a pane the same way. It is a launch secret, `ENVOY_TOKEN`
 (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`), and the tmux runtime writes
@@ -1045,9 +1049,9 @@ bearer as a service token or a personal token (`optionalActor`, the same file), 
 session then carries that token's service or owner as well. A personal token acts for its owner,
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
-(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
-`dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
-from the other bearers: for a shared agent token it answers
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): the daemon writes
+them with its own traded token, never with the file's. `dispatch whoami` in a pane tells a shared
+token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes.md`,
 "Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in
