@@ -2,30 +2,35 @@ package githubfake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
 
 // Synopsis is the usage line of `loadgen github-fake`.
-const Synopsis = "-repos <owner/name>[,<owner/name>...] [-listen :9022] [-latency sample|0]"
+const Synopsis = "-repos <owner/name>[,<owner/name>...] [-heads seeded-heads.json] [-listen :9022] [-latency sample|0]"
 
 // Description is the help of `loadgen github-fake`.
 var Description = fmt.Sprintf(`Serves the load stack's GitHub until SIGINT or SIGTERM: the API a Dispatch server reaches when its
-DISPATCH_GITHUB_API_BASE names the fake. It answers each REST path and the GraphQL query the server
-calls, in the shape the server decodes, built from the request alone, after the time a real read of
+DISPATCH_GITHUB_API_BASE names the fake. It answers each REST path and each GraphQL query the server
+sends, in the shape the server decodes, built from the request alone, after the time a real read of
 the same endpoint class took in the latency sample (-latency sample, testdata/github-latency.json) or
 at once (-latency 0). It serves one installation for each owner of -repos, mints installation tokens
 for it, and answers the X-RateLimit-* headers with production's installation's limits (core %d,
 graphql %d an hour), so the server's own GitHub counter and the fake's counts agree. A head's
 sha is HeadSHA of its repository and number, and its check runs are drawn from the sample's
-check-run counts with the sha as the seed, as loadgen pr-heads seeds them. A path no route names is
-answered 501 and counted unhandled, so a path the routes miss shows as a count.
+check-run counts with the sha as the seed, as loadgen pr-heads seeds them; its reviews are drawn
+from its sha too (ReviewCount). A repository's open pull requests are the open heads of -heads, the
+seeded-heads.json loadgen pr-heads writes, and none without it. A path no route names, and a
+GraphQL query of a field the fake does not hold, is answered 501 and counted unhandled, so a call
+the fake misses shows as a count.
 
 It counts every request by endpoint class and token class (%s, %s, %s) and each
 installation's charged calls by counter (core, graphql) and hour, and serves those counts as JSON at
@@ -40,18 +45,19 @@ github-fake of the loadtest image, and results-load.sh runs it beside its stack.
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
 // (Command).
 type Flags struct {
-	set                    *flag.FlagSet
-	listen, latency, repos *string
+	set                           *flag.FlagSet
+	listen, latency, repos, heads *string
 }
 
-// RegisterFlags defines github-fake's flags on fs: -listen, -latency sample|0 and -repos, the copy's
-// repositories as owner/name, comma separated.
+// RegisterFlags defines github-fake's flags on fs: -listen, -latency sample|0, -repos, the copy's
+// repositories as owner/name, comma separated, and -heads, the copy's heads.
 func RegisterFlags(fs *flag.FlagSet) *Flags {
 	return &Flags{
 		set:     fs,
 		listen:  fs.String("listen", ":9022", "the address the fake listens on"),
 		latency: fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
 		repos:   fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
+		heads:   fs.String("heads", "", "the seeded-heads.json loadgen pr-heads writes: each open head is an open pull request the fake lists (none without it)"),
 	}
 }
 
@@ -63,7 +69,7 @@ type Command struct {
 }
 
 // Command reads the parsed flags, and refuses an argument, a -latency other than sample or 0, a
-// repository that is not owner/name, and an empty -repos.
+// repository that is not owner/name, an empty -repos, and a -heads it cannot read.
 func (f *Flags) Command() (Command, error) {
 	if f.set.NArg() > 0 {
 		return Command{}, fmt.Errorf("github-fake takes no arguments, and was given %q", f.set.Args())
@@ -86,7 +92,21 @@ func (f *Flags) Command() (Command, error) {
 	if len(repositories) == 0 {
 		return Command{}, errors.New("-repos names no repository: the fake serves an installation for each owner they name")
 	}
-	return Command{Listen: *f.listen, Options: Options{Repositories: repositories, Latency: latency}}, nil
+	options := Options{Repositories: repositories, Latency: latency}
+	if *f.heads != "" {
+		raw, err := os.ReadFile(*f.heads)
+		if err != nil {
+			return Command{}, fmt.Errorf("-heads: %w", err)
+		}
+		var seeded struct {
+			Heads []Head `json:"heads"`
+		}
+		if err := json.Unmarshal(raw, &seeded); err != nil {
+			return Command{}, fmt.Errorf("-heads %s: %w", *f.heads, err)
+		}
+		options.Heads = seeded.Heads
+	}
+	return Command{Listen: *f.listen, Options: options}, nil
 }
 
 // ParseCommand reads the command line of `loadgen github-fake` on a flag set of its own.

@@ -1,19 +1,22 @@
 // Package githubfake is the load test's GitHub: a program a load Job runs beside the Dispatch
-// server it measures, whose DISPATCH_GITHUB_API_BASE names it. It answers each REST path and the
-// GraphQL query the server calls (routes), after the time a real read of the same endpoint class
-// took (the latency sample, testdata/github-latency.json), and counts each request by endpoint
-// class and token class, and each installation's charged calls by counter and hour. The load
-// test's judge reads those counts at CountsPath.
+// server it measures, whose DISPATCH_GITHUB_API_BASE names it. It answers each REST path and each
+// GraphQL query the server sends (routes, graphQL), after the time a real read of the same
+// endpoint class took (the latency sample, testdata/github-latency.json), and counts each request
+// by endpoint class and token class, and each installation's charged calls by counter and hour.
+// The load test's judge reads those counts at CountsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
 // limits of production's installation, so the server's own counts and the fake's agree. A path
-// no route names is answered 501 and counted unhandled, so a path the routes miss shows in a run
-// as a count rather than as nothing.
+// no route names, and a GraphQL query of a field the fake does not hold, is answered 501 and
+// counted unhandled, so a call the fake misses shows in a run as a count rather than as nothing.
 //
 // It stands in for GitHub's cost and time, not for its facts: each answer is the shape the server
-// decodes, built from the request alone. The check runs of a head are the exception that matters
-// to the results read: their count is drawn from the sample's check-run counts with the head's
-// sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws it.
+// decodes, built from the request alone. The heads are the exception that matters to the reads
+// the load measures: a pull request is open at the head the copy's seed writes for it (HeadSHA);
+// a repository's open pull requests are the open heads of that seed (Options.Heads); a head's
+// check runs, and so its GraphQL rollup, are drawn from the sample's check-run counts with the
+// head's sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws them; and a
+// pull request's reviews are drawn from its head's sha (ReviewCount).
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake
@@ -85,6 +88,17 @@ type Options struct {
 	Sample *Sample
 	// Log takes a line for each unhandled request; nil discards them.
 	Log io.Writer
+	// Heads are the copy's pull request heads, as loadgen pr-heads lists them in
+	// seeded-heads.json: the fake lists each open one among its repository's open pull requests.
+	Heads []Head
+}
+
+// Head is one pull request head of the copy: its repository (owner/name), its number and its
+// state (open, closed or merged), as seeded-heads.json names them.
+type Head struct {
+	Repository string `json:"repo"`
+	Number     int    `json:"number"`
+	State      string `json:"state"`
 }
 
 // Fake is the load test's GitHub. It is safe for concurrent use.
@@ -97,6 +111,9 @@ type Fake struct {
 	// delays are the sample's times by endpoint class, nil when the fake answers at once.
 	delays    map[string][]time.Duration
 	checkRuns []int
+	// open are the numbers of each repository's open pull requests (Options.Heads), in order, by
+	// the repository's lower-cased name.
+	open map[string][]int
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -145,9 +162,20 @@ func New(options Options) (*Fake, error) {
 		byOwner:   map[string]*installation{},
 		byID:      map[int64]*installation{},
 		checkRuns: sample.checkRunCounts(),
+		open:      map[string][]int{},
 		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:    map[string]*installation{},
 		requests:  map[string]map[string]int{},
+	}
+	for _, head := range options.Heads {
+		if head.State == "open" {
+			repository := strings.ToLower(head.Repository)
+			fake.open[repository] = append(fake.open[repository], head.Number)
+		}
+	}
+	for repository, numbers := range fake.open {
+		slices.Sort(numbers)
+		fake.open[repository] = slices.Compact(numbers)
 	}
 	if fake.log == nil {
 		fake.log = io.Discard
@@ -202,15 +230,15 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	matched, params, ok := match(r)
 	if !ok {
-		f.mu.Lock()
-		f.unhandled++
-		f.mu.Unlock()
-		_, _ = fmt.Fprintf(f.log, "githubfake: no handler for %s %s\n", r.Method, r.URL.EscapedPath())
-		writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
+		f.refuse(w, r, "")
 		return
 	}
 	token, held := f.tokenOf(r)
 	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held})
+	if answer.unhandled != "" {
+		f.refuse(w, r, answer.unhandled)
+		return
+	}
 	// The server reads some paths conditionally (the branch rules, the GitHub proxy). GitHub
 	// answers an unchanged one 304 and charges it nothing, so the budgets count as GitHub's do.
 	if r.Method == http.MethodGet && answer.status == http.StatusOK {
@@ -240,6 +268,20 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
+}
+
+// refuse answers r 501 and counts it unhandled: a request no route names, or one its route cannot
+// answer, for the reason why gives.
+func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
+	f.mu.Lock()
+	f.unhandled++
+	f.mu.Unlock()
+	line := "githubfake: no handler for " + r.Method + " " + r.URL.EscapedPath()
+	if why != "" {
+		line += ": " + why
+	}
+	_, _ = fmt.Fprintln(f.log, line)
+	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 }
 
 // tokenOf is the class of r's bearer, and the installation it is a token of when the fake minted
@@ -321,7 +363,8 @@ type Counts struct {
 	// Requests is each answered request by endpoint class (the route's method and path pattern,
 	// such as "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"), then by token class.
 	Requests map[string]map[string]int `json:"requests"`
-	// Unhandled is each request no route named, which the fake answered 501.
+	// Unhandled is each request the fake answered 501: one no route named, and a GraphQL query of
+	// a field the fake does not hold.
 	Unhandled int `json:"unhandled"`
 	// Installations is each installation's counters by its label, inst-<n>.
 	Installations map[string]InstallationCounts `json:"installations"`
@@ -372,12 +415,20 @@ func (f *Fake) Counts() Counts {
 	return counts
 }
 
-// answer is one answer: its status, body and headers.
+// answer is one answer: its status, body and headers; or, where unhandled is set, no answer, as
+// the route cannot answer the request, and why.
 type answer struct {
-	status int
-	body   []byte
-	header http.Header
+	status    int
+	body      []byte
+	header    http.Header
+	unhandled string
 }
+
+// unhandledAnswer is the answer of a route that cannot answer its request, for the reason why.
+func unhandledAnswer(why string) answer { return answer{unhandled: why} }
+
+// noContent is GitHub's answer that holds no body.
+func noContent() answer { return answer{status: http.StatusNoContent, header: http.Header{}} }
 
 // jsonAnswer is value as GitHub's JSON answer at status. Every value is the package's own maps
 // and structs of strings, numbers and times, which always encode.

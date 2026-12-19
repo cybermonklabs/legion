@@ -83,7 +83,8 @@
 #       Secret, and the copy's Dispatch names the fake's Service as DISPATCH_GITHUB_API_BASE with
 #       that App and no DISPATCH_DEV_SIGNIN. Before the copy's Dispatch starts, copy (and start
 #       --reuse-copy) write the copy's pull request heads at its multiple (loadgen pr-heads, into
-#       /work/copy/seeded-heads.json) and start the fake on their repositories; with
+#       /work/copy/seeded-heads.json) and start the fake on their repositories, listing their open
+#       pull requests (ConfigMap github-fake-heads, the fake's -heads); with
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
@@ -5600,17 +5601,29 @@ github_fake_opts() {
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
 # pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
-# repositories.
+# repositories and answering each repository's open pull requests from those heads (-heads, read
+# from ConfigMap github-fake-heads).
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json size
   note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
-  repos=$(runner_exec cat "$COPY_DIR/seeded-heads.json" | jq -r '[.heads[].repo] | unique | join(",")') ||
+  mkdir -p -- "$RUN_DIR/tmp"
+  runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
+  repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
     die "github fake: the runner's $COPY_DIR/seeded-heads.json is not loadgen pr-heads' list"
   valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve ('$repos')"
+  # The heads reach the fake's pod as a ConfigMap, whose whole object Kubernetes holds to 1 MiB.
+  size=$(wc -c <"$heads")
+  ((size <= 1000000)) || die "github fake: seeded-heads.json is $size bytes, more than ConfigMap github-fake-heads holds (1 MiB)"
+  # shellcheck disable=SC2016 # $ns, $l, $r and $h are jq's variables
+  jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --rawfile h "$heads" '{
+      apiVersion: "v1", kind: "ConfigMap",
+      metadata: {name: "github-fake-heads", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+      data: {"seeded-heads.json": $h}}' | kube "${SSA[@]}" >/dev/null ||
+    die "github fake: kubectl could not apply ConfigMap github-fake-heads"
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
   apply_manifest github-fake.yaml

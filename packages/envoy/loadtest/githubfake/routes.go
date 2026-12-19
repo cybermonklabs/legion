@@ -63,10 +63,11 @@ var permissions = map[string]string{
 // recorded is the time every object the fake makes up was created at.
 var recorded = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-// routes are the REST paths and the GraphQL query that the Dispatch server's GitHub clients send
-// (internal/dispatch/githubapp, githubapi, delivery, cireconcile, mergewindow, redeliver, prclose,
-// specresults and architecture, and cmd/dispatch's rate reading). A path the server comes to call
-// that no route names shows in a run's counts as unhandled.
+// routes are the REST paths and GraphQL's path that the Dispatch server sends: every request its
+// two GitHub clients send (internal/dispatch/githubapp's and githuboauth's), the paths their own
+// methods build and the paths the server's other packages build and hand to githubapp's generic
+// reads. TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt reads them from the server's code.
+// A path the server comes to call that no route names shows in a run's counts as unhandled.
 var routes = compile([]route{
 	{method: "GET", pattern: "/app", answer: func(*call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"id": appID, "slug": appSlug, "name": appSlug, "owner": map[string]string{"login": appSlug}})
@@ -109,12 +110,12 @@ var routes = compile([]route{
 			"total_count": len(c.installation.repositories), "repository_selection": "all", "repositories": list,
 		}), link)
 	}},
-	{method: "POST", pattern: "/graphql", resource: graphql, answer: func(*call) answer {
-		// A query costs 1 point: the fake reads no node count, so its GraphQL charge is a lower
-		// bound of GitHub's.
-		return jsonAnswer(http.StatusOK, map[string]any{"data": map[string]any{"rateLimit": map[string]int{"cost": 1}}})
-	}},
+	{method: "POST", pattern: "/graphql", resource: graphql, answer: (*call).graphQL},
 	{method: "GET", pattern: "/rate_limit", free: true, answer: (*call).rateLimit},
+	// A user access token's account (githuboauth), which the fake makes of the token, and the
+	// revocation of the token, which the App's OAuth client sends with basic authentication.
+	{method: "GET", pattern: "/user", answer: (*call).user},
+	{method: "DELETE", pattern: "/applications/{client_id}/token", answer: func(*call) answer { return noContent() }},
 	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, repositoryPayload(c.repository()))
 	}},
@@ -149,6 +150,12 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"ref":    "refs/heads/" + c.params["branch"],
 			"object": map[string]string{"sha": shaOf(c.repository() + "@" + c.params["branch"]), "type": "commit"},
+		})
+	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/git/commits/{sha}", answer: func(c *call) answer {
+		sha := c.params["sha"]
+		return jsonAnswer(http.StatusOK, map[string]any{
+			"sha": sha, "tree": map[string]string{"sha": shaOf(c.repository() + ":" + sha)}, "message": "Commit " + sha,
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/trees/{tree}", answer: func(c *call) answer {
@@ -223,6 +230,8 @@ var routes = compile([]route{
 			"status": "completed", "conclusion": "success", "app": map[string]int{"id": appID},
 		})
 	}},
+	// The fake's runs succeed, so none has an annotation.
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}/annotations", answer: emptyListAnswer},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/check-runs", answer: func(c *call) answer {
 		var run struct {
 			Name    string `json:"name"`
@@ -242,6 +251,7 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows", answer: emptyListOf("workflows")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: emptyListOf("workflow_runs")},
+	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", answer: (*call).dispatchWorkflow},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: emptyListOf("workflow_runs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {
 		return c.workflowRun("1")
@@ -253,7 +263,9 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
 	// The fake lists no artifact, so the download of one is of an artifact it does not hold.
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts", answer: emptyListOf("artifacts")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
+	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/cancel", answer: acceptedAnswer},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
 
@@ -548,5 +560,35 @@ func (c *call) workflowRun(attempt string) answer {
 		"html_url":   "https://github.com/" + full + "/actions/runs/" + c.params["run"],
 		"repository": map[string]string{"full_name": full}, "head_repository": map[string]string{"full_name": full},
 		"head_commit": map[string]any{"timestamp": recorded}, "pull_requests": []any{}, "referenced_workflows": []any{},
+	})
+}
+
+// user is GET /user: the account of the bearer, a user access token, made of the token so each
+// read of one token answers one account; GitHub answers 401 to a request with no token.
+func (c *call) user() answer {
+	scheme, token, _ := strings.Cut(c.request.Header.Get("Authorization"), " ")
+	if token == "" || !strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token") {
+		return jsonAnswer(http.StatusUnauthorized, map[string]string{"message": "Requires authentication"})
+	}
+	sum := sha256.Sum256([]byte(token))
+	id := int64(binary.BigEndian.Uint32(sum[:4]))
+	return jsonAnswer(http.StatusOK, map[string]any{"id": id, "login": "user-" + hex.EncodeToString(sum[:4]), "type": "User"})
+}
+
+// dispatchWorkflow is POST .../actions/workflows/{workflow}/dispatches: 204, or with
+// return_run_details the new run's id, as GitHub answers each.
+func (c *call) dispatchWorkflow() answer {
+	var dispatch struct {
+		ReturnRunDetails bool `json:"return_run_details"`
+	}
+	_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&dispatch)
+	if !dispatch.ReturnRunDetails {
+		return noContent()
+	}
+	run := c.fake.newID()
+	id := strconv.FormatInt(run, 10)
+	return jsonAnswer(http.StatusOK, map[string]any{
+		"workflow_run_id": run, "run_url": "https://api.github.com/repos/" + c.repository() + "/actions/runs/" + id,
+		"html_url": "https://github.com/" + c.repository() + "/actions/runs/" + id,
 	})
 }

@@ -7955,11 +7955,17 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json' "$fake/runner-starts"; } ||
   fail "tenfold ran no loadgen pr-heads on the copy: $(grep -- /work/loadgen "$fake/runner-starts")"
 # The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
-# repositories.
+# repositories and answering their open pull requests from the heads, which ConfigMap
+# github-fake-heads holds as the runner wrote them.
 awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
 grep -q "image: $fake_image" "$tmp/github-fake.yaml" || fail "the fake's Deployment does not run $fake_image"
-grep -qF 'args: [github-fake, -listen, ":9022", -latency, "sample", -repos, "acme/gears,acme/widgets"]' "$tmp/github-fake.yaml" ||
-  fail "the fake does not serve the copy's repositories at the sampled delay: $(grep 'args:' "$tmp/github-fake.yaml")"
+grep -qF 'args: [github-fake, -listen, ":9022", -latency, "sample", -repos, "acme/gears,acme/widgets", -heads, /heads/seeded-heads.json]' "$tmp/github-fake.yaml" ||
+  fail "the fake does not serve the copy's repositories and heads at the sampled delay: $(grep 'args:' "$tmp/github-fake.yaml")"
+grep -A2 -- '- name: heads' "$tmp/github-fake.yaml" | grep -q 'name: github-fake-heads' ||
+  fail "the fake's Deployment does not mount ConfigMap github-fake-heads"
+awk '/^\{$/ { b = ""; o = 1 } o { b = b $0 "\n" } /^\}$/ && o { if (b ~ /"github-fake-heads"/) printf "%s", b; o = 0 }' "$fake/applied.yaml" >"$tmp/github-fake-heads.json"
+[ "$(jq -r '.metadata.labels["dispatch-loadtest/run"] != null and ([.data["seeded-heads.json"] | fromjson | .heads[] | "\(.repo)#\(.number)"] | join(",")) == "acme/widgets#7,acme/gears#9"' "$tmp/github-fake-heads.json" 2>/dev/null)" = true ] ||
+  fail "ConfigMap github-fake-heads does not hold the runner's seeded-heads.json under the run's label: $(cat "$tmp/github-fake-heads.json")"
 # The order: the heads seed and the fake's rollout before the copy's Dispatch starts, the
 # intake-record seed after it serves, and the replay after both, naming the fake and the change.
 pr_at=$(grep -n -m1 'pr-heads' "$fake/kubectl.log" | cut -d: -f1)

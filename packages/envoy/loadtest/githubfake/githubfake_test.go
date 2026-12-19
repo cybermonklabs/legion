@@ -3,6 +3,7 @@ package githubfake_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -149,12 +152,14 @@ func mint(t *testing.T, base, repository string) string {
 
 // endpointRow is one endpoint the server calls: the request, the token class it carries, the
 // class the fake counts it under, the status it answers and what of the answer the server reads.
+// bearer, where set, is the bearer the request carries in place of its token class's.
 type endpointRow struct {
 	name   string
 	class  string
 	method string
 	path   string
 	token  string // "installation", "app_jwt" or "none"
+	bearer string
 	body   any
 	header http.Header
 	status int
@@ -162,7 +167,9 @@ type endpointRow struct {
 }
 
 // The fake answers each REST path and the GraphQL query that the server calls, in the shape the
-// server decodes, and counts each request once under its endpoint class and its token class.
+// server decodes, and counts each request once under its endpoint class and its token class. The
+// requests are those the server's code sends (servercode_test.go reads them from it): each is
+// answered, under a class a row checks, and each row's class is one of theirs.
 func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 5)})
@@ -247,16 +254,42 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("acme's installation lists %v; want [acme/gadgets acme/widgets]", names)
 				}
 			}},
-		{name: "a GraphQL query", class: "POST /graphql", method: "POST", path: "/graphql", token: "installation", body: map[string]any{"query": "{ viewer { login } }"}, status: 200,
+		{name: "a GraphQL query", class: "POST /graphql", method: "POST", path: "/graphql", token: "installation",
+			body: map[string]any{
+				"query":     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } rateLimit { cost } }",
+				"variables": map[string]string{"owner": "acme", "name": "widgets"},
+			}, status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
-				if cost := decode[struct {
+				data := decode[struct {
 					Data struct {
+						Repository struct {
+							NameWithOwner string `json:"nameWithOwner"`
+						} `json:"repository"`
 						RateLimit struct {
 							Cost int `json:"cost"`
 						} `json:"rateLimit"`
 					} `json:"data"`
-				}](t, body).Data.RateLimit.Cost; cost != 1 {
-					t.Errorf("the query cost %d points; want 1", cost)
+				}](t, body).Data
+				if data.RateLimit.Cost != 1 || data.Repository.NameWithOwner != "acme/widgets" {
+					t.Errorf("the query answered %+v; want acme/widgets at a cost of 1 point", data)
+				}
+			}},
+		{name: "a user token's account", class: "GET /user", method: "GET", path: "/user", token: "none", bearer: "not-a-secret-token", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				user := decode[struct {
+					ID    int64  `json:"id"`
+					Login string `json:"login"`
+				}](t, body)
+				if user.ID <= 0 || user.Login == "" {
+					t.Errorf("GET /user answered %+v; want a numeric id and a login", user)
+				}
+			}},
+		{name: "a user token's account with no token", class: "GET /user", method: "GET", path: "/user", token: "none", status: 401},
+		{name: "a user token's revocation", class: "DELETE /applications/{client_id}/token", method: "DELETE", path: "/applications/Iv1.githubfake/token", token: "none",
+			header: http.Header{"Authorization": {"Basic SXYxLmdpdGh1YmZha2U6c2VjcmV0"}}, body: map[string]string{"access_token": "not-a-secret-token"}, status: 204,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if len(body) != 0 {
+					t.Errorf("the revocation answered %q; want no body", body)
 				}
 			}},
 		{name: "the rate limit", class: "GET /rate_limit", method: "GET", path: "/rate_limit", token: "installation", status: 200,
@@ -350,6 +383,18 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the blob is encoded %q; want base64", blob.Encoding)
 				}
 			}},
+		{name: "a commit's root tree", class: "GET /repos/{owner}/{repo}/git/commits/{sha}", method: "GET", path: "/repos/acme/widgets/git/commits/" + headSHA, token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				commit := decode[struct {
+					SHA  string `json:"sha"`
+					Tree struct {
+						SHA string `json:"sha"`
+					} `json:"tree"`
+				}](t, body)
+				if commit.SHA != headSHA || !wholeSHA.MatchString(commit.Tree.SHA) {
+					t.Errorf("the commit answered %+v; want the commit asked for, with a whole root tree", commit)
+				}
+			}},
 		{name: "a file's contents", class: "GET /repos/{owner}/{repo}/contents/{path}", method: "GET", path: "/repos/acme/widgets/contents/docs/notes/a.md?ref=" + headSHA, token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if file := decode[struct {
@@ -429,6 +474,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("check run 42 answered %+v; want run 42 with a name at a whole sha", run)
 				}
 			}},
+		{name: "a check run's annotations", class: "GET /repos/{owner}/{repo}/check-runs/{id}/annotations", method: "GET", path: "/repos/acme/widgets/check-runs/42/annotations?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
 		{name: "a check run's creation", class: "POST /repos/{owner}/{repo}/check-runs", method: "POST", path: "/repos/acme/widgets/check-runs", token: "installation",
 			body: map[string]string{"name": "merge-window", "head_sha": headSHA}, status: 201,
 			check: func(t *testing.T, _ http.Header, body []byte) {
@@ -444,6 +490,22 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a workflow's runs", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", method: "GET",
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},
+		{name: "a workflow's dispatch", class: "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", method: "POST", path: "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches", token: "installation",
+			body: map[string]any{"ref": "main", "inputs": map[string]string{"merge-bot-intent": "x"}}, status: 204,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if len(body) != 0 {
+					t.Errorf("the dispatch answered %q; want no body", body)
+				}
+			}},
+		{name: "a workflow's dispatch that asks for the run", class: "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", method: "POST", path: "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches", token: "installation",
+			body: map[string]any{"ref": "main", "return_run_details": true}, status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if run := decode[struct {
+					RunID int64 `json:"workflow_run_id"`
+				}](t, body).RunID; run <= 0 {
+					t.Errorf("the dispatch answered %s; want the new run's id", body)
+				}
+			}},
 		{name: "a commit's workflow runs", class: "GET /repos/{owner}/{repo}/actions/runs", method: "GET", path: "/repos/acme/widgets/actions/runs?head_sha=" + headSHA, token: "installation", status: 200,
 			check: hasList("workflow_runs")},
 		{name: "a workflow run", class: "GET /repos/{owner}/{repo}/actions/runs/{run}", method: "GET", path: "/repos/acme/widgets/actions/runs/77", token: "installation", status: 200,
@@ -473,14 +535,17 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			check: hasList("jobs")},
 		{name: "a run's artifacts", class: "GET /repos/{owner}/{repo}/actions/runs/{run}/artifacts", method: "GET", path: "/repos/acme/widgets/actions/runs/77/artifacts?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("artifacts")},
+		{name: "a repository's artifacts of a name", class: "GET /repos/{owner}/{repo}/actions/artifacts", method: "GET", path: "/repos/acme/widgets/actions/artifacts?name=spec-report&per_page=100&page=1", token: "installation", status: 200,
+			check: hasList("artifacts")},
 		{name: "an artifact's download, of an artifact the fake holds none of", class: "GET /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", method: "GET", path: "/repos/acme/widgets/actions/artifacts/5/zip", token: "installation", status: 404},
-		{name: "a run's cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
+		{name: "a run's cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/cancel", token: "installation", status: 202},
+		{name: "a run's force-cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
 	}
 	tokens := map[string]string{"installation": installation, "app_jwt": appJWT, "none": ""}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			before := countsOf(t, base)
-			response, body := call(t, row.method, base+row.path, tokens[row.token], row.body, row.header)
+			response, body := call(t, row.method, base+row.path, cmp.Or(row.bearer, tokens[row.token]), row.body, row.header)
 			if response.StatusCode != row.status {
 				t.Fatalf("%s %s answered %d %s; want %d", row.method, row.path, response.StatusCode, body, row.status)
 			}
@@ -496,6 +561,149 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("each request the server's code sends", func(t *testing.T) {
+		checked := map[string]bool{}
+		for _, row := range rows {
+			checked[row.class] = true
+		}
+		answered := map[string]bool{}
+		for _, request := range serverRequests(t) {
+			class := answeredAs(t, base, request, installation)
+			switch {
+			case class == "":
+				t.Errorf("the server sends %s %s (%s), which the fake answers 501: no route names it", request.method, request.path, request.sites)
+			case !checked[class]:
+				t.Errorf("the fake answers the server's %s %s (%s) as %s, which no row of this test checks", request.method, request.path, request.sites, class)
+			}
+			answered[class] = true
+		}
+		for class := range checked {
+			if !answered[class] {
+				t.Errorf("a row checks %s, as which the fake answers no request the server's code sends", class)
+			}
+		}
+	})
+}
+
+// notTheAPIBase are the functions of the server whose requests the reading of its code finds that
+// go to another origin than the API base the fake stands for, with why.
+var notTheAPIBase = map[string]string{
+	"internal/dispatch/githuboauth.Client.token": "the account link's token exchange goes to the GitHub web origin " +
+		"(DISPATCH_GITHUB_WEB_ORIGIN), which the load stack leaves at github.com",
+}
+
+// unreadSites are the functions of the server that send a request whose path the reading of its
+// code cannot read, with why the fake answers none of them.
+var unreadSites = map[string]string{
+	"internal/dispatch/githubapp.Client.ArtifactZip": "the artifact's download from the storage URL GitHub's redirect " +
+		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
+}
+
+// forwardedPaths are the functions of the server that send a path their caller gives, which the
+// reading of its code cannot read, with each path it can be.
+var forwardedPaths = map[string][]string{
+	// The GitHub proxy sends the path the web app asks for, which its pattern readable
+	// (githubapi/proxy.go) holds to these four reads.
+	"internal/dispatch/githubapi.proxyREST": {
+		"/repos/acme/widgets/pulls/7", "/repos/acme/widgets/issues/7", "/repos/acme/widgets/commits/" + headSHA + "/check-runs",
+		"/repos/acme/widgets/actions/runs?head_sha=" + headSHA,
+	},
+}
+
+// serverRequest is one request the server's code sends, made concrete: its method, a path of the
+// path the code makes with each segment it fills at run time 7, and the places that make it.
+type serverRequest struct {
+	method, path, sites string
+}
+
+// serverRequests is each request the server's code sends to the fake's origin (servercode_test.go
+// reads them), with the paths of forwardedPaths for the functions it names. It fails t where the
+// reading met a request whose method or path it cannot read and no table names, and where a table
+// names a function the reading does not find.
+func serverRequests(t *testing.T) []serverRequest {
+	t.Helper()
+	reading := readingOf(t)
+	for _, problem := range reading.problems {
+		t.Errorf("the reading of the server's code: %s", problem)
+	}
+	for fn, at := range reading.unread {
+		if _, ok := unreadSites[fn]; !ok {
+			t.Errorf("%s sends a request whose path the reading of the server's code cannot read (%v): make it readable, or name the function in unreadSites with why", fn, at)
+		}
+	}
+	for fn := range unreadSites {
+		if _, ok := reading.unread[fn]; !ok {
+			t.Errorf("unreadSites names %s, which sends no request whose path the reading cannot read", fn)
+		}
+	}
+	seen := map[string]bool{}
+	var requests []serverRequest
+	for _, c := range reading.calls {
+		own := false
+		for _, s := range c.sites {
+			fn, _, _ := strings.Cut(s, " at ")
+			if _, aside := notTheAPIBase[fn]; aside {
+				seen[fn] = true
+				continue
+			}
+			if paths, ok := forwardedPaths[fn]; ok {
+				seen[fn] = true
+				for _, path := range paths {
+					requests = append(requests, serverRequest{method: c.method, path: path, sites: s})
+				}
+				continue
+			}
+			own = true
+		}
+		if own {
+			requests = append(requests, serverRequest{method: c.method, path: strings.ReplaceAll(c.path, "{}", "7"), sites: strings.Join(c.sites, ", ")})
+		}
+	}
+	for fn := range notTheAPIBase {
+		if !seen[fn] {
+			t.Errorf("notTheAPIBase names %s, which sends no request the reading of the server's code finds", fn)
+		}
+	}
+	for fn := range forwardedPaths {
+		if !seen[fn] {
+			t.Errorf("forwardedPaths names %s, which sends no request the reading of the server's code finds", fn)
+		}
+	}
+	if len(requests) == 0 {
+		t.Fatal("UNKNOWN: the reading of the server's code found no request")
+	}
+	return requests
+}
+
+// answeredAs sends request to the fake at base with token, a body where its method takes one, and
+// a query GraphQL's path answers, and is the endpoint class the fake counted it under: "" where
+// it counted it unhandled.
+func answeredAs(t *testing.T, base string, request serverRequest, token string) string {
+	t.Helper()
+	var body any
+	switch {
+	case request.path == "/graphql":
+		body = map[string]string{"query": "{ rateLimit { cost } }"}
+	case request.method == http.MethodPost || request.method == http.MethodPatch:
+		body = map[string]any{}
+	}
+	before := countsOf(t, base)
+	call(t, request.method, base+request.path, token, body, nil)
+	after := countsOf(t, base)
+	for class, byToken := range after.Requests {
+		if sum(byToken) > sum(before.Requests[class]) {
+			return class
+		}
+	}
+	return ""
+}
+
+func sum(byToken map[string]int) int {
+	n := 0
+	for _, count := range byToken {
+		n += count
+	}
+	return n
 }
 
 func total(counts githubfake.Counts) int {
@@ -551,7 +759,8 @@ func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 }
 
 // Each answer waits as long as a read of its endpoint class took in the sample; a class with no
-// sample of its own waits as the repository read did; and -latency 0 answers with no wait.
+// sample of its own waits as the repository read did; and -latency 0 answers with no wait: the
+// fake's own handling of each request, timed without the network, takes no more than 50ms.
 func TestTheFakeDelaysByItsSample(t *testing.T) {
 	t.Parallel()
 	oneSecond := sampleOf(map[string]time.Duration{"repository": time.Second, "pull_request": 0}, 1)
@@ -588,20 +797,28 @@ func TestTheFakeDelaysByItsSample(t *testing.T) {
 			t.Fatalf("ParseCommand: %v", err)
 		}
 		command.Options.Sample = oneSecond
-		zero := serve(t, command.Options)
-		began := time.Now()
-		response, body := call(t, http.MethodGet, zero+"/repos/acme/widgets", "", nil, nil)
-		if took := time.Since(began); took >= time.Second {
-			t.Errorf("with -latency 0, GET /repos/acme/widgets answered in %v; want no wait", took)
+		fake, err := githubfake.New(command.Options)
+		if err != nil {
+			t.Fatalf("New: %v", err)
 		}
-		if response.StatusCode != http.StatusOK {
-			t.Errorf("GET /repos/acme/widgets answered %d %s", response.StatusCode, body)
+		for _, wait := range waits {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, wait.path, nil).WithContext(t.Context())
+			began := time.Now()
+			fake.ServeHTTP(recorder, request)
+			if took := time.Since(began); took > 50*time.Millisecond {
+				t.Errorf("with -latency 0, the fake took %v to answer GET %s; want no more than 50ms", took, wait.path)
+			}
+			if recorder.Code != http.StatusOK {
+				t.Errorf("GET %s answered %d %s", wait.path, recorder.Code, recorder.Body)
+			}
 		}
 	})
 }
 
-// A request the table has no row for is answered 501 with the fake's message and counted as
-// unhandled, so an endpoint the table missed shows in the first run as a count, not as nothing.
+// A request no route names, and a GraphQL query of a field the fake does not hold, are answered
+// 501 with the fake's message and counted unhandled, so an endpoint the table missed shows in the
+// first run as a count, not as nothing; and no request the server's code sends is one of them.
 func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.T) {
 	t.Parallel()
 	var log bytes.Buffer
@@ -611,11 +828,15 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 	}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	for _, request := range []struct{ method, path string }{
-		{http.MethodGet, "/repos/acme/widgets/teams"},
-		{http.MethodDelete, "/repos/acme/widgets"},
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/repos/acme/widgets/teams", nil},
+		{http.MethodDelete, "/repos/acme/widgets", nil},
+		{http.MethodPost, "/graphql", map[string]string{"query": "{ viewer { login } }"}},
 	} {
-		response, body := call(t, request.method, server.URL+request.path, appJWT, nil, nil)
+		response, body := call(t, request.method, server.URL+request.path, appJWT, request.body, nil)
 		if response.StatusCode != http.StatusNotImplemented {
 			t.Errorf("%s %s answered %d; want 501", request.method, request.path, response.StatusCode)
 		}
@@ -626,14 +847,23 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 		}
 	}
 	counts := countsOf(t, server.URL)
-	if counts.Unhandled != 2 {
-		t.Errorf("the fake counted %d unhandled requests; want 2", counts.Unhandled)
+	if counts.Unhandled != 3 {
+		t.Errorf("the fake counted %d unhandled requests; want 3", counts.Unhandled)
 	}
-	if total(counts) != 2 {
-		t.Errorf("the fake counted %v; want the two requests as unhandled alone", counts.Requests)
+	if total(counts) != 3 {
+		t.Errorf("the fake counted %v; want the three requests as unhandled alone", counts.Requests)
 	}
-	if !strings.Contains(log.String(), "DELETE /repos/acme/widgets") {
-		t.Errorf("the fake logged %q; want each unhandled request named", log.String())
+	if !strings.Contains(log.String(), "DELETE /repos/acme/widgets") || !strings.Contains(log.String(), "Query.viewer") {
+		t.Errorf("the fake logged %q; want each unhandled request named, the query by the field it does not hold", log.String())
+	}
+	for _, request := range serverRequests(t) {
+		log.Reset()
+		if class := answeredAs(t, server.URL, request, appJWT); class == "" {
+			t.Errorf("the server's %s %s (%s) is answered 501 and counted unhandled: %s", request.method, request.path, request.sites, strings.TrimSpace(log.String()))
+		}
+	}
+	if counts := countsOf(t, server.URL); counts.Unhandled != 3 {
+		t.Errorf("after the server's requests the fake counted %d unhandled requests; want the 3 it does not know", counts.Unhandled)
 	}
 }
 
@@ -676,7 +906,7 @@ func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 	}
 	first, _ := send(http.MethodGet, "/repos/acme/widgets", "", nil)
 	second, _ := send(http.MethodGet, "/repos/acme/widgets/pulls/7", "", nil)
-	query, _ := send(http.MethodPost, "/graphql", "", map[string]string{"query": "{ viewer { login } }"})
+	query, _ := send(http.MethodPost, "/graphql", "", map[string]string{"query": "{ rateLimit { cost } }"})
 	if _, body := send(http.MethodGet, "/rate_limit", "", nil); !bytes.Contains(body, []byte(`"used":2`)) {
 		t.Errorf("GET /rate_limit answered %s; want the core counter's 2 used", body)
 	}
@@ -821,15 +1051,23 @@ func TestTheHeadsCheckRunsAreTheRunsTheFakeAnswers(t *testing.T) {
 }
 
 // `loadgen github-fake` is ParseCommand then Serve: it serves the fake on -listen, names the
-// address it took in its first log line, and stops serving when its context ends.
+// address it took in its first log line, lists the open heads of -heads as each repository's open
+// pull requests, and stops serving when its context ends.
 func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	seeded := filepath.Join(t.TempDir(), "seeded-heads.json")
+	if err := os.WriteFile(seeded, []byte(`{"multiple":1,"written":0,"heads":[
+		{"repo":"acme/widgets","number":3,"sha":"x","state":"open","check_runs":0,"seeded":false},
+		{"repo":"acme/widgets","number":4,"sha":"y","state":"merged","check_runs":0,"seeded":false},
+		{"repo":"globex/plant","number":5,"sha":"z","state":"open","check_runs":0,"seeded":false}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		command, err := githubfake.ParseCommand([]string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant"})
+		command, err := githubfake.ParseCommand([]string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant", "-heads", seeded})
 		if err == nil {
 			err = githubfake.Serve(ctx, command, writer)
 		}
@@ -846,9 +1084,28 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	if address == nil {
 		t.Fatalf("Serve's first line %q names no address it listens on", first)
 	}
-	counts := countsOf(t, "http://"+address[1])
+	served := "http://" + address[1]
+	counts := countsOf(t, served)
 	if len(counts.Installations) != 2 {
 		t.Errorf("the command's fake serves the installations %v; want one for each owner of -repos", counts.Installations)
+	}
+	_, body := call(t, http.MethodPost, served+"/graphql", "", map[string]string{
+		"query": `{ repository(owner: "acme", name: "widgets") { pullRequests(states: OPEN, first: 100) { nodes { number headRefOid } } } }`,
+	}, nil)
+	open := decode[struct {
+		Data struct {
+			Repository struct {
+				PullRequests struct {
+					Nodes []struct {
+						Number int    `json:"number"`
+						Head   string `json:"headRefOid"`
+					} `json:"nodes"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
+		} `json:"data"`
+	}](t, body).Data.Repository.PullRequests.Nodes
+	if len(open) != 1 || open[0].Number != 3 || open[0].Head != githubfake.HeadSHA("acme/widgets", 3) {
+		t.Errorf("acme/widgets lists the open pull requests %+v; want #3, its one open head of -heads, at its HeadSHA", open)
 	}
 	cancel()
 	select {
@@ -859,9 +1116,16 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve still serves 10s after its context ended")
 	}
-	for _, args := range [][]string{{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"}} {
+	broken := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"},
+		{"-repos", "acme/widgets", "-heads", filepath.Join(t.TempDir(), "absent.json")}, {"-repos", "acme/widgets", "-heads", broken},
+	} {
 		if _, err := githubfake.ParseCommand(args); err == nil {
-			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, or a repository that is not owner/name", args)
+			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -heads it cannot read", args)
 		}
 	}
 }
