@@ -2,12 +2,8 @@ package api
 
 import (
 	"errors"
-	"go/ast"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -24,50 +20,15 @@ type failingFlushWriter struct {
 
 func (w *failingFlushWriter) FlushError() error { return w.err }
 
-// TestEveryFlushingWriterPassesTheFlushErrorUp reads every non-test Go file under
-// internal/dispatch outside testdata (moduleSources) for types declaring a Flush method, holds that
-// inventory to the seven ResponseWriter wrappers in the package tree, and verifies that a failing
-// inner FlushError reaches http.NewResponseController(w).Flush() through each one.
+// TestEveryFlushingWriterPassesTheFlushErrorUp verifies that a failing inner FlushError reaches
+// http.NewResponseController(w).Flush() through each of the seven ResponseWriter wrappers of
+// internal/dispatch. The code rule flusherror (internal/lint/flusherror) reports a writer that
+// flushes with no FlushError; each writer that has one gets a case here.
 //
 // Base verdict: fails at the base commit (none of the seven writers implements FlushError, so
 // http.NewResponseController(w).Flush() calls Flush() and returns nil).
 func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 	t.Parallel()
-	found := []string{}
-	for _, source := range moduleSources(t) {
-		path, err := filepath.Rel(moduleRoot, source.path)
-		if err != nil {
-			t.Fatalf("place %s in the module: %v", source.path, err)
-		}
-		path = filepath.ToSlash(path)
-		if !strings.HasPrefix(path, "internal/dispatch/") || strings.Contains(path, "/testdata/") {
-			continue
-		}
-		for _, decl := range source.file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Name.Name != "Flush" {
-				continue
-			}
-			recv := receiverTypeName(fn.Recv.List[0].Type)
-			if recv != "" {
-				found = append(found, source.file.Name.Name+"."+recv)
-			}
-		}
-	}
-	slices.Sort(found)
-	want := []string{
-		"accesslog.recorder",
-		"api.compressingWriter",
-		"api.drainingWriter",
-		"api.pastAnswer",
-		"api.successorWriter",
-		"api.taggingWriter",
-		"api.typedWriter",
-	}
-	if !slices.Equal(found, want) {
-		t.Fatalf("types in internal/dispatch with a Flush method = %v, want %v; update this inventory and add FlushError to any new writer", found, want)
-	}
-
 	sentinel := errors.New("flush failed on the connection")
 	cases := []struct {
 		name  string
@@ -164,20 +125,5 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				t.Fatalf("%s: http.NewResponseController(w).Flush() = %v, want %v", tc.name, got, sentinel)
 			}
 		})
-	}
-}
-
-func receiverTypeName(expr ast.Expr) string {
-	switch t := expr.(type) {
-	case *ast.StarExpr:
-		return receiverTypeName(t.X)
-	case *ast.Ident:
-		return t.Name
-	case *ast.IndexExpr:
-		return receiverTypeName(t.X)
-	case *ast.IndexListExpr:
-		return receiverTypeName(t.X)
-	default:
-		return ""
 	}
 }

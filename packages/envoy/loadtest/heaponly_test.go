@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // c-heap-only's verdict is job/issue-list-run.sh heap-only-judge, which reads the heap-only.json of
@@ -309,7 +311,7 @@ func judgeHeapOnly(t *testing.T, runs []heapOnlyRun) heapOnlyVerdict {
 	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", "gcloud"), []byte(gcloud), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "bin", "gcloud"), []byte(gcloud), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("bash", append([]string{heapOnlyScript, "heap-only-judge"}, names...)...)

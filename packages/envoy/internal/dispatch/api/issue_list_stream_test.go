@@ -778,20 +778,14 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 		t.Fatalf("read first body byte: %v", err)
 	}
 
-	// Wait for the server's access-log line, which must arrive shortly after the 2 s bound.
-	var line string
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	// The server's access-log line arrives once the 2 s bound ends the stream.
+	line := testwait.Until(t, "the server's access-log line after the 2 s stream bound", func() (string, bool) {
 		lines := accesslogtest.Lines(logged.String())
-		if len(lines) > 0 {
-			line = lines[0]
-			break
+		if len(lines) == 0 {
+			return "", false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if line == "" {
-		t.Fatalf("no access-log line arrived within 15s for a 2s stream bound")
-	}
+		return lines[0], true
+	})
 
 	// Drain the socket: the server dropped the connection, so the chunked body ends with no
 	// terminal chunk (`0\r\n\r\n`) and no `]` and newline before it.
@@ -1724,13 +1718,12 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	testwait.Receive(t, "first stream to make its first body write", w1.wrote)
 	testwait.Receive(t, "second stream to make its first body write", w2.wrote)
 
-	// Hold both streams for at least 30 ms while inspecting the pool's acquired count.
 	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+2 {
 		close(w1.release)
 		close(w2.release)
 		t.Fatalf("while two streams are paused mid-body: AcquiredConns=%d, want %d (base %d + 2)", got, baseAcquired+2, baseAcquired)
 	}
-	time.Sleep(30 * time.Millisecond)
+	testwait.Span(t, 30*time.Millisecond, "the streams stay paused for 30 ms so that stream_hold_ms, the server's own timing of each hold, has a known lower bound; no state of the server shows how long a hold lasted")
 
 	close(w1.release)
 	close(w2.release)
