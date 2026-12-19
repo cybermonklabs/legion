@@ -164,7 +164,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	for _, index := range retiredIndexes {
-		gone, err := retireIndex(ctx, conn, locking, index)
+		gone, err := retireIndex(ctx, conn, locking, index, s.afterRetiredIndexDrop)
 		dropped = append(dropped, gone...)
 		if err != nil {
 			return dropped, err
@@ -208,7 +208,7 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 // the build with "deadlock detected", leaving its index not valid. A build that starts between this
 // read and the drop's queueing can still meet that; the read makes the window the length of one
 // round trip rather than the drop's whole lock bound.
-func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex) (dropped []string, err error) {
+func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, afterDrop func(context.Context, string)) (dropped []string, err error) {
 	var stands, readable bool
 	err = conn.QueryRow(ctx, `select true, `+searchIndexReadable+`
 		from pg_index i join pg_class c on c.oid = i.indexrelid
@@ -240,12 +240,18 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return nil, err
 		}
 		dropped = append(dropped, index.qualified(index.name))
+		if afterDrop != nil {
+			afterDrop(ctx, index.qualified(index.name))
+		}
 	}
 	for _, leftover := range leftovers {
 		if err := dropRetiredIndex(ctx, conn, locking, index, leftover, "leftover of a concurrent rebuild"); err != nil {
 			return dropped, err
 		}
 		dropped = append(dropped, index.qualified(leftover))
+		if afterDrop != nil {
+			afterDrop(ctx, index.qualified(leftover))
+		}
 	}
 	return dropped, nil
 }

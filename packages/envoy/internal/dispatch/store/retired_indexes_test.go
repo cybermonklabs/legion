@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -553,6 +554,98 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	store.locking.IndexBuildTimeout = 0
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	}
+}
+
+// RetireIndexes reads the index builds of the table again before each drop, not once before the
+// first: its drop of the graph can wait out its lock bound before the leftover's drop is sent, and a
+// build that started in between would meet that drop queued behind it. So with the graph and a
+// leftover of it standing, and a session's concurrent build of another index of embeddings started
+// once the graph's drop has returned (afterRetiredIndexDrop) and left waiting for a writer,
+// RetireIndexes answers the graph dropped and, at once, ErrIndexRetirementDeferred naming the
+// leftover and the build's backend, with no lock timeout, and leaves the leftover and the build
+// alone; once the build has been cancelled, the next call drops the leftover. Control: read the
+// builds once, before the graph's drop, and the leftover's drop queues behind the build until its
+// lock bound.
+func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	requireRetiredGraphStands(t, store, "before the retirement")
+	const graph = "using hnsw (embedding vector_cosine_ops) where embedding is not null"
+	failUnderLockTimeout(t, store, "lock table embeddings in row exclusive mode", "create index concurrently embeddings_cosine_ccnew on embeddings "+graph)
+	if _, found := embeddingsIndexes(t, store)["embeddings_cosine_ccnew"]; !found {
+		t.Fatal("the failed build left no embeddings_cosine_ccnew, so the test has no second drop")
+	}
+	writer := connectForTest(t, ctx, store)
+	builder := connectForTest(t, ctx, store)
+	buildPID := builder.PgConn().PID()
+	built := make(chan error, 1)
+	var writing pgx.Tx
+	defer func() {
+		if writing != nil {
+			_ = writing.Rollback(context.Background())
+		}
+	}()
+	var hookReturned time.Time
+	store.afterRetiredIndexDrop = func(ctx context.Context, gone string) {
+		if gone != retiredGraph || writing != nil {
+			return
+		}
+		// The writer comes only now: held during the graph's drop, it would hold that drop up too.
+		var err error
+		if writing, err = writer.Begin(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writing.Exec(ctx, "lock table embeddings in row exclusive mode"); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := builder.Exec(ctx, "create index concurrently embeddings_build_probe on embeddings (content_hash)")
+			built <- err
+		}()
+		testwait.Until(t, "the build started between the drops to wait for the writer", func() (struct{}, bool) {
+			var found bool
+			err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_progress_create_index p
+				where p.pid = $1 and p.relid = 'public.embeddings'::regclass)`, buildPID).Scan(&found)
+			return struct{}{}, err == nil && found
+		})
+		hookReturned = time.Now()
+	}
+	store.locking.IndexBuildTimeout = 2 * time.Second
+	dropped, err := store.RetireIndexes(ctx)
+	if writing == nil {
+		t.Fatalf("RetireIndexes answered %q, %v without dropping the graph first, so no build started between the drops", dropped, err)
+	}
+	var timedOut *pgmigrate.LockTimeoutError
+	if !errors.Is(err, ErrIndexRetirementDeferred) || errors.As(err, &timedOut) || !slices.Equal(dropped, []string{retiredGraph}) ||
+		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", buildPID)) || !strings.Contains(err.Error(), "embeddings_cosine_ccnew") {
+		t.Fatalf("RetireIndexes with a build started between its drops answered %q, %v; want [%s] and ErrIndexRetirementDeferred naming the leftover and the build's pid %d, with no lock timeout", dropped, err, retiredGraph, buildPID)
+	}
+	if took := time.Since(hookReturned); took >= store.locking.IndexBuildTimeout {
+		t.Fatalf("RetireIndexes answered %v after the build started between its drops; want at once, before the leftover's drop's lock bound of %v", took, store.locking.IndexBuildTimeout)
+	}
+	if _, found := embeddingsIndexes(t, store)["embeddings_cosine_ccnew"]; !found {
+		t.Fatal("the leftover is gone while the build runs; want it left for a later try")
+	}
+	select {
+	case err := <-built:
+		t.Fatalf("the build of embeddings ended while the retirement deferred, with %v; want it still running", err)
+	default:
+	}
+	var cancelled bool
+	if err := store.Pool.QueryRow(ctx, "select pg_cancel_backend($1)", buildPID).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the build %d: %t, %v", buildPID, cancelled, err)
+	}
+	if err := <-built; err == nil {
+		t.Fatal("the cancelled build answered no error")
+	}
+	if err := writing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store.locking.IndexBuildTimeout = 0
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine_ccnew"}) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [public.embeddings_cosine_ccnew]", dropped, err)
 	}
 }
 
