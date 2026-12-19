@@ -241,6 +241,9 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 		{"dead_cleared",
 			func() error { return judgeDeadCleared(5000, 3) },
 			func() error { return judgeDeadCleared(5000, 4800) }},
+		{"dead_entries_gone", // runs the cleanup without INDEX_CLEANUP ON (cleanup-without-index-cleanup) (l)
+			func() error { return judgeDeadEntriesGone(5000, 0) },
+			func() error { return judgeDeadEntriesGone(5000, 4800) }},
 		{"btree_untouched", // rebuilds every index of the table (l)
 			func() error { return judgeBtreeUntouched(before, after) },
 			func() error {

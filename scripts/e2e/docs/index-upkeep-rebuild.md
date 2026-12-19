@@ -2,7 +2,7 @@
 
 `cf-rebuild` drives the server's index upkeep through its seventeen cases, (a) to (q) of Verification's `cf-rebuild` block, against actual `envoy-dispatch` processes built from the head.
 Each case makes its own tables in a schema `upkeep_proof` of a fresh migrated database, starts servers that name them in `DISPATCH_INDEX_UPKEEP_TABLES`, with the test hooks, a one-second pass, builds with no workers and 64 MB, and the fixed gauge, and judges what happened from its own reads.
-Those reads are `pg_index`, `pg_class`, the table's reloptions, `index_upkeep` and `index_upkeep_tables`, `pg_locks`, `pg_stat_activity`, `pg_stat_progress_create_index`, `pg_stat_user_tables`, and the server log's lines, read through the message constants of `indexupkeep/lines.go`.
+Those reads are `pg_index`, `pg_class`, the table's reloptions, `index_upkeep` and `index_upkeep_tables`, `pg_locks`, `pg_stat_activity`, `pg_stat_progress_create_index`, `pg_stat_user_tables`, case (l)'s count of the heap's `LP_DEAD` line pointers through `pageinspect`'s `heap_page_items`, and the server log's lines, read through the message constants of `indexupkeep/lines.go`.
 A server's own claim never decides a case alone: a rebuild line's OIDs are compared with `pg_class` read before and after it, a dropped leftover with the catalog after the next pass.
 
 ```bash
@@ -44,7 +44,7 @@ Case (o)'s read and case (i)'s restart need a login that may run programs; the s
 | (i) | `pg_cancel_backend` and `pg_terminate_backend` of a rebuild; a restart of PostgreSQL during a rebuild and during a slowed cleanup. | `cancel_not_failure`, `terminate_not_failure`, `restart_logged`, `leftover_dropped` |
 | (j) | A rebuild wait of 3 s against a transaction holding an older snapshot. | `failure_retried`, `leftover_dropped` |
 | (k) | Two servers with due cycles on two tables, slowed cleanups, and a third server that freezes every table beside the held rebuild; samples `pg_stat_activity`. | `freeze_beside`, `one_at_a_time` |
-| (l) | Grows the smallest of three HNSW indexes beside two btree indexes; a cleanup ended by a migration; the pause past an 8 s restart window after the next cycle's first rebuild. | `btree_untouched`, `all_rebuilt_first`, `dead_cleared`, `cleanup_rerun`, `stale_restarts` |
+| (l) | Grows the smallest of three HNSW indexes beside two btree indexes, and counts the heap's `LP_DEAD` line pointers after the cleanup, which a cleanup that skipped the indexes leaves and `n_dead_tup` does not count; a cleanup ended by a migration; the pause past an 8 s restart window after the next cycle's first rebuild. | `btree_untouched`, `all_rebuilt_first`, `dead_cleared`, `dead_entries_gone`, `cleanup_rerun`, `stale_restarts` |
 | (m) | One HNSW index named in `DISPATCH_TEST_INDEX_UPKEEP_RETIRED`; a server with no gauge file. | `retired_kept`, `no_gauge_once` |
 | (n) | A 5 s deadline and telemetry age under a disk guard that refuses every pass, then a failing gauge; two restarts while the harness holds the maintenance key, so each restarted server names what held the cycle from the record alone; and a fresh gauge that never answers with two restarts. | `warned_each_pass`, `ages_survive_restart`, `hold_survives_restart` |
 | (o) | A table with `parallel_workers` 2 rebuilt with two workers and a build memory of one GiB more than the server's `/dev/shm`. | `refusal_retried`, `leftover_dropped` |

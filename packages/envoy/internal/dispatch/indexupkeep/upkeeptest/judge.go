@@ -497,6 +497,18 @@ func judgeDeadCleared(before, after int64) error {
 	return nil
 }
 
+// judgeDeadEntriesGone: after the cleanup, the table's heap holds near zero LP_DEAD line pointers.
+// A vacuum that vacuums the indexes removes each dead tuple's index entries and then frees its
+// line pointer; one that skips them leaves each dead tuple it prunes as an LP_DEAD line pointer
+// whose index entries remain, which n_dead_tup does not count. The bound is dead_cleared's: the
+// dead tuples the cleanup could not yet remove may be pruned to LP_DEAD after it.
+func judgeDeadEntriesGone(deadBefore, lpDead int64) error {
+	if deadBefore == 0 || lpDead > deadBefore/20 {
+		return failed("dead_entries_gone", "%d LP_DEAD line pointers after the cleanup, of %d dead tuples before it", lpDead, deadBefore)
+	}
+	return nil
+}
+
 // judgeBtreeUntouched: a cycle rebuilds no btree index.
 func judgeBtreeUntouched(before, after TableState) error {
 	if moved := changed(before.Btree, after.Btree); len(moved) > 0 || len(before.Btree) == 0 {

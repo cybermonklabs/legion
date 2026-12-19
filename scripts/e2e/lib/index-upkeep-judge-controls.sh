@@ -51,6 +51,7 @@ controls=(
   "judgeFreezeBeside freeze_beside"
   "judgeAllRebuiltFirst all_rebuilt_first"
   "judgeDeadCleared dead_cleared"
+  "judgeDeadEntriesGone dead_entries_gone"
   "judgeBtreeUntouched btree_untouched"
   "judgeCleanupRerun cleanup_rerun"
   "judgeStaleRestarts stale_restarts"
