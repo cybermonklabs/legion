@@ -21,13 +21,14 @@
 --   sees the row.
 -- - dispatch_lock_event_session takes, for an event whose key derives from a session, the advisory
 --   lock on that session shared (pg_advisory_xact_lock_shared on hashtext('dispatch-session-key')
---   and the session's hashtext): a session's own event, an event of a conversation file, and a
---   references.published event that names a conversation file. Both key triggers run it in a
---   statement before any other lock and before the one that reads the key, so a row reads its key
---   after any placement or tie it waited on; a placement and a tie take the same lock exclusive,
---   before they lock any row (dispatch_lock_session_key, 20261219003942), so one that waited on an
---   insert re-keys the committed row. Taking it before the document's `for key share` keeps one
---   order of the two locks for every writer.
+--   and the session's hashtext): a session's own event, and through dispatch_share_session_key
+--   (20261218184331), as a document's own rows take it, an event of a conversation file and a
+--   references.published event that names one. Both key triggers run it in a statement before any
+--   other lock and before the one that reads the key, so a row reads its key after any placement or
+--   tie it waited on; a placement and a tie take the same lock exclusive before they write their row
+--   (dispatch_lock_session_key, 20261219002211 and 20261219002212), so one that waited on an insert
+--   re-keys the committed row. Taking it before the document's `for key share` keeps one order of
+--   the two locks for every writer.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
 -- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the
@@ -176,14 +177,15 @@ begin
     return;
   end if;
   if event_artifact_id is not null then
-    session := (select a.session_id from public.artifacts a where a.id = event_artifact_id);
+    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = event_artifact_id;
   elsif event_type = 'references.published' and event_payload ->> 'artifact_id' ~* uuid_form then
-    session := (select a.session_id from public.artifacts a where a.id = (event_payload ->> 'artifact_id')::uuid);
+    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a
+    where a.id = (event_payload ->> 'artifact_id')::uuid;
   else
     session := public.dispatch_session_subject_of_event(event_type, event_payload);
-  end if;
-  if session is not null then
-    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(session));
+    if session is not null then
+      perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(session));
+    end if;
   end if;
 end $$;
 revoke execute on function public.dispatch_lock_event_session(text, text, uuid, text, jsonb) from public;

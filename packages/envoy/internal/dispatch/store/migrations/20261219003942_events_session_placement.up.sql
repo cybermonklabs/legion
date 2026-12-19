@@ -26,51 +26,32 @@
 -- keep the key the session had: its key trigger reads the session under its snapshot, and the
 -- placement's re-key cannot see the uncommitted event. Such an event is a session's own, an event of
 -- one of its conversation files, or a references.published event that names one, and the copy
--- expiries of all three. dispatch_lock_session_key, run BEFORE each placement and tie, takes an
--- advisory lock on the session exclusive (pg_advisory_xact_lock on hashtext('dispatch-session-key')
--- and the session's hashtext), which dispatch_lock_event_session (20261219003933) takes shared in
--- each event key trigger before it locks any row or reads the key. So an insert that came first
--- makes the placement wait until it commits, and the placement's re-key then sees the event; a
--- placement that came first makes the insert wait, and the insert then reads the placed session. A
--- row lock `for key share` cannot do this: a first placement inserts the session's row, which no
--- insert of an event could lock beforehand, a tie inserts into session_owners, and a tie re-keys a
--- file's parties alone, a write that `for key share` does not wait on. The lock is the session's
--- alone, so it holds up no write of another session, and only a placement or a tie of that session
--- waits on an insert. The key-fill driver's repair pass (plan ledger H96) is the backstop for a
--- document's or an issue's move alone.
+-- expiries of all three. A placement and a tie take an advisory lock on the session exclusive before
+-- they write their row (dispatch_lock_session_key, 20261219002211 and 20261219002212), which
+-- dispatch_lock_event_session (20261219003933) takes shared in each event key trigger before it
+-- locks any row or reads the key. So an insert that came first makes the placement wait until it
+-- commits, and the placement's re-key then sees the event; a placement that came first makes the
+-- insert wait, and the insert then reads the placed session. A row lock `for key share` cannot do
+-- this: a first placement inserts the session's row, which no insert of an event could lock
+-- beforehand, a tie inserts into session_owners, and a tie re-keys a file's parties alone, a write
+-- that `for key share` does not wait on. The key-fill driver's repair pass (plan ledger H96) is the
+-- backstop for a document's or an issue's move alone.
 --
 -- dispatch_rekey_session_events runs both re-keys. Each trigger's argument names the column of the
--- written row that holds the session's id. The triggers here fire on agent_sessions before (the
--- lock) and after (the re-keys) a session's row is inserted with a project and an update that
--- changes its project, on the WHENs of dispatch_rekey_session_documents' triggers; session_owners'
--- (20261219003943) fire on a tie's insert, in a migration of its own so no migration transaction
--- holds one of the two tables' locks while it waits for the other's.
+-- written row that holds the session's id. The triggers here fire on agent_sessions after a session's
+-- row is inserted with a project and after an update that changes its project, on the WHENs of
+-- dispatch_rekey_session_documents' triggers; session_owners_rekey_events (20261219003943) fires on a
+-- tie's insert, in a migration of its own so no migration transaction holds one of the two tables'
+-- locks while it waits for the other's.
 --
 -- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin).
 --
--- This makes three functions and four triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
+-- This makes two functions and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
 -- the catalog write alone; it reads no row, and rewrites and refuses none. The release before places
 -- sessions as this one does, and each placement now re-keys the session's events. Rollback is an
 -- image rollback; the triggers stay.
-create function public.dispatch_lock_session_key() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
-as $$
-begin
-  perform pg_advisory_xact_lock(hashtext('dispatch-session-key'), hashtext(to_jsonb(new) ->> tg_argv[0]));
-  return new;
-end $$;
-revoke execute on function public.dispatch_lock_session_key() from public;
-grant execute on function public.dispatch_lock_session_key() to dispatch_app;
-
-create trigger agent_sessions_lock_session_key_placed before insert on public.agent_sessions
-	for each row when (new.project_key is not null)
-	execute function public.dispatch_lock_session_key('id');
-create trigger agent_sessions_lock_session_key_moved before update of project_key on public.agent_sessions
-	for each row when (old.project_key is distinct from new.project_key)
-	execute function public.dispatch_lock_session_key('id');
-
 create function public.dispatch_rekey_session_subject_events(session text) returns void
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
