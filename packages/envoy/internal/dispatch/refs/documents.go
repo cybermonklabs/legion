@@ -8,14 +8,15 @@ import (
 )
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
-// transaction that is about to delete the document's own row (api.removeArtifact): the
-// refs rows written from it, the rows it owes the re-index queues, the backoff its own mentions
-// were deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last
-// checked at (reference_excerpt_freshness), and the version they are owed whole at
-// (reference_excerpt_owed, OweExcerpts). None of them carries a foreign key to artifacts(id), so
-// each would outlive the document. Every one of them is keyed by the document's uuid
-// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id,
-// refs_result_forms_owed.id, refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
+// transaction that is about to delete the document's own row (api.removeArtifact, and api's
+// removeTestArtifact, the test hook's physical removal): the refs rows written from it, the rows
+// it owes the re-index queues, the backoff its own mentions were deferred under
+// (ClearExcerptBackoff's row), the version its mentions' excerpts were last checked at
+// (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
+// OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
+// document. Every one of them is keyed by the document's uuid (refs.from_id, refs_grammar_owed.id,
+// refs_forms_owed.id, refs_store_forms_owed.id, refs_result_forms_owed.id,
+// refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
 // reference_excerpt_backoff.artifact_id, reference_excerpt_freshness.artifact_id,
 // reference_excerpt_owed.artifact_id), and a document minted later at the same reference key is a
 // new uuid, so it inherits none of them: a row left here would sit unread rather than reach
@@ -23,12 +24,12 @@ import (
 //
 // What points AT the document is left where it stands: a removal is refused while another node
 // cites the document or a block of it (DocumentIsCited), and that test is read in this same
-// transaction. The indexers of other nodes take neither the issue's row nor this document's
-// room lock, so a citation committed after that test still lands. What its row then points at is
-// the reference key and not the row: that key resolves to nothing, until a later document of the
-// same title on the same issue mints it again, and the citation then reads as a citation of that
-// document, as a citation written outside Dispatch does; for a document that held nothing that is
-// accepted.
+// transaction; the test hook's removal reads no such test. The indexers of other nodes take
+// neither the issue's row nor this document's room lock, so a citation committed after that test
+// still lands. What its row then points at is the reference key and not the row: that key
+// resolves to nothing, until a later document of the same title on the same issue mints it again,
+// and the citation then reads as a citation of that document, as a citation written outside
+// Dispatch does; for a document that held nothing that is accepted.
 //
 // The queue rows are keyed by kind and id, and a document is owed under two kinds of the whole
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the

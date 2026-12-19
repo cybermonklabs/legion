@@ -110,6 +110,7 @@ import {
   TILES,
   testIdOf,
   trackBeforePress,
+  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -135,6 +136,7 @@ import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
+import { untilCountSettled } from "./live-socket-watch";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -169,11 +171,14 @@ function seeded(): Promise<DashboardSeed> {
   return seedDashboard(thisMain());
 }
 
-/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`): its
- *  key, and the ids of each phase's handoffs, oldest first. */
+/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`) and its
+ *  backlink count stored (`untilCountStored`): its key, and the ids of each phase's handoffs,
+ *  oldest first. */
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
   const key = await seedPhaseIssue(SEEDED_LEGION);
-  return { key, rounds: await writeRounds(key) };
+  const rounds = await writeRounds(key);
+  await untilCountStored(key);
+  return { key, rounds };
 }
 
 /** The name of the view the row has on: its pressed toggle's from 1280 px up, and the one
@@ -802,6 +807,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
+    // The cold load below counts every request it sends: a count of the issue stored during it
+    // would add the reads its notice sends.
+    await untilCountSettled(seed.key);
     const reads = watchApiRequests(page);
     await gotoIssue(page, presetPath(seed.key, "spec"));
     await expectLoadSettled(reads);
@@ -838,7 +846,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     ).toEqual([]);
     expect(
       beyondShell(reads.requests, shellRoutesOf(shell), shellPolls)
-        .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
+        .filter(
+          (sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored")
+        )
         .map((sent) => `${sent.method} ${sent.path}`),
       "the press on Dashboard sent reads R8 does not name"
     ).toEqual([]);

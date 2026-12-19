@@ -178,6 +178,24 @@ type Deps struct {
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
 	// Attributor does.
 	Attributor *delivery.Attributor
+	// BacklinkCounts is this process's definition of the issue's backlink count kept in the
+	// background (refs.BacklinkIdentity), which cmd/dispatch registers before the process serves
+	// and its identity timer keeps current: an issue read that reads a count (GET
+	// /api/v1/issues/{key} in any form but none, GET /api/v2/issues/{key} with
+	// include=referenced_by_count) answers the stored counts of the definition it holds at that
+	// read. Nil holds none, as every test server that is given none, and such a read then answers
+	// no stored count. A read only reads it. Under the test hooks alone, POST
+	// /api/v1/_test/backlink-sweep sweeps the definition it holds (refs.SweepBacklinksOnce), which
+	// registers one first where it holds none, and GET /api/v1/_test/backlink-owed reads what that
+	// definition still owes; no other route registers, refreshes or fills it.
+	BacklinkCounts *refs.BacklinkIdentity
+	// BacklinkSweepLeases is the lease pool of the backlink count's daily sweep, reserved for
+	// refs.RunBacklinkSweep (cmd/dispatch, startup_leases.go), through which POST
+	// /api/v1/_test/backlink-sweep takes that sweep's lease, under the test hooks alone. The hook
+	// and the daily sweep hold one lease, refs.BacklinkSweepLease, so the two never sweep at once;
+	// a try of the hook while the daily sweep runs holds a second connection of the pool for the
+	// take alone. Nil, as every test server that is given none, answers the hook TEST_HOOK_FAILED.
+	BacklinkSweepLeases duty.Leases
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
@@ -493,6 +511,11 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	// BacklinkCounts is the process's backlink count definition; see Deps.BacklinkCounts.
+	BacklinkCounts *refs.BacklinkIdentity
+	// BacklinkSweepLeases is the lease pool of the backlink count's daily sweep; see
+	// Deps.BacklinkSweepLeases.
+	BacklinkSweepLeases duty.Leases
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -686,6 +709,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		BacklinkCounts:           input.BacklinkCounts,
+		BacklinkSweepLeases:      input.BacklinkSweepLeases,
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
@@ -829,8 +854,8 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -855,22 +880,23 @@ type RouteMux interface {
 // websocket. The live socket takes a bearer as well as a cookie, so it runs under
 // decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
-// listening connection on the first of them, also on lifetime. lifetime is the process's own
-// context, cancelled when the server is shutting down (server.lifetime says what else it ends).
-// With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
-// connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler, every delivery a handler detached from its
-// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
-// ArmExit sets the deadline for agent subscriptions and queued publishes before the server
-// drains HTTP. Wait still joins the database work that prepares and settles delivery.
+// listening connection on the first of them, and the backlink count relay, which every
+// backlink_count subscription reads and which does the same, both also on lifetime. lifetime is
+// the process's own context, cancelled when the server is shutting down (server.lifetime says what
+// else it ends). With Deps.TestHooksEnabled and a Store, the server also holds the test hooks'
+// listening connection (test_hooks_fanout.go), started here, also on lifetime. The returned
+// Background's Wait blocks until every keyed write's handler, every delivery a handler detached
+// from its request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists)
+// have settled, and until the hub, every live socket (and every subscription it ran), the two
+// relays and the test hooks' listener have ended. Call it only after lifetime has been cancelled
+// and before the database pool closes. ArmExit sets the deadline for agent subscriptions and
+// queued publishes before the server drains HTTP. Wait still joins the database work that
+// prepares and settles delivery.
 //
-// Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
+// Register panics when lifetime is nil: the hub, the relays and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
-// built the server, and the returned wait would block for ever once an events subscription had
-// started the relay, or at once under the test hooks.
+// built the server, and the returned wait would block for ever once a subscription had started a
+// relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	return register(mux, lifetime, deps).background()
 }
@@ -944,7 +970,7 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, and for the comment lists' warm-up, then for every live socket and the
 // subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
+// hub's goroutines, the two relays' and the test hooks' listener. The detached work comes first
 // because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
 // IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
 // also have the NATS exit deadline, if supplied; no such deadline changes the database work this
@@ -957,6 +983,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
+	s.backlinkRelay.wait()
 	s.mentions.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
@@ -1135,11 +1162,11 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 		[]float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
 }
 
-// register is Register, answering the server it mounted, whose delivery hub and event stream
-// relay a test waits out before its database closes. It is also called with an empty Deps, as
+// register is Register, answering the server it mounted, whose delivery hub and relays a test
+// waits out before its database closes. It is also called with an empty Deps, as
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
 // not dial or read the nil Store: whatever reaches the database or the network starts later, from
-// a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
+// a handler, a relay's first subscriber or the hub's, or on a goroutine of its own, as the event
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
 // since a process has to be listening before another process calls a hook.
@@ -1169,10 +1196,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
-		liveEventsView: {resumes: true, start: s.startEventsView},
-		liveAgentView:  {start: s.startAgentView},
+		liveEventsView:        {resumes: true, start: s.startEventsView},
+		liveAgentView:         {start: s.startAgentView},
+		liveBacklinkCountView: {start: s.startBacklinkCountView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
+	s.backlinkRelay = newBacklinkCountRelay(s, lifetime)
 	s.takeBootMark()
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)

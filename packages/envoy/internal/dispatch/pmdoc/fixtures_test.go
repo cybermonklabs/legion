@@ -104,6 +104,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-in-list-nested-33-deep",
 		"ask-in-list-nested-8-deep", "ask-in-quotes-nested-16-deep", "ask-in-quotes-nested-60-deep",
 		"ask-opening-with-a-list", "ask-taking-several-answers", "ask",
+		"awaited-save-decision", "awaited-save-upload",
 		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",

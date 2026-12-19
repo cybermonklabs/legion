@@ -933,7 +933,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1061,7 +1061,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -2169,6 +2169,14 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	}
 	ctx := testwait.Context(t)
 	notListening := "no line " + strconv.Quote(listening) + " yet"
+	// A start that never serves leaves its process's database sessions behind: what it waits on,
+	// and the session holding that, is the cause the give-up's output alone does not show.
+	waitReturned := false
+	defer func() {
+		if !waitReturned {
+			p.logStartupDatabaseEvidence(t)
+		}
+	}()
 	var failed error
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
@@ -2197,8 +2205,90 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		_ = response.Body.Close()
 		return readWith("/healthz answered "+response.Status, p.Output), response.StatusCode == http.StatusOK && !exited()
 	})
+	waitReturned = true
 	return failed
 }
+
+// logStartupDatabaseEvidence reads the sessions of the process's database once
+// (startupDatabaseEvidenceSQL) and writes them as one line to the test's log and to stderr. It reads
+// on a connection of its own under testwait.CleanupShare: a health wait that gave up has spent its
+// context, and the cleanups still need the rest of the margin. The stderr copy survives Go's alarm,
+// which prints no running test's log.
+func (p *dispatchProcess) logStartupDatabaseEvidence(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+	defer cancel()
+	var sessions string
+	read := horizontest.Dialed(p.databaseURL).QueryRow(ctx, startupDatabaseEvidenceSQL).Scan(&sessions)
+	exited := false
+	select {
+	case <-p.Exited:
+		exited = true
+	default:
+	}
+	line := fmt.Sprintf("startup-database-evidence test=%q process_pid=%d port=%d listening=%t exited=%t",
+		t.Name(), p.Cmd.Process.Pid, p.port, strings.Contains(p.Output.String(), p.listeningLine()), exited)
+	if read != nil {
+		line += fmt.Sprintf(" read_error=%q", read.Error())
+	} else {
+		line += " sessions=" + sessions
+	}
+	t.Log(line)
+	_, _ = fmt.Fprintln(os.Stderr, line)
+}
+
+// startupDatabaseEvidenceSQL is one read of the database's backends but its own: the backends that
+// wait (pg_blocking_pids) and those they wait behind first, then every backend that is not idle,
+// each with its state, transaction, wait event, statement and locks. Its limits keep the line
+// bounded. The wait event is reported beside the lock queue, never decided on (lockwaittest).
+const startupDatabaseEvidenceSQL = `
+	with activity as materialized (
+		select a.*, pg_catalog.pg_blocking_pids(a.pid) as blocking_pids
+		from pg_catalog.pg_stat_activity a
+		where a.datname = current_database() and a.pid <> pg_catalog.pg_backend_pid()
+	), blockers as (
+		select distinct unnest(blocking_pids) as pid from activity
+	), selected as (
+		select a.*, exists (select from blockers b where b.pid = a.pid) as is_blocker
+		from activity a
+		order by cardinality(a.blocking_pids) > 0 desc,
+			exists (select from blockers b where b.pid = a.pid) desc,
+			a.state is distinct from 'idle' desc, a.pid
+		limit 32
+	)
+	select pg_catalog.jsonb_build_object(
+		'observed_at', pg_catalog.clock_timestamp(),
+		'database', current_database(),
+		'backend_count', (select count(*) from activity),
+		'backend_limit', 32, 'locks_per_backend_limit', 32, 'query_character_limit', 1024,
+		'backends', coalesce((
+			select jsonb_agg(jsonb_build_object(
+				'pid', a.pid, 'application_name', a.application_name,
+				'backend_start', a.backend_start, 'state', a.state, 'state_change', a.state_change,
+				'xact_start', a.xact_start, 'backend_xid', a.backend_xid::text,
+				'backend_xmin', a.backend_xmin::text, 'query_start', a.query_start,
+				'wait_event_type', a.wait_event_type, 'wait_event', a.wait_event,
+				'pg_blocking_pids', a.blocking_pids, 'is_blocker', a.is_blocker,
+				'query', left(a.query, 1024), 'query_characters', length(a.query),
+				'lock_count', (select count(*) from pg_catalog.pg_locks l where l.pid = a.pid),
+				'locks', coalesce((
+					select jsonb_agg(to_jsonb(held) order by held.granted, held.locktype, held.mode)
+					from (
+						select l.locktype, l.mode, l.granted, l.database as database_oid,
+							l.relation as relation_oid,
+							case when l.database = (select oid from pg_catalog.pg_database where datname = current_database())
+								then l.relation::regclass::text end as relation,
+							l.page, l.tuple, l.virtualxid, l.transactionid::text,
+							l.classid, l.objid, l.objsubid, l.virtualtransaction, l.waitstart
+						from pg_catalog.pg_locks l where l.pid = a.pid
+						order by l.granted, l.locktype, l.mode, l.relation, l.classid, l.objid
+						limit 32
+					) held
+				), '[]'::jsonb)
+			) order by cardinality(a.blocking_pids) > 0 desc, a.is_blocker desc, a.pid)
+			from selected a
+		), '[]'::jsonb)
+	)::text`
 
 // exitCause is the reason a process that exited before it was healthy gives in its output: the
 // first line where Postgres refused it a connection for too many clients, with what the server

@@ -292,14 +292,20 @@ function servedByTheRun(
 /**
  * The query member of `GET /api/v1/issues/{key}` that asks Dispatch to count none of the issue's
  * backlinks. The dispatch CLI reads every issue with `referenced_by_count=none`
- * (`DispatchClient.getIssue`, envoy-client's dispatch-http.ts). A Dispatch whose api package
- * declares `issueReadCountsBacklinks` (packages/envoy/internal/dispatch/api/issue_queries.go)
- * answers that read as the read without it, with `referenced_by_count` null, and refuses any other
- * value, an empty one, or the key given twice, 400 INVALID_QUERY; an older Dispatch ignores the
- * member and answers the read without it. The capture holds the issue read without it
- * (planning-capture.ts planningReads), so the stand-in answers either form from that read
- * (`issueReadForm`), as the Dispatch served at the case's time does (DispatchReplay
- * `issueReadCounts`).
+ * (`DispatchClient.getIssue`, envoy-client's dispatch-http.ts), and with no other value. A
+ * Dispatch whose api package declares the route's parser of the member
+ * (packages/envoy/internal/dispatch/api/issue_queries.go) answers `none` as the read without it,
+ * with `referenced_by_count` null. That parser is `parseBacklinkCountForm`, or at the commits
+ * before it `issueReadCountsBacklinks`. `issueReadCountsBacklinks` takes `none` alone and refuses
+ * any other value, an empty one, or the key given twice, 400 INVALID_QUERY.
+ * `parseBacklinkCountForm` also takes `stored` and `stored_or_live`, which read the count Dispatch
+ * keeps in the background, and refuses the rest 400 INVALID_QUERY in words of its own. An older
+ * Dispatch ignores the member and answers the read without it. The capture holds the issue read
+ * without it (planning-capture.ts planningReads), so the stand-in answers the read without the
+ * member, and with `none`, from that read (`issueReadForm`), as the Dispatch served at the case's
+ * time does (DispatchReplay `issueReadCounts`). Where that Dispatch reads the member, the
+ * stand-in refuses every other value 400 INVALID_QUERY in `issueReadCountsBacklinks`'s words,
+ * `stored` and `stored_or_live` among them, since no capture holds the kept count.
  */
 const REFERENCED_BY_COUNT = "referenced_by_count";
 

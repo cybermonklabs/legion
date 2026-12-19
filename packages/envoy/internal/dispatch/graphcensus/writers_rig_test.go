@@ -55,13 +55,18 @@ type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
+	// hooks is the same API with its test hooks mounted (Deps.TestHooksEnabled), for the writers
+	// of the register that are hooks' (setNodeVisibility, removeTestArtifact); the rig's own server
+	// mounts none, as a deployment's does not.
+	hooks http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
 	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
+	// the session's reply answers, and the document the removal, or the test hook's removal,
+	// removes.
 	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
 }
 
@@ -181,6 +186,11 @@ func newWritersRig(t *testing.T) *writersRig {
 	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
 	t.Cleanup(rig.release)
 	rig.handler = mux
+	hooked := deps
+	hooked.TestHooksEnabled = true
+	hooks := http.NewServeMux()
+	t.Cleanup(api.Register(hooks, t.Context(), hooked).Wait)
+	rig.hooks = hooks
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
 	return rig
 }
@@ -190,12 +200,18 @@ func newWritersRig(t *testing.T) *writersRig {
 // answer is want, and answers the body.
 func (r *writersRig) request(t *testing.T, method, target string, body any, login string, want int) []byte {
 	t.Helper()
-	return r.requestForRun(t, "", method, target, body, login, want)
+	return r.requestTo(t, r.handler, "", method, target, body, login, want)
 }
 
 // requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
 // made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
+	t.Helper()
+	return r.requestTo(t, r.handler, run, method, target, body, login, want)
+}
+
+// requestTo is requestForRun sent to handler: the rig's server, or its test hooks' (hooks).
+func (r *writersRig) requestTo(t *testing.T, handler http.Handler, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -212,7 +228,7 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 		request.Header.Set(contracts.GoingRunHeader, run)
 	}
 	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request)
 	if response.Code != want {
 		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
 	}

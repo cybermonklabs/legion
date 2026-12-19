@@ -64,7 +64,11 @@
 # dev sign-in sets and the server's origin; the first and the second person each mint a personal
 # token with that cookie (POST /api/v1/me/agent-tokens), which the run revokes when it ends. The
 # agent bearer writes both issues and the verification documents, and closes both issues when the
-# run ends, also when a check fails. Each unmet input is exit 2.
+# run ends, also when a check fails. Each unmet input is exit 2. The server mounts its test hooks
+# (DISPATCH_TEST_HOOKS=1, as e2e/run-server.sh starts every server, `bun run dispatch:local`'s
+# among them): before C4 reads the backlink counts of the issue and the twin, the run waits, for at
+# most 60 s, until the server's count kept in the background owes neither of them a count, which a
+# test hook answers (GET /api/v1/_test/backlink-owed), and fails naming each issue still owed then.
 #
 # The first line is `PASS: node-visibility.sh the catalogue holds its ten kinds`, read before any
 # lens is written. Each passing check prints `PASS: <section> <what>`; the first failing one prints
@@ -83,15 +87,15 @@ usage() {
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          DEV_SIGNIN_LOGIN=alice node-visibility.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
-       mount its dev sign-in route, as `bun run dispatch:local` does, for DEV_SIGNIN_LOGIN, for bob
-       and for a third login of the run's own)
+       mount its dev sign-in route for DEV_SIGNIN_LOGIN, for bob and for a third login of the run's
+       own, and its test hooks, DISPATCH_TEST_HOOKS=1, as `bun run dispatch:local` does)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_env DISPATCH_URL PROJECT DEV_SIGNIN_LOGIN
-require_commands cmp curl jq sed tr
+require_commands cmp curl jq sed sleep tr
 read_bearer
 
 readonly driver=node-visibility.sh
@@ -343,6 +347,41 @@ same_answer() {
   cmp -s "$work/substituted.json" "$work/$1.json"
 }
 
+# owed_wait SECTION KEY…: waits until the server's backlink count kept in the background owes none
+# of the issues KEY… a count, for at most $owed_deadline seconds, and fails SECTION naming each it
+# still owes then. An issue read with no form answers the stored count where one is stored, which
+# the server's worker stores some time after each write that moves it commits, so a count read
+# straight after the writes could be one that does not hold them yet. The test hooks' read
+# answers whether the count waits on anything: a mark of the issue left to count, or any raw mark
+# not yet taken, which can name the issue through a node it was written on.
+readonly owed_deadline=60
+owed_wait() {
+  local section="$1" owed_key answer started=$SECONDS
+  local -a owed
+  shift
+  while true; do
+    owed=()
+    for owed_key in "$@"; do
+      request agent GET "/api/v1/_test/backlink-owed?issue=$(q "$owed_key")"
+      want_status 200 "$section" "read whether the server's backlink count owes $owed_key a count (GET /api/v1/_test/backlink-owed, a test hook a server mounts under DISPATCH_TEST_HOOKS=1)"
+      answer="$(jq -r '.owed' "$work/body")" || fail "$section" "read whether the server's backlink count owes $owed_key a count" "unreadable: $(body)"
+      case "$answer" in
+        false) ;;
+        true) owed+=("$owed_key") ;;
+        *) fail "$section" "read whether the server's backlink count owes $owed_key a count" "owed is $answer: $(body)" ;;
+      esac
+    done
+    if [[ "${#owed[@]}" -eq 0 ]]; then
+      pass "$section" "the server's backlink count owes none of $* a count, after $((SECONDS - started)) s"
+      return
+    fi
+    ((SECONDS - started < owed_deadline)) ||
+      fail "$section" "the server's backlink count owes none of $* a count within $owed_deadline s" \
+        "after $((SECONDS - started)) s it still owes ${owed[*]} a count"
+    sleep 0.5
+  done
+}
+
 # --- the catalogue ------------------------------------------------------------------------------
 
 seeded_catalogue
@@ -523,6 +562,7 @@ done
 
 # --- C4: the references of each public neighbour, with its backlink count -----------------------
 
+owed_wait C4 "$key" "$twin_key"
 for name in issue spec tradeoff inversion check comment; do
   case "$name" in
     issue) address="dispatch://$key" twin_address="dispatch://$twin_key" ;;

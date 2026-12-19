@@ -52,14 +52,18 @@ type SentStatements struct {
 // that failed while it ran. ResultBytes is the bytes of the data rows the server answered for it:
 // the whole DataRow messages, each with its type byte and length, as they crossed the wire, of
 // every row it sent before the statement completed or failed. A statement that answers no row,
-// as a write without returning does, has none.
+// as a write without returning does, has none. ParameterTypes is the type oid of each parameter
+// the Parse of a prepared statement named, 0 where it named none and the server inferred the
+// type: a statement that names a type the server could not infer from its text alone still
+// plans with those types. A simple query has none.
 type SentStatement struct {
-	SQL         string
-	Failed      bool
-	Code        string
-	ResultBytes int
-	formats     []int16
-	values      [][]byte
+	SQL            string
+	Failed         bool
+	Code           string
+	ResultBytes    int
+	ParameterTypes []uint32
+	formats        []int16
+	values         [][]byte
 }
 
 // Text is the index'th value bound to s, as text: a text value's bytes are the same in either
@@ -187,8 +191,9 @@ type sent struct {
 	name string
 	// statement is a Bind's prepared statement.
 	statement string
-	// query is a Parse's SQL or a simple query's text.
+	// query is a Parse's SQL or a simple query's text, and types a Parse's parameter types.
 	query string
+	types []uint32
 	// object is a Close's or a Describe's object type: 'S' a statement, 'P' a portal.
 	object  byte
 	formats []int16
@@ -225,12 +230,19 @@ type sendingConn struct {
 	waiting    []sent
 	discarding bool
 	copying    bool
-	prepared   map[string]string
+	prepared   map[string]preparedStatement
 	portals    map[string]SentStatement
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]preparedStatement{}, portals: map[string]SentStatement{}}
+}
+
+// preparedStatement is a statement the server acknowledged preparing: its SQL and the parameter
+// types its Parse named.
+type preparedStatement struct {
+	query string
+	types []uint32
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -372,7 +384,7 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a Parse that does not decode: %v", err))
 			return
 		}
-		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query})
+		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, types: append([]uint32(nil), parse.ParameterOIDs...)})
 	case 'B':
 		var bind pgproto3.Bind
 		if err := bind.Decode(body); err != nil {
@@ -470,15 +482,15 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	case kind == 'Z':
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
-		c.prepared[head.name] = head.query
+		c.prepared[head.name] = preparedStatement{query: head.query, types: head.types}
 		c.done()
 	case kind == '2' && head.kind == 'B':
-		query, known := c.prepared[head.statement]
+		prepared, known := c.prepared[head.statement]
 		if !known {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
-		c.portals[head.name] = SentStatement{SQL: query, formats: head.formats, values: head.values}
+		c.portals[head.name] = SentStatement{SQL: prepared.query, ParameterTypes: prepared.types, formats: head.formats, values: head.values}
 		c.done()
 	case kind == '3' && head.kind == 'C':
 		if head.object == 'S' {

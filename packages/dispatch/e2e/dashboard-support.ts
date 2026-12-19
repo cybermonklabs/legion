@@ -5,6 +5,7 @@
  *  press the phase track read before the press. */
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { getIssueStoredCount } from "./api";
 import {
   type DashboardSeed,
   type HandoffPhase,
@@ -137,13 +138,19 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
-/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue,
- *  its open asks, its handoffs, its Legion state, the reader's unread replies of the issue with
- *  no `limit`, the own route of each thread drawn, the decisions and the Changes' comments of
- *  the decisions document, the results and the coverage, the batched reference targets, and a
- *  picture's version with the summary. Where main holds the tree read, the issue's tree. R8
- *  names one set of reads for both pages. */
-export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
+/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue
+ *  (carrying exactly the mounting page's `referenced_by_count` form: `stored_or_live` on today's
+ *  page, `stored` on the new page), its open asks, its handoffs, its Legion state, the reader's
+ *  unread replies of the issue with no `limit`, the own route of each thread drawn, the decisions
+ *  and the Changes' comments of the decisions document, the results and the coverage, the batched
+ *  reference targets, and a picture's version with the summary. Where main holds the tree read,
+ *  the issue's tree. */
+export function namedByR8(
+  seed: DashboardSeed,
+  method: string,
+  sent: URL,
+  countForm: "stored" | "stored_or_live"
+): boolean {
   if (method !== "GET") return false;
   const issue = `/api/v1/issues/${seed.key}`;
   const query = [...sent.searchParams]
@@ -153,6 +160,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
+      return query === `referenced_by_count=${countForm}`;
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
@@ -238,6 +246,23 @@ export function newestOf(rounds: RoundIds, step: Step): string {
 /** Every handoff `rounds` holds of `step`'s phase but the newest, oldest first. */
 export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
   return idsOf(rounds, step).slice(0, -1);
+}
+
+/** How long a row waits for the worker to store its issue's backlink count before its page loads. */
+const COUNT_STORED_TIMEOUT_MS = 15_000;
+
+/** Waits until the worker has stored the backlink count of `key`, read through the issue read's
+ *  `stored` form, and fails the running row by name at the bound. A page that loads an issue with
+ *  a stored count draws that number from its first read and from its subscription's first frame,
+ *  so it sends no second read of the issue; a freshly seeded issue's first count lands about a
+ *  second after the load and brings that read. */
+export async function untilCountStored(key: string): Promise<void> {
+  await expect
+    .poll(async () => (await getIssueStoredCount(key)).referenced_by_count ?? null, {
+      message: `${test.info().title}: the worker did not store ${key}'s backlink count within ${COUNT_STORED_TIMEOUT_MS} ms`,
+      timeout: COUNT_STORED_TIMEOUT_MS,
+    })
+    .not.toBeNull();
 }
 
 /** Fails unless `reads`, watched from the navigation until the load settled, sent each read of

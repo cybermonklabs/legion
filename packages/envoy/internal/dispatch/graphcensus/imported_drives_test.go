@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -53,8 +52,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
 	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
 	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
-	// requirement, and the constraint under that issue.
-	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	// requirement, and the constraint under that issue; and what the visibility hook's drive readies
+	// for itself, the constraint under the rig's issue whose visibility it restates.
+	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint, restated string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -256,6 +256,32 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
 		},
 	}, {
+		// The test hook's physical removal (POST /api/v1/artifacts/{id}/_test/remove, on the rig's
+		// test hooks) of a document of the issue, made just before by typing a title, with alice's
+		// trade-off lens on it: its node stated gone, which the term artifact_removed counts, and
+		// the lens, stale once the row it recorded is deleted, stated gone in the removal's own write
+		// of the stale lenses on the document (refs.StaleLensesOn), whose state tuple the term lens
+		// counts.
+		Name: "api/artifact_removal_hook.go#removeTestArtifact", Database: r.database,
+		Sites: []string{"api/artifact_removal_hook.go#removeTestArtifact", "api/server.go#appendCausingEvent"},
+		Ready: func(t *testing.T) {
+			removable := decoded[struct {
+				Artifact model.Artifact `json:"artifact"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
+				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact
+			r.removable = removable.ID
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
+				"on": "dispatch://" + r.issue + "/artifact/" + removable.Slug, "kind": "trade-off",
+			}, "alice", http.StatusCreated)
+		},
+		Drive: func(t *testing.T) {
+			r.requestTo(t, r.hooks, "", http.MethodPost, "/api/v1/artifacts/"+r.removable+"/_test/remove", nil, "alice", http.StatusNoContent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},
+			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
+		},
+	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
 		// event it appends after it.
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
@@ -372,6 +398,32 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}
 		},
 		Counts: newBlockCounted,
+	}, {
+		// The test hook that restates a node's visibility, here that of a constraint the drive
+		// writes under the issue first (a kind the store takes at either visibility), to the
+		// visibility it does not have: it writes the node again and appends that one attribute.
+		Name: "api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility", Database: r.database,
+		Sites: []string{"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility"},
+		Ready: func(t *testing.T) {
+			restated = decoded[struct {
+				ID string `json:"id"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/constraints",
+				map[string]any{"standard": "RFC 9111", "reference": "section 4"}, "alice", http.StatusCreated)).ID
+		},
+		Drive: func(t *testing.T) {
+			var visibility string
+			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'constraint' and id = $1`, restated).Scan(&visibility); err != nil {
+				t.Fatalf("read the visibility of the constraint's node: %v", err)
+			}
+			next := graphstore.VisibilityAuthor
+			if visibility == graphstore.VisibilityAuthor {
+				next = graphstore.VisibilityProject
+			}
+			r.requestTo(t, r.hooks, "", http.MethodPost, "/api/v1/_test/node-visibility", map[string]any{
+				"kind": graphstore.KindConstraint, "id": restated, "visibility": next,
+			}, "alice", http.StatusNoContent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindConstraint, graphstore.AttributeVisibility}: {graphstore.KindConstraint}},
 	}, {
 		// A run of the command bar alice asks under the issue's project: its interaction node,
 		// written before its going_requests row, and its one frame, the no-model error the answer
@@ -608,108 +660,4 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
 	}}, askDrives(t, r)...)
-}
-
-// The terms that count what several drives here append: a block a version states afresh, with its
-// two base attributes, its in_document and its part_of, which the term block counts; a session's
-// node with its two base attributes, made by the first write that records the session, which the
-// term session counts; a run's interaction node, with its base attributes, its words, ends_at and
-// source values and its authored_by, which the term interaction counts, and the one frame value of
-// the run's terminal frame, which the term frame counts; a lens of alice's with its verdict and a
-// finding under it, which the terms lens and lens_finding count; who asked an ask, which the term
-// ask_opened counts beside the ask's other facts its create states; and a session's follow of an
-// ask, which the term ask_follower counts.
-var (
-	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
-	}
-	sessionNodeCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-		{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-	}
-	runNodeCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindInteraction, graphstore.AttributeVisibility}: {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeState}:      {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeProject}:    {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeWords}:      {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeEndsAt}:     {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeSource}:     {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:     {graphstore.KindInteraction},
-		{graphstore.KindInteraction, graphstore.AttributeFrame}:      {graphstore.AttributeFrame},
-	}
-	lensCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindLens, graphstore.AttributeVisibility}: {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.AttributeState}:      {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.AttributeProject}:    {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.TuplePartOf}:         {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.TupleHasKind}:        {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.AttributeVerdict}:    {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.AttributeArtifactID}: {graphstore.KindLens},
-		{graphstore.KindLens, graphstore.TupleAuthoredBy}:     {graphstore.KindLens},
-	}
-	findingCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"lens_finding"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"lens_finding"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"lens_finding"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"lens_finding"},
-		{refs.BlockNodeKind, graphstore.AttributeText}:       {"lens_finding"},
-		{refs.BlockNodeKind, graphstore.TupleAuthoredBy}:     {"lens_finding"},
-	}
-	askAuthorCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindAsk, graphstore.TupleAuthoredBy}: {"ask_opened"},
-	}
-	followCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindAsk, graphstore.TupleFollowedBy}: {"ask_follower"},
-	}
-	// What a person's answer of an ask states on its node, which the term answer counts, and what
-	// a resolution states, which the term ask_resolved counts.
-	answerCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindAsk, graphstore.TupleAnswerState}: {"answer"},
-		{graphstore.KindAsk, graphstore.TupleAnswer}:      {"answer"},
-		{graphstore.KindAsk, graphstore.TupleSelected}:    {"answer"},
-		{graphstore.KindAsk, graphstore.TupleAnsweredAt}:  {"answer"},
-		{graphstore.KindAsk, graphstore.TupleAnsweredBy}:  {"answer"},
-		{graphstore.KindAsk, graphstore.TupleDecidedBy}:   {"answer"},
-	}
-	resolutionCounted = map[graphcensus.StoredKind][]string{
-		{graphstore.KindAsk, graphstore.TupleAnswerState}: {"ask_resolved"},
-		{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
-	}
-)
-
-// changedByRunCounted is what a write made for a run appends of the node of kind it changed and
-// moved nothing else of: the changed_by_run into the run's interaction, which the term interaction
-// counts.
-func changedByRunCounted(kind string) map[graphcensus.StoredKind][]string {
-	return map[graphcensus.StoredKind][]string{{kind, graphstore.TupleChangedByRun}: {graphstore.KindInteraction}}
-}
-
-// objectNodeCounted is what a create of an issue, a document, an ask or a message of a project
-// appends of the object's node: its visibility, its state and its project, which the term of its
-// kind counts.
-func objectNodeCounted(kind string) map[graphcensus.StoredKind][]string {
-	return map[graphcensus.StoredKind][]string{
-		{kind, graphstore.AttributeVisibility}: {kind},
-		{kind, graphstore.AttributeState}:      {kind},
-		{kind, graphstore.AttributeProject}:    {kind},
-	}
-}
-
-// merged is every kind each of counts holds, its terms joined where two hold one kind.
-func merged(counts ...map[graphcensus.StoredKind][]string) map[graphcensus.StoredKind][]string {
-	joined := map[graphcensus.StoredKind][]string{}
-	for _, count := range counts {
-		for kind, terms := range count {
-			for _, term := range terms {
-				if !slices.Contains(joined[kind], term) {
-					joined[kind] = append(joined[kind], term)
-				}
-			}
-		}
-	}
-	return joined
 }

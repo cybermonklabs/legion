@@ -18,6 +18,10 @@ type serverLiveState struct {
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
+	// backlinkRelay sends every backlink_count subscription of this process its frames
+	// (backlink_count_relay.go), on every server register mounts: it starts its listening
+	// connection on the first of them to subscribe and stops it with the last.
+	backlinkRelay *backlinkCountRelay
 	// testHooks carries every test hook to every process serving the database
 	// (test_hooks_fanout.go); nil without Deps.TestHooksEnabled, and on a server with no Store,
 	// which shares nothing with another process and runs a hook on itself.

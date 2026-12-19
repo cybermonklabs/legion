@@ -158,14 +158,19 @@ type issueArtifactsQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// issueReadQuery is GET /api/v1/issues/{key}'s query.
+// issueReadQuery is GET /api/v1/issues/{key}'s query: the form of the issue's backlink count the
+// read asks for, and as_of.
 type issueReadQuery struct {
+	// ReferencedByCount is the form of the issue's backlink count the read asks for. Absent, the
+	// read answers the count kept in the background (refs, backlink_store.go) of this build's
+	// definition, or the live count where none is stored; `stored_or_live` answers the same;
+	// `stored` answers the stored count, or null where none is stored, and sends no count
+	// statement; and `none` reads no count and answers null.
+	// Any other value, an empty one or the key given twice is 400 INVALID_QUERY.
+	// At a cut it changes nothing: the answer leaves the count out either way.
+	ReferencedByCount string `query:"referenced_by_count" enum:"none,stored,stored_or_live"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
-	// ReferencedByCount, `none`, reads no count of the issue's backlinks, and the answer's
-	// referenced_by_count is null (issueReadCountsBacklinks); absent, the read counts them. Any
-	// other value, an empty one or a repeat is 400 INVALID_QUERY.
-	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
 }
 
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
