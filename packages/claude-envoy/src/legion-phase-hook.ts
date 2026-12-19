@@ -309,6 +309,10 @@ export interface BackgroundReading {
   /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
    * have started a background task that only the next `Stop` can see. */
   readonly toolSince: boolean
+  /** The moment a turn end that carries no task list (`StopFailure`, an operator's stop) kept
+   * `backgroundWork` true with no `Stop` since. A `Stop` reads the tasks afresh and drops it; past
+   * the safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`) the work it kept no longer holds. */
+  readonly retainedSince?: number
   /**
    * The background tasks the worker's own calls started whose result has not yet reached it. A
    * task that ends inside the turn that started it is gone from that turn's `${background_tasks}`,
@@ -355,6 +359,7 @@ const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
+  retainedSince: z.number().optional(),
   unreported: z
     .array(
       z.object({
@@ -427,7 +432,12 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
     backgroundReading: reading.success
       ? {
-          ...reading.data,
+          generation: reading.data.generation,
+          backgroundWork: reading.data.backgroundWork,
+          toolSince: reading.data.toolSince,
+          ...(reading.data.retainedSince === undefined
+            ? {}
+            : { retainedSince: reading.data.retainedSince }),
           unreported: (reading.data.unreported ?? []).map((task) => ({
             id: task.id,
             ...(task.owedSince === undefined ? {} : { owedSince: task.owedSince }),
@@ -465,6 +475,9 @@ export function writePhaseStallRecord(
                 generation: keys.backgroundReading.generation,
                 backgroundWork: keys.backgroundReading.backgroundWork,
                 toolSince: keys.backgroundReading.toolSince,
+                ...(keys.backgroundReading.retainedSince === undefined
+                  ? {}
+                  : { retainedSince: keys.backgroundReading.retainedSince }),
                 ...(keys.backgroundReading.unreported.length > 0
                   ? { unreported: keys.backgroundReading.unreported }
                   : {}),
@@ -582,6 +595,26 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * or may have, and a task whose result the worker is still owed. */
   const reportedWork = (r: Omit<BackgroundReading, "generation">): boolean =>
     r.backgroundWork || r.unreported.length > 0
+  /** `r` with every bound that has passed by `at` applied, or `r` itself where none has: each owed
+   * task past its bound dropped (`expired`), and the background work a turn end without a task
+   * list kept dropped once its safety bound passes, with a warning. */
+  const settleReading = (
+    r: Omit<BackgroundReading, "generation">,
+    at: number,
+  ): Omit<BackgroundReading, "generation"> => {
+    const unreported = expired(r.unreported, at)
+    const lapsed = r.retainedSince !== undefined && at >= r.retainedSince + safetyBound
+    if (lapsed) {
+      deps.log.warn(
+        "legion: background work a turn end without a task list kept was confirmed by no Stop within the longest a background task may run; it no longer holds the working copy",
+        { boundMs: safetyBound },
+      )
+    }
+    if (!lapsed && unreported.length === r.unreported.length) return r
+    return lapsed
+      ? { backgroundWork: false, toolSince: r.toolSince, unreported }
+      : { ...r, unreported }
+  }
   const now = deps.now ?? Date.now
   const unreportedBound = deps.unreportedTaskBoundMs ?? UNREPORTED_TASK_BOUND_MS
   const safetyBound = deps.unlistedTaskSafetyBoundMs ?? UNLISTED_TASK_SAFETY_BOUND_MS
@@ -622,29 +655,32 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     clearTimeout(owedTimer)
     owedTimer = undefined
   }
-  /** Arms the one timer that ends the earliest owed task's bound of the claim's own launch, and
-   * answers it: what the task held is dropped and a report goes, since no turn may come whose
-   * `Stop` would carry it. It arms nothing before the claim is known, nor for a reading of another
-   * launch, which `readingOf` reads as none: the boot arms it once the claim registers. */
+  /** Arms the one timer that ends the earliest bound of the claim's own launch, an owed task's or
+   * the background work a turn end without a task list kept, and answers it: what that held is
+   * dropped and a report goes, since no turn may come whose `Stop` would carry it. It arms nothing
+   * before the claim is known, nor for a reading of another launch, which `readingOf` reads as
+   * none: the boot arms it once the claim registers. */
   const armOwedBound = (): void => {
     dropOwedBound()
     const claim = deps.claim()
     if (closed || claim === undefined) return
-    const due = readingOf(claim).unreported.flatMap((task) => {
+    const current = readingOf(claim)
+    const due = current.unreported.flatMap((task) => {
       const until = dueOf(task)
       return until === undefined ? [] : [until]
     })
+    if (current.retainedSince !== undefined) due.push(current.retainedSince + safetyBound)
     if (due.length === 0) return
     owedTimer = setTimeout(
       () => {
         owedTimer = undefined
-        const current = deps.claim()
-        if (closed || current === undefined) return
-        const before = readingOf(current)
-        const unreported = expired(before.unreported, now())
-        if (unreported.length !== before.unreported.length) {
-          keepReading(current, { ...before, unreported })
-          void sendActivity(current, reportedWork(readingOf(current)), reportActivityBetweenTurns)
+        const at = deps.claim()
+        if (closed || at === undefined) return
+        const before = readingOf(at)
+        const settled = settleReading(before, now())
+        if (settled !== before) {
+          keepReading(at, settled)
+          void sendActivity(at, reportedWork(readingOf(at)), reportActivityBetweenTurns)
         }
         armOwedBound()
       },
@@ -762,9 +798,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // reported at once, as the bound's timer reports one: the daemon may still hold the previous
     // server's report naming it, and the boot's own report goes only where no reminder timer will.
     const owed = readingOf(claim)
-    const unreported = expired(owed.unreported, now())
-    if (unreported.length !== owed.unreported.length) {
-      keepReading(claim, { ...owed, unreported })
+    const settled = settleReading(owed, now())
+    if (settled !== owed) {
+      keepReading(claim, settled)
       void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     }
     armOwedBound()
@@ -786,20 +822,23 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   // Neither StopFailure nor an operator's Stop carries a current background-task reading.
   // A tool since the previous reading may have started a task that survives the turn, which keeps
   // the report naming background work. Such a turn end cannot tell an owed task that ended from
-  // one still running, so it starts only the safety bound of a task with no bound yet
-  // (`UNLISTED_TASK_SAFETY_BOUND_MS`); the 10-minute bound waits for a `Stop` that no longer
+  // one still running, so it starts only the safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`): of a
+  // task with no bound yet, and of the background work it keeps (`retainedSince`), which a later
+  // `Stop` replaces with what it reads. The 10-minute bound waits for a `Stop` that no longer
   // lists the task.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
     const at = now()
+    const backgroundWork = before.backgroundWork || before.toolSince
     const next = {
-      backgroundWork: before.backgroundWork || before.toolSince,
+      backgroundWork,
       toolSince: false,
       unreported: before.unreported.map((task) =>
         task.owedSince === undefined && task.unlistedSince === undefined
           ? { id: task.id, unlistedSince: at }
           : task,
       ),
+      ...(backgroundWork ? { retainedSince: before.retainedSince ?? at } : {}),
     }
     keepReading(claim, next)
     armOwedBound()

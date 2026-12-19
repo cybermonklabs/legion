@@ -1025,36 +1025,44 @@ test("a task owed at a StopFailure is still held when the bound of an ended task
   }
 })
 
-test("a task owed at a StopFailure that no turn end lists again is dropped at the safety bound", async () => {
-  const { endpoint, lines, record, close } = await harness({
-    record: recorded("active", 0),
-    claim: implementer,
-    owed: owesNothing,
-    unreportedTaskBoundMs: 50,
-    unlistedTaskSafetyBoundMs: 150,
+// The safety bound ends the whole hold a StopFailure kept, so the daemon releases the working copy
+// even when no `Stop` ever comes: the owed task, and the background work the turn's tool call kept
+// (`toolSince`), which before tasks were followed held until the next `Stop` and so for ever. The
+// second row is a turn whose tool call started no task, which only that kept work held.
+for (const [label, call] of [
+  [
+    "a task owed at a StopFailure that no turn end lists again",
+    { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "b8k2m4q1x" },
+  ],
+  [
+    "the background work a StopFailure kept for a tool call",
+    { event: "PostToolUse", toolName: "Bash", agentId: "" },
+  ],
+] as const) {
+  test(`${label} no longer holds the working copy past the safety bound`, async () => {
+    const { endpoint, reports, lines, record, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+      unreportedTaskBoundMs: 50,
+      unlistedTaskSafetyBoundMs: 150,
+    })
+    try {
+      await endpoint.handle(call)
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      await waitFor(async () => safetyWarnings(lines) >= 1, "the safety bound")
+      expect(boundWarnings(lines)).toBe(0)
+      await waitFor(
+        async () => reports.at(-1)?.activity.backgroundWork.running === false,
+        "a report naming no background work",
+      )
+      const saved = (await record()) as { backgroundReading?: unknown }
+      expect(saved.backgroundReading).toBeUndefined()
+    } finally {
+      await close()
+    }
   })
-  try {
-    await endpoint.handle({
-      event: "PostToolUse",
-      toolName: "Bash",
-      agentId: "",
-      backgroundTaskId: "b8k2m4q1x",
-    })
-    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    await waitFor(async () => safetyWarnings(lines) === 1, "the safety bound")
-    expect(boundWarnings(lines)).toBe(0)
-    // The task no longer holds the working copy. The turn's tool call still does until the next
-    // `Stop` (`toolSince`), as it did before tasks were followed, so the record is what shows it.
-    const saved = (await record()) as { backgroundReading?: Record<string, unknown> }
-    expect(saved.backgroundReading).toEqual({
-      generation: implementer.generation,
-      backgroundWork: true,
-      toolSince: false,
-    })
-  } finally {
-    await close()
-  }
-})
+}
 
 // The channel server builds the endpoint before the claim registers, so the bound of a task the
 // predecessor recorded is run on at the claim's boot, and one already past is dropped before the
