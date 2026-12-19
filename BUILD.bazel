@@ -1040,6 +1040,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest:all_files",
         "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
         "//packages/envoy/internal/dispatch/store/projectowners:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",

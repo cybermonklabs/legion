@@ -333,7 +333,7 @@ func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
-// A byte the runner reads on a directive's line is part of the directive. nonTransactionalHeader
+// A byte the runner reads on a directive's line is part of the directive. NonTransactionalHeader
 // reads line 1 up to its line break less one carriage return, and the scanner ends the marker's
 // comment at the first carriage return, so a head of Dispatch's
 // 20261102233630_embeddings_window_owner whose marker is followed by \r\r\n, or by a bare \r and
@@ -352,7 +352,7 @@ func TestAByteTheRunnerReadsOnTheMarkerLineIsRefused(t *testing.T) {
 	}
 	baseText := string(text)
 	first, rest, _ := strings.Cut(baseText, "\n")
-	if first != nonTransactionalMarker || !nonTransactionalHeader(baseText) {
+	if first != nonTransactionalMarker || !NonTransactionalHeader(baseText) {
 		t.Fatalf("the first line of %s is %q; want %q, which the runner reads as marked", name, first, nonTransactionalMarker)
 	}
 	declares := "\n-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
@@ -379,8 +379,8 @@ func TestAByteTheRunnerReadsOnTheMarkerLineIsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(rowName, func(t *testing.T) {
-			if got := nonTransactionalHeader(tc.head); got != tc.marked {
-				t.Fatalf("nonTransactionalHeader(head) = %v; want %v", got, tc.marked)
+			if got := NonTransactionalHeader(tc.head); got != tc.marked {
+				t.Fatalf("NonTransactionalHeader(head) = %v; want %v", got, tc.marked)
 			}
 			if tc.difference == "" {
 				checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 1, 0)
