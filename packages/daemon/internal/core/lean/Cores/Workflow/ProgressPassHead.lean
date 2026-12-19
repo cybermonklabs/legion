@@ -1068,10 +1068,11 @@ open PassHead
 
 /-! ## Every write, every act list, every fact and every run -/
 
-/-- **Every engine write `EngineWrite` models keeps `PassReadHead`**: none of them changes the evidence (`Fact.lean`;
-the read's answer writes the task's joined inputs and the inputs the read compared, `answeredTask`). A write of #10082's
-engine review handler (`reviewWrite`) and a write no constructor models (`unlisted`) admit any state: each is one
-`sorry` case, named by its stall row or its gap. -/
+/-- **Every engine write `EngineWrite` models keeps `PassReadHead`**: none of them changes the evidence but a
+re-admission that does not carry the plan, which leaves none of the new generation (`Fact.lean`; the read's answer
+writes the task's joined inputs and the inputs the read compared, `answeredTask`). A write of #10082's engine review
+handler (`reviewWrite`) and a write no constructor models (`unlisted`) admit any state: each is one `sorry` case, named
+by its stall row or its gap. -/
 theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : PassReadHead s) : PassReadHead s' := by
   cases hw with
@@ -1082,11 +1083,15 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | gitHub => exact h
   | snapshot => exact h
   | readmit _ hr =>
-    obtain ⟨-, -, -, -, he⟩ := hr
+    obtain ⟨-, -, -, -, -, he⟩ := hr
     rw [he]
     exact h
   | readmitFresh _ hr =>
-    obtain ⟨-, -, -, -, he⟩ := hr
+    intro a ha
+    rw [hr.2.2.2.2.1] at ha
+    cases ha
+  | firstPlan _ hr =>
+    obtain ⟨-, -, he⟩ := hr
     rw [he]
     exact h
   | ancestry => exact h

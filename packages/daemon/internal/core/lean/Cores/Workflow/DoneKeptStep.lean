@@ -158,22 +158,14 @@ theorem pastOut_refuseSpent {s : State} {X : Stepping} {r : Report} {code w : St
 theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (report s t r) := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact pastOut_refuse hk
-  · rw [report_appliedSame h]
-    exact pastOut_same hN []
-  · rw [report_changedRetry h]
-    exact pastOut_refuse hk
-  · rw [report_writeFailed h]
-    exact pastOut_refuse hk
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact pastOut_same hN []
-    · rw [h1]
-      exact pastOut_refuse hk
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact pastOut_refuse hk
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact pastOut_refuseSpent hk

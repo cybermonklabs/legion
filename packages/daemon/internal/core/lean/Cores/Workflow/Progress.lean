@@ -213,7 +213,9 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
-  /-- M1 -/
+  /-- M1: its start is owed. This counts row 3's wait (`RefusedStart`): a start the engine refused because the
+  deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
+  the deployment or a plan version to define its role again (LEGION 2026-12-19 04:37Z). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: each task that holds the held start's agent can move. -/
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
@@ -237,10 +239,16 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMove reaches s t
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
-  /-- M9 (R7): a task that has not started, whose every need is done: the engine starts it (`startReady`,
-  `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`, `corerun/workflowcore/carry.go:
-  703-724`), at the gate's opening and at a new plan version. -/
-  | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+  /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
+  it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
+  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
+  engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
+  `workflow/plan_given.go:647-649`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
+  which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
+  tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
+  only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
+  2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
+  | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
@@ -314,9 +322,9 @@ holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, res
 states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []` (`ledger_unheld`), and no
 write makes them. An agent held by children leaves its held start unreleased, but M2 still reads it as a move (nothing
 holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
-that a re-admission makes its task's only current start leaves the task waiting with no held start M2 reads; the
-hand-off of its start changes nothing (its loop meets that start before the free branch), so the part
-`w.childrenHeld = false` is what the proof reads there (`ProgressHolds.lean`, `stale_children_excluded`). The proof's
+gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
+start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
+`readmit_ends_waits`, `stale_children_excluded`). The proof's
 invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
 (`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
 which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
@@ -407,19 +415,35 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+/-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
+of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
+`refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
+place and entry is opened (`corerun/workflowcore/carry.go:299, 309, 311`). The step waits for the deployment or a plan
+version to define its role again. Every other owed start opens its run in the transaction that applies its owe
+(`carry.go:166-202`), and an owe of a place is mooted in the step its task leaves that place (LEGION 04:37Z,
+`infra-6532/owe-leaves-place`). -/
+def RefusedStart (s : State) (o : Owed) : Prop :=
+  o.entry ≠ 0 ∧ (∃ t ∈ s.tasks, t.id = o.task ∧ t.«at» = o.place) ∧
+    ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)
+
+instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold RefusedStart; infer_instance
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
 transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery
-(`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery, and a report of
-a role, find the run of each task owed to it open. The completion route takes a tester's report, and a plan role's, only
-with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+(`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery finds the run of
+each task owed to it open, and a report of a role finds the run of each task owed to that role open, except row 3's wait
+(`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
+deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
+needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
-    ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
+    (∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∨ RefusedStart s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
@@ -567,7 +591,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
-  | startReady hu _ => exact hI hu.idle
+  | startReady _ hu _ => exact hI hu.idle
 
 end Progress
 end Workflow

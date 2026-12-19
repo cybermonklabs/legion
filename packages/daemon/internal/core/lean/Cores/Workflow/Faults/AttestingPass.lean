@@ -56,11 +56,9 @@ theorem satisfies_open : OpenOnce broken := by
   by_cases h : s = gated ∧ e = NewReport 200 (tester VerdictPass)
   · obtain ⟨rfl, rfl⟩ := h
     simp only [broken, and_self, ↓reduceIte]
-    refine ⟨by simp, by simp, ?_, ?_⟩
-    · intro _ ha
-      exact absurd ha (by decide)
-    · intro _ _
-      decide +kernel
+    refine ⟨by simp, by simp, ?_⟩
+    intro _ _ _
+    decide +kernel
   · simpa only [broken, h, ↓reduceIte] using open_once s e
 
 theorem satisfies_close : CloseOnlyAtOutcome broken := by
@@ -87,7 +85,7 @@ theorem satisfies_point : WorkPointClosesNothing broken := by
   simpa only [broken, h, ↓reduceIte] using work_point_closes_nothing s e he
 
 theorem satisfies_refused_again : RefusedAgainOpensNothing broken := by
-  intro s e he ha f hf
+  intro s e he hA ha f hf
   by_cases h : s = gated ∧ e = NewReport 200 (tester VerdictPass)
   · obtain ⟨rfl, rfl⟩ := h
     exact absurd ha (by decide +kernel)
@@ -97,7 +95,7 @@ theorem satisfies_refused_again : RefusedAgainOpensNothing broken := by
     · rw [h2.1, h2.2] at hf
       simp only [broken, and_self, ↓reduceIte, List.not_mem_nil] at hf
     · have hf' : f ∈ (step (step s e).1 e).2 := by simpa only [broken, h2, ↓reduceIte] using hf
-      exact refused_again_opens_nothing s e he ha f hf'
+      exact refused_again_opens_nothing s e he hA ha f hf'
 
 /-- info: 'Workflow.Faults.AttestingPass.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

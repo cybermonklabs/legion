@@ -1,7 +1,7 @@
 # The workflow core's Lean copy
 
 [The Lean copy](Step.lean) is an exact copy of [the Go workflow core](../../../workflow/step.go): the pure step that applies a phase worker's report, and the events around it, to its issue.
-It takes the issue's `State` and one `Event` (a report, the delivery of an owed task, a work point the composed step reached, a pull request event, or a restart of the runner) and returns the next `State` and the `Effect`s, in the order Go emits them.
+It takes the issue's `State` and one `Event` (a report, the delivery of an owed task, a work point the composed step reached, a pull request event, a settle or an agent's start) and returns the next `State` and the `Effect`s, in the order Go emits them.
 Go runs in production; the test binary of `internal/core/workflow/leancopy`, which imports the core and little else, links the copy and compares the two after each event (`TestStepAgreesWithLean`).
 Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../../entries/step-workflow.json).
 
@@ -14,7 +14,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | --- | --- |
 | `types.go` | [Types.lean](Types.lean) |
 | `words.go`, and Go's `strconv.Quote`, `strings.SplitN` and `time.Format` | [Words.lean](Words.lean), [GoText.lean](GoText.lean) |
-| `step.go` | [Stepping.lean](Stepping.lean) (the `stepping` helpers and the functions that move no task), [Step.lean](Step.lean) (`enter`, `moveOn`, `returnWork`, `report`, `Step`, `Recorded`) |
+| `step.go` | [Stepping.lean](Stepping.lean) (the `stepping` helpers and the functions that move no task), [Step.lean](Step.lean) (`enter`, `moveOn`, `returnWork`, `report`, `Step`) |
 | `attest.go`, `words_attest.go` (attestation of inputs, the merge-forward fence) | [Attest.lean](Attest.lean); `returnAttested` and `settleAttestations` in [Step.lean](Step.lean) |
 | `review.go`, `words_review.go` (review rounds, linked pull requests, stuck) | [Review.lean](Review.lean); `settleRound` in [Step.lean](Step.lean) |
 | `techread.go` (the technical review read) | [Techread.lean](Techread.lean) |
@@ -23,7 +23,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
 
 [Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 40 structures, every field in Go's order, so the comparison compares the whole state and every effect.
-[Link.lean](Link.lean) exports the load, the step, `recorded` (Go's `Recorded`, which the runner asks before it steps, compared after each event), the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
+[Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
 Every definition is structural, so `decide` evaluates a concrete step.
 
 ## Theorems
@@ -119,9 +119,12 @@ acts a ready task can stand idle with nothing owed (its start owed to the fact) 
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`;
 `Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
-acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands). Three configurations the Go
+acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
+admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
+controller told once, and counts as M1). Three configurations the Go
 reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
-a carried running task that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`), and an owe beside an open run of
+a carried running task idle at a step that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`, which ends every wait
+for an agent, `record/plan.go:1579-1583`), and an owe beside an open run of
 another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
 [ProgressFact.lean](ProgressFact.lean)) where none stands (a hold and an old owe at the fact's first state or after one
 of its writes, `AtWrites`; the PR-9 state at its first state); its other three branches are the first three rows
@@ -151,7 +154,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
-| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle with nothing carried, or waiting with no held start of the generation | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls` |
+| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that does not carry what it must (the re-admission ends every wait for an agent) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |
 
@@ -240,7 +243,6 @@ the late report of entry 1 is refused against an entry-2 run and taken against a
 | Mechanic | Element of the copy | What the step does with it |
 | --- | --- | --- |
 | Timers | Two age bounds of its own, on GitHub's null `mergeable`. `review.go` states them in milliseconds, "read to read, and from the first read by the event's time": `nullMergeableFloor = 90 * 1000` (90 s) and `nullMergeableTellAfter = 30 * 60 * 1000` (30 min). [Review.lean](Review.lean) holds the same two definitions. `State.movedAt` and `Row.completed` keep the runner time of the event that applied a report, from `Event.at` | The step reads no clock and stores no deadline. `mergeOutcomeOf` holds an approved round stuck on a null `mergeable`, and tells the owner, only where `nullOutlived` holds. `nullOutlived` asks for at least one null read with the time of the first (`NullMergeableSince`), and then for either two or more null reads with at least `nullMergeableFloor` between the first and the last (`StateReadAt`), or at least `nullMergeableTellAfter` between the first and the event's time (`Event.at`). Only a report evaluates the round (`report` and `settleRound` call `reviewRound`), so the step reads these bounds when a report arrives; no point event brings them. Each wait it begins is an `open` effect (`Core.Open`, `until` 0) whose work limit is a `Bound` (`DeliverBound` for an owed task, `StartBound` for a held start); the composed step computes its deadline and work point, and a work point it reaches comes back as an event. That event changes nothing here, except at a held start's work point, which starts that start if its agent is free. |
-| Retries | `State.applied`, by report key, with the body it was applied with | A report whose key is applied with the same body has no effect; with another body it is refused `HANDOFF_RETRY_CHANGED`. A refusal the rules mark unspent leaves the key out, so the same report is judged again, and C5 proves it opens nothing the second time; one marked spent adds it. The runner's retry of an event and of an effect is the runner's (R8). |
+| Retries | `State.applied`, by report key, with the body it was applied with | The step reads no key: the runner answers a key an earlier apply spent with that apply's result (`Repeat`, `corerun/apply.go:198-206`) before it loads or steps anything, and the loader leaves `applied` empty (`corerun/workflowcore/load.go:34-37`). A report the step takes, and a refusal the rules mark spent, add the key, which the runner's `Spent` reads; a refusal marked unspent leaves it out and ends the step's effects (clause 2 of `valid_report_advances`), so the route answers that refusal and the same report is judged again, and C5 proves it opens nothing the second time. A merger's repeat its receipt holds is such a refusal, 409 `HANDOFF_ALREADY_RECORDED`. The runner's retry of an event and of an effect is the runner's (R8). |
 | Queues | `State.owed`, by the effect that owed each task (its obligation's episode); `State.agentWaiters`, the held starts in FIFO order (since, task, episode); `State.runningAgents` and `runningAgentsKnown`, the running steps' agents; `Task.line` and `Task.at`, the steps a task runs in order and where it stands | A task is owed by `owe_task` or `owe_entry`; a new owe is followed by its `open`, but a resent owe is not. It stays in `owed` until its delivery (`close`, outcome `delivered`), the report of its run (`close`, `advanced`), or its withdrawal (`moot`, by `Core.EntrySuperseded` where an entry withdraws it, or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run). A held start (`await_agent` and its `start` open) stays in `agentWaiters` until its agent is free (`close`, `started`, then `owe_task`) or its withdrawal (`moot` of kind `start`). Every step keeps `agentWaiters` in its order (`waiters_keep_order`). |
-| Caches | none: `runs`, `rows`, `applied` and the attestations are the rows the step reads, not copies of another store; `Run.entry` numbers each start of a role's step, so a report names the entry it serves | A report behind its role's entry is taken only when it answers for the entry that stands; otherwise the entry's own task is owed to it again. |
-| Restarts | `Event` of kind `restart` | Changes nothing and emits nothing: no field lives only in memory, and the runner carries the effects it committed. |
+| Caches | none: `runs`, `rows` and the attestations are the rows the step reads, and `applied` the keys it writes for the runner, not copies of another store; `Run.entry` numbers each start of a role's step, so a report names the entry it serves | A report behind its role's entry is taken only when it answers for the entry that stands; otherwise the entry's own task is owed to it again. |

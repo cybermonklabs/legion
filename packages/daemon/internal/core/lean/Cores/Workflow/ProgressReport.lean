@@ -201,11 +201,13 @@ theorem moved_task {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h :
   rw [h1, Rows.stepAt_congr h2]
   exact hM.2
 
-/-- What rule 17 does before a move keeps the invariant: it closes only owed tasks of the reporting role, whose run is
-open (`EventOK`). -/
+/-- What rule 17 does before a move keeps the invariant: it closes only owed tasks of the reporting role whose task,
+place and entry are its run's, so each has its run open (`EventOK`): an owe of row 3's wait (`RefusedStart`) has no run
+at its entry, so the report closes none of them. -/
 theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
-    (hown : ∀ o ∈ s.owed, o.role = r.role → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
-      x.generation = s.generation) {st : Stepping} (hp : Pre s t r st) : ProgressEntry.Keeps P st := by
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o) {st : Stepping} (hp : Pre s t r st) :
+    ProgressEntry.Keeps P st := by
   refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
     (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
@@ -216,23 +218,25 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   · exact h0.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   intro o ho hm
   simp only [runMatch, Bool.and_eq_true, beq_iff_eq] at hm
-  exact hown o ho hm.1.2
+  rcases hown o ho hm.1.2 with hx | ⟨hne, -, hno⟩
+  · exact hx
+  · exfalso
+    by_cases h0e : (Case.entry s r).entry = 0
+    · exact hne (hm.2.trans h0e)
+    · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.symm, hm.1.1.2.symm, hm.2.symm⟩
 
 /-- **A report keeps the invariant within a fact.** -/
 theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
-    (hown : ∀ o ∈ s.owed, o.role = r.role → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
-      x.generation = s.generation) (hp : IdsPositive (report s t r).2) : InvAt P (report s t r).1 := by
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
+    InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_appliedSame hc]; exact h
-  · rw [report_changedRetry hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_writeFailed hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with he | ⟨code, w, he⟩
-    · rw [he]; exact h
-    · rw [he] at hp ⊢; exact invAt_refuse h0 hp
+    obtain ⟨code, w, he⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [he] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨w, hw⟩ := report_stale (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc
@@ -260,10 +264,10 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp
 
-/-- `EventOK`'s report clause: each owed task of the reporting role has its run open. -/
+/-- `EventOK`'s report clause: each owed task of the reporting role has its run open, or is row 3's wait. -/
 theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = EventReport) :
     ∀ o ∈ s.owed, o.role = e.report.role →
-      ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧ x.generation = s.generation := by
+      (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧ x.generation = s.generation) ∨ RefusedStart s o := by
   obtain ⟨-, -, h4, -⟩ := h
   exact h4 hk
 

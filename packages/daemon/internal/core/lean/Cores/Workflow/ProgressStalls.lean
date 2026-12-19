@@ -31,7 +31,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
 | The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
-| A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`) | `readmit_stalls` |
+| A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them | `readmit_stalls`, `readmit_agent_stalls` |
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
 -/
 
@@ -149,7 +149,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
-  | startReady hu => exact fun hm => (h _ hm).1 hu.idle
+  | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -182,7 +182,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ hp => exact hM hp
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
-  | startReady hu => exact h0 hu.2.2
+  | startReady _ hu => exact h0 hu.2.2
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
 pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
@@ -219,7 +219,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ _ hc => exact hCl hc
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
-  | startReady hu => exact h0 hu.2.2
+  | startReady _ hu => exact h0 hu.2.2
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, and that waits for no
 other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`, `Progress.lean`),
@@ -795,16 +795,13 @@ notice reads. -/
 theorem readmit_stalls :
     Stalls beforeReadmit readmitFact 300 [] [] carriedTask ∧ NextMove (fun _ => True) beforeReadmit carriedTask ∧
       Readmitted beforeReadmit readmitted ∧ Writes.ReadmitStalls readmitted := by
-  have hre : Readmitted beforeReadmit readmitted := by
-    refine ⟨by decide +kernel, rfl, rfl, fun k hk => ?_, rfl⟩
-    have hk1 : k = 0 := by simpa [beforeReadmit] using hk
-    subst hk1
-    exact ⟨rfl, fun h => absurd h (by decide +kernel)⟩
+  have hre : Readmitted beforeReadmit readmitted := by dsimp only [Readmitted]; decide +kernel
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
     fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), hre,
-    ⟨carriedTask, by decide +kernel, rfl, by decide +kernel, Or.inl ⟨rfl, by decide +kernel⟩⟩⟩
+    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel,
+      fun h => absurd (h.2.2.2.2.2.2.2.1 ⟨rfl, rfl⟩) (by decide +kernel)⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
@@ -820,6 +817,57 @@ theorem readmit_start_stalls :
   refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
     kept_empty rfl, ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
+
+/-! ## A re-admission that ends a wait for an agent (row: p-guarantee-reach PR-9) -/
+
+/-- Task `a` at its test, place 1, waiting for its tester's agent. -/
+def waitingTask : Task := { carriedTask with wait := WaitAgent }
+
+/-- The start of `a`'s test, as the engine hands it and as its held start keeps it. -/
+def testStart : Owe :=
+  { (default : Owe) with claim := "t", role := Tester, task := "a", place := 1, phase := Testing }
+
+/-- The core's held start of `testStart` (episode 1) in generation 3. -/
+def testHeld : AgentWaiter :=
+  { generation := 3, task := "a", place := 1, role := Tester, claim := "t", agent := "", claimAgent := "t",
+    since := 100, episode := 1, childrenHeld := false, start := testStart }
+
+/-- Generation 3: `a` waits for its agent on `testHeld`, an agent no running step holds. -/
+def beforeAgentReadmit : State :=
+  { (default : State) with
+    generation := 3, owner := "L-1/architect", tasks := [waitingTask], runningAgentsKnown := true,
+    agentWaiters := [testHeld], lastEffect := 2 }
+
+/-- The re-admission into generation 4 (`Readmitted`): `a` carried with its place and state, waiting for nothing
+(`record/plan.go:1579-1583`); the held start the next load reads is the obligation of generation 3. -/
+def agentReadmitted : State := { beforeAgentReadmit with generation := 4, tasks := [carriedTask] }
+
+def agentReadmitFact : List Act := [.write agentReadmitted]
+
+/-- **Stall: a re-admission ends a task's wait for its agent** (`Writes.ReadmitStalls`; p-guarantee-reach PR-9, the
+re-admission as a workflow-core event). From `beforeAgentReadmit`, where `a` waits for its agent on the held start of its
+generation (M2), the fact's one act is the re-admission (`EngineWrite.readmit`), which carries `a` waiting for nothing
+(`record/plan.go:1579-1583`; Go's test `workflow/agent_wait_stale_mark_test.go:25`
+`TestACarriedPlanKeepsNoWaitForAnAgent`) and leaves no start to the fact. The write's result is in `ReadmitStalls`: `a`
+runs at its step waiting for nothing and carries nothing in generation 4. The close's `AgentAvailable` withdraws the
+held start of generation 3 and starts nothing: `a` has no start owed, no run, and stands at a test, which no notice
+reads. -/
+theorem readmit_agent_stalls :
+    Stalls beforeAgentReadmit agentReadmitFact 300 [] [] carriedTask ∧
+      NextMove (fun _ => True) beforeAgentReadmit waitingTask ∧
+      Readmitted beforeAgentReadmit agentReadmitted ∧ Writes.ReadmitStalls agentReadmitted := by
+  have hre : Readmitted beforeAgentReadmit agentReadmitted := by dsimp only [Readmitted]; decide +kernel
+  refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
+    fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
+    NextMove.held 0 rfl rfl (by decide +kernel)
+      (fun _ ha => absurd ha.1 (show _ ∉ ([] : List AgentOccupant) from List.not_mem_nil))
+      (fun _ ha => absurd ha.1 (show _ ∉ ([] : List AgentOccupant) from List.not_mem_nil))
+      (fun _ hj => absurd hj.1 (Nat.not_lt_zero _)), hre,
+    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
+  refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
+    by decide +kernel, ?_⟩
+  exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
@@ -871,6 +919,10 @@ info: 'Workflow.Progress.Stalls.settleFixpoint_stalls' depends on axioms: [prope
 info: 'Workflow.Progress.Stalls.readmit_start_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms readmit_start_stalls
+/--
+info: 'Workflow.Progress.Stalls.readmit_agent_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms readmit_agent_stalls
 
 end Stalls
 end Progress

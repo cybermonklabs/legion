@@ -395,11 +395,11 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   cases h <;> simp_all
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done the task's case is M9 (`startReady`). -/
+once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
-    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), Unstarted t →
+    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ ht hn => NextMove.startReady ht hn⟩
+  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
 
 /-! ## M7 -/
 
@@ -546,13 +546,13 @@ clause on each task's own pull request), and no core event moves an idle task at
 architect, whose notice says "this merge closes nothing and moves no phase" and "a person closes the root issue"
 (`otherIssueBaseReason`, `endRootWords`, `workflow/pullrequest.go:1054-1064`, `engine_acceptance.go:31-36` at
 daemon-cutover 8ddf85a2), or, for a child, its own status write in Dispatch. That close takes the issue out of the
-workflow (`EngineWrite.wanted`), where `Progressing` asks nothing of it. -/
+workflow (`EngineWrite.wanted`), which gives the core no start, and where `Progressing` asks nothing of it. -/
 theorem mergedIntoIssueBase_releases (s : State) (reaches : Notice → Prop) :
     (∀ pr rows tasks, GitHubWrite s pr rows tasks → ∀ k < tasks.length,
       (s.tasks.getD k default).pullState = PullRequestMerged →
         (tasks.getD k default).pullState = PullRequestMerged ∧
           (tasks.getD k default).pullMergedIntoIssueBase = (s.tasks.getD k default).pullMergedIntoIssueBase) ∧
-      EngineWrite s { s with outOfWorkflow := true } (handOffs s) [] ∧
+      EngineWrite s { s with outOfWorkflow := true } [] [] ∧
       Progressing reaches { s with outOfWorkflow := true } :=
   ⟨fun _ _ _ h k hk hm => (h.2.2.2.2 k hk).2.1 hm, EngineWrite.wanted s true, fun h => absurd h (by simp)⟩
 
@@ -565,7 +565,8 @@ engine tells decides whether to reopen, reassign or cancel (`workflow/pullreques
 3e5132c7). A reopen is the engine's GitHub write of the task's own pull request open again (`EngineWrite.gitHub`:
 `GitHubWrite` lets a closed pull request open), which leaves no take owed and the task at its merge with its own pull
 request open: its case is M8 (`mergeQueued_releases`), and no notice of the closed pull request is owed. A cancel closes
-the issue, which takes it out of the workflow (`EngineWrite.wanted`), where `Progressing` asks nothing of it. -/
+the issue, which takes it out of the workflow (`EngineWrite.wanted`), which gives the core no start, and where
+`Progressing` asks nothing of it. -/
 theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → Prop) (hi : i < s.tasks.length)
     (hidle : Idle (s.tasks.getD i default)) (hph : phaseAt (s.tasks.getD i default) = Merging)
     (hcl : (s.tasks.getD i default).pullState = PullRequestClosed) :
@@ -575,7 +576,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
     EngineWrite s s' (mergeTakes s (s.tasks.set i t')) [] ∧ mergeTakes s (s.tasks.set i t') = [] ∧
       s'.tasks.getD i default = t' ∧ MergeQueued s' t' ∧
       (∀ n, NoticeOwed s' t' n → n.kind ≠ NoticePullRequestClosed) ∧
-      EngineWrite s { s with outOfWorkflow := true } (handOffs s) [] ∧
+      EngineWrite s { s with outOfWorkflow := true } [] [] ∧
       Progressing reaches { s with outOfWorkflow := true } := by
   intro t t' s'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
