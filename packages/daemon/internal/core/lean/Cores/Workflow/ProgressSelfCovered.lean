@@ -551,9 +551,9 @@ theorem r1_route :
     rw [r1_handOff_noop]
     refine ⟨trivial, [], [(r1Run.task, r1Run.place)], .startRun _ r1Run (by decide +kernel) (by decide +kernel),
       by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r1Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r1Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -585,7 +585,7 @@ theorem r2_route :
       ¬ Progressing (fun _ => True) r2Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r2Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r2Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -629,7 +629,7 @@ theorem r3_route :
       ¬ Progressing (fun _ => True) r3Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r3Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r3Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -703,7 +703,7 @@ theorem r4_route :
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r4Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r4Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -720,7 +720,7 @@ theorem r4'_route :
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r4'Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r4'Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -743,7 +743,7 @@ theorem r5_route :
       Inv r5Out ∧ ¬ SelfCovered r5Out ∧ ¬ Progressing (fun _ => True) r5Out := by
   refine ⟨by inv_dec rank, by decide +kernel, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r5Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r5Out) (by decide +kernel) _ hn (by decide +kernel))
 

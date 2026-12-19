@@ -240,7 +240,7 @@ theorem planning_impl_control :
     Inv (planning implementStep) ∧ FactActs step 300 [] [] (planning implementStep) [] plannedFact ∧
     ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -254,7 +254,7 @@ theorem lingers_cx :
     FactActs step 300 [] [] lingering [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -268,7 +268,7 @@ theorem planning_retro_control :
     Inv (planning retroStep) ∧ FactActs step 300 [] [] (planning retroStep) [] plannedFact ∧
     ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -281,7 +281,7 @@ theorem beneath_cx :
     FactActs step 300 [] [] beneathHeld [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -293,7 +293,7 @@ theorem resting_cx :
     FactActs step 300 [] [] restingHeld [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -305,7 +305,7 @@ theorem child_retro_cx :
     FactActs step 300 [] [] childOpenRetro [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -321,7 +321,7 @@ theorem awaiting_cx :
     FactActs step 300 [] [] awaiting [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -458,7 +458,7 @@ theorem held_control :
     Inv unheldStart ∧ FactActs step 300 [] [] unheldStart [] [] ∧
     ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -469,7 +469,7 @@ theorem held_cx :
     FactActs step 300 [] [] heldTask [] [] ∧
     ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -504,7 +504,7 @@ theorem agent_free_control :
     Inv waitingAgent ∧ FactActs step 300 [] [] waitingAgent [] [] ∧
     ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -518,7 +518,7 @@ theorem agent_held_moves :
     ∀ reaches, Progressing reaches (factOf step agentHeld [] 300 [] []) := by
   have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · rw [hf]
     exact progressing_one (by decide +kernel) (held_unoccupied (by decide +kernel) (by decide +kernel)

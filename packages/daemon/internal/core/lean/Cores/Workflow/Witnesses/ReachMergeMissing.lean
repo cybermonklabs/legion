@@ -222,7 +222,7 @@ theorem guard_takes :
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- `t` has no next move in `r2`, whatever notices reach: it waits for its attestation (not idle, no join or agent
 wait), its read of `h` stands, and it waits for no task (`WaitsForCases` false of each: `w` and `v` are done, `v`'s
@@ -255,7 +255,7 @@ def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 theorem full_ok : FactActs step 300 [] [] r1 [] [.write (readOf r1 full)] := by
   refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- The answer that holds every input the read compares (the Prop a Go contract would keep) opens the gate: `t` moves
 to its merge, its own pull request open (M8), and every open task has a next move. -/

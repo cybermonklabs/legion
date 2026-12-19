@@ -6,9 +6,8 @@ import Cores.Workflow.Progress
 The parts of guarantee 1 (`ProgressStated.lean`) that read no `Kept`: every event keeps the invariant within a fact
 (`AllEventsKeep`, and `allEventsKeep_step` for the copy's `step` from each kind it reads), so with every write of the
 engine (`WriteKeeps`) a fact's acts keep it (`acts_keep`), and so does its close (`close_inv`): the `Settle`, the
-engine's acts at the end of its apply and the hand-offs they queued (`mid`), `AgentAvailable`, then the engine's acts
-after it (`post`; `closeFact`, `Fact.lean`), whose acts meet the same contract as a fact's, the starts owed running
-from `mid` into `post`.
+engine's acts at the end of its apply and every hand-off they queued (`mid`), `AgentAvailable` with no start owed, then
+the engine's acts after it (`post`; `closeFact`, `Fact.lean`), whose acts meet the same contract as a fact's.
 `CloseProgress` is the close's next move without `Kept`, which `ProgressCloseCx` refutes; the guarantee's close part is
 `Close.CloseProgressKept` (`ProgressCloseWhole.lean`), and `ProgressFact.lean` puts the parts together.
 -/
@@ -22,9 +21,10 @@ def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
 
 /-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
-invariant to one that keeps it. -/
+invariant to one that keeps it, where the state its `AgentAvailable` reads keeps it too (`close_inv_mid`). -/
 def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) →
     Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
     (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
     Progressing reaches (closeFact stepFn s «at» mid post)
@@ -62,33 +62,29 @@ theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllE
     obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
     exact acts_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
 
-/-- Acts that meet the contract on acts whose end reads the starts still owed (`ActsThen`) keep the invariant within a
-fact, and end where `final` holds of their result and the starts they leave owed. -/
-theorem actsThen_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
-    {guard : State → Act → Prop} {final : State → List (String × Int64) → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → ActsThen stepFn guard final s P acts →
-      ∃ P', InvAt P' (runActs stepFn s acts) ∧ final (runActs stepFn s acts) P'
-  | [], s, P, h, hF => ⟨P, h, hF⟩
-  | .event e :: acts, s, P, h, hF => by
-    obtain ⟨-, hok, hid, hF⟩ := hF
-    exact actsThen_keep hE hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
-  | .write s' :: acts, s, P, h, hF => by
-    obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
-    exact actsThen_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
+/-- The state the close's `AgentAvailable` reads keeps the invariant: the `Settle`, then the engine's acts before it,
+which give every start they owe. -/
+theorem close_inv_mid {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
+    Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) := by
+  obtain ⟨h1, hM⟩ := hC
+  have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
+  rw [pendAfter_settle] at a1
+  exact (acts_keep hE hW mid _ [] a1 hM).1
 
-/-- The close keeps the invariant: its `Settle`, the engine's acts before its `AgentAvailable`, which may leave starts
-owed (`InvAt`), the `AgentAvailable`, which keeps them owed, and the engine's acts after it, which give each. -/
+/-- The close keeps the invariant: its `Settle`, the engine's acts before its `AgentAvailable`, which give every start they
+owe (`InvAt` between them, `Inv` at their end), the `AgentAvailable`, and the engine's acts after it. -/
 theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
     (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
     Inv (closeFact stepFn s «at» mid post) := by
   obtain ⟨h1, hM⟩ := hC
   have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
   rw [pendAfter_settle] at a1
-  obtain ⟨P, a2, h2, hpost⟩ := actsThen_keep hE hW mid _ [] a1 hM
-  have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ P a2
+  obtain ⟨a2, h2, hpost⟩ := acts_keep hE hW mid _ [] a1 hM
+  have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a2
     (eventOK_agentAvailable _ _ _) h2
   rw [pendAfter_agentAvailable] at a3
-  exact (acts_keep hE hW post _ P a3 hpost).1
+  exact (acts_keep hE hW post _ [] a3 hpost).1
 
 /-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
 changes nothing (`Step.lean:1024-1035`). -/

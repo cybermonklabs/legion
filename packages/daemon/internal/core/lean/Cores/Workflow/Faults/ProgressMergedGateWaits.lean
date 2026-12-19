@@ -557,7 +557,7 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
   refine ⟨trivial, [], [],
     .readAnswer before 1 lackingRead digest (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, h2, rfl, trivial⟩ <;> inv_decide
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for
 attestation, so it is neither idle nor waiting for its agent or a join; its head's read stands, so none is due; `a`, the

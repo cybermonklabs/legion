@@ -84,7 +84,7 @@ theorem apart_readmitted : Readmitted apart0 apart1 := by kdecide
 
 /-- Every contract of the fact holds but `OwesApart` after the re-admission. -/
 theorem apart_fact_iff : FactActs step 101 [] [] apart0 [] apartActs ↔ OwesApart apart1 := by
-  simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, ActsThen, true_and]
+  simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, true_and]
   constructor
   · rintro ⟨Q, R, -, hc, -⟩
     exact hc.2.2.2.2.2.2.1
@@ -154,7 +154,7 @@ theorem apart_stalls :
     all_goals intro hk
     all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
   refine ⟨invL_of apart0_inv, Progress.kept_empty rfl, ?_, by kdecide, by kdecide, apart_not, apart_no_progress⟩
-  simp only [apartActs, FactActsL, ActsL, CloseOKL, ActsThenL, true_and]
+  simp only [apartActs, FactActsL, ActsL, CloseOKL, true_and]
   exact ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
     ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide, by kdecide, by kdecide, by kdecide, by kdecide⟩,
     fun _ => by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩

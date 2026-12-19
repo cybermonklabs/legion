@@ -167,7 +167,7 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
   refine ⟨trivial, [], [],
     .readAnswer before 1 lacking digest (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, h2, rfl, trivial⟩ <;> inv_decide
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; its head's read stands, so none is due; `a` is done and no task attests. -/
