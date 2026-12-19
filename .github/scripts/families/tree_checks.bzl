@@ -32,6 +32,8 @@ _TREE_CHECKS = {
     "check_readers_place": ["check-readers-place.sh"],
     # "Check the release workflows keep credentials out of jobs that run dependency code"
     "check_release_credentials": ["check-release-credentials.sh"],
+    # "Check every build tag a Go file needs is declared for its package"
+    "check_go_build_tags": ["check-go-build-tags.sh"],
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -153,6 +155,16 @@ def tree_checks_targets():
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
+        ],
+    )
+
+    # Job test-arm64: the build tag check. Each case runs the check over a scratch tree of its own.
+    harness_test(
+        name = "check_go_build_tags_test",
+        src = "check-go-build-tags.test.sh",
+        data = [
+            "check-go-build-tags.sh",
+            "test-lib.sh",
         ],
     )
 
