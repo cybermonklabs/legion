@@ -1,6 +1,6 @@
 # The fixtures a test takes rather than copies
 
-Each of these fixtures has one body, either per Go module or shared across both modules (`clitest`, `tlstimeouttest`, and `testexec`).
+Each of these fixtures has one body, either per Go module or shared across both modules (`clitest`, `tlstimeouttest`, `testexec`, and `packages/envoy/testwait`).
 A test that needs what it does calls it rather than writing the body again.
 Each bullet says what the helper does not do, so a site that must keep its own body is not folded into it.
 
@@ -76,17 +76,14 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
   `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 
-- A child that holds a command's output pipes past its exit until the test releases it takes `packages/envoy/testexec`'s `PipeHolder`, shared across both modules.
-  `NewPipeLifeline` creates a lifeline pipe, and `Attach` passes only its read end as the command's first `ExtraFiles` entry, fd 3.
+- A child that holds a command's output pipes past its exit until the test releases it takes `packages/envoy/testexec`'s `PipeHolder`, which only `packages/daemon`'s tests call.
+  `NewPipeLifeline(t)` creates a lifeline pipe and releases it when the test ends, and `Attach` passes only its read end as the command's first `ExtraFiles` entry, fd 3.
   `PipeHolder` checks fd 3, writes `PipeHolderMark(dir)` (`dir/holding`), and waits in `read -r hold <&3`.
   `Release` closes the write end, so the holder exits on EOF without polling.
   Test-process death also closes that write end and releases the holder.
   The caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
 
-  Keep the lifeline referenced until `Release`, so garbage collection cannot close its writer early.
-  Register `t.Cleanup(func() { _ = hold.Release() })` before starting the command.
-  Register it after `t.TempDir()` so it releases the child before directory removal.
-  Ignore the cleanup error (`_ =`) so an earlier release or child exit cannot fail cleanup.
+  Call `NewPipeLifeline` after `t.TempDir()`, so its cleanup releases the child before the directory is removed.
   Check the error from a release that is part of the test.
 
   It does not replace a bare background sleep whose test checks no release handshake.

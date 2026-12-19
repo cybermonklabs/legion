@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"testing"
 )
 
 // PipeHolder is shell for a child that keeps its inherited output pipes open after its parent
@@ -20,18 +21,25 @@ func PipeHolderMark(dir string) string {
 }
 
 // PipeLifeline owns the pipe whose writer keeps PipeHolder alive in the test process.
-// Keep it referenced until Release so the writer's finalizer cannot release the holder early.
 type PipeLifeline struct {
 	read, write *os.File
 }
 
-// NewPipeLifeline creates a pipe whose original descriptors are close-on-exec.
-func NewPipeLifeline() (*PipeLifeline, error) {
+// NewPipeLifeline creates a pipe whose original descriptors are close-on-exec, and releases it
+// when t ends. It fails t if the pipe cannot be made or that release fails.
+func NewPipeLifeline(t testing.TB) *PipeLifeline {
+	t.Helper()
 	read, write, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		t.Fatalf("make the pipe lifeline: %v", err)
 	}
-	return &PipeLifeline{read: read, write: write}, nil
+	l := &PipeLifeline{read: read, write: write}
+	t.Cleanup(func() {
+		if err := l.Release(); err != nil {
+			t.Errorf("release the pipe lifeline: %v", err)
+		}
+	})
+	return l
 }
 
 // Attach passes only the read end to cmd as fd 3, the first ExtraFiles entry.
