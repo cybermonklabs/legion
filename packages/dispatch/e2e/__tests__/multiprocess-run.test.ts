@@ -48,7 +48,8 @@ test.each([0, 1, 2])(
     const bin = join(root, "bin");
     const temp = join(root, "temp");
     const stall = join(root, "stall");
-    for (const dir of [e2e, bin, temp, stall]) mkdirSync(dir, { recursive: true });
+    const reports = join(root, "reports");
+    for (const dir of [e2e, bin, temp, stall, reports]) mkdirSync(dir, { recursive: true });
     copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
     writeFileSync(
       join(bin, "bun"),
@@ -60,6 +61,7 @@ case " $* " in
 esac
 printf '%s\\n' "$*" > "$RECORD/args-$shard"
 printf '%s\\n' "\${DISPATCH_E2E_PG_STALL_DIR:-}" > "$RECORD/stall-$shard"
+printf '%s\\n' "\${TEST_UNDECLARED_OUTPUTS_DIR:-}" > "$RECORD/reports-$shard"
 touch "$RECORD/ready-$shard"
 for ((n=0; n<200; n++)); do
   [[ -e "$RECORD/ready-1" && -e "$RECORD/ready-2" ]] && break
@@ -77,6 +79,7 @@ done
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         RUNNER_TEMP: temp,
         DISPATCH_E2E_PG_STALL_DIR: stall,
+        TEST_UNDECLARED_OUTPUTS_DIR: reports,
         FAIL_SHARD: String(fail),
         RECORD: root,
       },
@@ -88,6 +91,11 @@ done
     const second = readFileSync(join(root, "stall-2"), "utf8").trim();
     expect(first.startsWith(`${stall}/`)).toBe(true);
     expect(second.startsWith(`${stall}/`)).toBe(true);
+    const report1 = readFileSync(join(root, "reports-1"), "utf8").trim();
+    const report2 = readFileSync(join(root, "reports-2"), "utf8").trim();
+    expect(report1.startsWith(`${reports}/`)).toBe(true);
+    expect(report2.startsWith(`${reports}/`)).toBe(true);
+    expect(report1).not.toBe(report2);
     expect(first).not.toBe(second);
   }
 );

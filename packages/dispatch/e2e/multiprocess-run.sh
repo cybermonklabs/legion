@@ -49,9 +49,9 @@ fi
 env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
   bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
 # Each dashboard shard is a separate Playwright run: its global setup starts two Dispatch
-# processes and its own Postgres. Playwright rejects two workers inside one two-process run,
-# because its worker pool would otherwise share a stack. Each shard also gets its own stall
-# library directory and test output, so neither can replace the other's files.
+# processes and its own Postgres. Playwright rejects two workers inside one two-process run.
+# Give each shard its own stall library directory, test output and Bazel report directory, so
+# neither can replace the other's files.
 stall_root=
 if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
   mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
@@ -70,12 +70,17 @@ cleanup_dashboard() {
 }
 trap cleanup_dashboard EXIT
 for shard in 1 2; do
+  shard_env=()
   if [[ -n "$stall_root" ]]; then
-    DISPATCH_E2E_PG_STALL_DIR="$stall_root/$shard" \
-      bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
-  else
-    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
+    shard_env+=("DISPATCH_E2E_PG_STALL_DIR=$stall_root/$shard")
   fi
+  if [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    report_dir="$TEST_UNDECLARED_OUTPUTS_DIR/dashboard-shard-$shard"
+    mkdir -p "$report_dir"
+    shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
+  fi
+  env "${shard_env[@]}" \
+    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
   pids+=("$!")
 done
 dashboard_status=0
