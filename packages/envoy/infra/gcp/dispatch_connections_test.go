@@ -45,9 +45,13 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
 		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
+		"(the `leases` pool opens at most `store.LeasePoolSize`);",
 	} {
 		require.True(t, strings.Contains(text, sentence), "infra/README.md's connection baseline no longer says: %s", sentence)
 	}
+	// A pool's size is named by its constant, never written as a number that the next pool change
+	// leaves stale: the baseline states no "pool's <n>".
+	require.False(t, regexp.MustCompile("pool's [0-9]").MatchString(text), "infra/README.md states a pool's size as a number; name its constant")
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
 	require.NotNil(t, block, "infra/README.md has no ```yaml block of connectionBudget")
