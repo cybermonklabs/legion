@@ -6330,6 +6330,7 @@ It also counts a row of `document_search`, `question_document_revisions`, `quest
 An event of `references.published`, `message.*` or `user_agent_state.updated` whose payload names nothing it can read is the deployment's too.
 An event of any other kind of no owner whose payload names no session gets no owner by default: it is left unkeyed, the census counts it, and flip slice 3's check refuses it, until `dispatch_subject_of_event` names its kind.
 The `events` fill keys 500 events a batch in the order of their ids.
+An issue moved to another project takes its events, the copy expiries of those events and its undelivered notes (`issues_rekey_events`), and a document whose `project_key`, `session_id` or `issue_key` changes, as each document of a moved issue does, takes its events and the copy expiries of those events (`artifacts_rekey_events`).
 The census counts an event whose project is not the one its project, its issue or its project document gives, but an event keyed through a session only where it holds neither a key nor an owner: a session's project is recorded when the session first proves itself, which can be after its first events, and an event keeps the owner it was written with.
 
 Each batch of the `events` fill writes a new version of every event it keys, and each new version adds an entry to `events_subject_project` and to each other index of `events` whose predicate it meets, until vacuum frees the old one, so the fill can grow `events` and its indexes by up to their size.
