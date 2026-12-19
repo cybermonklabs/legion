@@ -406,9 +406,7 @@ func TestACancelAfterTheIDReadCommitsNothing(t *testing.T) {
 }
 
 // A write transaction takes its id in its opening batch even when it writes nothing, so a lost
-// commit reply of one is settled by that id, as every write's is (INFRA-8409's spec: "A write
-// transaction takes an id in its opening batch, even when it writes nothing"; "The rules of
-// store.settleLostReply stay, and they now always have an id"). The body already holds the id the
+// commit reply of one is settled by that id, as every write's is. The body already holds the id the
 // opening batch assigned, the store says the transaction committed, the line names that id, and
 // the hooks run.
 func TestATransactionThatWroteNothingIsSettledByTheIDItsOpeningBatchRead(t *testing.T) {
