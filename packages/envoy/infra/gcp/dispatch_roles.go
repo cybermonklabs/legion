@@ -333,7 +333,7 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 		for _, entry := range s.roles {
 			maximum := entry.strategyReplicas
 			if entry.autoscaler != nil {
-				maximum = entry.autoscaler.MaxReplicas
+				maximum = entry.autoscaler.MinReplicas
 			}
 			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
 			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
