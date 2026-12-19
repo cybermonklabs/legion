@@ -65,13 +65,13 @@ type passRead struct {
 
 // originVisibility is the visibility of originProject that a scope decision of the request v
 // belongs to passes to the predicate (contextScope.permits): the visibility that the newest pass
-// record names for the project at its read, when that read succeeded and the record was stored at
-// most visibilityFreshness, or a test's window, before the newest message ENVOY_NOTIFICATIONS holds,
-// both read at the stream's leader. In every other case it is unknown: a copy of no project, no
-// pass record, one that names no read of the project or a read that failed, as where fan-out's read
-// of the project's record failed, one whose line names no visibility, and one stored longer before
-// the newest message. An older pass record never stands in for the newest. A read that fails is
-// the request's error.
+// record's line names for the project, Dispatch's read of it, whatever that pass's Cipher read of
+// the project gave, when the record was stored at most visibilityFreshness, or a test's window,
+// before the newest message ENVOY_NOTIFICATIONS holds, both read at the stream's leader. In every
+// other case it is unknown: a copy of no project, no pass record, one that names no line for the
+// project, a line that names no visibility, as where fan-out's read of the project's record failed,
+// and one stored longer before the newest message. Only the newest pass record decides: an older
+// one never stands in for it. A read that fails is the request's error.
 func (s *Service) originVisibility(ctx context.Context, v *visibilities, originProject string) (native.ProjectVisibility, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, nil
@@ -81,7 +81,7 @@ func (s *Service) originVisibility(ctx context.Context, v *visibilities, originP
 		return native.ProjectVisibilityUnknown, err
 	}
 	line, ok := passLine(record, originProject)
-	if !ok || line.Outcome != listenerwire.CatchupPassSucceeded || line.Visibility == native.ProjectVisibilityUnknown {
+	if !ok || line.Visibility == native.ProjectVisibilityUnknown {
 		return native.ProjectVisibilityUnknown, nil
 	}
 	newest, held, err := s.newestStored(ctx, v)
