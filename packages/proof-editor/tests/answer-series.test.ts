@@ -350,6 +350,52 @@ describe("a reconnect's answer series", () => {
     expect(holds(0)).toBe(false);
   });
 
+  /** `deleteSet` as each client's runs of deleted clocks, `[clock, length]`. */
+  const runsOf = (deleteSet: Y.Transaction["deleteSet"]) =>
+    [...deleteSet.clients].map(([client, runs]) => [
+      client,
+      runs.map(({ clock, len }) => [clock, len]),
+    ]);
+
+  /**
+   * A page that made the writer's a of ay bold on its own, as format items `PAGE:0` before it and
+   * `PAGE:1` after it, then a series whose first message deletes that a: Yjs's format cleanup after
+   * that message deletes `PAGE:0`, which sets nothing any more, as a local transaction of no origin.
+   */
+  const formatted = () => {
+    const parts = connection();
+    parts.live(parts.typed("ay"));
+    parts.page.getText("t").format(0, 1, { bold: true });
+    parts.series.opened(SOCKET);
+    return parts;
+  };
+
+  test("records the format cleanup Yjs runs after a message other than its last as part of that message, and keeps what it deleted until the series ends", () => {
+    const { deleted, holds, message, series, typed } = formatted();
+    message(deleted(1));
+    expect(series.deleted().map(runsOf)).toEqual([[[WRITER, [[0, 1]]]], [[PAGE, [[0, 1]]]]]);
+    expect(holds(0, PAGE)).toBe(true);
+    message(typed("b"), true);
+    expect(holds(0, PAGE)).toBe(false);
+  });
+
+  test("records no other transaction that begins between that message's afterTransaction and its afterTransactionCleanup (a control): one a listener of that afterTransaction writes, with its own origin or with none, stays apart from the series, and Yjs collects what it deletes", () => {
+    const writes: readonly ((page: Y.Doc) => void)[] = [
+      (page) => applyYield(page, [{ id: { client: PAGE, clock: 2 }, length: 1 }]),
+      (page) => page.transact(() => page.getText("own").delete(0, 1)),
+    ];
+    for (const write of writes) {
+      const { deleted, holds, message, page, series } = formatted();
+      page.getText("own").insert(0, "yz");
+      page.on("afterTransaction", (transaction: Y.Transaction) => {
+        if (series.holdsRecord(transaction)) write(page);
+      });
+      message(deleted(1));
+      expect(series.deleted().map(runsOf)).toEqual([[[WRITER, [[0, 1]]]], [[PAGE, [[0, 1]]]]]);
+      expect([holds(0, PAGE), holds(2, PAGE)]).toEqual([true, false]);
+    }
+  });
+
   test("answers that the kept set added its items, as copies that came earlier, while it waits and through the series that begins with it, and no longer once that series ends; a live Update before the drop is no part of it", () => {
     const { copied, message, series, typed } = dropped();
     const kept = (transaction: Y.Transaction) => series.droppedCopies(transaction);

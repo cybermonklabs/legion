@@ -40,9 +40,17 @@
  * deletes an element whose copy the kept set brought plans no carry for it either, while the set
  * waits and through the series that begins with it (`droppedCopies`).
  *
+ * After a remote transaction that changed a text with formatting, Yjs runs a format cleanup of
+ * its own: a local transaction with no origin, begun once every `afterTransaction` listener has
+ * returned, that deletes format items which set nothing any more. The answer in one frame runs
+ * none before the carry reads it, so the series records the cleanup after a message other than
+ * its last as part of that message (`recordsFormatCleanup`): a later message reads what it
+ * deleted as the series' delete, not as the page's before the series.
+ *
  * Yjs collects deleted content only as the transaction that deleted it ends, and not that of a
- * message of the series other than its last (`mayCollect`), since a later message reads it; the
- * series collects that content itself where it ends, but for what a socket's close keeps.
+ * message of the series other than its last, nor that of the format cleanup it records with such
+ * a message (`mayCollect`), since a later message reads it; the series collects that content
+ * itself where it ends, but for what a socket's close keeps.
  */
 
 import * as Y from "yjs";
@@ -144,7 +152,10 @@ export interface AnswerSeriesReader {
    * `clock`: `clock` itself where the message just before it added none of that client's.
    */
   addedFrom(client: number, clock: number): number;
-  /** What the series' messages deleted so far, each message's delete set in the order it came. */
+  /**
+   * What the series' messages deleted so far: each message's delete set, and that of the format
+   * cleanup recorded with it (`AnswerSeries.recordsFormatCleanup`), in the order they came.
+   */
   deleted(): readonly Y.Transaction["deleteSet"][];
   /**
    * Where `transaction` comes, whether an earlier message added an item as part of an answer the
@@ -181,8 +192,15 @@ export class AnswerSeries implements AnswerSeriesReader {
   private unmarked: Unmarked | undefined;
   /** Whether a SyncStep2 is applying while no series runs: the end of an answer with no marker. */
   private unmarkedEnding = false;
-  /** Whether Yjs is cleaning up a message of the series other than its last. */
+  /**
+   * Whether Yjs is cleaning up a message of the series other than its last, or the format cleanup
+   * recorded with it.
+   */
   private keepsDeletes = false;
+  /** The message of the series, other than its last, after which Yjs's format cleanup begins. */
+  private cleaning: Y.Transaction | undefined;
+  /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
+  private cleanup: Y.Transaction | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
 
   /** `origin` is the origin of the transactions that apply the connection's messages. */
@@ -191,7 +209,9 @@ export class AnswerSeries implements AnswerSeriesReader {
     private readonly origin: unknown
   ) {
     seriesOfDoc.set(doc, this);
+    doc.on("beforeTransaction", this.began);
     doc.on("afterTransaction", this.record);
+    doc.on("afterTransactionCleanup", this.cleaned);
     doc.on("afterAllTransactions", this.applied);
   }
 
@@ -290,19 +310,33 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.unmarked = undefined;
     this.unmarkedEnding = false;
     this.endListeners.clear();
+    this.doc.off("beforeTransaction", this.began);
     this.doc.off("afterTransaction", this.record);
+    this.doc.off("afterTransactionCleanup", this.cleaned);
     this.doc.off("afterAllTransactions", this.applied);
     if (seriesOfDoc.get(this.doc) === this) seriesOfDoc.delete(this.doc);
   }
 
   /**
    * Whether Yjs may collect what the transaction it is cleaning up deleted: not for a message of
-   * the series other than its last, since a later message reads what it deleted as the answer in
-   * one frame reads it, before Yjs collects anything. Every other transaction, such as one a
-   * listener writes in that message's batch, collects as ever, since nothing records its deletes.
+   * the series other than its last, nor for the format cleanup recorded with it, since a later
+   * message reads what they deleted as the answer in one frame reads it, before Yjs collects
+   * anything. Every other transaction, such as one a listener writes in that message's batch,
+   * collects as ever, since nothing records its deletes.
    */
   mayCollect(): boolean {
     return !this.keepsDeletes;
+  }
+
+  /**
+   * Whether `transaction` is the format cleanup Yjs ran after a message of the series other than
+   * its last, which the series records as part of that message: the last transaction to begin
+   * between that message's `afterTransaction` and its `afterTransactionCleanup`, local and with no
+   * origin. Yjs begins that cleanup in that window once every `afterTransaction` listener has
+   * returned, so a transaction a listener writes there begins before it.
+   */
+  recordsFormatCleanup(transaction: Y.Transaction): boolean {
+    return transaction === this.cleanup;
   }
 
   carries(transaction: Y.Transaction): boolean {
@@ -367,24 +401,40 @@ export class AnswerSeries implements AnswerSeriesReader {
     ]);
   }
 
+  /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */
+  private readonly began = (transaction: Y.Transaction): void => {
+    if (this.cleaning === undefined) return;
+    this.cleanup = transaction.local && transaction.origin === null ? transaction : undefined;
+  };
+
   private readonly record = (transaction: Y.Transaction): void => {
     const running = this.running;
     const unmarked = this.unmarked;
-    this.keepsDeletes = running?.applying === "part" && transaction.origin === this.origin;
+    const cleanup = this.recordsFormatCleanup(transaction);
+    this.keepsDeletes =
+      running?.applying === "part" && (transaction.origin === this.origin || cleanup);
     if (running === undefined) {
       if (unmarked !== undefined && !unmarked.ended && transaction.origin === this.origin) {
         recordAdded(unmarked.added, transaction);
       }
       return;
     }
-    if (!this.carries(transaction)) return;
+    if (!this.carries(transaction) && !cleanup) return;
     const { added, deletes } = running.recorded;
     if (transaction.deleteSet.clients.size > 0) deletes.push(transaction.deleteSet);
     recordAdded(added, transaction);
+    if (running.applying === "part" && transaction._needFormattingCleanup) {
+      this.cleaning = transaction;
+    }
+  };
+
+  private readonly cleaned = (transaction: Y.Transaction): void => {
+    if (transaction === this.cleaning) this.cleaning = undefined;
   };
 
   private readonly applied = (): void => {
     this.keepsDeletes = false;
+    this.cleanup = undefined;
     const running = this.running;
     if (running === undefined) {
       if (!this.unmarkedEnding) return;

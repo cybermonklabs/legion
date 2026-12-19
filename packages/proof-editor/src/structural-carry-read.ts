@@ -166,10 +166,11 @@ export function blockIdBefore(transaction: Y.Transaction, type: Y.XmlElement): s
  * `transaction`, a message of a reconnect's state answer, as the series so far in one frame: a
  * view of it whose `beforeState` starts each of another writer's clients where the series'
  * messages began adding to it, and whose delete set holds what every message of the series
- * deleted. The page's own clients keep their clocks, so what the page wrote between two messages
- * reads as before the transaction. A struct of the series that Yjs merged into an older one after
- * its message reads as older. Undefined where no earlier message added a struct of another writer
- * or deleted anything.
+ * deleted, with what Yjs's format cleanup after one of them deleted, since the carry reads the
+ * answer in one frame before any such cleanup. The page's own clients keep their clocks, so what
+ * the page wrote between two messages reads as before the transaction. A struct of the series
+ * that Yjs merged into an older one after its message reads as older. Undefined where no earlier
+ * message added a struct of another writer or deleted anything.
  */
 export function seriesView(
   transaction: Y.Transaction,

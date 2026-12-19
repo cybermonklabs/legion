@@ -12694,6 +12694,33 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict).toBe("(b) worse than main, Carol or Bob's Undo");
   });
 
+  test("seed 72, with its own delivery, nothing before the answer, no drop and the marker, reads a a a a a, a break, a on every surface, in the seed's look, Alice's three times, the seed's, then the seed's after the break, as the answer in one frame, the copy 2:20 of the letter Bob deleted back: Yjs's format cleanup after the answer's first part deletes his format items 4:0 and 4:1, and the series records it as part of that part, so the SyncStep2 reads his a 2:0 in the seed's look, as the one frame does, and the around rule refuses that delete; with the cleanup unrecorded (a control), the SyncStep2 reads 2:0 in Alice's look, and the count rule deletes 2:20", async () => {
+    expect([beforeTheAnswerOf(72), dropsFirstOf(72)]).toEqual(["nothing", false]);
+    const seed = "a (by human:seed)";
+    const alice = "a (by human:alice)";
+    const itemsOf = (played: Played) =>
+      [...played.reads].map(([surface, read]) => [surface, read.map(({ id }) => id).join(" ")]);
+    const one = await play(72, "the carry", undefined, { answer: "in one frame" });
+    const head = await judgeSeed(72);
+    expect(looksOf(head.head)).toEqual(
+      onEvery(head.head, [seed, alice, alice, alice, seed, BREAK, seed].join("|"))
+    );
+    expect(looksOf(head.head)).toEqual(looksOf(one));
+    expect(itemsOf(head.head)).toEqual(onEvery(head.head, "2:12 2:15 2:16 2:17 2:20 2:22 2:26"));
+    expect(itemsOf(head.head)).toEqual(itemsOf(one));
+    expect(head.verdict).toBe("pass");
+    const unrecorded = spyOn(AnswerSeries.prototype, "recordsFormatCleanup").mockReturnValue(false);
+    try {
+      const control = await judgeSeed(72);
+      expect(looksOf(control.head)).toEqual(
+        onEvery(control.head, [seed, alice, alice, alice, BREAK, seed].join("|"))
+      );
+      expect(looksOf(control.head)).not.toEqual(looksOf(one));
+    } finally {
+      unrecorded.mockRestore();
+    }
+  });
+
   test("a drop through unlike of the letter Bob typed again stands only under the retyped case: in seed 1088, where he typed it at the place of the letter he deleted and that letter stands there in its look in her copy, such a drop is no fault; read with his letter elsewhere, it is", async () => {
     // The control adds the drop itself: no seed's carry drops the letter typed again there.
     expect((await play(1088, "the carry", undefined, { dropT0: true })).spareFaults).toEqual([]);
