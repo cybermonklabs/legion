@@ -153,30 +153,50 @@ func firstHalfReversed(texts []string, repeated string) []string {
 	return upload
 }
 
-// uploadTimes writes each shape's live text as a document under binary on a database of its own,
-// then uploads the shape's upload and its live text over it in turn, three times each, and
-// answers the shortest time of an upload of the shape's upload text, settled before each upload so
-// that no settlement runs beside it.
-func uploadTimes(t *testing.T, binary string, shapes []costShape) []time.Duration {
+// timedServer is one build's server on a database of its own, for uploadTimes.
+type timedServer struct {
+	process  *dispatchProcess
+	database *pgx.Conn
+}
+
+// startTimedServer starts binary on a database of its own with a project to write into.
+func startTimedServer(t *testing.T, ctx context.Context, binary string) timedServer {
 	t.Helper()
-	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
-	defer database.Close(ctx)
+	t.Cleanup(func() { database.Close(ctx) })
 	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
-	defer stopProcess(t, p)
+	t.Cleanup(func() { stopProcess(t, p) })
 	p.waitHealthy(t)
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COST","name":"Upload cost"}`, http.StatusCreated)
-	times := make([]time.Duration, len(shapes))
+	return timedServer{process: p, database: database}
+}
+
+// uploadTimes writes each shape's live text as a document under each binary, each on a server and
+// a database of its own, then uploads the shape's upload and its live text over it in turn, three
+// times each, and answers, for each binary, the shortest time of an upload of each shape's upload
+// text, settled before each upload so that no settlement runs beside it. The servers take their
+// turns upload by upload, so that neither build runs on a database and a machine the other has
+// already worn.
+func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
+	t.Helper()
+	ctx := context.Background()
+	servers := make([]timedServer, len(binaries))
+	times := make([][]time.Duration, len(binaries))
+	for side, binary := range binaries {
+		servers[side] = startTimedServer(t, ctx, binary)
+		times[side] = make([]time.Duration, len(shapes))
+	}
 	for index, shape := range shapes {
-		issue, _ := createCensusIssue(t, p, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
 		name := fmt.Sprintf("timed-%d.md", index)
-		upload := func(text string) (string, time.Duration) {
+		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
+		upload := func(side int, text string) (string, time.Duration) {
+			p := servers[side].process
 			started := time.Now()
-			answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+			answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
 				encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
 			took := time.Since(started)
 			if answer.status != http.StatusCreated && answer.status != http.StatusOK {
@@ -192,15 +212,20 @@ func uploadTimes(t *testing.T, binary string, shapes []costShape) []time.Duratio
 			}
 			return stored.Artifact.ID, took
 		}
-		artifactID, _ := upload(shape.live)
+		for side, server := range servers {
+			issues[side], _ = createCensusIssue(t, server.process, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
+			artifacts[side], _ = upload(side, shape.live)
+		}
 		for round := range 3 {
-			settledReplay(t, ctx, p, database, artifactID)
-			_, took := upload(shape.upload)
-			if round == 0 || took < times[index] {
-				times[index] = took
+			for side, server := range servers {
+				settledReplay(t, ctx, server.process, server.database, artifacts[side])
+				_, took := upload(side, shape.upload)
+				if round == 0 || took < times[side][index] {
+					times[side][index] = took
+				}
+				settledReplay(t, ctx, server.process, server.database, artifacts[side])
+				upload(side, shape.live)
 			}
-			settledReplay(t, ctx, p, database, artifactID)
-			upload(shape.live)
 		}
 	}
 	return times
@@ -210,13 +235,14 @@ func uploadTimes(t *testing.T, binary string, shapes []costShape) []time.Duratio
 // content, many of one text that differ in an attribute alone, and reversals of unique and of
 // repeated paragraphs, up to as many as one upload may hold, whose change is the whole document -
 // takes at most twice the time it takes under the base release, each timed on a server of its
-// own in this one run, the shortest of three uploads on each side (c-upload-ids, the cost).
+// own in this one run, the two servers taking turns, the shortest of three uploads on each side
+// (c-upload-ids, the cost).
 func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
-	atBase := uploadTimes(t, base, shapes)
-	atHead := uploadTimes(t, head, shapes)
+	times := uploadTimes(t, []string{base, head}, shapes)
+	atBase, atHead := times[0], times[1]
 	for index, shape := range shapes {
 		t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead[index], atBase[index])
 		if atHead[index] > 2*atBase[index] {
