@@ -850,7 +850,7 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 // timer that runs on the service's clock runs on serviceClock. It shuts down through
 // docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
 // moves, Shutdown's drain budget never ends.
-func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+func newTestServiceInstanceOnClock(t testing.TB, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
@@ -865,7 +865,7 @@ func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *
 
 // newTestServer serves service's HTTP and document websocket for a test's browsers, until the
 // test ends.
-func newTestServer(t *testing.T, service *Service) *httptest.Server {
+func newTestServer(t testing.TB, service *Service) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
