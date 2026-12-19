@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -55,7 +56,110 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
+	if changed, err := e.versionChange(ctx, tx, fact, given); err != nil || changed {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+}
+
+// versionChange is rule (1) of LEGION's ruling of 2026-12-19 (INFRA-3570): a version over a recorded
+// issue in verifying, in the workflow and with no change open, that adds a task starts one next change
+// of the issue, and the version's tasks run inside it, never at the generation that ended. The change
+// starts by the rule of new work on an issue whose work merged (D17), applied before the close: where
+// the issue starts its change in place (RequestInPlace), the change starts now (StartRequestedChange),
+// carrying the version's request, at the next generation, and the plan the version wrote goes on in it
+// (pendingVersion, carryVersion). The added tasks wait at no act until the change's gate opens, whose
+// first step keeps the rows its generation holds (planFirstStep) and starts each ready task
+// (startReady). Where the issue's change is admission's to place, the request is kept for it
+// (KeepRequest) and nothing starts now: the judge of the close starts that change once the tree runs
+// (startChangeIfDue), and carries the plan the same way (ruling (A)). It answers whether the version is
+// the change's: false for every other version, which afterVersion takes as before.
+func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (bool, error) {
+	issue := *given.issue
+	added := addedTasks(given.stored, fact.Plan)
+	if issue.Phase != phase.Verifying || !record.InWorkflow(issue) || record.OnNextChange(issue) || given.stored == nil ||
+		len(added) == 0 {
+		return false, nil
+	}
+	request := Request{Requester: claim.RoleArchitect,
+		Text: fmt.Sprintf("Version %d of the plan adds task %s.", fact.Plan.Version, strings.Join(added, ", "))}
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if !inPlace {
+		return true, e.KeepRequest(ctx, tx, issue, request)
+	}
+	carry, err := e.pendingVersion(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	started, err := e.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
+	if err != nil || started == nil {
+		return started != nil, err
+	}
+	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
+}
+
+// versionCarry is what the next change of an issue in verifying carries of the plan in force where a
+// version added a task to it (pendingVersion): the generation it is carried from, and the tasks whose
+// work did not merge in the run that ended there.
+type versionCarry struct {
+	from     uint64
+	unmerged []string
+}
+
+// pendingVersion reads, before a next change of issue starts, whether the plan in force at its
+// generation holds a task that waits at no act: in verifying only a version written after the run's
+// work ended adds one (versionChange). It answers nil where none waits. Otherwise it answers the
+// carry, with each task whose steps passed in that run and whose work did not merge there, its passed
+// head empty or its own pull request not merged as the issue's work (ownPullRequestMerged). The read
+// comes before the change's start, whose clear deletes that run's pull request rows
+// (record.Store.ClearChangeGeneration). A task that never ran there is the change's own work and is
+// not marked.
+func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting }) {
+		return nil, nil
+	}
+	carry := &versionCarry{from: issue.Generation}
+	for _, task := range stored.Tasks {
+		if !task.State.StepsPassed() {
+			continue
+		}
+		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		if task.PassedHead == "" || !merged {
+			carry.unmerged = append(carry.unmerged, task.Task)
+		}
+	}
+	return carry, nil
+}
+
+// carryVersion carries the plan of carry (pendingVersion) into started, the next change that just
+// started of the issue keyed key, exactly as rule (1) carries it: with its run state
+// (record.Store.CarryPlan, carried), each task whose work did not merge marked so
+// (record.Store.MarkEndedUnmerged), which no join and no attester reads as an input once its steps
+// passed (record.StoredPlan.JoinInputs, AttestedInputs). A nil carry or no change started carries
+// nothing.
+func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *versionCarry, started *record.Issue) error {
+	if carry == nil || started == nil {
+		return nil
+	}
+	if err := e.store.CarryPlan(ctx, tx, key, carry.from, started.Generation, true); err != nil {
+		return err
+	}
+	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, carry.unmerged); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a next change carries the plan a version wrote while the issue stood in verifying", "issue", key,
+		"generation", started.Generation, "from", carry.from, "ended_unmerged", carry.unmerged)
+	return nil
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again
@@ -641,8 +745,17 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too.
+// A version over an issue out of the workflow (record.InWorkflow: its status moved to backlog, its
+// label removed, or it is done) is taken and starts nothing, no stop ended and no ready task, until
+// the issue is back in work, as the owner's stop rule says (rule (3) of LEGION's ruling of
+// 2026-12-19, INFRA-3570): the start of the run that takes it back in reads the plan in force then.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
+	if !record.InWorkflow(issue) {
+		e.logOnCommit(ctx, "workflow: a version of an issue out of the workflow starts nothing", "issue", issue.Key,
+			"generation", issue.Generation, "version", fact.Plan.Version, "phase", issue.Phase, "status", issue.Status)
+		return nil
+	}
 	ended := stopsEnded(fact, given, written)
 	if !written.started && len(ended) == 0 {
 		return nil

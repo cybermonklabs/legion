@@ -1152,6 +1152,10 @@ type Store interface {
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
 	// with cleared runtime state. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
+	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
+	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

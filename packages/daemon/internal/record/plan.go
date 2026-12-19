@@ -327,6 +327,14 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there: its passed head was empty, or its own
+	// pull request had not merged as the issue's work (workflow's versionChange, read before the
+	// change's clear deletes that run's pull request rows). A join reads such a task as no input
+	// once its steps passed (JoinInputs, the daemon's task_branch join): a task that needs it joins
+	// only what merged (LEGION's ruling of 2026-12-19, INFRA-3570). A carry that carries its run
+	// copies it (CarryPlan); a new task, and a copy that starts its plan from its start, holds none.
+	EndedUnmerged bool
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1311,7 +1319,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.ended_unmerged`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1353,7 +1361,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo}
+		&task.JoinReported, &task.JoinReturnTo, &task.EndedUnmerged}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1552,14 +1560,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, ended_unmerged)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, ended_unmerged
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
@@ -1580,6 +1588,32 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an ended
+// change whose work did not merge (PlanTask.EndedUnmerged). A task the plan does not hold is
+// refused, naming it, and a list of none writes nothing.
+func (s *Postgres) MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	describe := fmt.Sprintf("mark the tasks %v of %s at generation %d as carried unmerged from the ended change", tasks, issue, generation)
+	rows, err := tx.Query(ctx, `update plan_tasks set ended_unmerged = true
+		where issue = $1 and generation = $2 and task = any($3) returning task`, issue, int64(generation), tasks)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, task := range tasks {
+		if !slices.Contains(marked, task) {
+			return fmt.Errorf("%s: its plan holds no task %s", describe, task)
 		}
 	}
 	noteRecordWrite(ctx)

@@ -1,0 +1,18 @@
+-- 20261219065348_ended_unmerged.up.sql — a task carried from an ended change whose work did not merge.
+--
+-- A version that adds a task to an issue in verifying starts one next change of the issue, and the
+-- plan goes on in it with its run state (workflow's versionChange, record's CarryPlan): each task the
+-- version keeps stands done there, as the ended change left it. plan_tasks.ended_unmerged marks each
+-- such task whose work did not merge in that change: its passed head was empty, or its own pull
+-- request had not merged as the issue's work. A join reads such a task as no input (record's
+-- StoredPlan.JoinInputs, the daemon's task_branch join), so a task that needs it joins only what
+-- merged (INFRA-3570, LEGION's ruling of 2026-12-19). Every other row reads false, and a carry that
+-- carries its run copies the mark.
+--
+-- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
+-- migration's version row. The release before reads every need of a join at its passed head, so a
+-- task that needs a marked task waits for that head again, as it did before this release.
+--
+-- alter table if exists plan_tasks drop column if exists ended_unmerged;
+-- delete from schema_version where version = 20261219065348;
+alter table plan_tasks add column ended_unmerged boolean not null default false;
