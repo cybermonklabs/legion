@@ -73,6 +73,15 @@ var keyedWriteGuardStops = map[string]string{
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "",
+	// The cut decorator the shared pool's connection is wrapped in (asof.Decorate): only
+	// store.Pool's statement methods, stops above, call its own, so the guard reads each statement
+	// at the pool's call site. Its transaction at a cut (asof.cutTx) is read-only, and a cut is in
+	// no keyed write's context.
+	"asof.decorator.Exec": "", "asof.decorator.Query": "", "asof.decorator.QueryRow": "",
+	"asof.decorator.SendBatch": "", "asof.decorator.CopyFrom": "", "asof.decorator.Begin": "",
+	"asof.decorator.BeginTx": "", "asof.decorator.BeginRead": "",
+	"asof.cutTx.Exec": "", "asof.cutTx.Query": "", "asof.cutTx.QueryRow": "", "asof.cutTx.SendBatch": "",
+	"asof.cutTx.Begin": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the

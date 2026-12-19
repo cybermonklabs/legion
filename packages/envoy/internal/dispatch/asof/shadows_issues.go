@@ -56,8 +56,11 @@ func IssueStateList() string { return issueStateList }
 // issue aliased issue at the cut, by seq. One owner's seq is its events' commit order, which
 // created_at, each transaction's start, is not.
 //
-// The seq is found first from the history's state index alone, which includes created_at, and only
-// the one row that holds it is read from the table (an issue's seq is unique among its events). A
+// The event's id is found first from the history's state index alone, which includes created_at
+// and event_id, and only the one row that holds it is read from the table, by the history's unique
+// key on event_id (<history>_event_id_key), an index narrower than the state index, as
+// issueEventStateAt takes the event by events_issue_key_seq_key. That row is the one the inner read
+// chose, of the issue and of a type of issueStateTypes, so the outer read tests neither again. A
 // read that compared each event's created_at from the table fetched every event of an issue made
 // after the cut and found none: at an early cut most issues are such issues, and an issue read,
 // whose children's progress reads every issue, spent 1.2 to 1.6 s in those fetches on a copy of
@@ -66,9 +69,8 @@ func IssueStateList() string { return issueStateList }
 // the issue listing as if it held a few dozen issues (87 s on the copy).
 func issueStateAt(history, issue, cut string) string {
 	return `select h.* from public.` + history + ` h
-			where h.issue_key = ` + issue + `.key and h.kind in ` + issueStateList + `
-				and h.event_seq = (
-					select hx.event_seq from public.` + history + ` hx
+			where h.event_id = (
+					select hx.event_id from public.` + history + ` hx
 					where hx.issue_key = ` + issue + `.key and hx.kind in ` + issueStateList + `
 						and hx.created_at <= ` + cut + `
 					order by hx.event_seq desc limit 1)
@@ -264,8 +266,8 @@ func deliveryRankIssueRevisionsShadow(cut string) string {
 // commit order, which created_at, each transaction's start, is not. The seq is found first from
 // events_issue_state alone, which includes created_at, and only the one event that holds it is
 // read from the table (an issue's seq is unique, events_issue_key_seq_key), as issueStateAt finds
-// it in a history; the outer LIMIT keeps the read a subquery of one row. The payload derivations of
-// the issue shadows and the delivery-rank revisions' shadow read it.
+// a history's row by its event's id; the outer LIMIT keeps the read a subquery of one row. The
+// payload derivations of the issue shadows and the delivery-rank revisions' shadow read it.
 func issueEventStateAt(issue, cut string) string {
 	return `select e.seq, e.created_at, e.payload from public.events e
 			where e.issue_key = ` + issue + `.key and e.type in ` + issueStateList + `

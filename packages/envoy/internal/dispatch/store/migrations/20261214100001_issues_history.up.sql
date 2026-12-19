@@ -26,7 +26,10 @@
 -- The indexes serve the shadow's reads, as the indexes of events served them: the issue's newest
 -- whole-issue event at the cut (events_issue_state), its newest claim (events_issue_claim), and
 -- its other events at the cut (events_issue_activity). Each predicate names the shadow's type list
--- in its order, so the planner can prove that the read's condition implies it.
+-- in its order, so the planner can prove that the read's condition implies it. The state index
+-- includes the event's id, so the read takes the newest state's row by the unique key on event_id,
+-- an index narrower than the state index, as the payload derivation takes the event by
+-- events_issue_key_seq_key.
 --
 -- No foreign key: a key to events would lock events at each insert of a history row and refuse
 -- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
@@ -62,7 +65,7 @@ create table public.issues_history (
     constraint issues_history_event_id_key unique (event_id)
 );
 
-create index issues_history_state on public.issues_history (issue_key, event_seq desc) include (created_at)
+create index issues_history_state on public.issues_history (issue_key, event_seq desc) include (created_at, event_id)
     where kind in ('issue.created', 'issue.updated', 'issue.closed');
 
 create index issues_history_claim on public.issues_history (issue_key, event_seq desc) include (created_at)
