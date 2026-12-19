@@ -77,7 +77,8 @@
       "Cores.Workflow.Faults.MergeTakenOffMain",
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
-      "Cores.Workflow.Faults.OnMainStaleJoinSkips"
+      "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+      "Cores.Workflow.Faults.OnMainWaitingPasses"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5690,9 +5691,24 @@
       "test": "TestLean_OnMainRejoin_rejoins_on_main"
     },
     {
+      "name": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
+      "module": "Cores.Workflow.OnMainRejoin",
+      "test": "TestLean_OnMainRejoin_rejoins_waiting_on_main"
+    },
+    {
       "name": "Workflow.Faults.OnMainStaleJoinSkips.facts",
       "module": "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "test": "TestLean_Faults_OnMainStaleJoinSkips_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.facts",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
     },
     {
       "name": "Workflow.Faults.MergedSentBack.drops_fires",
@@ -7999,6 +8015,16 @@
       "test": "TestLean_Faults_OnMainStaleJoinSkips_refutes_fields",
       "valid": "Workflow.Faults.OnMainStaleJoinSkips.controls",
       "valid_test": "TestLean_Faults_OnMainStaleJoinSkips_controls"
+    },
+    {
+      "id": "onmain-waiting-passes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "refutes": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
+      "witness": "Workflow.Faults.OnMainWaitingPasses.refutes_guard",
+      "test": "TestLean_Faults_OnMainWaitingPasses_refutes_guard",
+      "valid": "Workflow.Faults.OnMainWaitingPasses.controls",
+      "valid_test": "TestLean_Faults_OnMainWaitingPasses_controls"
     },
     {
       "id": "merged-passed-pull-request-moves",
