@@ -74,6 +74,9 @@ func (startup *startupState) openDatabase() {
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		slog.Error("dispatch: control: the boot's retirement of the retired indexes failed", "error", err)
+	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
