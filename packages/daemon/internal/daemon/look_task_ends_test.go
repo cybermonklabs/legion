@@ -167,6 +167,7 @@ func (r *lookEndsRig) drain() {
 // any fact (workflowRuntime.repairOpenChecks).
 func (r *lookEndsRig) boot() {
 	r.t.Helper()
+	r.answers.bootRecord = recordedBoot(r.t, r.pool)
 	if err := r.answers.repairOpenChecks(r.ctx); err != nil {
 		r.t.Fatalf("repair the open checks at the boot: %v", err)
 	}

@@ -1,13 +1,15 @@
 -- 20261217084909_daemon_boot_release.up.sql — the release each boot of a daemon ran.
 --
 -- daemon_boot.release is the build a daemon with the workflow names itself by (the release
--- `legion version` prints, else its revision; the daemon's dispatchRelease), written once its boot
--- row is recorded (store.Store.SetBootRelease). The boot's repair of the open production checks
--- (the daemon's repairOpenChecks, workflow.Engine.RepairOpenChecks) reads the release of the
--- project's newest boot before its own (store.PreviousBootRelease) and runs only where that release
--- differs from its own, or is not known: the shape it repairs arises only where a release rolls
--- forward after a rollback, so a boot of the same release replays nothing it does not owe (Main's
--- decision of 2026-12-16 on INFRA-3570).
+-- `legion version` prints, else its revision; the daemon's dispatchRelease), written in the
+-- transaction of the boot's repair of the open production checks (store.RecordBootRelease), so a
+-- boot carries it only once that repair pass committed. The repair (the daemon's
+-- repairOpenChecks, workflow.Engine.RepairOpenChecks) reads the release of the project's newest
+-- boot before its own (store.PreviousBootRelease) and runs only where that release differs from
+-- its own, or is not known: the shape it repairs arises only where a release rolls forward after a
+-- rollback, so a boot of the same release replays nothing it does not owe (Main's decision of
+-- 2026-12-16 on INFRA-3570), and a first boot of a release that stopped before its repair leaves
+-- the repair to the next.
 --
 -- Every row the table already holds takes null, a release not known, so the first boot of this
 -- release runs the repair once. The release before this one names each column of daemon_boot it

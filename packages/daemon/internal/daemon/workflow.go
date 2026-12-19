@@ -92,7 +92,8 @@ type workflowRuntime struct {
 	bootRecord int64
 	bootStore  *store.Store
 	// release is the build this daemon names itself by (dispatchRelease), recorded on its boot row
-	// (recordBoot, store.Store.SetBootRelease); "" for a build that names none.
+	// once its repair of the open production checks commits (repairOpenChecks,
+	// store.RecordBootRelease); "" for a build that names none.
 	release string
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which

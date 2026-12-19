@@ -477,13 +477,24 @@ func olderDaemonsCheck(issue record.Issue) record.ProductionCheck {
 func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at time.Time, issue string) string {
 	t.Helper()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), bootRecord: recordedBoot(t, pool)}
 	if err := w.repairOpenChecks(context.Background()); err != nil {
 		t.Fatalf("the boot's repair of the open production checks: %v", err)
 	}
 	id := readProductionCheck(t, pool, records, issue).CurrentLookID()
 	if id == "" {
 		t.Fatalf("the boot gave %s's open look no look id", issue)
+	}
+	return id
+}
+
+// recordedBoot is the daemon_boot row of a boot of LEGION that names no release, as recordBoot
+// writes one before the boot's repair of the open production checks writes its release.
+func recordedBoot(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `insert into daemon_boot (project, started_at) values ('LEGION', now()) returning id`).Scan(&id); err != nil {
+		t.Fatalf("record a boot of LEGION: %v", err)
 	}
 	return id
 }
@@ -543,6 +554,55 @@ func TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange(t *testing.T) {
 				t.Fatalf("over a look with its id the repair left id %q and %d start rows, want %q and none", got.CurrentLookID(), starts, check.CurrentLookID())
 			}
 		})
+	}
+}
+
+// The open-checks repair a release change owes is not lost to a first boot of the release that
+// stopped before the repair ran, as when its open of the uncounted runs failed or the process was
+// killed between the two: the release the next boot reads is written by the repair's own
+// transaction (repairOpenChecks), not by the record of the boot (recordBoot). The project last
+// booted release v1. A boot of v2 records itself and stops; the next boot of v2 repairs the older
+// daemon's open look, giving it its id and queueing its new task. The control: a boot of v2 after
+// that one, whose repair ran, repairs nothing, though the look stands broken again.
+func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := context.Background()
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	root := checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	putProductionCheck(t, pool, records, olderDaemonsCheck(root))
+	if _, err := pool.Exec(ctx, `insert into daemon_boot (project, started_at, release) values ('LEGION', now(), 'v1')`); err != nil {
+		t.Fatalf("record the boot of release v1: %v", err)
+	}
+	boot := func() *workflowRuntime {
+		t.Helper()
+		at := time.Now()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
+		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
+		if err := w.recordBoot(ctx, st); err != nil {
+			t.Fatalf("record a boot of release v2: %v", err)
+		}
+		return w
+	}
+	boot()
+	if err := boot().repairOpenChecks(ctx); err != nil {
+		t.Fatalf("the repair of the next boot of v2: %v", err)
+	}
+	if got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise); got.CurrentLookID() == "" || starts != 1 {
+		t.Fatalf("after the next boot of v2 the look holds id %q and %d start rows are queued, want an id and one start: the boot before it never repaired", got.CurrentLookID(), starts)
+	}
+	putProductionCheck(t, pool, records, olderDaemonsCheck(root))
+	if err := boot().repairOpenChecks(ctx); err != nil {
+		t.Fatalf("the repair of a boot of v2 after a repaired one: %v", err)
+	}
+	if got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise); got.CurrentLookID() != "" || starts != 1 {
+		t.Fatalf("after a boot of v2 that follows a repaired one the look holds id %q and %d start rows are queued, want it left as it stands and the one start", got.CurrentLookID(), starts)
 	}
 }
 
