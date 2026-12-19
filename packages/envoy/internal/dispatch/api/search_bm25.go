@@ -1567,6 +1567,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
+	writesPhrase        bool
 	nodes               int
 }
 
@@ -1595,6 +1596,7 @@ func readSearchEngine(ctx context.Context, querier searchQuerier, q string) (sea
 	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
+	engine.writesPhrase = engine.phrase && strings.Contains(q, `"`)
 	return engine, nil
 }
 
@@ -1749,7 +1751,13 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadl
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	read, ran, err := runExactBM25Read(ctx, tx, parameters, engine, searchReadLeft)
+	var read searchBM25Read
+	ran := true
+	if engine.writesPhrase {
+		read, err = runCappedBM25Read(ctx, tx, parameters, engine, searchBM25CappedSlice)
+	} else {
+		read, ran, err = runExactBM25Read(ctx, tx, parameters, engine, searchReadLeft)
+	}
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
