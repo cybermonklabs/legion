@@ -201,7 +201,9 @@ func AskIndexedText(ask model.Ask) AskText {
 // block's own edges (block_refs): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
 // owes each ask whose block it adds or drops a new index of its own (migration
-// 20261219031708's trigger), so the ask's stored edges follow it.
+// 20261219031708's trigger), so the ask's stored edges follow it. The block must be an ask block
+// (document_blocks.type = 'ask'): an id a block of another type carries holds no ask's question,
+// and the same test runs in Go (ResolveAskBlockHeld), in SQL (askBlockHeldSQL) and in the trigger.
 func AskBlockHeld(ask model.Ask) bool {
 	return ask.BlockID != nil && (ask.BlockHeld == nil || *ask.BlockHeld)
 }
@@ -216,17 +218,25 @@ func HeldByTree(ask model.Ask) model.Ask {
 	return ask
 }
 
-// askBlockHeldSQL is AskBlockHeld in SQL over the asks row aliased alias: it names a block that
-// its document's block index holds.
+// AskBlockType is the type a document's block index records an ask block under
+// (document_blocks.type), the one kind of block that holds an ask's question.
+const AskBlockType = "ask"
+
+// askBlockHeldSQL is AskBlockHeld in SQL over the asks row aliased alias: it names a block its
+// document's block index holds as an ask block (AskBlockType).
 func askBlockHeldSQL(alias string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
-		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id)`
+		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
+		  and held.type = '` + AskBlockType + `')`
 }
 
 // ResolveAskBlockHeld sets ask's BlockHeld from its document's block index, for a writer of the
 // ask's edges that read the ask from the database: a no-op for an ask that names no block or
-// whose BlockHeld is set already (HeldByTree).
+// whose BlockHeld is set already (HeldByTree). It answers no reader: it tells the writers of an
+// ask's own edges whether the document's block index still holds the block, which is a fact of
+// the index and not of what anyone may see, so it binds no visibility predicate
+// (visibility_census_test.go's readsWithoutAViewer).
 func ResolveAskBlockHeld(ctx context.Context, q store.Queryer, ask *model.Ask) error {
 	if ask.BlockID == nil || ask.BlockHeld != nil {
 		return nil
@@ -234,8 +244,8 @@ func ResolveAskBlockHeld(ctx context.Context, q store.Queryer, ask *model.Ask) e
 	held := false
 	if ask.BlockArtifactID != nil {
 		if err := q.QueryRow(ctx, `select exists (
-			select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2)
-		`, *ask.BlockArtifactID, *ask.BlockID).Scan(&held); err != nil {
+			select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2 and type = $3)
+		`, *ask.BlockArtifactID, *ask.BlockID, AskBlockType).Scan(&held); err != nil {
 			return fmt.Errorf("read whether the document of ask %s holds its block: %w", ask.ID, err)
 		}
 	}

@@ -132,6 +132,19 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 			case !row.answered && (read.State != "resolved" || read.Resolution == nil || read.Resolution.Kind != "retracted"):
 				t.Fatalf("the open ask whose block a person removed reads %s %+v, want it retracted", read.State, read.Resolution)
 			}
+			// The write that drops the block's row from the document's block index indexes, in its
+			// own transaction, each ask its triggers owe (docs.Service.indexAsksOwedByTheBlockIndex),
+			// so the question's edge stands with no pass of the forms drain between: at d4848508
+			// the edge waited for that drain's next pass, up to its 30 s interval away. A
+			// retraction's block index write is the version index's own
+			// (docs.Service.indexRenderedVersion), and takes that path. The removal of an answered
+			// ask's block is recorded by a writer of its own, which this does not yet cover, so its
+			// edge still waits for the forms drain.
+			drainBlockIndexes(t, database, documentService)
+			if edges := askRefsTo(t, database, ask, question.Key); !row.answered && edges != 1 {
+				t.Fatalf("after the block index's own pass the ask writes %d edges to %s, want its question's one in that commit; the stored edges are %s",
+					edges, question.Key, edgeRowsTo(t, database, question.Key))
+			}
 			drainAskBlockChanges(t, database, documentService)
 			requireOneBacklink(t, handler, database, base, "the block's removal", question.Key, "/ask/")
 			if edges := askRefsTo(t, database, ask, question.Key); edges != 1 {

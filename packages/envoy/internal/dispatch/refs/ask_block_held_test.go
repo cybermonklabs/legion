@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // indexOwedAsk drains the ask's row of the forms queue as the forms duty does (ReindexOwed),
@@ -108,5 +110,61 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 				t.Fatalf("the ask whose block came back writes the edges %v, want none again", edges)
 			}
 		})
+	}
+}
+
+// A block of another type carrying the ask's block id does not hold the ask: the rule reads the
+// index for an ask block (AskBlockType), in Go (ResolveAskBlockHeld), in SQL (askBlockHeldSQL)
+// and in the trigger (migration 20261219031708), so the ask writes its question's edge while its
+// own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
+// block's write. The control is the rule that reads the index by id alone: it leaves the ask
+// writing no edge for a question no ask block holds.
+func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
+	t.Parallel()
+	tx := formsOwedFixture(t)
+	ctx := context.Background()
+	document, refKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
+	var ask string
+	if err := tx.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, block_id, block_artifact_id)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-2?', 'q1', $1)
+		returning id::text`, document).Scan(&ask); err != nil {
+		t.Fatalf("write the block ask: %v", err)
+	}
+	settleFormsQueue(t, tx)
+	// A paragraph of the same document carrying the ask's block id, which no writer of this
+	// build makes: the index records a block's type with its row, and only an ask block's holds
+	// an ask's question.
+	execAll(t, tx, []any{document, refKey + "#q1"}, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1::uuid, 'q1', $2, 'paragraph', '', 'Which way for CORE-2?', 1, now())`)
+	if owed := formsOwed(t, tx); len(owed) != 0 {
+		t.Fatalf("the paragraph's write owes the forms queue %v, want nothing: it holds no ask's question", owed)
+	}
+
+	execAll(t, tx, []any{ask}, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid)`)
+	indexOwedAsk(t, tx, ask)
+
+	if edges := edgesFrom(t, tx, "ask", ask); !slices.Equal(edges, []string{"issue CORE-2"}) {
+		t.Fatalf("the ask whose id a paragraph carries writes the edges %v, want its question's edge to CORE-2", edges)
+	}
+	read, err := sourceRead("ask", ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := tx.QueryRow(ctx, read, ask).Scan(&body, nil, nil); err != nil {
+		t.Fatalf("read the ask's text as the rebuild does: %v", err)
+	}
+	if body != "Which way for CORE-2?" {
+		t.Fatalf("the rebuild reads %q of the ask whose id a paragraph carries, want its question", body)
+	}
+	block := "q1"
+	held := model.Ask{ID: ask, BlockID: &block, BlockArtifactID: &document}
+	if err := ResolveAskBlockHeld(ctx, tx, &held); err != nil {
+		t.Fatalf("resolve whether the paragraph holds the ask: %v", err)
+	}
+	if AskBlockHeld(held) {
+		t.Fatal("a paragraph carrying the ask's block id holds the ask, want it held by an ask block alone")
 	}
 }

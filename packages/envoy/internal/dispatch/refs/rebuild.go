@@ -878,6 +878,70 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	return true, tx.Commit(ctx)
 }
 
+// AsksOwedByBlockIndex is each ask of document artifactID whose row refs_forms_owed holds, as the
+// transaction tx leaves it: the asks whose block the index this transaction wrote added or
+// dropped (migration 20261219031708's triggers), which that change gives or takes their question
+// (AskBlockHeld). It reads the owed rows this transaction wrote, so only its caller's own write
+// is answered.
+func AsksOwedByBlockIndex(ctx context.Context, q store.Queryer, artifactID string) ([]Owed, error) {
+	rows, err := q.Query(ctx, `
+		select o.id::text, o.enqueued_at from refs_forms_owed o
+		join asks k on k.id = o.id and k.block_artifact_id = $1::uuid
+		where o.kind = 'ask'
+		order by o.id
+	`, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks the block index of %s owes: %w", artifactID, err)
+	}
+	defer rows.Close()
+	var owed []Owed
+	for rows.Next() {
+		source := Owed{Queue: RefsFormsOwed, Kind: "ask"}
+		if err := rows.Scan(&source.ID, &source.EnqueuedAt); err != nil {
+			return nil, fmt.Errorf("scan an ask the block index of %s owes: %w", artifactID, err)
+		}
+		owed = append(owed, source)
+	}
+	return owed, rows.Err()
+}
+
+// ReindexOwedIn is ReindexOwed in a transaction its caller opened and commits, for a write that
+// owes a source its index and can give it in the same commit: the version write whose block index
+// takes an ask's block out of its document, which leaves that ask's question its own to index
+// (AskBlockHeld, AsksOwedByBlockIndex). It reads and plans as ReindexOwed does, through the same
+// owner lock, and queues its statements on batch rather than running a write of its own, so they
+// go with the rest of the caller's write phase and the edge stands as soon as that commits,
+// rather than at the forms drain's next pass. A source whose owed row moved since the caller
+// read it is left for that drain (StillOwed).
+func ReindexOwedIn(ctx context.Context, tx pgx.Tx, batch *store.WriteBatch, source Owed, origins text.Origins) (bool, error) {
+	if !source.reindexable() {
+		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
+			source.Kind, source.ID, source.Kind, source.Queue.table)
+	}
+	read, err := sourceRead(source.Kind, source.ID)
+	if err != nil {
+		return false, err
+	}
+	var body string
+	var writtenAt time.Time
+	var author []byte
+	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
+	if err != nil {
+		return false, err
+	}
+	owes, err := StillOwed(ctx, tx, source)
+	if err != nil || !owes {
+		return false, err
+	}
+	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
+	if err != nil {
+		return false, err
+	}
+	QueueSettleOwed(batch, source)
+	plan.queue(batch)
+	return true, nil
+}
+
 // reindexPlan is one source's text as a re-index of it is planned: the index of its own blocks -
 // a comment's and a message's, an ask's parts - and the reconciliation of the references its
 // text cites. Both are planned with no transaction id held and written by queue, which puts

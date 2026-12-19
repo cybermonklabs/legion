@@ -26,12 +26,15 @@
 -- settles by its own rule, and that settle is relayed to refs_one_source_owed (20261219031706),
 -- which this build drains. This migration takes document_blocks' SHARE ROW EXCLUSIVE trigger lock
 -- alone, bounded by the migration runner's lock timeout. It rewrites no stored row.
+-- Each function owes only the asks of rows typed 'ask': a block of another type carrying the same
+-- id holds no ask's question, and refs.AskBlockHeld makes the same test.
 create or replace function document_blocks_owe_asks_added() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id, enqueued_at)
   select distinct 'ask', k.id, now() from added
   join asks k on k.block_artifact_id = added.artifact_id and k.block_id is not null
     and block_id_key(k.block_id) = block_id_key(added.block_id) and k.block_id = added.block_id
+  where added.type = 'ask'
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
   return null;
 end;
@@ -42,17 +45,22 @@ begin
   select distinct 'ask', k.id, now() from gone
   join asks k on k.block_artifact_id = gone.artifact_id and k.block_id is not null
     and block_id_key(k.block_id) = block_id_key(gone.block_id) and k.block_id = gone.block_id
+  where gone.type = 'ask'
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
   return null;
 end;
 $$;
+-- A row that moves to another document or block id, or whose type leaves or takes 'ask', owes
+-- the asks of both the row it was and the row it is.
 create or replace function document_blocks_owe_asks_moved() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id, enqueued_at)
   select distinct 'ask', k.id, now()
-  from (values (old.artifact_id, old.block_id), (new.artifact_id, new.block_id)) moved (artifact_id, block_id)
+  from (values (old.artifact_id, old.block_id, old.type), (new.artifact_id, new.block_id, new.type))
+       moved (artifact_id, block_id, type)
   join asks k on k.block_artifact_id = moved.artifact_id and k.block_id is not null
     and block_id_key(k.block_id) = block_id_key(moved.block_id) and k.block_id = moved.block_id
+  where moved.type = 'ask'
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
   return null;
 end;
@@ -63,6 +71,7 @@ create trigger document_blocks_asks_refs_forms_added after insert on document_bl
 create trigger document_blocks_asks_refs_forms_gone after delete on document_blocks
   referencing old table as gone
   for each statement execute function document_blocks_owe_asks_gone();
-create trigger document_blocks_asks_refs_forms_moved after update of artifact_id, block_id on document_blocks
-  for each row when (old.artifact_id is distinct from new.artifact_id or old.block_id is distinct from new.block_id)
+create trigger document_blocks_asks_refs_forms_moved after update of artifact_id, block_id, type on document_blocks
+  for each row when (old.artifact_id is distinct from new.artifact_id or old.block_id is distinct from new.block_id
+    or old.type is distinct from new.type)
   execute function document_blocks_owe_asks_moved();

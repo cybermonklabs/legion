@@ -254,8 +254,36 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	if won {
+		if err := s.indexAsksOwedByTheBlockIndex(ctx, tx, artifactID); err != nil {
+			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+		}
+	}
 	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
 	return changes, stated, err
+}
+
+// indexAsksOwedByTheBlockIndex re-indexes, in tx, each ask of the document whose block the index
+// this transaction just wrote added or dropped (refs.AsksOwedByBlockIndex, migration
+// 20261219031708's triggers): a block that left the document gives its ask's question back to the
+// ask, and a block that came gives it to the document (refs.AskBlockHeld). The ask's edges then
+// stand as soon as this transaction commits, rather than at the forms drain's next pass, which an
+// idle server runs within its 30 s interval. The forms drain stays the one that finishes the work:
+// an ask this leaves owed, because another writer moved its owed row between the read and the
+// settle (refs.StillOwed), is its next pass's.
+func (s *Service) indexAsksOwedByTheBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	owed, err := refs.AsksOwedByBlockIndex(ctx, tx, artifactID)
+	if err != nil || len(owed) == 0 {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for _, source := range owed {
+			if _, err := refs.ReindexOwedIn(ctx, tx, batch, source, s.origins); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
@@ -771,33 +799,31 @@ var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBas
 // reconciliation's passes while it compares the two builds' answers.
 const ReferenceExcerptLease = "reference-excerpts"
 
-// RunReferenceExcerptReconciliation stores the excerpts of every document that owes some
-// (refs.DriftedExcerptsAt): every mention indexed before migration 0092, each one rebuild-refs
-// inserts, and each document a version write could not cut, owed whole (refs.OweExcerpts). It is
-// a woken loop (duty.RunWoken) under the reference-excerpts lease: one pass at start, then a pass
-// when wake is signalled - in the server, the pglisten.Hub wake on ExcerptsOwedChannel, which
-// every mention left owed announces through a trigger on refs, and every document owed whole
-// through the owe's own notify, and which the hub also signals after each successful LISTEN, so
-// what was written while the listener had no connection is caught up then - and when a pass asks
-// for one: at once while a full batch leaves documents it can still record, and when the earliest
-// document it deferred falls due (refs.NextExcerptRetry). Passes start at least two seconds apart.
-// With nothing owed and nothing deferred it holds no timer and makes no statement. A nil wake
-// leaves the loop with its start and its own due times.
+// RunReferenceExcerptReconciliation stores the excerpts each document owes
+// (refs.DriftedExcerptsAt), including documents owed whole (refs.OweExcerpts).
+// It is a woken loop (duty.RunWoken) under ReferenceExcerptLease.
+// ExcerptsOwedChannel is notified by the refs trigger and by each whole-document owe.
+// Each pass takes up to referenceExcerptBatch documents. A full batch that makes progress
+// runs again after referenceExcerptSchedule.minGap; otherwise refs.NextExcerptRetry
+// supplies the next due time. A nil wake leaves startup and due times alone.
 //
-// A document the pass cannot read or record is deferred, one minute after its first failure and
-// doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
-// fills every batch ahead of the documents that sort after it; a document holding an element
-// this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
-// one database, is deferred the same way, its mentions left owed for a build that reads it. A cut
-// from text other than the version the pass listed is deferred too, its mentions and freshness
-// left as they were, so a later pass reads it again with no new wake. One keyed read under the
-// document owner's lock compares the cut with that version's stored text (readVersionText). Only
-// a document that was unreadable, or has no stored state, stands for that stored text with no
-// blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
-// confirms that the version stores markdown. Every other read is a cut, an empty one included
-// (textWithBlocksAndState). The first pass each process runs also runs refs.MarkStaleExcerpts,
-// once per process, and a marking that fails is tried again by the next pass. A mention owed an
-// excerpt is answered with the document's name until this stores one.
+// A document the pass cannot read or record is deferred in reference_excerpt_backoff (migration
+// 0152). The backoff starts at referenceExcerptSchedule.retryBase and doubles up to
+// referenceExcerptRetryCeiling before jitter (refs.DeferExcerptsAt). A successful record clears
+// it; a newer version starts with a first attempt. Not-yet-due rows stay out of batches so
+// they do not cause continual fast passes or hide later documents. ErrDocNewerContent (the API's
+// DOC_NEWER_CONTENT) is deferred the same way, leaving the excerpts owed for a build that can
+// read the document.
+// A cut from text other than the version the pass listed is deferred too, its mentions and
+// freshness left as they were, so a later pass reads it again with no new wake. One keyed read
+// under the document owner's lock compares the cut with that version's stored text
+// (readVersionText). Only a document that was unreadable, or has no stored state, stands for
+// that stored text with no blocks, which holds no excerpt: its mentions are stored with none,
+// and the keyed read only confirms that the version stores markdown. Every other read is a cut,
+// an empty one included (textWithBlocksAndState).
+// Each process also marks stale excerpts once, retrying a failed marking
+// (refs.MarkStaleExcerpts). Builds since migration 0092 record excerpts in each version write.
+// Until stored, an owed excerpt is served as the document's name.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }

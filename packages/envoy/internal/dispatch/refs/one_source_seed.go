@@ -293,7 +293,10 @@ type OneSourceSeedBatch struct {
 //
 // Why parse. The drain indexes each owed source again, a write of its edges, its blocks and its
 // queues' rows, and the pre-filter held for most stored comments (INFRA-4847's production sample).
-// The parse reads the text with the indexer's own scanner (OneSourceCodeRuleMoves) and needs no
+// The write is many times the parse: measured on this repository's markdown, a 2.4 KB comment
+// parses in 0.19 ms and its re-index writes in 5.76 ms, and a 6.9 KB document in 0.52 ms against
+// 11.35 ms; the parse owed 200 of the 2,330 comments and 149 of the 1,387 documents the pre-filter
+// held. The parse reads the text with the indexer's own scanner (OneSourceCodeRuleMoves) and needs no
 // read beyond the batch's, so a text the pre-filter holds for whose code holds no bare candidate is
 // owed nothing: a key or a `#id` written in prose beside a code span, one glued to a word, a code
 // span holding an address alone. Resolution is the one thing it does not narrow: every bare
