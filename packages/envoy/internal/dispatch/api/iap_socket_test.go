@@ -57,7 +57,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
+		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
 		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
@@ -196,7 +196,7 @@ var iapChanges = []iapChange{
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.signing.KeyID()))
 		changed := iap.identity
-		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys"), iap.clock)
+		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {

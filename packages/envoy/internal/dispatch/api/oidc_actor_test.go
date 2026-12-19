@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -43,13 +44,15 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
+// verifier is the verifier oidc.New builds, over keys armed at the test's give-up: New takes no
+// wait arm, so it is built here from oidc.NewKeys and oidc.NewWithKeys, as New builds it.
 func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
 	t.Helper()
-	verifier, err := oidc.New(context.Background(), ti.URL(), serviceTokenAudience)
+	keys, err := oidc.NewKeys(context.Background(), ti.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
 	}
-	return verifier
+	return oidc.NewWithKeys(ti.URL(), serviceTokenAudience, keys)
 }
 
 // seedServiceTokenIssue gives a service-token test an issue to write on.
