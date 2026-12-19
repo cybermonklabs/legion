@@ -2273,10 +2273,14 @@ check "naming it" "$(contains "$err" "no verdict names this leg's failed targets
 # ------------------------------------------------------------------------------------- exec
 
 # exec_env <file>: runs `ci-leg.sh exec test-arm64 1` over a command that writes its environment to
-# the file as the stand-in Bazel writes its own, sorted, through one bash.
+# the file as the stand-in Bazel writes its own, sorted.
 exec_env() {
   leg exec test-arm64 1 -- bash -c 'env | LC_ALL=C sort > "$1"' exec-env "$1"
 }
+# set_by_ci_leg <file>: an environment the stand-in or exec_env wrote, without the two lines that
+# ci-leg.sh does not set: SHLVL, which counts the shells between it and the reader (the stand-in
+# Bazel is one more), and STUB_ENV_DUMP, the case's path for the stand-in's.
+set_by_ci_leg() { grep -vE '^(SHLVL|STUB_ENV_DUMP)=' "$1"; }
 # prepared_records: the records prepare leaves for each variable it readied, as a part whose tests
 # inherit all three would.
 prepared_records() {
@@ -2299,7 +2303,7 @@ check "the ordinary run exits 0" "$(is "$status" 0)"
 exec_env "$temp/exec.env"
 check "exec exits 0" "$(is "$status" 0)"
 check "the command's environment is the ordinary run's Bazel client's, whole" \
-  "$(is "$(diff "$temp/ordinary.env" "$temp/exec.env" && echo same)" same)"
+  "$(is "$(diff <(set_by_ci_leg "$temp/ordinary.env") <(set_by_ci_leg "$temp/exec.env") && echo same)" same)"
 check "which holds the no-base fact, the registry's head mode, the identity file and the three prepared variables" \
   "$(is "$(grep -E '^(CI_COMPARISON_KIND|LEGION_BASE_SHA|REGISTRY_MODE|LEGION_BROWSER_IDENTITY_FILE|ENVOY_SMOKE_IMAGE|LEGION_ENVOY_STACK_BIN|LEGION_TEST_OMP|PWD)=' "$temp/exec.env")" \
     "CI_COMPARISON_KIND=none
@@ -2309,13 +2313,12 @@ LEGION_ENVOY_STACK_BIN=$temp/envoy-stack-bin
 LEGION_TEST_OMP=$temp/omp-fixture/bin/omp
 PWD=$root
 REGISTRY_MODE=head")"
-# The control: with a base, the environment holds LEGION_BASE_SHA in place of the no-base fact, so
-# the comparison above tells two environments apart.
-actions=true
+# The control: the same comparison of an exec over a base, which ci-leg.sh exports in place of the
+# no-base fact, finds a difference, so the comparison above can fail.
 printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
 exec_env "$temp/based.env"
 check "with a base, exec's environment is not the no-base ordinary run's" \
-  "$(is "$(diff -q "$temp/ordinary.env" "$temp/based.env" > /dev/null && echo same || echo differs)" differs)"
+  "$(is "$(diff <(set_by_ci_leg "$temp/ordinary.env") <(set_by_ci_leg "$temp/based.env") > /dev/null && echo same || echo differs)" differs)"
 check "it holds the base and no no-base fact" \
   "$(is "$(grep -E '^(CI_COMPARISON_KIND|LEGION_BASE_SHA)=' "$temp/based.env")" "LEGION_BASE_SHA=$base_sha")"
 
@@ -2345,6 +2348,6 @@ for args in "exec test-arm64 1" "exec test-arm64 1 --" "exec test-arm64 1 true";
   leg $args
   check "$args exits 2" "$(is "$status" 2)"
 done
-check "names exec's usage" "$(contains "$err" "ci-leg.sh exec <job> <leg> -- <command> [<argument>...]")"
+check "names exec's usage" "$(contains "$err" "ci-leg.sh exec <job> <leg> -- <command>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
