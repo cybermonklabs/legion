@@ -4,7 +4,7 @@
 usage:
   held-port.py exec [--host H | --from SOCKPATH] [--port-file F] --fd-env NAME
                     [--env K=V]... [--pass NAME]... -- CMD [ARG]...
-  held-port.py keep [--host H] --port-file F --socket SOCKPATH
+  held-port.py keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir]
 
 exec
   Opens a listening TCP socket on H:0 (default 127.0.0.1; an IPv6 address such as ::1 works),
@@ -33,7 +33,10 @@ keep
   socket SOCKPATH, answering each connection with a copy of the held socket (SCM_RIGHTS), then
   writes the port to F, so a reader of F can connect at once. Each server started with
   `exec --from SOCKPATH` serves the same port, and a restart cannot lose it to another process.
-  It runs until killed: SIGTERM or SIGINT exits 0 and removes SOCKPATH.
+  It runs until killed: SIGTERM or SIGINT exits 0 and removes SOCKPATH. With --remove-socket-dir
+  it also removes SOCKPATH's directory, made for it alone, on every exit: a caller keeps the
+  socket in a short directory of its own (a unix socket path holds at most 107 bytes) and the
+  keeper's stop cleans it up.
 
   Between servers the kept port still listens: the kernel accepts a connection into the queue,
   and nothing answers it until the next server starts and accepts it. A caller that checks
@@ -186,6 +189,17 @@ def stop(signum, frame):
 
 
 def run_keep(args):
+    try:
+        keep(args)
+    finally:
+        if args.remove_socket_dir:
+            try:
+                os.rmdir(os.path.dirname(args.socket))
+            except OSError:
+                pass
+
+
+def keep(args):
     held = listen(args.host)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     signal.signal(signal.SIGTERM, stop)
@@ -228,6 +242,7 @@ def parser(name):
     else:
         commands.add_argument("--host", default="127.0.0.1")
         commands.add_argument("--socket", required=True)
+        commands.add_argument("--remove-socket-dir", action="store_true")
     return commands
 
 

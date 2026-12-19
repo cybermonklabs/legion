@@ -13,6 +13,7 @@
     "trace_id"
   ],
   "properties": {
+    "format": { "type": "integer", "minimum": 1, "x-go-type": "EnvelopeFormat" },
     "event_id": { "type": "string", "minLength": 1 },
     "source": {
       "type": "string",
@@ -24,9 +25,20 @@
     "dedupe_key": { "type": "string", "minLength": 1 },
     "issued_at": { "type": "integer" },
     "expires_at": { "type": "integer" },
-    "kept_at": { "type": "integer" },
-    "mention_dedupe_keys": { "type": "object", "additionalProperties": { "type": "string" } },
-    "role": { "type": "string", "minLength": 1 },
+    "kept_at": {
+      "type": "integer",
+      "description": "Unix milliseconds when the listener kept a copy it could not deliver, so the next holder can judge its age."
+    },
+    "mention_dedupe_keys": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Per-mentioned-session keys whose sends have settled, written on Dispatch's kept role copies. Each holder claims only its own entry, so handover and drain do not duplicate that holder's settled mention."
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The role addressed by Dispatch, retained so the listener can find the message when the holder changes."
+    },
     "payload_summary": { "type": "string", "minLength": 1 },
     "payload_ref": { "type": "string" },
     "payload": { "type": "string" },

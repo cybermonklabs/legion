@@ -35,6 +35,7 @@ go_binary(
 
 go_test(
     name = "dispatch-modules_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 57.2 s
     srcs = [
         "baseline_test.go",
         "check_test.go",
@@ -47,7 +48,7 @@ go_test(
         "write_test.go",
     ],
     # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
-    # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
+    # git (LEGION_PLATFORM) over fixture trees in their temporary directories, with the declared
     # module proxy. They read the tree of the files declared here, made a git repository of one
     # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
     # the module's every file (packages/envoy:tree), the module notes and the workspace and module
