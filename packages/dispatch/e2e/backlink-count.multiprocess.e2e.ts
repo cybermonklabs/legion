@@ -23,7 +23,7 @@ import { promisify } from "node:util";
 import type { DispatchEvent } from "@legion/contracts";
 
 import { issuePageCountForm } from "../web/src/api/issue-cache";
-import type { LiveServerFrame } from "../web/src/api/types";
+import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import {
   baseUrl,
   createComment,
@@ -35,6 +35,7 @@ import {
 } from "./api";
 import type { IssuePageKind } from "./awaited-saves";
 import {
+  type BrowserContext,
   CORPUS_ISSUES,
   corpusHostOf,
   expect,
@@ -49,6 +50,7 @@ import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -356,7 +358,24 @@ function sendToProcess(
   return promise;
 }
 
-/** Pins `page`'s browser context to process B (HTTP and live WebSocket alike) and opens `issue`
+/** Pins `context` to process B (HTTP and live WebSocket alike) and signs it in as `login`. */
+async function signInPinnedToB(context: BrowserContext, login: string): Promise<void> {
+  const origin = new URL(baseUrl);
+  await context.addCookies([
+    {
+      domain: origin.hostname,
+      name: processPinCookie,
+      path: "/",
+      value: "b",
+    },
+  ]);
+  const signInRes = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
+  if (signInRes.status() !== 302) {
+    throw devSignInError(login, signInRes.status(), await signInRes.text());
+  }
+}
+
+/** Signs `page`'s browser context in pinned to process B (`signInPinnedToB`) and opens `issue`
  *  on today's page or the new page, returning the locator of its count control. */
 async function openIssuePinnedToB(
   page: Page,
@@ -367,19 +386,7 @@ async function openIssuePinnedToB(
   readonly control: Locator;
   readonly sentinel: string;
 }> {
-  const origin = new URL(baseUrl);
-  await page.context().addCookies([
-    {
-      domain: origin.hostname,
-      name: processPinCookie,
-      path: "/",
-      value: "b",
-    },
-  ]);
-  const signInRes = await page.context().request.get(devSignInPath(login), { maxRedirects: 0 });
-  if (signInRes.status() !== 302) {
-    throw devSignInError(login, signInRes.status(), await signInRes.text());
-  }
+  await signInPinnedToB(page.context(), login);
   if (pageKind === "new") {
     await withIssuePage(page.context(), login);
     await gotoIssue(page, `/issues/${issue}`);
@@ -543,6 +550,28 @@ async function liveSocketsOnB(): Promise<ProxiedSocket[]> {
   return ((await res.json()) as ProxiedSocket[]).filter(
     (s) => s.path.startsWith("/ws/live") && s.upstream === "b"
   );
+}
+
+/** Every frame a page's live sockets sent and received, whole and in order. */
+interface LiveFrames {
+  readonly received: LiveServerFrame[];
+  readonly sent: LiveClientFrame[];
+}
+
+/** Records every frame the page's live sockets send and receive from here on: call it before the
+ *  page opens one. */
+function watchLiveFrames(page: Page): LiveFrames {
+  const frames: LiveFrames = { received: [], sent: [] };
+  page.on("websocket", (socket) => {
+    if (!isLiveSocket(socket)) return;
+    socket.on("framesent", ({ payload }) => {
+      frames.sent.push(JSON.parse(String(payload)) as LiveClientFrame);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      frames.received.push(JSON.parse(String(payload)) as LiveServerFrame);
+    });
+  });
+  return frames;
 }
 
 /** The most events one page of `GET /api/v1/issues/{key}/events` holds (`maxEventPage`,
@@ -1787,3 +1816,246 @@ for (const issue of LAG_ISSUES) {
     });
   }
 }
+
+// ---------------------------------------------------------------------------
+// 9. A reader who may not read the issue gets no frame of it
+// ---------------------------------------------------------------------------
+
+// SLOW(>=2s): it waits for A's worker to store a new issue's count, opens the issue in two
+// contexts and waits for B's notice of a counted write.
+test("a reader who may not read the issue gets no frame of it @corpus", async ({
+  browser,
+  page,
+}) => {
+  const logs = readAndAssertProcessLogs();
+
+  // A project of bob's that is private before any reader opens it, so alice is outside it.
+  const projectKey = `OUT${Math.floor(100 + Math.random() * 899)}`;
+  await createProject(
+    { key: projectKey, name: `Outside reader check ${projectKey}` },
+    { login: "bob", process: "a" }
+  );
+  await sql(`update projects set visibility = 'private' where key = '${projectKey}'`);
+  const target = await createIssue(
+    { project: projectKey, title: "Outside reader target" },
+    { login: "bob", process: "a" }
+  );
+  const host = await createIssue(
+    { project: projectKey, title: "Outside reader host" },
+    { login: "bob", process: "a" }
+  );
+  // A new issue counts its own spec.md (the base statement's arm over `artifacts`).
+  expect(await queryQNull(target.key), `${target.key} counts its own spec.md`).toBe(1);
+  await expect
+    .poll(async () => (await readStoredCounts([target.key]))[target.key]?.count, {
+      timeout: 15_000,
+    })
+    .toBe(1);
+
+  const insider = await openIssuePinnedToB(page, target.key, "today", "bob");
+  await waitForProcessBRelayListening(logs.processB);
+  await expect(insider.control).toHaveAccessibleName("Referenced by (1)");
+
+  const outsiderCtx = await browser.newContext();
+  let passed = false;
+  try {
+    const outsiderPage = await outsiderCtx.newPage();
+    const outsider = watchLiveFrames(outsiderPage);
+    await signInPinnedToB(outsiderCtx, "alice");
+    await outsiderPage.goto(`/issues/${target.key}`);
+    await expect(
+      outsiderPage.getByRole("heading", { level: 1, name: "Issue not found" }),
+      `alice is outside ${projectKey}, so her page must not read ${target.key}`
+    ).toBeVisible();
+
+    // The page subscribes to the issue's backlink_count view whatever its read answered. B's
+    // answer to that subscription comes before the write, so the write's notice meets the
+    // subscription standing or refused, never on its way.
+    let sub: string | undefined;
+    await expect
+      .poll(
+        () => {
+          sub = outsider.sent.find(
+            (frame) =>
+              frame.type === "subscribe" &&
+              frame.view.kind === "backlink_count" &&
+              frame.view.issue === target.key
+          )?.sub;
+          return sub;
+        },
+        {
+          message: `alice's page sent no backlink_count subscription of ${target.key}`,
+          timeout: 15_000,
+        }
+      )
+      .toBeDefined();
+    await expect
+      .poll(() => outsider.received.some((frame) => "sub" in frame && frame.sub === sub), {
+        message: `B never answered alice's backlink_count subscription of ${target.key}`,
+        timeout: 15_000,
+      })
+      .toBe(true);
+
+    const readProcessBLog = logReader(logs.bPath, logOffset(logs.bPath));
+    await createComment(
+      host.key,
+      { body: `Outside reader citation to dispatch://${target.key}.` },
+      { login: "bob", process: "a" }
+    );
+    await expect(insider.control).toHaveAccessibleName("Referenced by (2)", { timeout: 15_000 });
+    let notice: NoticeLine | undefined;
+    await expect
+      .poll(
+        () => {
+          notice = parseNoticeLine(readProcessBLog(), target.key);
+          return notice !== undefined;
+        },
+        {
+          message: `process B logged no notice of ${target.key}'s count`,
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+
+    // B logs the notice once it has handed each subscription its frame, before the sockets send
+    // them: the absence is read once alice's page has had half a second more to receive one.
+    await sleep(500);
+    expect(
+      outsider.received.filter(
+        (frame) => frame.type === "backlink_count" && frame.issue === target.key
+      ),
+      `alice's page, outside ${projectKey}, must receive no backlink_count frame of ${target.key}`
+    ).toEqual([]);
+    expect(
+      outsider.received.filter((frame) => "sub" in frame && frame.sub === sub),
+      `B must refuse alice's backlink_count subscription of ${target.key} as an issue that does not exist`
+    ).toEqual([{ code: "NOT_FOUND", message: "not found", sub, type: "error" }]);
+    expect(notice?.sockets, "only bob's socket may receive the notice").toBe(1);
+    passed = true;
+  } finally {
+    await cleanUp(passed, [() => outsiderCtx.close()]);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 10. Each process writes the queue line once in each of 10 minutes
+// ---------------------------------------------------------------------------
+
+/** The queue line as the queue-age alert reads it, word for word: the form
+ *  `TestTheQueueLineIsTheFormTheAlertReads` holds the reporter to
+ *  (packages/envoy/internal/dispatch/refs/backlink_report_test.go). */
+const QUEUE_LINE_FORM =
+  /^time=(\S+) level=INFO msg="dispatch: backlink count queue" definition=([0-9a-f]{64}) oldest_mark_age_ms=([0-9]+) issue_marks=([0-9]+) marks_untaken=([0-9]+)$/;
+const QUEUE_LINE_MESSAGE = 'msg="dispatch: backlink count queue"';
+const QUEUE_MINUTES = 10;
+const MINUTE_MS = 60_000;
+// Longer than two periods of the reporter (`refs.BacklinkReportTick`), so a reporter that writes
+// every two minutes fails on the minutes that hold no line, not on this wait.
+const QUEUE_FIRST_LINE_TIMEOUT_MS = 3 * MINUTE_MS;
+// How long after its `time=` a line may take to reach the log file the harness copies it into.
+const QUEUE_LINE_WRITE_MS = 2_000;
+const QUEUE_CASE_TIMEOUT_MS = QUEUE_FIRST_LINE_TIMEOUT_MS + (QUEUE_MINUTES + 3) * MINUTE_MS;
+
+interface QueueLine {
+  readonly atMs: number;
+  readonly definition: string;
+  readonly oldestMarkAgeMs: number;
+}
+
+/** Every queue line in `logSlice`, each held to the form the alert reads: a line that carries
+ *  the queue line's message in any other form is one the alert does not read. */
+function parseQueueLines(logSlice: string, label: string): QueueLine[] {
+  const lines: QueueLine[] = [];
+  for (const line of logSlice.split("\n")) {
+    if (!line.includes(QUEUE_LINE_MESSAGE)) continue;
+    const match = QUEUE_LINE_FORM.exec(line);
+    if (match === null) {
+      throw new Error(
+        `process ${label} wrote a queue line the alert does not read (${QUEUE_LINE_FORM}): ${line}`
+      );
+    }
+    lines.push({
+      atMs: Date.parse(match[1] ?? ""),
+      definition: match[2] ?? "",
+      oldestMarkAgeMs: Number(match[3]),
+    });
+  }
+  return lines;
+}
+
+// SLOW(>=2s): it reads both processes' logs through 10 minutes and the minute before them.
+test("each process writes the queue line once in each of 10 minutes @corpus", async ({ page }) => {
+  test.setTimeout(QUEUE_CASE_TIMEOUT_MS);
+  const logs = readAndAssertProcessLogs();
+  // The processes report while a page of a large issue is open on B, as in the check's other
+  // cases.
+  await openIssuePinnedToB(page, LAG_ISSUES[0] ?? "SHAPEA-1", "today");
+  const processes = [
+    { id: logs.processA, label: "A", read: logReader(logs.aPath, logOffset(logs.aPath)) },
+    { id: logs.processB, label: "B", read: logReader(logs.bPath, logOffset(logs.bPath)) },
+  ];
+
+  // Each process's minutes start half a minute after its first line from here on, half a period
+  // from its report's tick: the report's own time, which moves each line a little after its
+  // tick, then never carries a line across the edge of a minute.
+  const firstLineAt = new Map<string, number>();
+  await expect
+    .poll(
+      () => {
+        for (const { label, read } of processes) {
+          const [first] = parseQueueLines(read(), label);
+          if (first !== undefined && !firstLineAt.has(label)) firstLineAt.set(label, first.atMs);
+        }
+        return processes.filter(({ label }) => !firstLineAt.has(label)).map(({ label }) => label);
+      },
+      {
+        intervals: [1_000],
+        message: `each process must write a queue line within ${QUEUE_FIRST_LINE_TIMEOUT_MS / MINUTE_MS} minutes of the case's start`,
+        timeout: QUEUE_FIRST_LINE_TIMEOUT_MS,
+      }
+    )
+    .toEqual([]);
+  const timed = processes.map((logged) => {
+    const firstAt = firstLineAt.get(logged.label) as number;
+    return { ...logged, firstAt, minutesFrom: firstAt + MINUTE_MS / 2 };
+  });
+  const lastMinuteEnd = Math.max(
+    ...timed.map(({ minutesFrom }) => minutesFrom + QUEUE_MINUTES * MINUTE_MS)
+  );
+  // The claim is a span of time, so the case spends it: it reads the logs once the last minute
+  // of both processes has ended and a line written at that end has reached its log.
+  await sleep(Math.max(0, lastMinuteEnd + QUEUE_LINE_WRITE_MS - Date.now()));
+
+  const missed: string[] = [];
+  for (const { firstAt, id, label, minutesFrom, read } of timed) {
+    const lines = parseQueueLines(read(), label);
+    const minutes = Array.from({ length: QUEUE_MINUTES }, (_, minute) => {
+      const from = minutesFrom + minute * MINUTE_MS;
+      const held = lines.filter(({ atMs }) => atMs >= from && atMs < from + MINUTE_MS);
+      return {
+        definitions: [...new Set(held.map(({ definition }) => definition))],
+        from: new Date(from).toISOString(),
+        lines: held.length,
+        oldest_mark_age_ms: held.map(({ oldestMarkAgeMs }) => oldestMarkAgeMs),
+      };
+    });
+    console.log(
+      JSON.stringify({
+        check: "c-lag:queue-lines",
+        first_line_at: new Date(firstAt).toISOString(),
+        label,
+        minutes,
+        process: id,
+      })
+    );
+    minutes.forEach(({ from, lines: held }, minute) => {
+      if (held !== 1) {
+        missed.push(`process ${label} (${id}), minute ${minute + 1} from ${from}: ${held} lines`);
+      }
+    });
+  }
+  expect(
+    missed,
+    `each process must write the queue line once in each of its ${QUEUE_MINUTES} minutes`
+  ).toEqual([]);
+});
