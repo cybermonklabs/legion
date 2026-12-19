@@ -143,10 +143,10 @@ func allowed(words []string, usage string) string {
 
 // refusal is the reason argv, whose command is words, is refused before anything runs, "" for
 // none: a command the allow list does not hold (allowed, ending with usage), an option opening a
-// browser (--web or -w, anywhere), `gh api --hostname`, which reaches another host, and an option
+// browser (--web or -w, anywhere), `gh api --hostname`, which reaches another host, an option
 // reading a file or standard input on the daemon's host (--body-file, a pr or issue command's -F,
-// pr create's --recover, a typed field's @<path> for workflow run) — gh api's own options are
-// read with its footer (withFooter).
+// pr create's --recover, a typed field's @<path> for workflow run), and --attach, which uploads a
+// file — gh api's own options are read with its footer (withFooter).
 //
 // A command whose options the tool holds (specOf: every command the allow list holds) is read
 // as pflag reads it (parseArgs) and refused by the long name of an option it gave, never by the
@@ -182,6 +182,8 @@ func refusal(argv, words []string, usage string) string {
 			return fmt.Sprintf("%q reads the text from a file (-F, --body-file), to which the gh tool cannot add the agent's footer; pass the text itself with --body (an option that is not -F is spelled by its long name)", arg)
 		case arg == "--recover" || strings.HasPrefix(arg, "--recover="):
 			return fmt.Sprintf("%q reads a file on the daemon's host; pass the title and body with --title and --body", arg)
+		case arg == "--attach" || strings.HasPrefix(arg, "--attach="):
+			return fmt.Sprintf("%q uploads the file it names to GitHub, which the leak guard does not read; pass the text itself with --body", arg)
 		case words[0] == "workflow":
 			if value, ok := typedField(argv, i); ok && fieldReadsFile(value) {
 				return fmt.Sprintf("%q reads a field's value from a file or standard input; pass the value itself with -f", value)
@@ -194,10 +196,11 @@ func refusal(argv, words []string, usage string) string {
 // optionRefusal is the reason the options of a command, read against the command's own
 // (parseArgs), refuse it before anything runs, "" for none: one opening a browser, one reading
 // the text from a file, in either spelling, pr create's --recover, which reads a file an
-// earlier run left on the daemon's host, and, for a command that is no write form (write), a
-// typed field reading a file (`workflow run -F key=@<path>`). A write form's own fields and the
-// forms its footer cannot be added to are withFooter's, which reads the text it posts (gh api's
-// -F key=@<path>, --input and --hostname, --editor, a GraphQL mutation).
+// earlier run left on the daemon's host, --attach, which uploads a file the leak guard does not
+// read, and, for a command that is no write form (write), a typed field reading a file (`workflow
+// run -F key=@<path>`). A write form's own fields and the forms its footer cannot be added to are
+// withFooter's, which reads the text it posts (gh api's -F key=@<path>, --input and --hostname,
+// --editor, a GraphQL mutation).
 func optionRefusal(parsed parsedArgs, write bool) string {
 	for _, o := range parsed.options {
 		switch o.name {
@@ -207,6 +210,8 @@ func optionRefusal(parsed parsedArgs, write bool) string {
 			return fmt.Sprintf("%q reads the text from a file (-F, --body-file), to which the gh tool cannot add the agent's footer; pass the text itself with --body", o.arg)
 		case "recover":
 			return fmt.Sprintf("%q reads a file on the daemon's host; pass the title and body with --title and --body", o.arg)
+		case "attach":
+			return fmt.Sprintf("%q uploads the file it names to GitHub, which the leak guard does not read; pass the text itself with --body", o.arg)
 		case "field":
 			if !write && fieldReadsFile(o.value) {
 				return fmt.Sprintf("%q reads a field's value from a file or standard input; pass the value itself with -f", o.value)
@@ -301,19 +306,20 @@ type flagSpec struct {
 	value bool
 }
 
-// commandSpec is a command's options by long name, from gh 2.98.0's help.
+// commandSpec is a command's options by long name, from gh's help (optionSpecs).
 type commandSpec map[string]flagSpec
 
 var (
 	helpFlag    = flagSpec{short: 'h'}
 	repoFlag    = flagSpec{short: 'R', value: true}
 	commentSpec = commandSpec{
-		"body": {'b', true}, "body-file": {'F', true}, "create-if-none": {}, "delete-last": {}, "edit-last": {},
-		"editor": {short: 'e'}, "web": {short: 'w'}, "yes": {}, "repo": repoFlag, "help": helpFlag,
+		"attach": {value: true}, "body": {'b', true}, "body-file": {'F', true}, "create-if-none": {},
+		"delete-last": {}, "edit-last": {}, "editor": {short: 'e'}, "web": {short: 'w'}, "yes": {}, "repo": repoFlag,
+		"help": helpFlag,
 	}
 	reviewSpec = commandSpec{
-		"approve": {short: 'a'}, "body": {'b', true}, "body-file": {'F', true}, "comment": {short: 'c'},
-		"request-changes": {short: 'r'}, "repo": repoFlag, "help": helpFlag,
+		"approve": {short: 'a'}, "attach": {value: true}, "body": {'b', true}, "body-file": {'F', true},
+		"comment": {short: 'c'}, "request-changes": {short: 'r'}, "repo": repoFlag, "help": helpFlag,
 	}
 	closeSpec  = commandSpec{"comment": {'c', true}, "delete-branch": {short: 'd'}, "repo": repoFlag, "help": helpFlag}
 	reopenSpec = commandSpec{"comment": {'c', true}, "repo": repoFlag, "help": helpFlag}
@@ -336,12 +342,13 @@ var writes = map[string]commandSpec{
 }
 
 // optionSpecs are the options of every command the allow list holds, by the words that name it,
-// from gh 2.98.0's own help (the reference `legion gh`'s tests keep,
-// cmd/legion/testdata/gh-help/reference.txt, which TestEveryAllowedCommandsOptionsAreGhsOwn
-// reads this against, and the CI check ties to the worker image's gh). The tool reads a call's
-// arguments against them so that it never reads a value as an option: a body, a title, a merge
-// subject, a search query or a jq expression beginning with a hyphen is text (refusal). The
-// inherited --help and -R/--repo are listed where gh's help lists them for the command.
+// from gh's own help: every option of each gh release whose reference `legion gh`'s tests keep,
+// the worker image's (cmd/legion/testdata/gh-help/reference.txt, which the CI check ties to the
+// worker image's gh) and each saved walk's (cmd/legion/testdata/gh-help-walk), which
+// TestEveryAllowedCommandsOptionsAreGhsOwn reads this against. The tool reads a call's arguments
+// against them so that it never reads a value as an option: a body, a title, a merge subject, a
+// search query or a jq expression beginning with a hyphen is text (refusal). The inherited --help
+// and -R/--repo are listed where gh's help lists them for the command.
 var optionSpecs = map[string]commandSpec{
 	"pr checks": {
 		"fail-fast": {}, "interval": {'i', true}, "jq": {'q', true}, "json": {value: true}, "required": {},
@@ -350,9 +357,9 @@ var optionSpecs = map[string]commandSpec{
 	"pr close":   closeSpec,
 	"pr comment": commentSpec,
 	"pr create": {
-		"assignee": {'a', true}, "base": {'B', true}, "body": {'b', true}, "body-file": {'F', true},
-		"draft": {short: 'd'}, "dry-run": {}, "editor": {short: 'e'}, "fill": {short: 'f'}, "fill-first": {},
-		"fill-verbose": {}, "head": {'H', true}, "label": {'l', true}, "milestone": {'m', true},
+		"assignee": {'a', true}, "attach": {value: true}, "base": {'B', true}, "body": {'b', true},
+		"body-file": {'F', true}, "draft": {short: 'd'}, "dry-run": {}, "editor": {short: 'e'}, "fill": {short: 'f'},
+		"fill-first": {}, "fill-verbose": {}, "head": {'H', true}, "label": {'l', true}, "milestone": {'m', true},
 		"no-maintainer-edit": {}, "project": {'p', true}, "recover": {value: true}, "reviewer": {'r', true},
 		"template": {'T', true}, "title": {'t', true}, "web": {short: 'w'}, "repo": repoFlag, "help": helpFlag,
 	},
@@ -362,10 +369,10 @@ var optionSpecs = map[string]commandSpec{
 	},
 	"pr edit": {
 		"add-assignee": {value: true}, "add-label": {value: true}, "add-project": {value: true},
-		"add-reviewer": {value: true}, "base": {'B', true}, "body": {'b', true}, "body-file": {'F', true},
-		"milestone": {'m', true}, "remove-assignee": {value: true}, "remove-label": {value: true},
-		"remove-milestone": {}, "remove-project": {value: true}, "remove-reviewer": {value: true},
-		"title": {'t', true}, "repo": repoFlag, "help": helpFlag,
+		"add-reviewer": {value: true}, "attach": {value: true}, "base": {'B', true}, "body": {'b', true},
+		"body-file": {'F', true}, "milestone": {'m', true}, "remove-assignee": {value: true},
+		"remove-label": {value: true}, "remove-milestone": {}, "remove-project": {value: true},
+		"remove-reviewer": {value: true}, "title": {'t', true}, "repo": repoFlag, "help": helpFlag,
 	},
 	"pr list": {
 		"app": {value: true}, "assignee": {'a', true}, "author": {'A', true}, "base": {'B', true},

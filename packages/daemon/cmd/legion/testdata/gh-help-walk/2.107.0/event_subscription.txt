@@ -1,0 +1,25 @@
+Manage the event subscriptions of your account.
+
+A subscription selects the event types to deliver for one resource, and `gh event listen`
+receives its events. Subscriptions expire after 24 hours, and each account can have a limited
+number of them at a time.
+
+
+USAGE
+  gh event subscription <command> [flags]
+
+AVAILABLE COMMANDS
+  create:        Create an event subscription (preview)
+  delete:        Delete an event subscription (preview)
+  list:          List event subscriptions (preview)
+  view:          View an event subscription (preview)
+
+INHERITED FLAGS
+  --help[=true|false]   Show help for command
+
+LEARN MORE
+  Use `gh <command> <subcommand> --help` for more information about a command.
+  Read the manual at https://cli.github.com/manual
+  Learn about exit codes using `gh help exit-codes`
+  Learn about accessibility experiences using `gh help accessibility`
+

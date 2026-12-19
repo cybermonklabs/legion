@@ -645,11 +645,11 @@ func (p *ghArgs) set(name string, flag ghFlag, value, arg string, api bool) erro
 //     or EDITOR, or else its own default (cmdutil.DetermineEditor), and asks GitHub for the issue
 //     before it runs it (pkg/cmd/pr/shared/commentable.go, CommentableRun), so no environment gh is
 //     given keeps the text from GitHub.
-//   - --attach, gh 2.104.0's, on eight leaves (`gh issue` and `gh pr` comment, create and edit,
-//     and `gh issue artifact create` and `edit`), uploads the file it names as an asset GitHub
-//     then serves: an image up to 10 MiB, an SVG's text among them, or a video up to 100 MiB
-//     (cli/cli v2.104.0 internal/attachments). It has no short spelling. The leak guard reads no
-//     such file.
+//   - --attach, gh 2.104.0's on eight leaves (`gh issue` and `gh pr` comment, create and edit,
+//     and `gh issue artifact create` and `edit`) and gh 2.107.0's on `gh pr review` too, uploads
+//     the file it names as an asset GitHub then serves: an image up to 10 MiB, an SVG's text among
+//     them, or a video up to 100 MiB (cli/cli v2.104.0 internal/attachments). It has no short
+//     spelling. The leak guard reads no such file.
 //   - --recurse-submodules, `gh pr checkout`'s, runs `git submodule update --init --recursive`
 //     after the checkout (cli/cli v2.104.0 pkg/cmd/pr/checkout/checkout.go:172-180), and that
 //     update fetches each submodule with the submodule's own configuration

@@ -37,6 +37,7 @@ go_test(
     ],
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
+        "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
     deadline = 900,  # keep
     embed = [":ghtool"],

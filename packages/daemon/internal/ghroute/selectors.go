@@ -210,7 +210,8 @@ var ghPullRequestPath = regexp.MustCompile(`^/[^/]+/[^/]+/pull/[0-9]+`)
 
 // fromCommand collects the owners the leaf's arguments and options name, and whether one names
 // the command's own repository: -R, a repository, owner or URL argument (through gh's pr finder,
-// only a pull request's), or its quirk's target option.
+// only a pull request's), or its quirk's target option. An argument naming a file gh uploads is
+// refused, and so is one of a kind this has no reading of.
 func (s *selectors) fromCommand(cmd *ghCommand, parsed ghArgs) error {
 	leaf, quirk := cmd.quoted(), quirkOf(cmd.path)
 	s.targeted = len(parsed.values["repo"]) > 0 && cmd.readsGHRepo()
@@ -270,6 +271,12 @@ func (s *selectors) fromCommand(cmd *ghCommand, parsed ghArgs) error {
 				}
 			case "query":
 				query = append(query, arg)
+			case "upload":
+				return fmt.Errorf("%s of %s names a file it uploads to GitHub, which the leak guard does not read; write the text in --body or --body-file, which the guard reads, so it sends nothing", ordinalArgument(i+1), leaf)
+			case "", "number":
+				// Names no repository (ghArgKind).
+			default:
+				return cannotPlace(ordinalArgument(i+1), fmt.Sprintf("fills an argument of %s's usage of a kind this does not read (%s)", leaf, kind), false)
 			}
 		}
 		if err := s.query(query); err != nil {
@@ -351,8 +358,9 @@ func (s *selectors) fromAPI(parsed ghArgs) error {
 // fromOptions collects the owners the leaf's options name, by what each selects (ghOptionKind): a
 // repository or an owner, each of a comma-separated list; a repository of --org's, a name alone
 // that organization's; a team or a project, whose owner is the first half of its name and whose
-// second half is no repository; github.com alone as a host; a web URL; nothing. An option this
-// cannot read is refused.
+// second half is no repository; github.com alone as a host; a web URL; nothing. An option whose
+// help names a selector in a way this does not know is refused, and so is one of a kind this has
+// no reading of.
 func (s *selectors) fromOptions(cmd *ghCommand, parsed ghArgs) error {
 	orgs := parsed.values["org"]
 	for _, name := range slices.Sorted(maps.Keys(parsed.values)) {
@@ -396,6 +404,8 @@ func (s *selectors) fromOptions(cmd *ghCommand, parsed ghArgs) error {
 					if isWebURL(item) {
 						err = s.repository(item, kind)
 					}
+				default:
+					err = cannotPlace(strconv.Quote("--"+name), "is an option of a kind this does not read", s.api)
 				}
 				if err != nil {
 					return err

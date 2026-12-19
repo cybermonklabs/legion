@@ -653,7 +653,7 @@ func ServesAcmeAndSjawhar(owner, _ string) (string, error) {
 
 // SelectorKindReleases are the gh releases every SelectorKindRead is read under, by the help of
 // every command each prints, saved whole (cmd/legion's testdata/gh-help-walk/<release>).
-var SelectorKindReleases = []string{"2.98.0", "2.104.0"}
+var SelectorKindReleases = []string{"2.98.0", "2.104.0", "2.107.0"}
 
 // SelectorKindRead is one row of ghroute's TestGhTargetOfRoutesEverySelectorKindOfARead:
 // octocat's read, with the leaf whose path it is typed with and the kind it reads octocat through:
