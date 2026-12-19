@@ -10,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,6 +51,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
+	if err := st.SetBootRelease(ctx, id, w.release); err != nil {
+		return err
+	}
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
@@ -148,16 +155,16 @@ const (
 
 // runBooted applies this boot's fact (booted), then the repair of the owners' acceptances a
 // release before left (repairOwnersAcceptances), beside the serving API, retrying every failure — a
-// timeout included — on a backoff, each logged at ERROR, until both land or the daemon stops. Both
-// are keyed by the boot, so a retry after a commit whose answer was lost is a duplicate, not a
-// second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
-// its own.
+// timeout included — on a backoff, each logged at ERROR, until both land or the daemon stops. The
+// fact is keyed by the boot and the repair by the project, so a retry after a commit whose answer
+// was lost is a duplicate, not a second census or repair. Only the daemon's stop leaves them
+// unapplied: the next boot applies its own fact, and the repair if no boot applied it yet.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
-		return w.repairOwnersAcceptances(ctx, bootID)
+		return w.repairOwnersAcceptances(ctx)
 	})
 }
 
@@ -189,7 +196,8 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
-// retries reads again.
+// retries reads again. Each obligation point that fell due while the daemon was down is a
+// core_point row the outbox's first sweep runs, once the outbox starts (run).
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
 }
@@ -239,13 +247,52 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
+// owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
+// (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
+// it. at is the event's source time, which the core's runner stores beside its runner time. The
+// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
+// facts, as the core-point lane's DeliverPoint does.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
+	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
+	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+	return err
+}
+
+// deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
+// carries (record.CorePoint), once the outbox's core-point lane runs it at the point's time
+// (corerun.Runner.DeliverPoint): the point's event under the key point:<project>:<id>, which a
+// second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point whose
+// obligation has ended applies nothing, and its row finishes; a point the runner's time has not
+// reached is an error, and its row runs again on the outbox's backoff.
+func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
+	point, err := workflowcore.PointOf(issue, p)
+	if err != nil {
+		return err
+	}
+	_, err = w.runner.DeliverPoint(ctx, point)
+	return err
+}
+
+// wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
+// records and engine, the core's runner on the daemon's clock, the engine's, and the engine's door
+// to that runner (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every
+// runtime a test builds by hand that boots or delivers an owed start or a point: the core is never
+// absent where the daemon has one.
+func (w *workflowRuntime) wireCore() {
+	adapter := workflowcore.New(w.records, w.engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
+}
+
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left
 // with no owner at work (intake.OwnersAcceptanceRepair, workflow's ownersAcceptanceRepair): a run
 // that release started under the architect above the issue, and an owner it left failed with no
-// start queued. It runs after the boot fact, so it reads the runs and claims that fact settled,
-// and it is applied under an id of the boot, so each boot applies it once.
-func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, bootID int64) error {
-	id := fmt.Sprintf("owners-acceptance-repair:%s:%d", w.dispatchProject, bootID)
+// start queued. It runs after the boot fact, so it reads the runs and claims that fact settled.
+// Like repairCutoverMergers it is applied under the one event id the project keeps for it, so
+// processed_events records that it ran and a later boot's apply is a duplicate that repairs
+// nothing: a boot replays nothing it does not owe (Main's decision, INFRA-3570).
+func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
+	id := "owners-acceptance-repair:" + w.dispatchProject
 	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
 		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
 	}
@@ -315,10 +362,27 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // no re-entry and no start row of this boot reads a check before it. It closes no check; it logs
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
+//
+// It runs only at a boot after a release change (Main's decision, INFRA-3570: a boot replays
+// nothing it does not owe): the shape it repairs arises only where a release rolls forward after a
+// rollback. So where the project's newest boot before this one (store.PreviousBootRelease) ran this
+// same release, it reads nothing and logs that it skipped; it runs where that release differs, is
+// not known (a boot before the release was recorded, or none), or where this build names no
+// release.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
+		}
+		before, known, err := store.PreviousBootRelease(ctx, tx, w.dispatchProject, w.bootRecord)
+		if err != nil {
+			return err
+		}
+		if known && w.release != "" && before == w.release {
+			pg.OnCommit(ctx, func() {
+				w.log.Info("the boot ran the release the project's last boot ran, so it repaired no open production check", "release", w.release)
+			})
+			return nil
 		}
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {

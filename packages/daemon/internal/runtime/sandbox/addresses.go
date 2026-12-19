@@ -493,7 +493,7 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
 // replace for a generation told of none.
 func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	if !r.exchangeIn(podKindFor(role)) {
+	if !r.exchangeIn() {
 		return movedAddress{}, false
 	}
 	broker := r.agentSecrets

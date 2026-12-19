@@ -314,7 +314,7 @@ func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int6
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
 }
-func (d *outboxDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *outboxDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -2051,7 +2051,7 @@ func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(reviewer)
 }
 
-// queueNotice queues a pr-blocked notice of LEGION-2, which its tree's root architect, LEGION-1's,
+// queueNotice queues a pull-request-missing notice of LEGION-2, which its tree's root architect, LEGION-1's,
 // owns, as notice_exceptions_test.go queues one, with that architect's claim in state on session
 // (architectClaimOn), and answers the runner, the row's id and the architect's topic.
 func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
@@ -2061,7 +2061,7 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", state, session)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
@@ -2323,6 +2323,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindDesignGatesPublish:       false,
 		record.OutboxKindRoleHoldersPublish:       false,
 		record.OutboxKindCloseWaitPublish:         false,
+		// A core outage opens or closes the project's outage item on Dispatch, addressed to no role.
+		record.OutboxKindCoreOutage: false,
+		// A core point applies an obligation's point in the workflow core, addressed to no role.
+		record.OutboxKindCorePoint: false,
 		// A claim release writes Dispatch's claim and publishes no role message.
 		record.OutboxKindClaimRelease: false,
 		// These read Dispatch or GitHub and apply facts, publishing no role message themselves.
@@ -3573,7 +3577,8 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
-	result, err := intake.ApplyFact(ctx, pool, "api", "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1}, engine)
+	result, err := complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1},
+		engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete implementing = %+v, %v", result.Refusal, err)
 	}
@@ -3613,7 +3618,13 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if got.Pending != nil || len(conn.Prompts()) != prompts {
 		t.Fatalf("after its phase ended the implementer holds %+v and was prompted %d more times, want no task", got.Pending, len(conn.Prompts())-prompts)
 	}
-	if remaining := outboxRows(t, pool); remaining != 0 {
+	// The completion opens the next step's obligations, whose core_point rows this hand-built outbox,
+	// with no core runner, keeps; the start row is the one this test is about.
+	var remaining int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind <> 'core_point' and "+notStateRows).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
 		t.Fatalf("outbox rows left = %d, want the start written for the left phase finished, not retried", remaining)
 	}
 }
@@ -3661,9 +3672,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				t.Fatalf("put the pull request: %v", err)
 			}
 			// The reviewer's claim, which the daemon started it on, under the token it names the
-			// claim by, holding the session its agent registered, which the review's footer names
-			// (workflow's ReviewerSession): its completion arrives after its own review has moved
-			// the issue, and is recorded on its row (workflow's leftItsPhase).
+			// claim by: the claim the daemon's record of its submitted review names (workflow's
+			// byReviewer). Its completion arrives after its own review has moved the issue, and is
+			// recorded on its row (workflow's leftItsPhase).
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
 			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -3679,7 +3690,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 			const reviewApp = "legion-reviewer[bot]"
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 10, ReviewAppLogin: reviewApp}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger())
 			clock := time.Now()
 			runner := &outbox{
 				dispatchProject: "LEGION",
@@ -3695,6 +3706,13 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
+				}
+			}
+			completes := func(id string, fact intake.HandoffComplete) {
+				t.Helper()
+				result, err := complete(t, ctx, pool, id, fact, engine)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("complete %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
 			due := func(what string) {
@@ -3717,10 +3735,10 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 
 			// The reviewer asks for round 2, and the implementer starts on its task.
 			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
-				Body: "scripted changes requested, round 2" + legionFooter("ses-reviewer", head)})
+				Body: "scripted changes requested, round 2", Submitted: submittedFor(reviewerClaim, head, 0)})
 			// The review itself ended the round; the reviewer's completion follows it, recorded on
 			// the reviewer's own row with the issue already in implementing.
-			apply("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
+			completes("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
 				Claim: reviewerClaim, HandoffRecord: "review-round-1", HandoffVersion: 1})
 			due("the round-2 start")
 			machine, found := sup.Machine(implementer)
@@ -3758,7 +3776,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 
 			// Inside that turn the implementer finishes round 2, and its turn ends after the issue
 			// moved to testing: the round-2 task still pending is the finished phase's, and is dropped.
-			apply("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
+			completes("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
 			due("the move to testing")
 			endTurn(ctx, t, machine, implementer)
 			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Suspend")) != 0 {
@@ -3767,13 +3785,13 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}
 
 			// The tester passes, and the reviewer decides.
-			apply("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
+			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
 			due("the move to reviewing")
 			review := tc.review
 			review.Repo, review.Number, review.CommitID, review.HeadSHA, review.Author = "acme/widgets", 118, head, head, reviewApp
-			review.Body += legionFooter("ses-reviewer", head)
+			review.Submitted = submittedFor(reviewerClaim, head, 0)
 			apply("review:after-round-2", review)
-			apply("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
+			completes("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
 				Claim: reviewerClaim, HandoffRecord: "review-round-2", HandoffVersion: 2})
 			if tc.accept {
 				// The sign-off names the root's architect, the generation and the run of accepting,

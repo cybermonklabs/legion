@@ -1003,7 +1003,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 
 	// The planner completes planning: the run's first transition, into implementing, starts the
 	// implementer, which takes its implementing task and begins its turn.
-	applyFact(t, pool, "api", "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
+	applyCompletion(t, pool, "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1}, engine)
 	run("the transition's effects")
 	machine, started := sup.Machine(implementer)

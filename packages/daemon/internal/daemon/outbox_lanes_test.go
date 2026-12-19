@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -212,7 +213,7 @@ func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *postingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -317,7 +318,7 @@ func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (j
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *laneBoard) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -798,7 +799,7 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "held-notice", mustOutboxRow(t, "LEGION-2",
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, clock.Now().Add(time.Hour)))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now().Add(time.Hour)))
 	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
 		live, _ := clock.armed(time.Hour)
 		return live == 1
@@ -816,8 +817,8 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 		return len(delivered) == 1 && outboxRows(t, pool) == 0 && live == 0
 	})
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pr-blocked to LEGION-1]" {
-		t.Fatalf("delivered %v, want the held pr-blocked at the root architect", got)
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-1]" {
+		t.Fatalf("delivered %v, want the held pull-request-missing at the root architect", got)
 	}
 	_, hours := clock.armed(time.Hour)
 	_, sweeps := clock.armed(outboxLease)
@@ -1071,7 +1072,7 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, publisher.gate.open)
 
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
 	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
 	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))
@@ -1401,5 +1402,63 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 			tree.spawn.gate.open()
 			testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 		})
+	}
+}
+
+// The daemon's outbox (workflowRuntime.newOutbox) lists the core-point lane on the daemon's one
+// clock and every other lane on the wall clock, which the store writes those rows due by: a
+// pause's stops and releases are due at the database's now() (store's insertOutboxRow). The
+// daemon's clock here stands an hour behind the wall, as a test's clock that stands still falls
+// behind it. A notice written due at the database's now() is due on its lane at once; on the
+// core-point lane a point due on the daemon's clock is due, and one due on the wall clock is not.
+// Each lane's moment is the one its drain lists at (outbox.drain), read on an issue with no rows,
+// so nothing runs.
+func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const issue, empty = "LEGION-208", "LEGION-209"
+	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
+		log: quietLogger(), now: func() time.Time { return behind }}
+	out := w.newOutbox(nil, nil, nil, nil, false)
+
+	notice := mustOutboxRow(t, issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, behind)
+	var noticeID int64
+	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, string(notice.Kind), issue, string(notice.Payload)).Scan(&noticeID); err != nil {
+		t.Fatalf("write the notice due at the database's now(): %v", err)
+	}
+	point := func(id int64, due time.Time) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: id, Due: due.UnixMilli(),
+			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "work"}, due)
+	}
+	enqueueOutbox(t, pool, records, point(1, behind.Add(-time.Minute)))
+	enqueueOutbox(t, pool, records, point(2, time.Now().UTC()))
+
+	due := func(lane record.OutboxLane) []record.OutboxRow {
+		t.Helper()
+		kinds := record.LaneKinds(lane)
+		drained, at := out.drain(ctx, empty, kinds)
+		if !drained {
+			t.Fatalf("the %s lane of %s, which has no rows, did not drain", lane, empty)
+		}
+		rows, err := out.listDue(ctx, issue, kinds, at)
+		if err != nil {
+			t.Fatalf("list the %s lane of %s at %s: %v", lane, issue, at, err)
+		}
+		return rows
+	}
+	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
+		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+	}
+	rows := due(record.LaneCorePoint)
+	if len(rows) != 1 {
+		t.Fatalf("the core-point lane lists %+v, want the one point due on the daemon's clock: the lane reads the daemon's clock", rows)
+	}
+	decoded, err := record.DecodeOutboxPayload(rows[0])
+	if p, ok := decoded.(record.CorePoint); err != nil || !ok || p.ID != 1 {
+		t.Fatalf("the core-point lane lists %+v (%v), want point 1, due on the daemon's clock, and not point 2, due on the wall clock", decoded, err)
 	}
 }

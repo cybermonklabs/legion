@@ -134,7 +134,15 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	// The rig's runtime wires the workflow core as the daemon does (wireCore), and its outbox tells
+	// the core each owed start it delivers or is done with (owedDelivered), as the daemon's outbox
+	// does (workflowRuntime.newOutbox): every start of a step is the core's to owe (INFRA-3570 S2),
+	// so an outbox that told the core nothing would leave each owe standing for good, and the core
+	// would answer a later start of that task at that place "already owed" — a re-admission's
+	// promotion of the child's running step among them, whose entry then writes no record.
+	answers := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: []intake.Handler{engine, r.admission},
+		gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	answers.wireCore()
 	r.sup.deps.Store = st
 	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
@@ -142,7 +150,8 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
-		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		now:           func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		owedDelivered: answers.owedTaskDelivered,
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
@@ -266,18 +275,21 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 
 // complete applies the completion of key's phase by the role its phase names, as the handoff route
 // applies one once it has read the handoff record back: the tester's with a pass. It reports the
-// run the issue stands in, its generation, and names a handoff record of that run.
+// run the issue stands in, its generation, and, for a phase that ends with a handoff record, names
+// a handoff record of that run.
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	role := recordtest.LineRole(issue.Phase)
-	word, _, _ := phase.Handoff(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
-		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
+		Commit: pathHead(key)}
+	if word, _, _ := phase.Handoff(issue.Phase); word != "" {
+		fact.HandoffRecord, fact.HandoffVersion = fmt.Sprintf("%s-%d", word, issue.Generation), 1
+	}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }
 
 // completeThroughTheRoute is machine's worker completing its phase through the daemon's handoff
@@ -292,7 +304,8 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Record: r.records, Grants: grants, Dispatch: handoffs,
+		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Completions: completionRunner(r.pool, r.engine),
+		Record: r.records, Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	grant, err := grants.Mint(held)
@@ -300,7 +313,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
+		Report: handoffs.report(word, held.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

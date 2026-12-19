@@ -56,6 +56,15 @@ type rankProxy struct {
 	rank   []rankExchange
 }
 
+// dispatchProxy is newRankProxy in front of the board's Dispatch, which then takes the DPoP proofs
+// a daemon on dispatch_token_broker behind it signs for the proxy's URL
+// (scratchDispatch.acceptProofsAt).
+func (b *rankBoardRig) dispatchProxy(decorate func(*http.Request)) *rankProxy {
+	proxy := newRankProxy(b.t, b.server.base, decorate)
+	b.server.acceptProofsAt(proxy.url)
+	return proxy
+}
+
 func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rankProxy {
 	upstream, err := url.Parse(base)
 	if err != nil {
@@ -286,7 +295,7 @@ func (p *deliveryRankProof) lenderEvent() {
 func (p *deliveryRankProof) lenderDuringRead() {
 	board := p.board()
 	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	q.boot()
@@ -343,7 +352,7 @@ func (p *deliveryRankProof) lenderDuringRead() {
 func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *rankProxy) {
 	board := p.board()
 	a, b := board.project("A", rankBoard, cap), board.project("B", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	return a, b, proxy
 }
@@ -444,7 +453,7 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
 	board := p.board()
 	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
@@ -504,7 +513,7 @@ func (p *deliveryRankProof) legacyDuringRead() {
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
 	a, foreign := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")

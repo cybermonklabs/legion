@@ -9,46 +9,28 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const rankBrokerAccount = "delivery-rank-fixture-account"
-
-// scopedRankBoard supplies the same named-project introspection as Dispatch's private-project
-// rig. The proxy signs the daemon's fixture credential. Dispatch still verifies the proof and
-// determines the caller's scope through its normal broker-backed authentication.
+// scopedRankBoard is a rank board on the package's broker (sharedScratchBroker), where each daemon
+// trades at its boot for a token of its own project alone, as a daemon on dispatch_token_broker
+// does. A credential the test presents itself is minted there per call: a token of one project's
+// daemon session, scoped to that project, live for an hour and bound to a key of the test's own.
+// Dispatch still verifies each proof and reads the caller's scope back at the broker. A daemon
+// behind one of the test's proxies signs its proofs for the proxy's URL, which the board's Dispatch
+// takes once the step names the proxy (scratchDispatch.acceptProofsAt).
 func (p *deliveryRankProof) scopedRankBoard() (*rankBoardRig, func(string) (string, func(*http.Request))) {
-	var answers sync.Map
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/introspect" || r.Header.Get("Authorization") != "Bearer "+rankBrokerAccount || r.ParseForm() != nil {
-			http.Error(w, "unexpected broker request", http.StatusBadRequest)
-			return
-		}
-		answer, _ := answers.Load(r.PostForm.Get("token"))
-		w.Header().Set("Content-Type", "application/json")
-		if answer == nil {
-			answer = ciphertest.Introspection{}
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	p.t.Cleanup(broker.Close)
-	file := writeSecret(p.t, "dispatch-account", rankBrokerAccount)
-	board := p.board("DISPATCH_AGENT_SECRETS_URL="+broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+file)
+	board := p.board()
 	return board, func(project string) (string, func(*http.Request)) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		token := "rank-scope-fixture-" + project
-		answers.Store(token, ciphertest.Introspection{Active: true, Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, ClientID: "dispatch-token-exchange", Scope: "legion-status", Thumbprint: keyThumbprint(p.t, key), ExpiresAt: time.Now().Add(time.Hour).Unix()})
+		token := sharedScratchBroker().mint("legion-daemon:"+project, project, true, keyThumbprint(p.t, key))
 		signer := cipherclient.NewDPoPTransport(key, rankCaptureRequest{})
 		present := func(req *http.Request) {
 			toSign := req.Clone(req.Context())
@@ -112,7 +94,9 @@ func (p *deliveryRankProof) scopeHidden() {
 			sign(req)
 		}
 	})
-	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
+	// A's daemon trades for its own project's token and signs each proof for the proxy's URL; the
+	// proxy signs only the test's own requests, which carry token.
+	board.server.acceptProofsAt(proxy.url)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	q.boot()

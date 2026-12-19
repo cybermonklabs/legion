@@ -332,8 +332,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 		// The daemon's one reader of a role of a plan, over the rig's store, as openSupervision
-		// wires it (daemon_supervision.go's supervisionOf.planRole): the walk judges each wait by
-		// it.
+		// wires it (daemon.go's supervisionOf.planRole): the walk judges each wait by it.
 		planRole: planRoleOf(st),
 	}
 	// The runtime's launches read the update round over a pod they would keep through the
@@ -2425,10 +2424,16 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 // their own.
 func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	t.Parallel()
+	// The round records its reasons as this daemon writes them, with the marker of a drift that
+	// breaks (recordedReasons). Text with no marker is a round an older daemon opened, which the
+	// tick would first write again by a post to the implementer's machine (restateRoundReasons).
+	// The replacement's last word in that same tick takes that machine only when it is not
+	// deciding (supervise's HoldForPodReplacement), so whether the round is told at this tick
+	// would turn on whether the machine had taken the post yet.
 	rig := newPodUpdateRig(t, podUpdateRole{
 		role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
-		reasons: podUpdateTwoReasons,
+		reasons: recordedReasons(podUpdateTwoReasons),
 	})
 	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))

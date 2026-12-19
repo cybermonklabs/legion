@@ -153,11 +153,11 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
-	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s, naming its implement record, then its agent_end: 200", conflictTestedHead)
+	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s, with its implement report, then its agent_end: 200", conflictTestedHead)
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
@@ -283,11 +283,11 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.report("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %s %s, want 200: a conflict refuses no tester's verdict", conflictTestedHead, status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()
-	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, naming its test record, then its agent_end: 200", conflictTestedHead)
+	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, with its test report, then its agent_end: 200", conflictTestedHead)
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
 	r.note("read back: %s is in %s, status %s", r.key, moved.Phase, moved.Status)
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))

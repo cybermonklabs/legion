@@ -1105,8 +1105,8 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 // among its failed inputs, which the walk sends again later as that attempt's delivery.
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"}}
-	req.HandoffID, req.HandoffVersion = j.writeHandoff(c.session, "test")
+	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"},
+		Report: j.report(c.session, "test")}
 	if status, body := j.complete(c, req); status != http.StatusOK {
 		j.t.Fatalf("c's tester's completion failing a at %s = %d %s, want 200", req.Commit, status, body)
 	}

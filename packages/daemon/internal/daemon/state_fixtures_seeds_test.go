@@ -264,7 +264,7 @@ func seedTaskState(s *seeding) composition {
 			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
 			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 		tasks := []record.PlanTask{
-			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3}},
 			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
 		}
 		steps := make([]record.PlanStep, 0, len(tasks)+1)
