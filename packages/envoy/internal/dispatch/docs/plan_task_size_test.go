@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -340,7 +341,7 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // leaves a second block of the task's id holding the size, and a rewrite of the first of two copies
 // of a task under its id with the copy's size changes the size that first copy holds. Both are
 // taken, as is the same split of a task that holds no size, and all are taken in a process that
-// creates what the manifest stages, as the build of the raise does. A rewrite spelling a size no
+// creates size, as the build of the raise does (createSizeForTest). A rewrite spelling a size no
 // build takes (1d) is refused as markdown outside the schema, which the route answers 400
 // INVALID_MARKDOWN, and leaves the document as it was.
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
@@ -387,7 +388,7 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.staged {
-				testcleanup.Add(t, pmdoc.CreateStagedForTest())
+				createSizeForTest(t)
 			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
@@ -427,4 +428,43 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 			}
 		})
 	}
+}
+
+// createSizeForTest makes this process create plan_task's size, as the build that raises the block
+// schema to the version creating it does, and nothing else the manifest stages, until t ends.
+// CreateStagedForTest would also create the content shapes, so a heading a suggestion writes inside
+// a task would land in it, a shape the build of the raise does not create, rather than split it.
+func createSizeForTest(t *testing.T) {
+	t.Helper()
+	var manifest map[string]any
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &manifest); err != nil {
+		t.Fatalf("decode the served manifest: %v", err)
+	}
+	types, _ := manifest["types"].([]any)
+	set := false
+	for _, declared := range types {
+		block, _ := declared.(map[string]any)
+		if block["name"] != "plan_task" {
+			continue
+		}
+		attributes, _ := block["attributes"].(map[string]any)
+		size, _ := attributes["size"].(map[string]any)
+		if size == nil {
+			t.Fatal("the served manifest declares no plan_task size")
+		}
+		size["creatable_since"] = manifest["version"]
+		set = true
+	}
+	if !set {
+		t.Fatal("the served manifest declares no plan_task")
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore, err := pmdoc.UseManifestForTest(raw)
+	if err != nil {
+		t.Fatalf("install a manifest that creates size: %v", err)
+	}
+	testcleanup.Add(t, restore)
 }
