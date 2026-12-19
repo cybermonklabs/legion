@@ -202,7 +202,7 @@ export function dispatchListenersFor({
     // this tree, migrates the database forward: production's order. A database this tree migrated
     // from empty records this tree's text of each migration as applied, which an earlier build that
     // judges the applied text refuses wherever this tree edits a migration it holds
-    // (packages/envoy/cmd/dispatch/README.md, "A recorded version under another file").
+    // (the package documentation of packages/envoy/internal/pgmigrate).
     ...(binaryForB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
 }

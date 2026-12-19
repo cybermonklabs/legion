@@ -93,6 +93,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -137,6 +138,7 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
@@ -158,14 +160,16 @@ func (state *startupState) prepareServer() {
 		slog.Error("dispatch: register the backlink count definition", "process", documentService.ProcessID(), "error", err)
 	}
 	var backlinkLoops sync.WaitGroup
+	// Per-process worker: it keeps this process's own definition.
 	backlinkLoops.Go(func() {
 		ticker := time.NewTicker(refs.BacklinkIdentityTick)
 		defer ticker.Stop()
 		refs.RunBacklinkIdentity(ctx, backlinks, ticker.C)
 	})
-	// The report runs whether or not the worker does, since a definition whose process is alive
-	// must not be retired. The queue-age alert reads its line through a log-based metric, word for
-	// word, so its logger is the server's text handler on stderr, whatever the default logger is;
+	// Per-process worker. The report runs whether or not the worker does, since a definition whose
+	// process is alive must not be retired. The queue-age alert reads its line through a
+	// log-based metric, word for word, so its logger is the server's text handler on stderr,
+	// whatever the default logger is;
 	// its gauge is on /metrics (met).
 	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	backlinkLoops.Go(func() {
@@ -177,8 +181,11 @@ func (state *startupState) prepareServer() {
 		slog.Info("dispatch: the backlink count's mark loop, fill and sweep are off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
 	} else {
 		passes := backlinkFillPasses(boot.BacklinkCountPasses, database.Pool.Sizes().Shared, slog.Default())
+		// Woken loop.
 		backlinkLoops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, backlinkMarksWake) })
+		// Boot fill, started again by each registration of a definition this process did not hold.
 		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks, passes) })
+		// Timer that stays.
 		backlinkLoops.Go(func() { refs.RunBacklinkSweep(ctx, backlinks, backlinkSweepLeases) })
 	}
 	waitBacklinks := backlinkLoops.Wait
@@ -263,6 +270,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
@@ -356,6 +365,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
+	// Woken loop with a boot coverage pass, after registry admission.
 	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 

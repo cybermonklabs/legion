@@ -130,7 +130,7 @@ test("a deployment where no project names a daemon says so", async () => {
 });
 
 // The section says when Dispatch reads a daemon's whole state: to start the project's record or to
-// check it, and not on a timer (the Legion state intake, packages/envoy/cmd/dispatch/README.md).
+// check it, and not on a timer (`Intake` in `packages/envoy/internal/dispatch/legion/intake.go`).
 test("the section says Dispatch reads a daemon whole only to start or check its record", async () => {
   const section = await renderSection(legionServer([]));
 
