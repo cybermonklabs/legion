@@ -16,6 +16,7 @@ import (
 // them. A route of the module states its key here and adds its entries of the route inventory
 // lists below, so it edits no other file's list (TestEachEntryIsInItsModulesFile).
 var _ = moduleRoutes("dispatch-asks",
+	"GET /api/v2/issues",
 	"DELETE /api/v2/asks/{id}/followers/{session_id}",
 	"GET /api/v1/me/asks/by-session",
 	"GET /api/v1/me/asks/waiting-count",
