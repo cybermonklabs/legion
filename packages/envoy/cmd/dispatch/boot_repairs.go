@@ -62,16 +62,20 @@ var bootRepairJobs = [...]bootRepairJob{
 }
 
 // startBootRepairs starts the recurring issue repair under its own lease caller and all the
-// one-shot repairs on a single goroutine under the other caller.
+// one-shot repairs on a single goroutine under the other caller. serve calls it once the registry
+// of live servers has admitted this process, and a step-on process only after its readiness gate
+// has opened.
 func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.Leases, deps *bootRepairDeps) {
 	if deps.retry == 0 {
 		deps.retry = bootRepairRetry
 	}
 	for _, job := range bootRepairJobs[:] {
 		if job.periodic {
+			// Timer that stays.
 			workers.Go(func() { job.run(ctx, deps) })
 		}
 	}
+	// Boot pass with retries.
 	workers.Go(func() {
 		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {
 			return tryBootRepair(ctx, leases, job, deps)

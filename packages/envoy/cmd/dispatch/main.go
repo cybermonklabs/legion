@@ -1,5 +1,13 @@
 package main
 
+// Background work is classified at each start in this command. Woken loops run on a wake,
+// retry or due time and may also run at startup. Boot passes and fills start at boot and may
+// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
+// schedule even without a notification. Held duties keep a renewable hold across passes or
+// deliveries. Per-process workers serve one process's own connections or memory. The one-shot
+// boot repairs (boot_repairs.go) are boot passes with retries: each runs under a lease of its own
+// once the registry of live servers admits the process (a step-on process: once its readiness
+// gate opens), until a pass of it reports that it needs no more attempts on this process.
 func main() {
 	runDispatch(prepareStartup())
 }

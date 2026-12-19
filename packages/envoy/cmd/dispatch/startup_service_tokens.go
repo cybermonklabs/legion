@@ -16,9 +16,11 @@ func (state *startupState) prepareServiceTokens() {
 // at the same point of its boot.
 func (state *startupState) startIssuers() {
 	if state.signIn != nil {
+		// Boot pass with retries.
 		go state.signIn.Run(state.ctx)
 	}
 	if state.serviceTokens != nil {
+		// Boot pass with retries.
 		go state.serviceTokens.Run(state.ctx)
 	}
 }

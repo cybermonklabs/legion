@@ -113,14 +113,19 @@ type restoredWording struct {
 const decidedWordingRollbackTimeout = 5 * time.Second
 
 // RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
-// decided wording back (decidedWordingRestore) and marks owed, in the same transaction as each
-// ask, the settlement of its block's own document and of every document showing a copy of it
-// (owedSettlementsOfRestored), which it arms once that commits. The own document's
+// decided wording back (decidedWordingRestore): the previous wording of the first ask.edited after
+// its latest ask.answered or ask.resolved, without an intervening ask.opened
+// (decidedWordingEdits). It plans from events, through events_ask_payload_id, rather than running
+// in a migration. It marks owed, in the same transaction as each ask, the settlement of its
+// block's own document and of every document showing a copy of it (owedSettlementsOfRestored),
+// which it arms once that commits; a copy is a block in another latest document version of the
+// same owner without its own ask at that block ID (lockedCopiesOf). The own document's
 // block still asks the rewording beside the decision, and its settlement writes the decided
 // wording back into it (reconcileAskBlocks); a copy settled while its source's row held the
 // rewording matched that wording and shows the decision on it, and its next settlement opens the
 // block's own ask, as an answer or a resolution of a copy's source settles it. It logs each ask it
-// restored after its transaction commits and returns the counts of committed restores and copy
+// restored after its transaction commits ("dispatch: restored a decided ask's wording", with the
+// ask, artifact and restored question) and returns the counts of committed restores and copy
 // marks. The leased job selects only rows still reworded and rechecks each in its transaction.
 // A task of an earlier release can reword one again during a roll; the document's next
 // settlement restores it in that same settlement (restoreDocumentDecidedWordings).
@@ -230,12 +235,12 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, wording restoredW
 	return owed, len(copies), nil
 }
 
-// restoreDocumentDecidedWordings is RestoreDecidedWordings for the decided asks of rows, the asks
-// of the document artifactID that settlement loaded and locked (loadAskBlocks), writing each
-// restored wording into rows, so the rest of the settlement weighs the block against the wording
-// the ask was decided on and writes that wording back into it. It returns the asks it restored, as
-// rows now holds them, whose copies the settlement marks owed with the copies of the asks it
-// retracts (reconcileAskBlocks).
+// restoreDocumentDecidedWordings runs the same restore for the decided asks loaded and locked
+// for one document, before reconcileAskBlocks compares them with their blocks. It repairs
+// changes by older processes during a roll. When a block still asks the reworded question,
+// reconcileAskBlocks copies the decided wording back and logs
+// "dispatch: wrote a decided ask's wording back into its block". It marks the restored asks'
+// copies owed in the same way as copies of asks it retracts.
 func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask) ([]model.Ask, error) {
 	var decided []string
 	blocks := map[string]string{}

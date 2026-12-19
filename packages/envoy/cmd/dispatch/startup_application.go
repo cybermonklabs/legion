@@ -26,6 +26,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		releaseEnv.ParentStatusRule = boot.ParentStatusRule
 		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
 		releaseEnv.ParentStatusLeases = startup.leases.parentStatusFix
+		// Boot pass.
 		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
 			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 				slog.Info("dispatch: stopped while waiting for the parent status fix")
@@ -45,6 +46,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	if !boot.MigrateStep {
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		// Boot pass.
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)

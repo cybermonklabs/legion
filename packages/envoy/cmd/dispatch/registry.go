@@ -92,6 +92,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 			}
 		}
 		if err == nil {
+			// Per-process heartbeat worker.
 			registration, err = processes.Register(ctx, database.Pool, instance, precondition)
 		}
 		switch {

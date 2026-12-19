@@ -155,7 +155,7 @@ function dispatchListeners(): HarnessListener[] {
     // A then runs migrate (run-server.sh) and starts step-on; it must answer /readyz before tests.
     // Starting A on an empty database would record this tree's text of each migration as applied,
     // which an earlier build that judges the applied text refuses when this tree edits a migration
-    // it holds (packages/envoy/cmd/dispatch/README.md, "A recorded version under another file").
+    // it holds (the package documentation of packages/envoy/internal/pgmigrate).
     ...(binaryB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
 }

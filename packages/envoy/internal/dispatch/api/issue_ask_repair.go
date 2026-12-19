@@ -75,7 +75,8 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // starts after a peer has already served this period still needs its first full sweep. A peer may
 // die holding the lease mid-pass, so a skipped startup attempt retries until it gets a turn or
 // ctx ends. Then duty.RunLeased runs one pass per IssueAskRepairInterval across the processes.
-// A failed or timed-out pass is logged, and the next pass repairs what it left.
+// A failed or timed-out pass is logged, and the next pass repairs what it left. Dispatch repairs
+// these asks in this code, at startup and during a roll, rather than in a data migration.
 //
 // The sweeps are bounded the same way. A closed issue's document settles as an open one's does,
 // so it owes its settlement only until the resumption arms it
@@ -110,7 +111,8 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry
 }
 
 // repairIssueAsksOnTick is one interval pass of RunIssueAskRepair, bounded by
-// issueAskRepairTimeout, logging what it changed and why it failed. It sweeps the documents marked
+// issueAskRepairTimeout, logging what it changed ("dispatch: repaired the asks of closed and
+// reopened issues", with withdrawn, restored, swept and left_resolved) and why it failed. It sweeps the documents marked
 // owing after markedSince (all, when it is nil) and the closed issues of retry, and answers the
 // next pass's bound and retry: one interval before the pass began, by the database's clock, and
 // the issues it did not repair; or markedSince and retry as they were, when it could not list its
@@ -203,7 +205,9 @@ func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, 
 // deleted, which a close by a release before this one can leave, is no such ask (restorableAsk)
 // and stays closed: no route of this build restores that document. An issue with no event naming
 // that actor is logged and left as it is. A restore checks the form of an approval request as a
-// reopen does, using the routes' own dependencies, including the roots of The Spec.
+// reopen does (prepareRestoration), using the routes' own dependencies, including the roots of
+// The Spec from DISPATCH_SPEC_ROOTS; a withdrawn approval request whose covered document fails
+// that form stays resolved with the findings as its reason.
 //
 // It also sweeps closed issues whose live documents were marked owing a settlement after
 // markedSince (all when nil), or whose keys are in retry and still owe a settlement. A late write
@@ -211,10 +215,15 @@ func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, 
 // no reason to sweep: no settlement of it runs, and the sweep writes none of its blocks
 // (docs.issueDocumentIDs). The sweep restates resolved asks' blocks and copies and answered asks'
 // copies from their rows, and marks readable ask blocks with no ask row or source resolved. Each
-// document is written once, and its settlement saves the changes.
+// document is written once, and its settlement saves the changes. The sweep
+// (sweepIssueAskBlocksTx) writes block attributes only, never an ask row or an ask event. A
+// document outside the Proof schema, or one whose stored history does not load, is logged and left
+// as it is (docs.Service.WriteIssueAskStates); any other document error, such as an element this
+// build cannot read (docs.ErrDocNewerContent), fails the issue's repair, which is logged and tried
+// again by this process's next pass.
 //
 // Each issue commits under its own owner lock, reading the issue and its asks again under that
-// lock. A pass that changes nothing appends no events. A failed issue is logged and does not stop
+// lock (store.LockOwnerAndRead). A pass that changes nothing appends no events. A failed issue is logged and does not stop
 // the pass. The pass returns when it began on the database's clock (zero if it could not list
 // its candidates), every candidate it could not repair or did not reach, and the error.
 func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (IssueAskRepair, time.Time, []string, error) {

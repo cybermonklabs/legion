@@ -3,7 +3,7 @@
 // tree). The earlier build boots first and writes rows through its own API
 // (seedThroughTheEarlierBuild in twobuild_seed_test.go), then the candidate runs migrate over those
 // rows on the same database (laneDatabase), which is the SQL half of the rule in
-// cmd/dispatch/README.md. The upgrade and rollback rows also serve from the
+// internal/dispatch/store/README.md. The upgrade and rollback rows also serve from the
 // earlier build during the step. Each pair shares a NATS server and signing key and drives the
 // other build's clients: the CLI (twobuild_cli_test.go), the stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus

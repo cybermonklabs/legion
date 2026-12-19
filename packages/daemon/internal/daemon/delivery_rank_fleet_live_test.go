@@ -42,9 +42,10 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // and carry the reader's per-project rank route, project_rank_orders and the merge window's
 // stand-down on an unreadable setting. Each migration file it holds must be HEAD's file of that
 // version, byte-for-byte, since a release refuses a database whose migration it holds in another
-// text (cmd/dispatch/README.md, "The limit"). A migration HEAD adds after it, this change's own and
-// main's later ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier
-// release does not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
+// text (internal/pgmigrate/doc.go, "Limits of identity checking and the versions command"). A
+// migration HEAD adds after it, this change's own and main's later ones
+// (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does not
+// hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
 // build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
 // c508a7cd, a main this branch merged: main edited 20261105121325_text_trees after 2a5eadb3, so
 // that earlier default no longer holds HEAD's text and refuses the branch's database.
@@ -56,7 +57,7 @@ const rankFloorTag = "legion-envoy-v30.11.0"
 // rankSigningKey is the one DISPATCH_SIGNING_KEY every Dispatch process of a c-no-setting step
 // carries, as the earlier release does wherever it serves (earlierServer), c-scope-expiry
 // included: two processes of one database refuse each other's registration unless their keys are
-// shared (cmd/dispatch/README.md, "Running more than one process").
+// shared (docs/site/src/content/docs/dispatch/server/processes.md).
 const rankSigningKey = "DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"
 
 // rankBuilds holds the builds of the c-no-setting steps, the earlier Dispatch release among them,

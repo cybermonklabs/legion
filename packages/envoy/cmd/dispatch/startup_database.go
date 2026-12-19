@@ -73,6 +73,7 @@ func (startup *startupState) openDatabase() {
 		if database == nil {
 			startup.exitBoot()
 		}
+		// Per-process worker.
 		go startup.gate.poll(ctx, database.Pool, release)
 		select {
 		case <-startup.gate.prerequisites:
@@ -85,6 +86,7 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
 		}
+		// Boot pass.
 		if err := database.Migrate(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
@@ -105,6 +107,7 @@ func (startup *startupState) openDatabase() {
 	// (startSearchIndexBuildOnceReady).
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
+		// Boot pass.
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 	}
 
@@ -123,6 +126,7 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
+	// Boot pass.
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -135,6 +139,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
+	// Boot pass.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
@@ -171,6 +176,7 @@ func (startup *startupState) openDatabase() {
 	if !boot.MigrateStep {
 		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
 		// commits its batches separately, so a process killed here leaves progress for the next.
+		// Boot fill.
 		for _, pass := range [...]struct {
 			index   int
 			failure string
@@ -194,6 +200,7 @@ func (startup *startupState) openDatabase() {
 		} else if outside > 0 {
 			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
 		}
+		// Boot pass.
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)

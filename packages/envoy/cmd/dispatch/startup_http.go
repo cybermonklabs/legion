@@ -187,6 +187,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -231,6 +232,7 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
@@ -328,7 +330,9 @@ func (state *startupState) serve() {
 	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
+	// Timer that stays.
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
+	// Timer that stays.
 	go announcer.Run(ctx)
 	if boot.MigrateStep {
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -339,6 +343,7 @@ func (state *startupState) serve() {
 		state.startSearchIndexBuildOnceReady()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
+			// Timer that stays.
 			go decisionStep.Run(ctx, decisionsStepInterval(boot))
 		}
 	}
@@ -397,6 +402,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
+	// Woken loop with a boot coverage pass, after registry admission.
 	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 

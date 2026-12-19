@@ -146,6 +146,7 @@ func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return
 	}
+	// Boot pass with retries.
 	go api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 }
 
@@ -162,6 +163,7 @@ func (startup *startupState) startSearchIndexBuild() {
 // valid. Where every index is valid, or the process stops during the read, it runs nothing and
 // logs nothing.
 func (startup *startupState) startSearchIndexBuildOnceReady() {
+	// Boot pass with retries.
 	go func() {
 		ready, err := startup.database.SearchIndexesReady(startup.ctx)
 		switch {
