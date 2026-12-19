@@ -196,17 +196,25 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 				t.Fatalf("the stream refused merge %d's %s: %v", n, m.subject, err)
 			}
 		}
-		testwait.Until(t, fmt.Sprintf("a recompute of a delivery view after merge %d", n), func() (string, bool) {
+		// A recompute comes within viewMaxWait of the merge, so a series that has not moved within
+		// Eventually's minute is one the server does not observe, and the wait names it.
+		last := ""
+		testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to pass %g, a recompute of a delivery view after merge %d", dispatchapi.DeliveryViewRecomputeMetric, before, n), func() bool {
 			select {
 			case <-process.Exited:
 				t.Fatal("envoy-dispatch exited")
 			default:
 			}
 			_, recomputes, err := hubSeriesCounts(base)
+			reading := fmt.Sprintf("%g recomputes", recomputes)
 			if err != nil {
-				return err.Error(), false
+				reading = err.Error()
 			}
-			return fmt.Sprintf("%g recomputes, %g before the merge", recomputes, before), recomputes > before
+			if reading != last {
+				t.Logf("after merge %d /metrics reads %s", n, reading)
+				last = reading
+			}
+			return err == nil && recomputes > before
 		})
 	}
 

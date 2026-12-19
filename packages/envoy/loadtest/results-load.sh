@@ -20,7 +20,8 @@
 # issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
 # DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
 # Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
-# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, with --seed-intake loadgen
+# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again with those
+# heads (-heads, so it lists their open pull requests), with --seed-intake loadgen
 # ci-revisions-seed (for a build that reads intake's revisions; without it the copy of intake's
 # record stays empty), a replay of the results route for D (default 10m) at R (default 2) times
 # 432,000 requests a day with half moved to the checks route, the sampler, the statements,
@@ -113,6 +114,7 @@ done
 "$bin/dev-oidc-issuer" --token "envoy-listener-loadtest=system:serviceaccount:loadtest:dispatch=$run/dispatch-listener-token" >"$run/issuer.log" 2>&1 &
 pids+=($!)
 "$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets >"$run/fake.log" 2>&1 &
+fake_pid=$!
 pids+=($!)
 issuer=""
 for _ in $(seq 1 30); do
@@ -191,6 +193,18 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
   "$here/testdata/mix/mix-fixture.json" >"$step/mix-2026-11-30.json" || die "could not write the mix"
 
 "$loadgen" pr-heads -pg-file "$run/pg-url" -copy "$run/copy.json" -out "$run/seeded-heads.json" || die "loadgen pr-heads failed"
+# The fake answers each repository's open pull requests from the heads (-heads), which exist only
+# once pr-heads has written them, after Dispatch first called the fake: start it again on its port
+# with them, before the replay's window, whose counts it reads at the window's start and end.
+kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
+"$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -heads "$run/seeded-heads.json" >>"$run/fake.log" 2>&1 &
+fake_pid=$!
+pids+=($!)
+for _ in $(seq 1 30); do
+  curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" 2>/dev/null && break
+  sleep 1
+done
+curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again with -heads (see $run/fake.log)"
 if [ "$seed_intake" = true ]; then
   "$loadgen" ci-revisions-seed -nats "nats://127.0.0.1:$nats_port" -heads "$run/seeded-heads.json" \
     -dispatch "http://127.0.0.1:$dispatch_port" -replicas 1 -max-bytes 1073741824 -wait 5m -read-back 30 \

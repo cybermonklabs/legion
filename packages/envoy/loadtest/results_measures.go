@@ -29,7 +29,9 @@ const (
 )
 
 // githubRequestsMetric is the server's count of its calls to GitHub, by installation, resource,
-// caller kind and status class; githubResultsCaller is the caller kind of the results read.
+// caller kind and status class; githubResultsCaller is the caller kind of the results read. The
+// load test does not import the server, so TestThePerReadCounterAndCallerAreTheServers holds
+// these to the server's own names.
 const (
 	githubRequestsMetric = "envoy_dispatch_github_requests_total"
 	githubResultsCaller  = "results"

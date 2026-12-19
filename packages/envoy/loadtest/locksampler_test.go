@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,10 +114,14 @@ func TestResolveRelationsFallsBackToDatabaseAndOID(t *testing.T) {
 }
 
 // A deploy write (delivery.RecordDeploy) waits on the lock of its repository and program, which a
-// transaction of the test holds by the same statement. Three samples taken while it waits name one
-// backend as a waiter on deploy_lock, and one taken after the holder lets go names none; so the
-// longest wait of one backend is the run of three samples, 3 s, and deploy.lock_wait.max fails its
-// limit of 2 s. The samples read the whole server, so only the waits of the test's own database
+// transaction of the test holds by the same statement. The sampler's own loop reads the locks over
+// a window of 4 s on a clocktest.Fake (lockSampler.clock): read 0 at the window's start, and each
+// later read at the slot the loop arms once the read before has stored its look, which the row
+// checks is one second on and then moves the fake to. The holder lets go after read 2 and before
+// read 3, so reads 0 to 2 name one backend as a waiter on deploy_lock and reads 3 and 4 none, the
+// longest wait of one backend is 3 s, and deploy.lock_wait.max fails its limit of 2 s. A loop that
+// reads at another pace arms another slot, and a summary that counts a read as another span gives
+// another wait. The reads cover the whole server, so only the waits of the test's own database
 // count.
 func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *testing.T) {
 	database := storetest.Open(t)
@@ -170,20 +176,47 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 		return len(last.waits), waiting
 	})
 
-	sampler := &lockSampler{}
-	for range 3 {
-		if err := sampler.sample(ctx, conn); err != nil {
-			t.Fatal(err)
+	url := database.Pool.Config().ConnString()
+	var logged logtest.Buffer
+	start := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	sampler := &lockSampler{clock: fake}
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	looped := make(chan struct{})
+	go func() {
+		defer close(looped)
+		sampler.loop(loopCtx, url, start, start.Add(4*time.Second), log.New(&logged, "", 0))
+	}()
+	t.Cleanup(func() { stopLoop(); <-looped })
+	for read := 1; read <= 4; read++ {
+		slot := testwait.Until(t, fmt.Sprintf("the sampler's sleep before read %d, armed once read %d is stored", read, read-1), func() (time.Time, bool) {
+			select {
+			case <-looped:
+				t.Fatalf("the sampler's loop ended before read %d, after %d reads, %d of them failed (%q)", read, len(sampler.samples), sampler.errors, logged.String())
+			default:
+			}
+			armed := fake.Armed()
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+		if want := start.Add(time.Duration(read) * time.Second); !slot.Equal(want) {
+			t.Fatalf("the sampler armed read %d for %s, want %s, one second after read %d", read, slot.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano), read-1)
 		}
+		if read == 3 {
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the deploy write once the holder let go", recorded); err != nil {
+				t.Fatalf("the deploy write: %v", err)
+			}
+		}
+		fake.Set(slot)
 	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the deploy write once the holder let go", recorded); err != nil {
-		t.Fatalf("the deploy write: %v", err)
-	}
-	if err := sampler.sample(ctx, conn); err != nil {
-		t.Fatal(err)
+	testwait.Receive(t, "the sampler's loop to end after read 4, the window's last", looped)
+	if sampler.errors != 0 || len(sampler.samples) != 5 {
+		t.Fatalf("the sampler's loop over the 4 s window took %d reads, %d of them failed (%q), want 5 reads, none failed", len(sampler.samples), sampler.errors, logged.String())
 	}
 	samples := make([]ungrantedSample, len(sampler.samples))
 	for i, s := range sampler.samples {
@@ -199,12 +232,14 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 	if !waiting {
 		t.Fatal("no sample named a waiter on deploy_lock")
 	}
-	if pid, ok := deployWaiter(samples[3]); ok {
-		t.Fatalf("the sample after the holder let go names backend %d on deploy_lock", pid)
+	for i, s := range samples[3:] {
+		if pid, ok := deployWaiter(s); ok {
+			t.Fatalf("read %d, after the holder let go, names backend %d on deploy_lock", i+3, pid)
+		}
 	}
 	summary := summarizeUngranted(samples, 0)
 	if summary.DeployLockLongestWaitS != 3 {
-		t.Fatalf("the longest deploy lock wait is %g s, want 3 s, the run of three samples", summary.DeployLockLongestWaitS)
+		t.Fatalf("the longest deploy lock wait is %g s, want 3 s, the three reads of one second each before the holder let go", summary.DeployLockLongestWaitS)
 	}
 	m := deployLockWaitMeasure(&deployLockReading{Samples: summary.Samples, Errors: summary.Errors, LongestS: summary.DeployLockLongestWaitS})
 	if m.ID != measureDeployLockWait || !m.Gated || m.State != measureFail || m.Value == nil || *m.Value != 3 || m.Limit == nil || *m.Limit != 2 {
