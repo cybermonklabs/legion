@@ -39,7 +39,7 @@ import {
 } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
@@ -47,6 +47,7 @@ import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 // the Legion claim's first-turn bound, `unfollow`, a role restore whose removal of the old record
 // the stop overtakes, and the rest of a start the stop overtakes.
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()

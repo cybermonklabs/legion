@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { beforeEach, expect, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -91,14 +91,8 @@ import { recordedTakes } from "./recorded-takes"
 import { beforeTheGuard, collected, NAMED_BEFORE_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// The pod this run is in names a broker of this file's own. A row's Dispatch calls read this
-// process's environment (`paneSendHarness`), so each row checks that none reached that broker.
-const pod = standInPodBroker()
+standInPodBroker()
 isolatePaneEnvironment()
-afterEach(() => {
-  expect(pod.take()).toEqual([])
-})
-afterAll(pod.restore)
 
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")

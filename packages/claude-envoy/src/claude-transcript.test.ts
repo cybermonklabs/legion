@@ -19,8 +19,9 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
   PANE_SENDER_LEGION,
@@ -2594,6 +2595,7 @@ test("a command echo and an unread prompt this session claimed stay hidden from 
 })
 
 test("a warm history page from a 512 MiB Claude transcript meets the replay deadline during an append", async () => {
+  useRowGuard(120_000)
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   const path = join(project, `${SESSION}.jsonl`)
@@ -2670,7 +2672,10 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
   })
   try {
     const start = performance.now()
-    const page = await publisher.history(SESSION, earlier)
+    const page = await settled(
+      "the page before the native tail, read while the append lands",
+      publisher.history(SESSION, earlier),
+    )
     const elapsed = performance.now() - start
     expect(overlapped).toBe(true)
     expect(page?.frames).toMatchObject([

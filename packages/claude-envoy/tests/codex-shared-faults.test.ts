@@ -49,7 +49,7 @@ import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-t
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
@@ -1326,6 +1326,7 @@ describe("a thread whose runtime ended in failure", () => {
 })
 
 describe("cleanup of ended shared registrations", () => {
+  standInPodBroker()
   isolatePaneEnvironment()
   restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
   const stops: (() => void)[] = []
