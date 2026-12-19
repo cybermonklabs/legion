@@ -99,9 +99,9 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * character and reads no inline node absent from a copy, as at `main`, and carries the rest. A
  * cut of a move in two transactions keeps the reading in its pending record, since its paste's
  * frame parks nothing more, and the paste withholds the same placements. It is asked only where
- * the plan would make such a placement, or keeps a record whose paste may. `unmarkedCopy` answers,
- * where given, whether an earlier message of an answer that came with no marker added an item: the
- * plan carries nothing for an element whose copy one did (`ReplacedUnits.replaced`).
+ * the plan would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
+ * where given, whether an earlier message of an answer the page cannot read in one frame added an
+ * item: the plan carries nothing for an element whose copy one did (`ReplacedUnits.replaced`).
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -110,7 +110,7 @@ export function planCarry(
   pendingMoves: PendingMoves,
   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
   parksMore?: () => boolean,
-  unmarkedCopy?: (id: ItemId) => boolean
+  earlierCopy?: (id: ItemId) => boolean
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -130,7 +130,7 @@ export function planCarry(
     pendingMoves,
     unwrittenItems,
     parksMore,
-    unmarkedCopy
+    earlierCopy
   ).plan();
 }
 
@@ -205,10 +205,10 @@ class Carry {
     pending: PendingMoves,
     unwritten: ItemRangeSet,
     private readonly parks: (() => boolean) | undefined,
-    unmarkedCopy: ((id: ItemId) => boolean) | undefined
+    earlierCopy: ((id: ItemId) => boolean) | undefined
   ) {
     this.reading = { transaction, unwritten };
-    this.units = new ReplacedUnits(this.reading, own, log, pending, unmarkedCopy);
+    this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy);
   }
 
   plan(): CarryPlan | undefined {

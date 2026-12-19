@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import type { ItemId } from "../src/item-ranges";
+import { applyYield } from "../src/promotion-yield";
 
 const PROVIDER = { name: "the provider" };
 const WRITER = 3;
@@ -41,13 +43,28 @@ function connection() {
   /** Hands the page `update` as the provider applies an Update with no series running. */
   const live = (update: Uint8Array): void => message(update);
   const clock = (): number => Y.getState(page.store, WRITER);
-  /** Whether the page still holds the content of the writer's item at `at`, which it deleted. */
-  const holds = (at: number): boolean => {
-    const structs = page.store.clients.get(WRITER) ?? [];
+  /** Whether the page still holds the content of `client`'s item at `at`, which it deleted. */
+  const holds = (at: number, client = WRITER): boolean => {
+    const structs = page.store.clients.get(client) ?? [];
     const item = structs[Y.findIndexSS(structs, at)];
     return item instanceof Y.Item && item.deleted && !(item.content instanceof Y.ContentDeleted);
   };
-  return { clock, deleted, holds, live, message, page, series, typed };
+  /**
+   * Whether `copies`, asked where a transaction comes now, answers that an earlier message added
+   * the writer's item at `at`.
+   */
+  const copied = (
+    copies: (transaction: Y.Transaction) => ((id: ItemId) => boolean) | undefined,
+    at: number
+  ): boolean => {
+    let answer = false;
+    page.once("afterTransaction", (transaction: Y.Transaction) => {
+      answer = copies(transaction)?.({ client: WRITER, clock: at }) === true;
+    });
+    page.transact(() => {});
+    return answer;
+  };
+  return { clock, copied, deleted, holds, live, message, page, series, typed };
 }
 
 describe("a reconnect's answer series", () => {
@@ -242,7 +259,7 @@ describe("a reconnect's answer series", () => {
 
   test("keeps what it kept across a socket's open, with no close of the page (a control): the next series begins with it", () => {
     const { clock, series } = dropped();
-    series.closed();
+    series.socketOpened(NEXT_SOCKET);
     series.opened(NEXT_SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(1);
   });
@@ -267,5 +284,114 @@ describe("a reconnect's answer series", () => {
     series.opened(NEXT_SOCKET);
     message(typed("d"), true);
     expect(holds(0)).toBe(false);
+  });
+
+  test("ends a series as its socket's close does where the next socket opens before that close: what it recorded waits for the next marked series, which begins with it, and the late close, after the next SyncStep1, ends nothing", () => {
+    const { clock, live, message, series, typed } = connection();
+    const ends: boolean[] = [];
+    series.onEnd((kept) => ends.push(kept));
+    live(typed("x"));
+    series.opened(SOCKET);
+    message(typed("ab"));
+    series.socketOpened(NEXT_SOCKET);
+    series.syncStep1Written(NEXT_SOCKET);
+    series.socketClosed(SOCKET);
+    expect(ends).toEqual([true]);
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(1);
+    series.socketClosed(SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(1);
+  });
+
+  test("ends a series with nothing kept where the next socket's open ends it as its last part would (a control): the next marked series begins with nothing", () => {
+    const { clock, live, message, series, typed } = connection();
+    live(typed("x"));
+    series.opened(SOCKET);
+    message(typed("ab"));
+    series.closed();
+    series.syncStep1Written(NEXT_SOCKET);
+    series.socketClosed(SOCKET);
+    series.opened(NEXT_SOCKET);
+    expect(series.addedFrom(WRITER, clock())).toBe(clock());
+  });
+
+  test("reads the next socket's open as the close of the socket an answer with no marker came on, where that close comes later: the next SyncStep1's record goes on from what that answer's messages added, and the late close ends nothing", () => {
+    const { copied, message, series, typed } = connection();
+    series.syncStep1Written(SOCKET);
+    message(typed("ab"));
+    series.socketOpened(NEXT_SOCKET);
+    series.syncStep1Written(NEXT_SOCKET);
+    series.socketClosed(SOCKET);
+    expect(copied((transaction) => series.unmarkedCopies(transaction), 0)).toBe(true);
+  });
+
+  test("reads, with the next socket's open read as nothing, the late close of the socket an answer with no marker came on as no drop of it (a control): the next SyncStep1's record begins with nothing", () => {
+    const { copied, message, series, typed } = connection();
+    series.syncStep1Written(SOCKET);
+    message(typed("ab"));
+    series.syncStep1Written(NEXT_SOCKET);
+    series.socketClosed(SOCKET);
+    expect(copied((transaction) => series.unmarkedCopies(transaction), 0)).toBe(false);
+  });
+
+  test("lets Yjs collect what another transaction in the batch of a message other than its last deletes, such as a promotion yield written from that message's afterTransaction, while it keeps that message's own deletes until it ends (a control)", () => {
+    const { deleted, holds, live, message, page, series, typed } = connection();
+    live(typed("abc"));
+    page.getText("own").insert(0, "yz");
+    series.opened(SOCKET);
+    page.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (series.holdsRecord(transaction)) {
+        applyYield(page, [{ id: { client: PAGE, clock: 0 }, length: 1 }]);
+      }
+    });
+    message(deleted(1));
+    expect([holds(0, PAGE), holds(0)]).toEqual([false, true]);
+    message(typed("d"), true);
+    expect(holds(0)).toBe(false);
+  });
+
+  test("answers that the kept set added its items, as copies that came earlier, while it waits and through the series that begins with it, and no longer once that series ends; a live Update before the drop is no part of it", () => {
+    const { copied, message, series, typed } = dropped();
+    const kept = (transaction: Y.Transaction) => series.droppedCopies(transaction);
+    expect([copied(kept, 0), copied(kept, 1)]).toEqual([false, true]);
+    series.opened(NEXT_SOCKET);
+    expect(copied(kept, 1)).toBe(true);
+    message(typed("c"), true);
+    expect(copied(kept, 1)).toBe(false);
+  });
+
+  test("answers that an answer with no marker whose socket closed before its SyncStep2 added its items, through the end of the series the next marker begins", () => {
+    const { copied, message, series, typed } = connection();
+    series.syncStep1Written(SOCKET);
+    message(typed("ab"));
+    series.socketClosed(SOCKET);
+    series.syncStep1Written(NEXT_SOCKET);
+    series.opened(NEXT_SOCKET);
+    expect(copied((transaction) => series.droppedCopies(transaction), 0)).toBe(true);
+    expect(copied((transaction) => series.earlierCopies(transaction), 0)).toBe(true);
+    message(typed("c"), true);
+    expect(copied((transaction) => series.earlierCopies(transaction), 0)).toBe(false);
+  });
+
+  test("answers no copies of an answer with no marker that ended, nor of a series that began with nothing (a control)", () => {
+    const { copied, message, series, typed } = connection();
+    series.syncStep1Written(SOCKET);
+    message(typed("ab"), true);
+    series.socketClosed(SOCKET);
+    series.syncStep1Written(NEXT_SOCKET);
+    series.opened(NEXT_SOCKET);
+    message(typed("c"));
+    expect(copied((transaction) => series.earlierCopies(transaction), 0)).toBe(false);
+  });
+
+  test("answers both records where an answer with no marker comes while the kept set waits: the kept set's items and that answer's, until its SyncStep2 ends the wait", () => {
+    const { clock, copied, message, series, typed } = dropped();
+    series.syncStep1Written(NEXT_SOCKET);
+    const answered = clock();
+    message(typed("c"));
+    const earlier = (transaction: Y.Transaction) => series.earlierCopies(transaction);
+    expect([copied(earlier, 1), copied(earlier, answered)]).toEqual([true, true]);
+    message(typed("d"), true);
+    expect([copied(earlier, 1), copied(earlier, answered)]).toEqual([false, true]);
   });
 });

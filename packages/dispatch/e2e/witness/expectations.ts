@@ -17,6 +17,8 @@
  *  records and passes.
  *  The README gives the run commands and the full topology/expectation table. */
 
+import { DOCUMENT_ANSWER_START_MESSAGE } from "@legion/contracts/dispatch-api-limits";
+
 import { binaryB, harnessProcessCount } from "../harness-processes";
 import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCase } from "./cases";
 import { type Judgement, netChange } from "./judge";
@@ -269,6 +271,25 @@ export function isDeletionControl(witnessCase: WitnessCase, order: OrderId): boo
 /** `placement` as a field of an expectation, where it names one. */
 function placed(placement: PlacementExpectation | undefined): { placement?: PlacementExpectation } {
   return placement === undefined ? {} : { placement };
+}
+
+/** What the Stateless messages B's reconnect was sent (`AnswerTaking.stateless`) must be for a
+ *  `b-away` row to read as its class, which `rowExpectation` gives the no-marker limit by topology
+ *  alone: none where B's socket is on b, which serves the previous release, and the answer-start
+ *  message where it is on a serving this release's head, which writes it. Answers why a run
+ *  breaks that, naming the marker, so a run whose builds do not fit its class fails so, not as a
+ *  word lost or kept. */
+export function answerStartFault(
+  row: Pick<RowPlace, "mergeBase" | "topology">,
+  stateless: readonly string[]
+): string | undefined {
+  const on = row.topology.writers.B;
+  if (on === "a" && !row.mergeBase) {
+    if (stateless.includes(DOCUMENT_ANSWER_START_MESSAGE)) return undefined;
+    return `no marker: B's reconnect on a was sent no answer-start message (Stateless messages ${JSON.stringify(stateless)}), so a's server does not write it and B cannot read the answer as one arrival`;
+  }
+  if (stateless.length === 0) return undefined;
+  return `marker present: B's reconnect on ${on} was sent the Stateless messages ${JSON.stringify(stateless)}, where the row's class needs a server that writes no answer-start message`;
 }
 
 /** What `row` asserts of its run (`RowClass`), and why. */

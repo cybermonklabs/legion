@@ -237,7 +237,7 @@ export function createDocumentConnection({
         // `connect()` keep the provider's own jittered backoff.
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
         sync?.socketOpened();
-        series?.closed();
+        series?.socketOpened(this);
       });
       this.addEventListener("close", (event) => {
         series?.socketClosed(this);

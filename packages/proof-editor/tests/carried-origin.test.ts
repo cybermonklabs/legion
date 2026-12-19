@@ -512,13 +512,14 @@ async function staleTabAfterRefusal(recovered: boolean): Promise<StaleTabReading
         resetCarryWork();
         const read = spyOn(carryPlanner, "planCarry");
         let page: Page;
+        let carryReadsAtAdmission: number;
         try {
           page = await openPage(window, artifact, NEW_CLIENT, server, false);
+          carryReadsAtAdmission = read.mock.calls.length;
         } finally {
           read.mockRestore();
         }
         pages.push(page);
-        const carryReadsAtAdmission = read.mock.calls.length;
         if (!recovered) {
           caretAt(page.view, positionIn(page.view.state.doc, unitId));
           typeText(page.view, "k");

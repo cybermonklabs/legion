@@ -16,9 +16,11 @@
 # <seconds>, with its status, which is 124 or 137 where it was stopped. timeout --foreground stays
 # in the caller's process group, which the step's stop signals, and runs a shell there that starts
 # the command in a group of its own. Any TERM that shell gets, from timeout at the bound or from
-# the step's stop, it passes to the command's group, with a KILL 5 s later where the group still
-# runs, so either ends what the command started too, as the zstd that tar runs or a git that go
-# runs. A plain timeout leads a group of its own, which the step's stop never reaches.
+# the step's stop, it passes to the command's group, with a KILL 3 s later where the group still
+# runs, so either ends the command and what it started in its group, as the zstd that tar runs or
+# a git that go runs, even where they ignore TERM. The step's stop KILLs its group 5 s after its
+# TERM, and a shell that KILL ends sends no KILL of its own, so the shell's must come first. A
+# plain timeout leads a group of its own, which the step's stop never reaches.
 structural_witness_bounded() {
   local seconds=$1
   shift
@@ -29,7 +31,7 @@ structural_witness_bounded() {
     end() {
       [ -n "$!" ] || exit 143
       kill -TERM -- "-$!" 2> /dev/null
-      for _ in 1 2 3 4 5; do
+      for _ in 1 2 3; do
         kill -0 -- "-$!" 2> /dev/null || exit 143
         sleep 1
       done

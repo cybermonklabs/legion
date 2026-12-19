@@ -148,18 +148,20 @@ function leftRunning(file: string, name: string): boolean {
   return alive.length > 0;
 }
 
-type Fetch = "stalls" | "spawns" | "fetches" | "fails";
+type Fetch = "stalls" | "spawns" | "fetches" | "fails" | "killed";
 /** A `go` whose `go list` calls answer in turn as `fetches` says, the last answer every call after,
  *  each call a line of <work>/go-lists with its directory and GOTOOLCHAIN, and a stalled one as
  *  `stallingGo`'s; one that spawns starts a child, as go starts a git, which adds its pid to
- *  <work>/child.pid and stalls as `<name>-child`, and waits for it; and whose `go build` writes
- *  its -o file, each call a line of <work>/go-builds. */
+ *  <work>/child.pid and stalls as `<name>-child`, and waits for it; one that is killed ends by a
+ *  KILL, as the kernel's out-of-memory killer ends a process; and whose `go build` writes its -o
+ *  file, each call a line of <work>/go-builds. */
 function goFetching(work: string, name: string, fetches: Fetch[]): string {
   const answer: Record<Fetch, string> = {
     stalls: stallingGo(work, name).go.replace("\n", "; "),
     spawns: `bash -c 'echo $$ >> ${join(work, "child.pid")}; exec -a ${name}-child sleep 600' & wait`,
     fetches: "echo 'go: downloading example.com/m v1.0.0' >&2; exit 0",
     fails: "echo 'verifying example.com/m@v1.0.0: checksum mismatch' >&2; exit 1",
+    killed: "kill -KILL $$",
   };
   const cases = fetches.map((each, i) =>
     i === fetches.length - 1 ? `    *) ${answer[each]} ;;` : `    ${i + 1}) ${answer[each]} ;;`
@@ -266,6 +268,40 @@ for (const step of builds) {
     expect(built(work, step)).toBe(false);
   });
 
+  test(`a ${step} whose module fetch is killed once says so, not that it ran out, and builds`, () => {
+    const work = scratch(`${step}-fetch-killed-once`);
+    const result = run(
+      work,
+      goFetching(work, `killed-fetch-${step}`, ["killed", "fetches"]),
+      buildAt(step, 30, 2)
+    );
+    expect(result.out).toContain(`${step}=0`);
+    const log = result.log(step);
+    expect(log).toContain("== the module fetch was killed (attempt 1 of 3)");
+    expect(log).not.toContain("did not end within");
+    expect(lines(join(work, "go-lists"))).toEqual([fetchLine(work, step), fetchLine(work, step)]);
+    expect(built(work, step)).toBe(true);
+  });
+
+  test(`a ${step} whose module fetch is killed every time records 137, not a time-out, unbuilt`, () => {
+    const work = scratch(`${step}-fetch-killed`);
+    const result = run(
+      work,
+      goFetching(work, `killed-fetch-${step}`, ["killed"]),
+      buildAt(step, 30, 2)
+    );
+    expect(result.out).toContain(`${step}=137`);
+    expect(result.out).toContain("returned 137");
+    const log = result.log(step);
+    for (const attempt of [1, 2, 3])
+      expect(log).toContain(`== the module fetch was killed (attempt ${attempt} of 3)`);
+    expect(log).toContain("== no attempt of the module fetch ended, so the build did not run");
+    expect(log).not.toContain("did not end within");
+    expect(lines(join(work, "go-lists"))).toHaveLength(3);
+    expect(lines(join(work, "go-builds"))).toHaveLength(0);
+    expect(built(work, step)).toBe(false);
+  });
+
   test(`a ${step} whose module fetch fails for another cause is not fetched again, and builds`, () => {
     const work = scratch(`${step}-fetch-fails`);
     const result = run(
@@ -294,6 +330,39 @@ test("control: a bare timeout --foreground leaves the child that the stand-in go
   expect(result.out).toContain("returned 124");
   expect(lines(join(work, "child.pid"))).toHaveLength(1);
   expect(leftRunning(join(work, "child.pid"), `${name}-child`)).toBe(true);
+});
+
+/** How many steps the TERM-ignoring row stops at once, so that a KILL order that holds only most
+ *  of the time fails it: a race lost one stop in four passes all 20 under 1 time in 300. */
+const stops = 20;
+
+test("a bounded command that ignores TERM, stopped by the step's stop, leaves no process", () => {
+  const work = scratch("stop-ignores-term");
+  const name = "term-ignoring-command";
+  // TERM is ignored before the pid is written, so no stop finds the stand-in while TERM ends it.
+  const stub = stubs(work, {
+    "ignores-term": `trap '' TERM\necho $$ >> "$1"\nexec -a ${name} sleep 600`,
+  });
+  const result = run(
+    work,
+    stub,
+    [
+      `for i in $(seq ${stops}); do`,
+      "  (",
+      '    structural_witness_start "$OUT/stopped-$i.log" structural_witness_bounded 60 ignores-term "$W/ignores-term-$i.pid"',
+      '    for _ in $(seq 100); do [ -s "$W/ignores-term-$i.pid" ] && break; sleep 0.1; done',
+      "    structural_witness_stop",
+      "  ) &",
+      "done",
+      "wait",
+      'echo "every step stopped"',
+    ].join("\n")
+  );
+  const pidFiles = Array.from({ length: stops }, (_, i) => join(work, `ignores-term-${i + 1}.pid`));
+  expect(pidFiles.map((file) => lines(file).length)).toEqual(Array(stops).fill(1));
+  expect(pidFiles.filter((file) => leftRunning(file, name))).toEqual([]);
+  expect(result.out).toContain("every step stopped");
+  expect(result.seconds).toBeLessThan(30);
 });
 
 /** A bun whose installs print and exit as `answers` says, one a call, counted in <work>/bun-calls. */

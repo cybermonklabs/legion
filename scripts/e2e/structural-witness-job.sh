@@ -154,10 +154,10 @@
 # grace, the stop's 5 seconds and an ordinary upload still fit in them. The two builds that
 # download Go modules, head-build and base-build, first fetch the modules they compile, in up to
 # three attempts of 120 seconds each, since go build retries no stalled module fetch: where none
-# ends, the build does not run and its step records 124. Each also ends after 900 seconds of its
-# own, and records 124 there as well; either way the Job ends at once and could not run. The
-# install runs a second time where the first failed after a native module's prebuilt download
-# timed out.
+# ends, the build does not run and its step records 124, or 137 where the last attempt was killed.
+# Each also ends after 900 seconds of its own, and records 124 there; either way the Job ends at
+# once and could not run. The install runs a second time where the first failed after a native
+# module's prebuilt download timed out.
 #
 # The cache: with --cache, each Job reads and writes three kinds of object under its prefix, each
 # named by what fixes its contents, in a layout other tools of these checks share:
@@ -781,7 +781,10 @@ structural_witness_start() { # structural_witness_start <log> <command...>: the 
   running=$!
   set +m
 }
-structural_witness_stop() { # structural_witness_stop: TERM to the running step's process group, then KILL 5 seconds later
+# structural_witness_stop: TERM to the running step's process group, then KILL 5 seconds later.
+# structural_witness_bounded's shell KILLs its command's group 3 seconds after the TERM, before
+# this KILL, which would end that shell first and leave a command that ignores TERM running.
+structural_witness_stop() {
   local waited=0
   [ -n "$running" ] || return 0
   kill -TERM -- "-$running" 2> /dev/null
@@ -919,8 +922,9 @@ structural_witness_base_objects() {
 # cause is left to the build, which fetches what it lacks or reports why it cannot.
 GO_FETCH_SECONDS=120
 GO_FETCH_ATTEMPTS=3
-# structural_witness_go_fetch: the modules of ./cmd/dispatch in the current directory fetched, or
-# 124 where every attempt ran out. Each attempt runs under structural_witness_bounded
+# structural_witness_go_fetch: the modules of ./cmd/dispatch in the current directory fetched, or,
+# where no attempt ended, the last one's status: 124 where it ran out, or 137 where it was killed,
+# as by the kernel's out-of-memory killer. Each attempt runs under structural_witness_bounded
 # (lib/structural-witness-cache.sh), so its bound and the step's own stop each end it with what go
 # started, a git for a module the proxy does not hold among them.
 structural_witness_go_fetch() {
@@ -930,7 +934,8 @@ structural_witness_go_fetch() {
     structural_witness_bounded "$GO_FETCH_SECONDS" go list -deps ./cmd/dispatch > /dev/null || rc=$?
     case $rc in
       0) return 0 ;;
-      124 | 137) echo "== the module fetch did not end within $GO_FETCH_SECONDS s (attempt $attempt of $GO_FETCH_ATTEMPTS)" ;;
+      124) echo "== the module fetch did not end within $GO_FETCH_SECONDS s (attempt $attempt of $GO_FETCH_ATTEMPTS)" ;;
+      137) echo "== the module fetch was killed (attempt $attempt of $GO_FETCH_ATTEMPTS)" ;;
       *)
         echo "== the module fetch ended with status $rc, so the build fetches what it lacks"
         return 0
@@ -938,7 +943,7 @@ structural_witness_go_fetch() {
     esac
     if [ "$attempt" -ge "$GO_FETCH_ATTEMPTS" ]; then
       echo "== no attempt of the module fetch ended, so the build did not run"
-      return 124
+      return "$rc"
     fi
     attempt=$((attempt + 1))
   done

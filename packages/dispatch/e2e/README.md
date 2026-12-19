@@ -1175,9 +1175,10 @@ In that order the room relays A's Tab to B's held reconnect before it answers B'
 `DocWire.keepOffServer()` keeps B's reconnect off the server until B's process's room holds A's Tab, and `reachServer()` then dials it, so the room relays B nothing and B takes the Tab only in the answer to its SyncStep1.
 ygo writes that answer as Updates and a closing SyncStep2, and the delete of the item A's copy replaces names clocks of the seed's client, whose every struct B holds, so it rides in the SyncStep2, after the Update that brings A's copy, whatever the answer's size.
 The order records each message of the answer, with its bytes and what it inserts and deletes, and each Stateless message B's connection was sent (`answerTaking`, `e2e/witness/doc-wire.ts`), and fails the row unless the copy comes in an earlier message than the delete.
+It also fails the row unless those Stateless messages fit the row's class: none in `@typist-on-b`, and the answer-start message in `@replacer-on-b` (none there in a merge-base run), naming the marker (`no marker`, `marker present`) rather than a word (`answerStartFault`, `witness/expectations.ts`).
 This release's page reads the answer as one arrival from the answer-start Stateless message that heads it, and a process of the previous release writes none.
 So in `@typist-on-b` B reads the two messages apart, as `main` does, and A's copy brings back the KDROP B cut: the spec's compatibility limit, which the row asserts as `main`'s result (`noMarkerLimit` in `witness/cases.ts`, class `lost as at main`), `K-tab-delete-word`'s as measured at the merge base.
-In `@replacer-on-b` B takes the answer of a, which this release heads with the answer-start message, and the row asserts KDROP cut.
+In `@replacer-on-b` B takes the answer of a, which this release's server heads with the answer-start message once it pins the marker release, and the row asserts KDROP cut.
 The case has no rollback row and no writer-alone controls of its own: its sequence is `K-tab-delete-word`'s, whose controls run on one build.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.

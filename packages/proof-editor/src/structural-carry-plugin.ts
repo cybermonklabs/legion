@@ -330,12 +330,15 @@ export class StructuralCarry {
    */
   private read(transaction: Y.Transaction): void {
     this.promotions.onTransaction(transaction);
-    const series = transaction.local ? undefined : this.series;
-    const reading = answerReading(transaction, series, this.ownClients);
+    const reading = answerReading(
+      transaction,
+      transaction.local ? undefined : this.series,
+      this.ownClients
+    );
     try {
-      if (!transaction.local) this.carry(transaction, reading.whole ? reading.view : transaction);
+      if (!transaction.local) this.carry(transaction, reading);
     } finally {
-      this.record(transaction, reading, series);
+      this.record(transaction, reading);
     }
   }
 
@@ -349,17 +352,13 @@ export class StructuralCarry {
    * series reads or ends. The series' later messages, and the page's own transactions at any time,
    * record as they come.
    */
-  private record(
-    transaction: Y.Transaction,
-    reading: AnswerReading,
-    series: AnswerSeriesReader | undefined
-  ): void {
+  private record(transaction: Y.Transaction, reading: AnswerReading): void {
     const excluded = transaction.local ? excludedItems(transaction) : [];
-    if (series === undefined || !reading.inSeries || this.seriesRecorded) {
+    if (!reading.inSeries || this.seriesRecorded) {
       this.log.record(transaction, excluded, this.unwrittenDeletes());
       return;
     }
-    if (!reading.whole && series.holdsRecord(transaction)) {
+    if (!reading.whole && this.series?.holdsRecord(transaction) === true) {
       this.held = reading.view;
       return;
     }
@@ -386,19 +385,24 @@ export class StructuralCarry {
     dropOnFailure("the deletion log", () => this.log.record(held, [], this.unwrittenDeletes()));
   };
 
-  private carry(transaction: Y.Transaction, reading: Y.Transaction): void {
+  /**
+   * Plans the carry of `transaction` as `reading` reads it. Read alone, it plans nothing for an
+   * element whose copy an earlier message of an answer the page cannot read in one frame brought
+   * (`AnswerSeriesReader.earlierCopies`); a whole reading of the series names the replacer.
+   */
+  private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
     const parked = this.parked.get(transaction);
     this.parked.delete(transaction);
     const plan = planCarry(
-      reading,
+      reading.whole ? reading.view : transaction,
       this.ownClients,
       this.log,
       this.pendingMoves,
       this.unwrittenDeletes(),
       parked === undefined ? undefined : () => parksMore(parked, this.doc),
-      this.series?.unmarkedCopies(transaction)
+      reading.whole ? undefined : this.series?.earlierCopies(transaction)
     );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {

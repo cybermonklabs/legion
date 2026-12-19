@@ -113,15 +113,15 @@ export class ReplacedUnits {
   private readonly copiedEarlierCache = new Map<Y.XmlElement, boolean>();
 
   /**
-   * `unmarkedCopy`, where given, answers whether an earlier message of an answer that came with
-   * no marker added an item (`AnswerSeriesReader.unmarkedCopies`).
+   * `earlierCopy`, where given, answers whether an earlier message of an answer the page cannot
+   * read in one frame added an item (`AnswerSeriesReader.earlierCopies`).
    */
   constructor(
     private readonly reading: Reading,
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     private readonly pending: PendingMoves,
-    private readonly unmarkedCopy?: (id: ItemId) => boolean
+    private readonly earlierCopy?: (id: ItemId) => boolean
   ) {}
 
   private fresh(item: Y.Item): boolean {
@@ -134,7 +134,7 @@ export class ReplacedUnits {
 
   /**
    * Whether this transaction deleted `type`, which was visible before it, and no earlier message
-   * of an answer that came with no marker brought its copy (`copiedEarlier`).
+   * of an answer the page cannot read in one frame brought its copy (`copiedEarlier`).
    */
   replaced(type: Y.XmlElement): boolean {
     const item = type._item;
@@ -144,12 +144,12 @@ export class ReplacedUnits {
 
   /**
    * Whether `type`, or an element this transaction deleted that holds it, has a live twin whose
-   * element or `blockId` entry an earlier message of an answer that came with no marker added:
-   * read alone, this transaction names no replacer, so the plan carries nothing for it, as at
-   * `main`, rather than read every character of the page's as one the copy's writer never had.
+   * element or `blockId` entry an earlier message of an answer the page cannot read in one frame
+   * added: read alone, this transaction names no replacer, so the plan carries nothing for it, as
+   * at `main`, rather than read every character of the page's as one the copy's writer never had.
    */
   private copiedEarlier(type: Y.XmlElement): boolean {
-    const copied = this.unmarkedCopy;
+    const copied = this.earlierCopy;
     if (copied === undefined) return false;
     const known = this.copiedEarlierCache.get(type);
     if (known !== undefined) return known;
