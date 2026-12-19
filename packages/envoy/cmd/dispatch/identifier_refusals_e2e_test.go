@@ -1207,6 +1207,13 @@ func identifierTimedOut(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
+// identifierNamesATimeout reports whether msg holds an http.Client timeout's text. Go words it as
+// "Client.Timeout exceeded …" or as context.DeadlineExceeded alone, depending on where the
+// deadline ends the request.
+func identifierNamesATimeout(msg string) bool {
+	return strings.Contains(msg, "Client.Timeout exceeded") || strings.Contains(msg, context.DeadlineExceeded.Error())
+}
+
 // identifierListenerCallFailure is the failure of a harness HTTP call to a native listener that
 // failed with err, which its caller reports once: t.Fatal on the test's goroutine, t.Error off it.
 // Where err is a timeout and target is a listener this test process runs, it first takes that
@@ -1357,7 +1364,7 @@ func TestIdentifierTimedOutListenerCallDumpsThatListenerFirst(t *testing.T) {
 			t.Fatalf("the timed-out call failed %d check(s) with %q, want one failure", n, failures)
 		}
 		want := fmt.Sprintf("dump kept=true: GET %s: envoy-listener-stand-in (pid %d) did not answer: ", called.url("/v1/sessions"), called.Cmd.Process.Pid)
-		if !strings.HasPrefix(failures[0], want) || !strings.Contains(failures[0], "Client.Timeout") || !strings.HasSuffix(failures[0], "; its goroutine dump is kept in "+dumpFile) {
+		if !strings.HasPrefix(failures[0], want) || !identifierNamesATimeout(failures[0]) || !strings.HasSuffix(failures[0], "; its goroutine dump is kept in "+dumpFile) {
 			t.Fatalf("failure %q, want it to begin %q, hold the timeout and name the dump file it was kept in before it", failures[0], want)
 		}
 		if dump, err := os.ReadFile(dumpFile); err != nil || string(dump) != "goroutine 1 [stand-in]:\n" {
@@ -1406,7 +1413,7 @@ func TestIdentifierTimedOutCallToAnotherServerTakesNoDump(t *testing.T) {
 		witness := &identifierFailureWitness{TB: tb, failed: func(msg string) { failures = append(failures, msg) }}
 		doHTTPRequest(witness, client, http.MethodGet, silent.URL+"/v1/sessions", "", nil, "")
 	})
-	if n != 1 || len(failures) != 1 || !strings.Contains(failures[0], "Client.Timeout") || strings.Contains(failures[0], "goroutine dump") {
+	if n != 1 || len(failures) != 1 || !identifierNamesATimeout(failures[0]) || strings.Contains(failures[0], "goroutine dump") {
 		t.Fatalf("the timed-out call failed %d check(s) with %q, want doHTTPRequest's own timeout failure", n, failures)
 	}
 	select {
