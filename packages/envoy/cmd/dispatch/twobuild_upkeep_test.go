@@ -219,8 +219,9 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	requireEarlierUpkeep(t, db)
 	// The marks of the writes made before the release before registered. They stay until a head
 	// activates again.
+	leftover := ownUpkeepMarks(t, db)
 	if !upkeepSQLBool(t, db, countedWindowMark) {
-		t.Fatalf("the boot pass's comment or ask window marks were gone once the release before registered: marks %v", ownUpkeepMarks(t, db))
+		t.Fatalf("the boot pass's comment or ask window marks were gone once the release before registered: marks %v", leftover)
 	}
 	source := readCoverageOracles(t).before
 	assertUpkeepRoutes(t, db, source, older)
