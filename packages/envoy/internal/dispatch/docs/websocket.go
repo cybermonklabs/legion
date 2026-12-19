@@ -1202,8 +1202,9 @@ var errUnobservedCommit = errors.New("the document's room holds a commit no obse
 // it (unstoredShare).
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	if logged.Unobserved {
-		// No observer saw this commit, so nothing will store it: a class queued for it would never
-		// settle, and under AnswerOnceStored this instance answers every later frame 0. Loading
+		// No observer saw this commit, so ygo never hands it to the room's persistence: a class
+		// queued for it would never be taken (consumeUpdateClass), so the room would never go idle,
+		// and under AnswerOnceStored this instance answers every later frame 0. Loading
 		// from the store is the one state the room and the store agree on, so the room fails: its
 		// eviction closes its sockets, each browser sends what it holds when it reconnects, and the
 		// room that replaces this one loads from the store. failRoom takes the room state's lock, as
