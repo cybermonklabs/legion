@@ -250,7 +250,10 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	mine as materialized (
 		select a.*
 		from asks a
-		left join issues i on i.key = a.issue_key
+		left join lateral (
+			select i.key, i.assignee, i.project_key, i.closed_at from issues i
+			where i.key = a.issue_key limit 1
+		) i on true
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
 		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
