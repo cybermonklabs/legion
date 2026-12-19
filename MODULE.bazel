@@ -631,13 +631,14 @@ go_sdk.from_file(go_work = "//:go.work")
 
 # go vet's analyzers on each compile of a package of the modules go vet covers (bazel/go/vet.bzl,
 # VET_MODULES). Every other Go package, external ones included, is analyzed only for the facts
-# the vetted packages import, as go vet does with a package's dependencies.
+# the vetted packages import, as go vet does with a package's dependencies. vet_by_config leaves
+# cgocall out where the daemon's Lean copies link (bazel/go/BUILD.bazel says why).
 go_sdk.nogo(
     includes = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],
-    nogo = "//bazel/go:vet",
+    nogo = "//bazel/go:vet_by_config",
 )
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the

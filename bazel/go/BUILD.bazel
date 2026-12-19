@@ -39,11 +39,29 @@ exports_files(
 )
 
 # go vet's analyzers as nogo, which MODULE.bazel's go_sdk.nogo runs on each compile of a package of
-# the modules vet.bzl names.
+# the modules vet.bzl names, through vet_by_config.
 nogo(
     name = "vet",
     visibility = ["//visibility:public"],
     deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
+)
+
+# vet without cgocall, for the configuration that links the Lean copies (the daemon's
+# internal/core/lean/cores.bzl says why, and which rules_go patch puts cgocall back).
+nogo(
+    name = "vet_lean_linked",
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS if name != "cgocall"],
+)
+
+# The nogo MODULE.bazel's go_sdk.nogo runs: vet_lean_linked where the Lean copies link, vet in
+# every other configuration.
+alias(
+    name = "vet_by_config",
+    actual = select({
+        "//packages/daemon/internal/core/lean:lean_linked_on": ":vet_lean_linked",
+        "//conditions:default": ":vet",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 go_vet_suite_test(
