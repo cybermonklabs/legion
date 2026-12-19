@@ -75,6 +75,7 @@ func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
+		testdb.RequireUnderBazel(t)
 		t.Skip(testdb.SkipMessage)
 	}
 	if dsn != processDSN {

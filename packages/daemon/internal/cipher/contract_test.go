@@ -29,14 +29,14 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 )
 
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own Postgres service
-// (services = ["postgres"]), which sets it, and a silent skip would let the contract tests stop
-// running unnoticed.
+// newBrokerRig is ciphertest.NewRig, failing rather than skipping under Bazel (TEST_SRCDIR) or on
+// GitHub Actions when BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own
+// Postgres service (services = ["postgres"]), which sets it, and a silent skip would let the
+// contract tests stop running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("TEST_SRCDIR") != "") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset under Bazel or on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
 	}
 	return ciphertest.NewRig(t)
 }

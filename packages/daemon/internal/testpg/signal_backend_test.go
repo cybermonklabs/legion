@@ -25,6 +25,7 @@ import (
 func TestTheDSNRoleMayTerminateAnotherRolesBackend(t *testing.T) {
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
+		testdb.RequireUnderBazel(t)
 		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no server whose login to read")
 	}
 	admin, err := testdb.DatabaseURL(dsn, "postgres")
