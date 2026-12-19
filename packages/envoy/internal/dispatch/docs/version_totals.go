@@ -71,9 +71,13 @@ func loadHeldTotals(ctx context.Context, artifactID string, write *liveWrite) er
 	if !joined {
 		return nil
 	}
+	// Totals another build measured count by its own schema and parser, so only this build's are
+	// read (the table's schema_version and renderer_version).
 	var raw []byte
-	err := tx.QueryRow(ctx, `select totals from document_version_totals where artifact_id = $1 and markdown_sha256 = $2`,
-		artifactID, markdownSum(held.markdown)).Scan(&raw)
+	err := tx.QueryRow(ctx, `
+		select totals from document_version_totals
+		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
+		artifactID, markdownSum(held.markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -162,10 +166,10 @@ func storeVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numbe
 		return fmt.Errorf("encode the totals of version %d of document %s: %w", number, artifactID, err)
 	}
 	return writeExec(ctx, tx, "store a version's totals", `
-		insert into document_version_totals (artifact_id, markdown_sha256, version, totals)
-		values ($1, $2, $3, $4)
-		on conflict (artifact_id, markdown_sha256) do nothing`,
-		artifactID, markdownSum(markdown), number, raw)
+		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, renderer_version, version, totals)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict (artifact_id, markdown_sha256, schema_version, renderer_version) do nothing`,
+		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion, number, raw)
 }
 
 // recordVersionTotals stores the totals of version number of artifactID, whose rendering is

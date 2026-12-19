@@ -99,10 +99,10 @@ func storeTotalsRow(tb testing.TB, pool interface {
 		tb.Fatalf("encode the totals of document %s: %v", artifactID, err)
 	}
 	if _, err := pool.Exec(context.Background(), `
-		insert into document_version_totals (artifact_id, markdown_sha256, version, totals)
-		values ($1, $2, (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1), $3)
-		on conflict (artifact_id, markdown_sha256) do update set totals = excluded.totals`,
-		artifactID, markdownSum(markdown), raw); err != nil {
+		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, renderer_version, version, totals)
+		values ($1, $2, $3, $4, (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1), $5)
+		on conflict (artifact_id, markdown_sha256, schema_version, renderer_version) do update set totals = excluded.totals`,
+		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion, raw); err != nil {
 		tb.Fatalf("store the totals of document %s: %v", artifactID, err)
 	}
 }
@@ -112,9 +112,10 @@ func storeTotalsRow(tb testing.TB, pool interface {
 func storedTotals(tb testing.TB, service *Service, artifactID, markdown string) (pmdoc.DocumentTotals, bool) {
 	tb.Helper()
 	var raw []byte
-	err := service.store.Pool.QueryRow(context.Background(),
-		`select totals from document_version_totals where artifact_id = $1 and markdown_sha256 = $2`,
-		artifactID, markdownSum(markdown)).Scan(&raw)
+	err := service.store.Pool.QueryRow(context.Background(), `
+		select totals from document_version_totals
+		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
+		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pmdoc.DocumentTotals{}, false
 	}

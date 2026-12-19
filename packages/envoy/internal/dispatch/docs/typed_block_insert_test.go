@@ -1644,6 +1644,10 @@ func TestAnAgentRetypeWithAStagedElementUsesTheSparseLayout(t *testing.T) {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("warm live document: %v", err)
 		}
+		// The rendering's totals as this build's index pass records them, counting the staged
+		// element the held block holds (pmdoc.DocumentTotals.UncreatableElements), so the
+		// retype reads which staged elements the unread blocks hold from them.
+		seedVersionTotals(t, service, artifactID)
 		ids := editIndexTopLevelIDs(t, service, artifactID)
 		if len(ids) != 3 {
 			t.Fatalf("top-level blocks = %d, want 3", len(ids))
