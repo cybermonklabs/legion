@@ -4653,22 +4653,27 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		case supervise.StateQueued:
 			// A queued claim runs nothing: a claim never launched, or one whose session an end, a
 			// close, a stop or its agent's own exit let go. The workspace of a claim that ran before
-			// is provisioned first, which brings back one a tree's linger removed, and the spawn
-			// resumes its recorded session unless the start is for another agent (revive). A check
-			// start and a retro's start relaunch so the role their record names, in a tree past its
-			// linger in the lifecycle reopened above. A start that asks for a new session (the
-			// operator's restart of a phase with a fresh session, intake.RestartPhase.FreshSession)
-			// retries the claim instead, as it retries a failed one: the retry forgets the recorded
-			// session inside that one decision (startRetry, supervise's freshSession), where a spawn
-			// would resume it.
+			// is provisioned first, which brings back one a tree's linger removed. A workflow start of
+			// a claim that ran before is a fresh run of its role: it retries the claim with fresh
+			// budgets on its recorded session (startRetry, supervise.RequestRetry), as main retried a
+			// claim a stop, a close or an exit had retired, so the launches, deaths and refused
+			// prompts of the run before count against nothing. The boot's resume of a claim the
+			// daemon's own end left queued is no fresh run: it spawns the claim and its budgets stand,
+			// as do a claim never launched, which has spent none. The spawn and the retry both resume
+			// the recorded session unless the start is for another agent (revive). A check start and
+			// a retro's start relaunch so the role their record names, in a tree past its linger in
+			// the lifecycle reopened above. A start that asks for a new session (the operator's
+			// restart of a phase with a fresh session, intake.RestartPhase.FreshSession) retries the
+			// claim too, and the retry forgets the recorded session inside that one decision
+			// (supervise's freshSession), where a spawn would resume it.
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
 				}
 			}
-			if payload.FreshSession {
+			if payload.FreshSession || (current.Session != "" && !payload.RuleResume) {
 				if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
-					brought = fmt.Errorf("retry claim %s in a new session: %w", token, err)
+					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
 			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
