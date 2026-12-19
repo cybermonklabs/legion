@@ -2599,3 +2599,10 @@ func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
 func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
 }
+
+var witnessesSiblingTesters = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SiblingTesters",
+	"Workflow.Witnesses.SiblingTesters.route_stalls")
+
+func TestLean_Witnesses_SiblingTesters_route_stalls(t *testing.T) {
+	witnessesSiblingTesters.Check(t, "Workflow.Witnesses.SiblingTesters.route_stalls")
+}
