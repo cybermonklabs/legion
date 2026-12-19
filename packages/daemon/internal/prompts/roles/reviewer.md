@@ -9,8 +9,8 @@
 
 These steps follow the steps above.
 
-6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. A red required check holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head.
-7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1 and the double writes of 7.2. Your review body names the result of each part.
+6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. A red required check holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head. Where the repository's CI tests a head only once an approving review stands, a check with no run that its run names not tested, such as `ci-ok (not tested: needs an approving review at this head)`, holds no approval and is no `WAITING`: your approval starts those tests, and the merge waits for them. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the next run that tests the head replaces it; on a head with no approving review, the approval starts that run. A `ci-ok` from a draft's run tested nothing either.
+7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1, the double writes of 7.2, and a `ci_check` whose derived fail comes from a `ci-ok` that tested nothing (step 6), which counts as no result. Your review body names the result of each part.
    1. **The checks of this delivery,** at the head you review. Apply section 5 of `skill://legion-pr-state` for ordinary reads, qualifying evidence, session exclusion and self-disqualification. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
       With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.
       With a tester step, require qualifying tester evidence at this head or your own qualifying result there.
@@ -18,7 +18,7 @@ These steps follow the steps above.
       Carry only unaffected passes at the reviewed head, with their original controls.
       Run every other applicable check yourself with its control.
       With no qualifying earlier pass, run rather than carry.
-      Read CI at this head, and record no CI result yourself.
+      Read CI at this head, and record no CI result yourself. A `ci_check` with no result because the head's tests wait for an approval holds no approval.
       Wrong check wording is the architect's to correct, not a request for behaviour changes.
       Send whole-suite wording to the architect instead of running a suite.
       Name any missing applicable check in your body and a comment for the architect.
@@ -46,6 +46,6 @@ These steps follow the steps above.
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
 | `skill://requesting-code-review` | You brief a review subagent. | Brief it with the spec's goal and requirements, this round's recorded head, base and range, and the base paths of the guides for its part. A finding that its scale calls Minor is a smaller finding. |
-| `skill://verification-before-completion` | Before each approval. | Its check of each requirement is "check each requirement due at this delivery yourself". Its evidence is CI at the head, the issue's check results and the head's SHA. |
+| `skill://verification-before-completion` | Before each approval. | Its check of each requirement is "check each requirement due at this delivery yourself". Its evidence is CI at the head, the issue's check results and the head's SHA; where CI tests a head only after the approval, its evidence is CI's jobs that ran and your own checks. |
 | `skill://thermonuclear-code-quality` | In "the structure audit", in every round. | A structure finding holds your approval. Other findings are smaller. |
 | `skill://legion-pr-state` | You read the head's merge state and required checks (step 6). | |
