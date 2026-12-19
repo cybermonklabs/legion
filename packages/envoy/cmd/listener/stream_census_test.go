@@ -332,7 +332,7 @@ func TestTheCensusCountsRecipientsByKind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
@@ -598,7 +598,7 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
@@ -688,7 +688,7 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 	t.Run("a held fresh batch remains visible and recovers", func(t *testing.T) {
 		rig := newFrontierRig(t)
 		conn := testnats.Connect(t, rig.url)
-		selection, err := consumernames.CreateSessionBucket(rig.ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+		selection, err := consumernames.CreateSessionBucket(rig.ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 		if err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
@@ -737,7 +737,7 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 		if got := censusSample(t, a.met, streamMessageRecipientsMetric, recipients); got != 1 {
 			t.Fatalf("the recovered batch counted %v service recipients, want the selected durable alone", got)
 		}
-		requireRecord(t, "once the selection answered", rig.frontierRecord(t), message, nil, 0)
+		requireCensusRecord(t, "once the selection answered", rig.frontierRecord(t), message, nil, 0)
 	})
 
 	t.Run("two lanes share one budget", func(t *testing.T) {
@@ -991,7 +991,7 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 		wire.stored(t)
 		listener.awaitCounted(t, 1)
 		last := wire.caughtUp(t)
-		requireRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 0)
+		requireCensusRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 0)
 	})
 }
 
@@ -1014,7 +1014,7 @@ func TestTheCensusRunsUnderTheListenerGrant(t *testing.T) {
 
 	listener.awaitCounted(t, 2)
 	last := wire.caughtUp(t)
-	requireRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 1)
+	requireCensusRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 1)
 	if reads, _ := listener.Sample(t, streamCensusListReadsMetric); reads < 1 {
 		t.Fatalf("the granted listener counted %v reads of the consumer list, want one or more", reads)
 	}
@@ -1057,7 +1057,7 @@ func TestTheCensusCountsEachStoredMessageOnceAcrossTwoListeners(t *testing.T) {
 	second := wire.storedN(t, 5)
 	other.awaitCounted(t, before+len(second))
 	last := wire.caughtUp(t)
-	requireRecord(t, "after both sets were counted", wire.frontierRecord(t), last, nil, 0)
+	requireCensusRecord(t, "after both sets were counted", wire.frontierRecord(t), last, nil, 0)
 	if uncounted, served := other.Sample(t, censusstate.UncountedSeries); !served || uncounted != 0 {
 		t.Fatalf("the surviving listener serves an uncounted total of %v (served: %t), want 0", uncounted, served)
 	}
@@ -1096,7 +1096,7 @@ func TestASecondListenerTakesOverTheCensusWhenThePinnedOneStops(t *testing.T) {
 	wire.stored(t)
 	b.awaitCounted(t, 1)
 	last := wire.caughtUp(t)
-	requireRecord(t, "after the takeover", wire.frontierRecord(t), last, nil, 0)
+	requireCensusRecord(t, "after the takeover", wire.frontierRecord(t), last, nil, 0)
 	if info := wire.info(t); info.PinnedClientID == "" || info.PinnedClientID == pinned {
 		t.Fatalf("the durable pins %q after the takeover, want another client than the first listener's %q", info.PinnedClientID, pinned)
 	}
@@ -1224,7 +1224,7 @@ func TestAMessageTheStreamRemovedBeforeTheCensusReadItIsCountedUncounted(t *test
 
 	reached := control.AwaitReached(t, seq, recorded)
 	read := wire.frontierRecord(t)
-	requireRecord(t, "at census-after-commit", read, stored[2], nil, 1)
+	requireCensusRecord(t, "at census-after-commit", read, stored[2], nil, 1)
 	if reached.Census == nil || reached.Census.Nonce != read.Record.Nonce || reached.Census.FirstSeq != stored[0] || reached.Census.LastSeq != stored[2] {
 		t.Fatalf("census-after-commit reports %+v, want the batch %d to %d and the commit's nonce %s", reached.Census, stored[0], stored[2], read.Record.Nonce)
 	}
@@ -1247,7 +1247,7 @@ func TestAMessageTheStreamRemovedBeforeTheCensusReadItIsCountedUncounted(t *test
 	listener.awaitCounted(t, 2)
 	listener.AwaitSample(t, censusstate.UncountedSeries, 1)
 	last := wire.caughtUp(t)
-	requireRecord(t, "after the batch with a hole", wire.frontierRecord(t), last, nil, 1)
+	requireCensusRecord(t, "after the batch with a hole", wire.frontierRecord(t), last, nil, 1)
 	if got := listener.counted(t); got != 2 {
 		t.Fatalf("the census counted %d stored team messages, want the 2 the stream still held", got)
 	}

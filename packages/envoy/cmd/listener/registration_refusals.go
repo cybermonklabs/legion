@@ -31,6 +31,7 @@ const (
 	refusedHostNotAllowed            registrationRefusal = "host_not_allowed"
 	refusedContentTypeNotJSON        registrationRefusal = "content_type_not_json"
 	refusedCallerAddressMissing      registrationRefusal = "caller_address_missing"
+	refusedProxiedWithoutBrokerToken registrationRefusal = "proxied_without_broker_token"
 	refusedTokensOpening             registrationRefusal = "tokens_opening"
 	refusedBrokerUnreachable         registrationRefusal = "broker_unreachable"
 	refusedRateLimited               registrationRefusal = "rate_limited"
@@ -92,6 +93,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedHostNotAllowed,
 	refusedContentTypeNotJSON,
 	refusedCallerAddressMissing,
+	refusedProxiedWithoutBrokerToken,
 	refusedTokensOpening,
 	refusedBrokerUnreachable,
 	refusedRateLimited,

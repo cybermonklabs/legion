@@ -447,7 +447,7 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	)
-	bustest.ProvisionURL(t, url, 1, testnats.SeedOption(t, adminSeed))
+	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
 	// calloutSessions is each session whose live token the auth service introspected, which it
 	// does for a connection presenting that session's credential.

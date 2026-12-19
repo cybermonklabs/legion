@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -69,9 +70,9 @@ type startupState struct {
 	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service
@@ -108,12 +109,14 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead githubreads.Recorder
-	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
-	reconcile        *delivery.Reconcile
+	recordGitHubRead    githubreads.Recorder
+	gitHubReadCopy      *githubreads.Copy
+	sweeper             *redeliver.Sweeper
+	ciReconcileInterval time.Duration
+	ciInstance          *registeredInstance
+	reconciler          *cireconcile.Reconciler
+	windowRecords       delivery.CIRecords
+	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -172,6 +175,7 @@ type startupLeases struct {
 	searchTermStats         duty.Leases
 	referenceExcerpt        duty.Leases
 	documentCompaction      duty.Leases
+	hnswFreeze              duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
@@ -186,8 +190,10 @@ type startupLeases struct {
 	maintenanceSweep        duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
+	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	checkStates             duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
@@ -197,7 +203,8 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	excerpts, editNotices, events                     <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
+	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

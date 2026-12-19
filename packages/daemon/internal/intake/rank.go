@@ -10,8 +10,9 @@ import (
 // daemon and every daemon whose decision read its setting hear the event, so its processed-event
 // id is rankEventID, scoped by the daemon's own project.
 type ProjectUpdated struct {
-	Project string
-	Seq     int64
+	Project      string
+	Seq          int64
+	RankRevision *int64
 }
 
 func (ProjectUpdated) namedIssue() (string, bool) { return "", false }
@@ -19,10 +20,11 @@ func (ProjectUpdated) namedIssue() (string, bool) { return "", false }
 // ForeignIssue is a rank input, not a record of an issue this daemon runs. It names no issue
 // for IssueOf, so the mirror and workflow do not treat it as an observation of their own work.
 type ForeignIssue struct {
-	Key      string
-	Seq      int64
-	Status   string
-	Blockers []string
+	Key          string
+	Seq          int64
+	RankRevision *int64
+	Status       string
+	Blockers     []string
 }
 
 func (ForeignIssue) namedIssue() (string, bool) { return "", false }

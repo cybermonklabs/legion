@@ -176,10 +176,14 @@ func awaitConsumerGrant(ctx context.Context, delivery *sessionDelivery) bool {
 	granted := delivery.consumerGrantReady()
 	for {
 		probe, probed := context.WithTimeout(ctx, bus.RequestTimeout)
-		holds := delivery.holdsConsumerGrant(probe)
+		holds, err := delivery.holdsConsumerGrant(probe)
 		probed()
 		if holds {
 			return true
+		}
+		if err != nil && ctx.Err() == nil {
+			delivery.logger.LogEvent(slog.LevelDebug, "the census store could not read the session consumers' grant; it asks again at its next probe",
+				slog.String("error", err.Error()))
 		}
 		wait := time.NewTimer(censusGrantProbeInterval)
 		select {

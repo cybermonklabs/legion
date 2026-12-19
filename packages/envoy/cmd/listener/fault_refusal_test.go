@@ -47,7 +47,7 @@ func TestEachHarnessRefusalFaultIsPlantedOnlyInTheRefusalBuild(t *testing.T) {
 		normalStatus int
 	}{
 		{refusedTokensOpening, portBody, "DPoP fault-token", http.StatusServiceUnavailable, "service starting", http.StatusUnauthorized},
-		{refusedCallerAddressMissing, portBody, "Bearer " + listenerTestToken, http.StatusBadRequest, edgeForwardedFor, http.StatusBadRequest},
+		{refusedCallerAddressMissing, portBody, "Bearer " + listenerTestToken, http.StatusBadRequest, forwardedForHeader, http.StatusBadRequest},
 		{refusedIdentityToken, portBody, "Bearer " + identityToken, http.StatusUnauthorized, "unauthorized", http.StatusUnauthorized},
 		{refusedEdgeReleaseFailed, unaskedBody, "Bearer " + listenerTestToken, http.StatusServiceUnavailable, edgeReleaseFailedPrefix, http.StatusConflict},
 		{refusedConsumerError, unaskedBody, "Bearer " + listenerTestToken, http.StatusServiceUnavailable, `"reason":"consumer_error"`, http.StatusConflict},

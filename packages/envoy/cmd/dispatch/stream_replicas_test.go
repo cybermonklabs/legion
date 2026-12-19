@@ -13,9 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -72,17 +72,10 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
 	}
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
 	database := storetest.Open(t)
-	// The command raises the bucket to three copies, which the member leading the JetStream meta
-	// group when the raise lands places only on members whose JetStream statistics it holds. When
-	// StartCluster returned, its leader held every member's, while another member could still hold
-	// none of a peer's; a leader without a member's refused the raise in envoy-go job 141082697743,
-	// "no suitable peers for placement, peer offline". So the command runs once every member holds
-	// every member's (testnats.Cluster.AwaitStatistics), whichever of them leads.
-	cluster.AwaitStatistics(t)
 
 	var stdout logtest.Buffer
 	var stderr bytes.Buffer

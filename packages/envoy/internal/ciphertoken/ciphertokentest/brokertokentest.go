@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -113,7 +114,7 @@ func NewStubBroker(t testing.TB) *StubBroker {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
-	t.Cleanup(broker.Server.Close)
+	testcleanup.Add(t, broker.Server.Close)
 	return broker
 }
 
@@ -352,7 +353,7 @@ func NewMetadataStand(t testing.TB) *MetadataStand {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(stand.Server.Close)
+	testcleanup.Add(t, stand.Server.Close)
 	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(stand.Server.URL, "http://"))
 	return stand
 }
@@ -408,7 +409,7 @@ func NewIAMStand(t testing.TB) *IAMStand {
 	stand := &IAMStand{}
 	stand.AnswersToken(IAMIdentityToken)
 	stand.Server = httptest.NewServer(http.HandlerFunc(stand.serve))
-	t.Cleanup(stand.Server.Close)
+	testcleanup.Add(t, stand.Server.Close)
 	return stand
 }
 

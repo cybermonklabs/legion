@@ -198,16 +198,16 @@ func TestAKilledHolderCountsEachHoleBetweenItsPendingMessagesOnce(t *testing.T) 
 	b.Control.AwaitReached(t, seq, started)
 	want := before.Record.Uncounted + uint64(len(holes))
 	read := wire.frontierRecord(t)
-	requireRecord(t, "after the successor's start commit", read, m2, []uint64{m1, m2}, want)
+	requireCensusRecord(t, "after the successor's start commit", read, m2, []uint64{m1, m2}, want)
 	if read.Revision != before.Revision+1 {
 		t.Fatalf("the successor's start commit is at revision %d, want its first commit, one past %d", read.Revision, before.Revision)
 	}
 	b.Control.Release(t, started.ID)
 
 	b.awaitCounted(t, 2)
-	requireRecord(t, "after the successor counted m1 and m2", wire.frontierRecord(t), m2, nil, want)
+	requireCensusRecord(t, "after the successor counted m1 and m2", wire.frontierRecord(t), m2, nil, want)
 	b.ListReadNow(t)
-	requireRecord(t, "after the successor's later read of the consumer list", wire.frontierRecord(t), m2, nil, want)
+	requireCensusRecord(t, "after the successor's later read of the consumer list", wire.frontierRecord(t), m2, nil, want)
 	b.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 }
 
@@ -228,7 +228,7 @@ func TestARemovalAtTheTailIsCountedWithNoLaterMessage(t *testing.T) {
 	a.awaitCounted(t, 1)
 	last := wire.caughtUp(t)
 	before := wire.frontierRecord(t)
-	requireRecord(t, "with the first message counted", before, last, nil, before.Record.Uncounted)
+	requireCensusRecord(t, "with the first message counted", before, last, nil, before.Record.Uncounted)
 	pinned := wire.info(t).PinnedClientID
 
 	fetch, _ := a.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
@@ -247,7 +247,7 @@ func TestARemovalAtTheTailIsCountedWithNoLaterMessage(t *testing.T) {
 	})
 
 	want := before.Record.Uncounted + 1
-	requireRecord(t, "after the holder's read of the consumer list", wire.frontierRecord(t), removed, nil, want)
+	requireCensusRecord(t, "after the holder's read of the consumer list", wire.frontierRecord(t), removed, nil, want)
 	a.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 	if info, err := wire.stream.Info(wire.ctx); err != nil || info.State.LastSeq != removed {
 		t.Fatalf("the stream's state is %+v (%v), want its last sequence the removed %d: no later message", info, err, removed)
@@ -281,7 +281,7 @@ func TestAKillAfterTheStartCommitKeepsTheAwaitedList(t *testing.T) {
 
 	again.awaitCounted(t, len(k.set))
 	last := k.wire.caughtUp(t)
-	requireRecord(t, "after the restarted listener counted H", k.wire.frontierRecord(t), last, nil, k.record.Record.Uncounted)
+	requireCensusRecord(t, "after the restarted listener counted H", k.wire.frontierRecord(t), last, nil, k.record.Record.Uncounted)
 	if got := again.counted(t); got+k.counted != len(k.set)+len(k.batch) {
 		t.Fatalf("the killed and the restarted listener counted %d and %d team messages, want H's %d once and the batch's %d once more", k.counted, got, len(k.set), len(k.batch))
 	}
@@ -383,8 +383,8 @@ func requireCountedAfterRecovery(t *testing.T, k killedStart, again *censusListe
 	t.Helper()
 	again.awaitCounted(t, n)
 	last := k.wire.caughtUp(t)
-	requireRecord(t, "after the full batch was counted", k.wire.frontierRecord(t), last, nil, want)
+	requireCensusRecord(t, "after the full batch was counted", k.wire.frontierRecord(t), last, nil, want)
 	again.ListReadNow(t)
-	requireRecord(t, "after a later read of the consumer list", k.wire.frontierRecord(t), k.wire.caughtUp(t), nil, want)
+	requireCensusRecord(t, "after a later read of the consumer list", k.wire.frontierRecord(t), k.wire.caughtUp(t), nil, want)
 	again.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 }

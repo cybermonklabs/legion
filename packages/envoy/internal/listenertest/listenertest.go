@@ -69,14 +69,14 @@ func Binary(t testing.TB, build Build) string {
 
 // listenerDir is the checkout's cmd/listener, found from this file's own path: under go test
 // runtime.Caller names the source on disk, and under Bazel it names the file from the workspace
-// root, whose checkout is the directory of the .bazelrc the runfiles link to (testcheckout).
+// root, whose checkout is the directory of the .bazelversion the runfiles link to (testcheckout).
 func listenerDir() (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		return "", errors.New("this test binary carries no path for listenertest.go")
 	}
 	if !filepath.IsAbs(file) {
-		pins, err := filepath.EvalSymlinks(testcheckout.Runfile(".bazelrc"))
+		pins, err := filepath.EvalSymlinks(testcheckout.Runfile(".bazelversion"))
 		if err != nil {
 			return "", fmt.Errorf("find the checkout the runfiles link to: %w", err)
 		}

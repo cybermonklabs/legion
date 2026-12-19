@@ -364,6 +364,7 @@ with Docker, Bun, and Go installed:
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -454,9 +455,9 @@ The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
 Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
-Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
+Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent, and gives back what it did not use, by the provider's own count, when it ends.
 Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
-So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
+So set well more: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
@@ -512,7 +513,9 @@ period. `github` holds one entry for each loop, in this order:
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of every enabled architecture source, every 5 minutes.
+- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
+  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
+  the hour (below).
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes.
@@ -549,9 +552,15 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no enabled source, or a delivery reconcile with no
-delivery settings and no pull request to read again. A pass that the server's shutdown cut short
-records nothing either. The same reads made by a route or a command record nothing.
+repository to read, an architecture import with no source to read, or a delivery reconcile with
+no delivery settings and no pull request to read again. While a server runs the delivery intake,
+a push of a source's branch imports that source at once, and the architecture import reads a
+source only once an hour has passed since its last successful sync, so while pushes keep every
+source synced its newest attempt can be any age on a healthy server. The intake counts as running
+from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
+hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
+source. A pass that the server's shutdown cut short records nothing either. The same reads made
+by a route or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:
@@ -654,6 +663,34 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest that this server's earlier answers had named in that hour,
+none for an answer with none before it, such as the first of an hour. GitHub's used count covers
+the whole installation, so a rise can include points another server or program spent. An answer
+of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
+No label holds a repository, a path or a token.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
@@ -665,15 +702,17 @@ Each server with the GitHub App's private key reads the App's rate counters: at 
 minutes, and in the last minute before each counter reset of any installation. A reading is due 45
 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
-one `github_rate_reading` line for each of them to stderr. The line is JSON, though the rest of the
-log is text, so a log store such as Cloud Logging keeps its fields. A reading costs each
-installation one REST core call, and one more when the server lists the installation's
-repositories again: at its first reading, and after GitHub no longer has the repository it read
-before. It holds:
+one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
+suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
+suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
+text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
+one REST core call, and one more when the server lists the installation's repositories again: at
+its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
-  `installations`, how many installations the list held. The App's id and slug come from the
+  `installations`, how many installations the list held, suspended ones included. The App's id and
+  slug come from the
   fresh installation list, which names both for each installation, so a renamed App does not keep
   its old slug until the server restarts. The server asks GitHub's `GET /app` only when the list
   names neither, and a failure there fails no reading.
@@ -692,10 +731,23 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
+  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
+- `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
+  since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
+  holds the measured points: how far each answer raised GitHub's used count over the largest that
+  this server's earlier answers had named in that hour. `graphql_points_bound` holds, for each
+  answer that had no such count before it, such as the first of an hour, the whole used count it
+  named, which includes its own cost. Both can include points other servers or programs spent, so
+  each is an upper bound of the points of the answers it counts. Their sum is the largest used count
+  this server's answers named in that hour, so it bounds the points of every call of this server's
+  that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -718,17 +770,26 @@ Accepted resets cannot extend the window beyond five minutes after its first res
 accepted answer's own reset schedules its last-minute reading. A new window starts only after
 the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each installation listed. A list that fails, or that holds no
-installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
+from. So a reading logs a line for each live installation listed. A list that holds no live
+installation logs one line with its `error` and no installation: `GET /app/installations listed no
+installation of the App`, or `listed only suspended installations` with the list's count. A list
+that fails logs one line with its `error` for each installation the server holds from its last
+answered list, with that list's `owner`, `permissions` and `installations`, or one line with no
+installation where it holds none. A reading that fails keeps the
 resets the server read before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
-call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
-does not charge. A read of a repository that is named `rate_limit` is counted.
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
 
 ### Native cost receipts
 
@@ -838,6 +899,12 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
+Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Each loop runs once per period across the servers.
+Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
+Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
@@ -855,6 +922,13 @@ A document edit's own notification goes out in the transaction that writes the e
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
+
+Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+The HNSW freeze uses one lease reservation and one direct work connection.
+That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Count serving, surge and terminating Dispatch processes together when sizing a roll.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 
@@ -934,6 +1008,55 @@ Dispatch announces a new version on NATS (`server.started`) once every running s
 not as each one starts: a rollout announces once its last old server has stopped, restarting
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
+
+## HNSW heap freezing
+
+Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
+The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
+
+Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
+A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
+It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
+It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+The login must own the table or have `MAINTAIN` on it.
+
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
+Following catalog reads use the connection's original settings.
+An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
+A wraparound autovacuum does not, and the job logs `lock_not_taken` and leaves the table to a later pass.
+No session is cancelled or terminated by the job.
+
+The VACUUM backend also takes a nonblocking session advisory work lock in the two-int namespace `FRZE` (`0x46525A45`), key zero, for the whole pass.
+This guard remains with a busy backend if a process dies before that backend ends, even if the idle backend holding the normal duty lease has exited.
+A successor that finds this guard held skips and retries only at a later normal pass.
+
+Cleanup unlocks on ordinary successful completion, then closes the connection.
+Cancellation and errors close it without sending an unlock.
+The dial and cleanup each have a five-second bound.
+A running VACUUM has no statement deadline.
+
+Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+`reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
+A successful unchanged freeze under an old snapshot can omit that report.
+The actual catalog value is still read and logged.
+The notice handler matches the exact heap, never its separate TOAST summary.
+When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the inventory below still follows them.
+
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
+It includes `threshold` and `tables`.
+`tables` is a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
+That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
+Below-threshold heaps get no run line.
+
+`DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
+`DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+Both settings are refused unless `DISPATCH_TEST_HOOKS=1`.
+Neither belongs in a deployment.
+The scenario and seed proof driver independently requires a loopback PostgreSQL address.
+The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Migrations
 

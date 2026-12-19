@@ -447,7 +447,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 						}
 						return ctx.Err()
 					default:
-						_, err := reg.PutWithin(ctx, key, lifecycleEntry(""))
+						_, _, err := reg.PutWithin(ctx, key, lifecycleEntry(""))
 						return err
 					}
 				})
