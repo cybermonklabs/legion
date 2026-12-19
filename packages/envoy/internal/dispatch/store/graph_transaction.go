@@ -53,17 +53,17 @@ const (
 // read the identity back.
 //
 // Between the two, the tail fires the transaction's pending deferred work (graphFlushStatement):
-// in one statement, it reads the deferred constraint groups from pg_catalog alone, on the
-// transaction itself - each distinct (schema, constraint) of a deferrable constraint with a
-// trigger on a relation this backend holds a granted relation lock on in this database, but the
-// graph close, public.graph_transactions_close - and sets them IMMEDIATE, each name quoted as an
+// in one statement, it reads the deferred constraint groups from pg_catalog alone - each distinct
+// (schema, constraint) of a deferrable constraint with a trigger, but the graph close,
+// public.graph_transactions_close - and sets them all IMMEDIATE, each name quoted as an
 // identifier, in byte order (COLLATE "C"), schema then name. A constraint of that name in another
 // schema is another group. ALL would fire the graph close before the seal (ErrGraphClosedEarly),
-// so it is never set. A flushed trigger can write a relation whose group was not locked yet, so
-// the statement reads again and sets only the new groups, until a read finds none: each round
-// sets at least one group, and a group once IMMEDIATE fires later events at statement end, so
-// the rounds end within the number of groups. The head update comes first, so the flush also
-// fires any deferred work the update queues.
+// so it is never set. A group with no event pending fires nothing, so the flush reads no lock and
+// no relation the transaction touched: it reads the catalog as it stands now, so a group created
+// or dropped since the process started is read as it is. Every group is IMMEDIATE from that
+// statement on, so the events a flushed trigger queues in another group fire at that trigger's
+// statement end, still before the seal. The head update comes first, so the flush also fires any
+// deferred work the update queues.
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
@@ -75,31 +75,23 @@ where h.kind = written.kind and h.id = written.id`
 	graphSealStatement  = `select public.graph_tx_seal()`
 	graphFlushStatement = `do $graph_flush$
 declare
-	flushed text[] := '{}';
-	pending text[];
+	groups text;
 begin
-	loop
-		select coalesce(pg_catalog.array_agg(g.name order by g.schema_name, g.constraint_name), '{}')
-		into pending
-		from (
-			select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
-				c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name,
-				pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.conname) as name
-			from pg_catalog.pg_constraint c
-			join pg_catalog.pg_namespace n on n.oid = c.connamespace
-			join pg_catalog.pg_trigger g on g.tgconstraint = c.oid
-			join pg_catalog.pg_locks l on l.locktype = 'relation' and l.relation = g.tgrelid
-			where c.condeferrable
-				and l.granted
-				and l.pid = pg_catalog.pg_backend_pid()
-				and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
-				and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
-		) g
-		where g.name <> all (flushed);
-		exit when pg_catalog.cardinality(pending) = 0;
-		execute 'set constraints ' || pg_catalog.array_to_string(pending, ', ') || ' immediate';
-		flushed := flushed || pending;
-	end loop;
+	select pg_catalog.string_agg(pg_catalog.quote_ident(g.schema_name) || '.' || pg_catalog.quote_ident(g.constraint_name), ', '
+		order by g.schema_name, g.constraint_name)
+	into groups
+	from (
+		select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
+			c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
+		from pg_catalog.pg_constraint c
+		join pg_catalog.pg_namespace n on n.oid = c.connamespace
+		where c.condeferrable
+			and exists (select from pg_catalog.pg_trigger t where t.tgconstraint = c.oid)
+			and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
+	) g;
+	if groups is not null then
+		execute 'set constraints ' || groups || ' immediate';
+	end if;
 end
 $graph_flush$`
 )
