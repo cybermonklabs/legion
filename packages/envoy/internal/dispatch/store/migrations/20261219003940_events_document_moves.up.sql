@@ -10,10 +10,11 @@
 -- as dispatch_rekey_document_rows (20261218184400) does for the tables a document owns, and
 -- artifacts_rekey_events calls it with the moved document's new key, on artifacts_rekey_children's
 -- WHEN; dispatch_rekey_session_events (20261219003942) calls it for a session's conversation files.
--- It skips a row that holds no key yet, one stored before its key migration: the key fill keys it
--- from dispatch_document_owner as it stands then, and a session placement the fill makes
--- (agentSessionsFill) would otherwise key every such event of the session's files inside one batch
--- of agent_sessions. An issue's move has already locked events and outbox_role_copy_expiries
+-- It re-keys a row that holds no key yet too, as dispatch_rekey_document_rows does: a key fill batch
+-- computes such a row's key from its statement's snapshot, so a placement that skipped the row and
+-- committed inside that window would leave the fill to write the old key, where a re-key that
+-- writes or waits on the row makes the fill's `is null` re-check skip it. An issue's move has
+-- already locked events and outbox_role_copy_expiries
 -- (issues_move_lock_order_events, 20261219003939) before it locked the issue row whose cascade fires
 -- this.
 --
@@ -32,11 +33,9 @@ as $$
 begin
   update public.events set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
     where artifact_id = document
-      and (subject_project is not null or subject_owner is not null)
       and (subject_project, subject_owner, subject_parties) is distinct from (key_project, key_owner, key_parties);
   update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
     where x.event_id in (select e.id from public.events e where e.artifact_id = document)
-      and (x.project_key is not null or x.owner is not null)
       and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
 end $$;
 revoke execute on function public.dispatch_rekey_document_events(uuid, text, text, text[]) from public;

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // eventKeySeeds are the rows of events, one of each kind of subject, and of the tables keyed from an
@@ -308,6 +309,101 @@ func TestAConversationFilesEventsFollowItsSession(t *testing.T) {
 				t.Errorf("the key census read %d of events and outbox_role_copy_expiries, want both", read)
 			}
 		})
+	}
+}
+
+// TestAPlacementThatWaitsOnTheFillTakesTheFileEvent: the conversation file's event and an expiry of
+// its copy, unkeyed as rows stored before their key migrations are, are keyed by a fill's
+// transaction to ses_free's key of the moment (the session of no project, tied to bob); while that
+// transaction is open, ses_free is placed in PRIV. The placement's re-key waits on the rows the fill
+// holds and, once the fill commits, writes PRIV over the fill's key, so both rows hold PRIV and the
+// census counts no row of events or outbox_role_copy_expiries. A re-key that skipped a row holding
+// no key would pass over both rows without waiting and leave the fill's old key for good.
+//
+// Control: dispatch_rekey_document_events skipping rows that hold no key fails it at the event's
+// keys.
+func TestAPlacementThatWaitsOnTheFillTakesTheFileEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	file := `payload->>'seed' = 'conversation file'`
+	keyExec(t, ctx, database.Pool, "expire a copy of the file's event and leave both unkeyed",
+		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 12, 'race', now(), now(), null, null from events where `+file,
+		`update events set subject_project = null, subject_owner = null, subject_parties = null where `+file,
+		`update outbox_role_copy_expiries set project_key = null, owner = null, parties = null where dedupe_key = 'race'`)
+
+	fill, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fill's transaction: %v", err)
+	}
+	defer fill.Rollback(ctx)
+	var fillPID int
+	if err := fill.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
+		t.Fatalf("read the fill's backend: %v", err)
+	}
+	keyExec(t, ctx, fill, "key the file's event and expiry as the fill does, with the session's key of the moment",
+		`update events set subject_owner = 'session:ses_free', subject_parties = '{session:ses_free,person:bob}'
+			where subject_project is null and subject_owner is null and `+file,
+		`update outbox_role_copy_expiries set owner = 'session:ses_free', parties = '{session:ses_free,person:bob}'
+			where project_key is null and owner is null and dedupe_key = 'race'`)
+
+	placed := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`)
+		placed <- err
+	}()
+	// The fill commits only once the placement has run its re-key while the fill's transaction is
+	// open: it waits on a row the fill holds, or, where it passed over them, it has ended.
+	var placement error
+	ended := testwait.Until(t, "the placement waits on a row the fill holds, or has ended", func() (bool, bool) {
+		select {
+		case placement = <-placed:
+			return true, true
+		default:
+		}
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiting); err != nil {
+			t.Fatalf("read the backends the fill blocks: %v", err)
+		}
+		return false, waiting > 0
+	})
+	if err := fill.Commit(ctx); err != nil {
+		t.Fatalf("commit the fill's transaction: %v", err)
+	}
+	if !ended {
+		placement = <-placed
+	}
+	if placement != nil {
+		t.Fatalf("place ses_free in PRIV: %v", placement)
+	}
+
+	want := []string{"PRIV", keyNull, keyNull}
+	if got := readKeys(t, ctx, database.Pool, "events", file, eventSubject); !slices.Equal(got, want) {
+		t.Errorf("after the placement that waited on the fill, the conversation file's event keys %v are %v, want %v", eventSubject, got, want)
+	}
+	expiry := []string{"project_key", "owner", "parties"}
+	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'race'`, expiry); !slices.Equal(got, want) {
+		t.Errorf("after the placement that waited on the fill, the expiry of a copy of the file's event keys %v are %v, want %v", expiry, got, want)
+	}
+	census, err := KeyCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the key census: %v", err)
+	}
+	read := 0
+	for _, row := range census {
+		if row.Table != "events" && row.Table != "outbox_role_copy_expiries" {
+			continue
+		}
+		read++
+		if row.Rows != 0 {
+			t.Errorf("after the placement that waited on the fill, the key census counts %d rows of %s", row.Rows, row.Table)
+		}
+	}
+	if read != 2 {
+		t.Errorf("the key census read %d of events and outbox_role_copy_expiries, want both", read)
 	}
 }
 

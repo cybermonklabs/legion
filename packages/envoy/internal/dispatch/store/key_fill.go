@@ -333,7 +333,7 @@ func eventSubjectMismatch(project, owner, parties string) string {
 // eventSubjectMismatch reads.
 const eventParents = `left join public.issues i on i.key = e.issue_key
 			left join public.artifacts a on a.id = e.artifact_id
-			left join lateral public.dispatch_document_owner(a.project_key, a.session_id) d on true`
+			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true`
 
 var eventsCensus = `select count(*) from public.events e
 			` + eventParents + `
