@@ -442,7 +442,8 @@ test.each([
 );
 
 // The reader's own Dismiss takes the thread out as they asked, words in its box or not: the
-// column's head's, and the bar's over the marked thread. The words stay at the thread.
+// column's head's, and the bar's over the marked thread. The words stay at the thread. Beside the
+// list the bar's hand-off selects the next row as the reader presses, before the row leaves.
 test.each([
   ["the column's head", "head"],
   ["the bar of selected rows", "bar"],
@@ -486,3 +487,39 @@ test.each([
     }
   }
 );
+
+// In the reading view the bar's hand-off waits for the open row to leave (`readingHandOff`), so
+// the commit that drops it is where the reader's own Dismiss must let it go (`leftByReader`).
+test("below the column's width, the bar's Dismiss of the open thread whose box holds words hands the reading view on to the next row", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = setInboxViewport({ width: 1024 });
+  const reads = threadAboveAsk();
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
+  const { queryClient, unmount } = renderInbox("/?group=none");
+  try {
+    const box = await reads.open(user);
+    await user.click(box);
+    await user.keyboard("Raise it");
+    const view = screen.getByTestId("inbox-reading-view");
+    await user.click(within(view).getByTestId("inbox-pane-scroller"));
+    await user.keyboard("x");
+    await screen.findByText("1 selected");
+    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-reading-view").dataset.inboxReadingRow).toBe(NEXT)
+    );
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 1 });
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    unmount();
+    restoreWidth();
+    dismisses.mockRestore();
+    reads.restore();
+  }
+});
