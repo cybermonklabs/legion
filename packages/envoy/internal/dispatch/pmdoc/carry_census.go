@@ -33,7 +33,7 @@ const causeCensusPlainBlock = "a plain block the carry census holds no unit of"
 // write the bytes the rendering holds for it.
 func (l *Layout) WithCarryCensus(markdown string, offsets []BlockOffset, read func(index int) (*Node, error)) (census *Layout, err error) {
 	defer recoverPanic(&census, &err, "taking a layout's carry census")
-	if l == nil || l.measuredRecords() != nil {
+	if l == nil || l.measuredRecords() != nil || l.census != nil {
 		return l, nil
 	}
 	if len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {

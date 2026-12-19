@@ -146,6 +146,13 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	if err != nil || !input.approvedOtherRenderer && !approved.rendersAsStored {
 		return "", false, err
 	}
+	// A caller that took no census of the new version's layout (carryNewestApproval takes one) has
+	// it taken here, from the version's tree or through its reader.
+	census, err := withCarryCensus(renderedTree{tree: input.version, markdown: input.markdown, offsets: input.offsets, layout: input.layout}, input.read)
+	if err != nil {
+		return "", false, err
+	}
+	input.layout = census.layout
 	compare := func(mask pmdoc.CarryMask) (pmdoc.CarryStream, pmdoc.CarryStream, error) {
 		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: approved.typed}
 		a, err := approved.layout.CarryStream(approved.text, approved.offsets, opts)

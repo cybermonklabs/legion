@@ -93,6 +93,11 @@ func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*
 	if err != nil {
 		return nil, err
 	}
+	// The approved version renders whole here (R1 lists this render); its carry units are those of
+	// its blocks holding a typed block, which the census takes from the tree it rendered.
+	if census, err := layout.WithCarryCensus(rendering, offsets, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err == nil {
+		layout = census
+	}
 	entry := &rereadEntry{
 		version:         number,
 		sum:             pmdoc.RenderingSum(rendering),
