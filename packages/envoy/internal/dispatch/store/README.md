@@ -110,6 +110,11 @@ What the pre-merge check refuses in a landed Dispatch migration, a change of a s
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
+**Rollbacks run in reverse version order, the newest down file first.**
+A down file can take away what a later migration's objects use, and Postgres tracks no dependency of a PL/pgSQL function on the tables it reads.
+So `20261209152803`'s rollback, which drops `issue_task_progress_rules`, runs after `20261217042206`'s, which drops `task_progress_owe()`, the function that reads the table, and after `20261217042207`'s and `20261217042208`'s, which drop the triggers that run it; run out of that order, it would leave the triggers failing every insert into `issues` and `artifact_versions`.
+`TestTheStampTablesRollbackRunsAfterD0sAndLeavesNothingReadingIt` (`d0_rollback_test.go`) runs D-0's rollbacks and then `20261209152803`'s in that order.
+
 **A rollback run by hand is one transaction.**
 Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
