@@ -95,13 +95,12 @@
 #     deadline), nor the check and the downloader that the action making a declared module tree
 #     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
-#     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
-#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the image leg builds the image for it, so the two directions
-#     are what make a pull request build the image a change to its inputs changes, and build it for
-#     nothing else. The worker image's target runs by its merge-group-placement tag on merge
-#     groups, trains, the daily run and dispatches of main, whatever the change. A named build
+#     its image, whose own data that target answers for. On a pull request, bazel-diff reaches
+#     an image target exactly when a change reaches its data, and the target runs its build, so
+#     the two directions are what make a pull request build the image a change to its inputs
+#     changes, and build it for nothing else. The worker image's target runs by its
+#     merge-group-placement tag on merge groups, trains, the daily run and dispatches of main,
+#     whatever the change. A named build
 #     context in its args (`--build-context <name>=<source>`) must read from the target's runfiles
 #     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
 #     data declare, as a build action's `build-contexts:` key would be, and is refused. A target

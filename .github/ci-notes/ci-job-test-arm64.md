@@ -17,7 +17,7 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 - `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
 - `go-envoy-infra`, on which a test-x86_64 leg's infra restore runs only for a part that holds that entry's host-go reader, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
 - `go-envoy-test`, on which a test-arm64 leg restores that entry only for a part that holds `//packages/envoy/cmd/dispatch-readme-guard:readme_guard`, and a test-x86_64 leg for any part that holds a label ([the arm64 fill](ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader)).
-`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; it builds no image ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-envoy-test where the part holds readme_guard, and the elan home, before tests can write them; they restore no go-daemon entry, since no arm64 test reads the daemon module's build with the host go.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.

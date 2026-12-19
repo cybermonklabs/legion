@@ -148,6 +148,12 @@ TOOLS = {
     # The push rig runs it by that variable and never by name, so it puts nothing on PATH.
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # The docker provider plugin of the pulumi-docker row, in ENVOY_INFRA_DOCKER_PLUGIN: the
+    # directory of its release, which the envoy-infra live tests install into their PULUMI_HOME with
+    # `pulumi plugin install --file` (pulumitest.DockerPluginEnv).
+    "pulumi_docker": struct(
+        dirs = {"ENVOY_INFRA_DOCKER_PLUGIN": "//bazel/tools:pulumi_docker"},
+    ),
     # Pyflakes for the runner's python3: bazel/tools/pyflakes/pyflakes first on PATH, which runs
     # `python3 -m pyflakes` with LEGION_PYFLAKES, the repository's root, ahead on PYTHONPATH, so
     # actionlint's `pyflakes` reads the release its row pins and no host copy.

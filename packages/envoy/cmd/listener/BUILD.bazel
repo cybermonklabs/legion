@@ -70,7 +70,8 @@ go_library(
         "wake.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/listener",
-    visibility = ["//visibility:private"],
+    # //packages/envoy/image links it into the listener image, as the release builds it.
+    visibility = ["//packages/envoy/image:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",

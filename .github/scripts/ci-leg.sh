@@ -58,10 +58,11 @@
 #             path its tests read from a variable and puts on no PATH (so the platform identity,
 #             LEGION_PLATFORM, is the same with it or without it), <tool>=true where the entry's
 #             env_inherit (the variables the part's tests, and the rules their data reaches,
-#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
-#             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
-#             (Claude Code and Codex are declared tools of the tests that run them,
-#             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
+#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV), so a leg
+#             installs only what its tests read (Claude Code and Codex are declared tools of the
+#             tests that run them, bazel/tools/defs.bzl, and the docker provider plugin a declared
+#             download of the test that reads it, MODULE.bazel; no leg installs them). A leg
+#             number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
@@ -93,7 +94,7 @@
 #             at $RUNNER_TEMP/omp-<the archive's sha256>; no other leg lays it out. A failed build
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images.
+#             subcommand exports as it exports leg/dispatch-modules-mode.
 #   prepare   Prepares the part's tests, before any test runs: first, where the part holds
 #             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
 #             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
@@ -104,30 +105,14 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
-#             bazel query of the part's env_inherit), the listener
-#             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
-#             (with --nocache_test_results: a cached result would load no image into this
-#             runner's Docker), and the held-port image built on it by its own image target,
-#             //packages/envoy/infra/host/heldportwrapper:heldport_image, where needed;
-#             targets.py puts every such test in test-x86_64's image leg, so one leg of a run
-#             builds them, and no other waits for it. Each image target is built here once: both
-#             carry ci-shared-image, which every route leaves out of the selection, so a part that
-#             holds one, whose ordinary run would build it again, fails the leg by name. The
-#             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
-#             A failed build fails the leg by name, and so does a build after which Docker holds
-#             no image of the tag, or one whose platform is not linux/amd64, the platform the
-#             readers run (`docker image inspect`, its ID and platform). The images are recorded
-#             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
-#             each; every later subcommand exports each recorded variable, so the ordinary and daily
-#             runs pass it to the tests that inherit it; where a test of the part inherits
-#             DISPATCH_MODULES_MODE (the same query), the boundary check's choice of check or
+#             where a test of the part inherits
+#             DISPATCH_MODULES_MODE (a bazel query of the part's env_inherit), the boundary check's choice of check or
 #             check --exact, which only the change's history decides and its sandboxed tree does
 #             not hold: dispatch-modules-mode.sh's answer in this checkout, which validate made
 #             hold the change base, as exact for `check --exact` and check for `check`, a failure
 #             or any other answer failing the leg by name, recorded with those tests in
 #             leg/dispatch-modules-mode, one `DISPATCH_MODULES_MODE=<mode> <label>...` line, which
-#             every later subcommand exports as it exports leg/images, so the ordinary run passes
+#             every later subcommand exports, so the ordinary run passes
 #             the mode to the tests that inherit it, in their keys;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
@@ -226,7 +211,7 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/omp and
+# service, ordinary and daily do nothing. Then each exports the variables leg/omp and
 # leg/dispatch-modules-mode record (export_prepared), which a subcommand before prepare finds none
 # of. Bazel records its client's environment in its build events, so the script unsets the
 # token-request variables before any Bazel command.
@@ -274,10 +259,6 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
-# The image targets prepare builds for the tests that read their images, each tagged
-# ci-shared-image so that no route selects it and no ordinary run builds it again.
-SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
-HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
 # The run from nothing: an output base no other invocation uses, so every action of the set
 # executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
 fresh_base=$RUNNER_TEMP/bazel-from-nothing
@@ -473,28 +454,6 @@ cmd_prepare() {
   else
     bun install --frozen-lockfile --ignore-scripts
   fi
-  # The listener image, which is also the base of the held-port image: built here, in the one leg
-  # whose part holds its readers, and only here. A cached result of its image target would load
-  # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
-  # one would build it twice: once here and once in the ordinary run.
-  local image
-  for image in "$SMOKE_IMAGE_TARGET" "$HELD_PORT_IMAGE_TARGET"; do
-    ! holds "$image" ||
-      fail "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again: tag it ci-shared-image, which targets.py leaves out of every selection"
-  done
-  local smoke held_port readers
-  smoke=$(inheritors ENVOY_SMOKE_IMAGE)
-  held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
-  if [ -n "$smoke$held_port" ]; then
-    readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
-      --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
-  fi
-  if [ -n "$held_port" ]; then
-    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
-      --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
-      "$HELD_PORT_IMAGE_TARGET"
-  fi
   # The boundary check (//.github/scripts:dispatch_boundary) runs check or check --exact by the
   # change's history, which its sandboxed tree does not hold: dispatch-modules-mode.sh reads it
   # here, once, before any test runs, and the check takes the answer from DISPATCH_MODULES_MODE.
@@ -592,31 +551,6 @@ stamp_leg() {
   printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
-# build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
-# labels read through the variable, by a run of its image target (the last argument), and fails
-# the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
-# platform other than linux/amd64, which every reader runs. It exports the variable to the builds
-# after it, and records it with the labels in leg/images, from which each later subcommand exports
-# it (export_prepared).
-build_image() {
-  local variable=$1 tag=$2 readers=$3
-  shift 3
-  local target=${!#} named identity
-  named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
-  sed 's/^/  /' <<<"$readers"
-  export "$variable=$tag"
-  bazel test --config=ci "$@" ||
-    fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
-  identity=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") ||
-    fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
-  [[ $identity =~ ^sha256:[0-9a-f]{64}\ linux/amd64$ ]] ||
-    fail "the image $tag that $target built is \"$identity\", not one image ID on linux/amd64, the platform the tests that read $variable run: $named"
-  echo "ci-leg: $job leg $leg: $variable=$tag is ${identity% *}, ${identity##* }"
-  mkdir -p "$legdir"
-  printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
-}
-
 inherits() {
   local name
   for name in "${inherited[@]}"; do
@@ -677,12 +611,12 @@ dispatch_modules_mode() {
   printf 'DISPATCH_MODULES_MODE=%s %s\n' "$mode" "$named" > "$legdir/dispatch-modules-mode"
 }
 
-# export_prepared: exports each variable leg/images, leg/omp and leg/dispatch-modules-mode record,
-# so this subcommand's Bazel commands pass what prepare readied, an image's tag, Oh My Pi's path or
-# the boundary check's mode, to the tests that inherit its variable.
+# export_prepared: exports each variable leg/omp and leg/dispatch-modules-mode record, so this
+# subcommand's Bazel commands pass what prepare readied, Oh My Pi's path or the boundary check's
+# mode, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+  for record in "$legdir/omp" "$legdir/dispatch-modules-mode"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
@@ -1221,7 +1155,7 @@ cmd_failed_targets() {
 }
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+VARIABLE_TOOLS=(uv=LEGION_TEST_UV)
 
 cmd_restores() {
   local empty=false infra=false envoy_test=false label pair tool variable wanted name tools=()

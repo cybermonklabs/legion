@@ -8,9 +8,6 @@
 services:
   dispatch:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
-    build:
-      context: ../../../..
-      dockerfile: packages/envoy/docker/Dockerfile
     network_mode: host
     # Starts Dispatch only once it has an identity at the listener, and otherwise exits naming both
     # settings: a Dispatch with none would refuse every send, to a session: route and to a role:

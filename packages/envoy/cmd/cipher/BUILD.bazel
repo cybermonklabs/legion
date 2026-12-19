@@ -101,7 +101,8 @@ go_library(
         "ttl.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipher",
-    visibility = ["//visibility:private"],
+    # //packages/envoy/image links it into the listener image, as the release builds it.
+    visibility = ["//packages/envoy/image:__pkg__"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/httpoutage",

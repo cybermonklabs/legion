@@ -64,19 +64,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and for
-# @go_module_proxy_envoy_infra (MODULE.bazel), the tree of the modules this module alone builds
-# with, which the held-port image's build reads.
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     [
         "go.mod",
         "go.sum",
     ],
-    visibility = [
-        "//:__pkg__",
-        "@go_module_proxy_envoy_infra//:__pkg__",
-    ],
+    visibility = ["//:__pkg__"],
 )
 
 # The nogo vet of this module (bazel/go/vet.bzl) under the tags of its live tests, pulumilive and
@@ -173,4 +168,16 @@ go_binary(
         "github.com/sjawhar/envoy/infra/provider.downloadURL": _STAMPED_URL,
         "main.version": "1.2.3",
     },
+)
+
+# The provider the live tests of //packages/envoy/infra/host:host_pulumilive_test load, as
+# pulumitest.Plugin asks cmdtest for it (version 0.0.1), Bazel-built in place of a host go build.
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra_live",
+    testonly = True,
+    basename = "pulumi-resource-envoy-infra",
+    embed = ["//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+    x_defs = {"main.version": "0.0.1"},
 )

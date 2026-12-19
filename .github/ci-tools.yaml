@@ -21,7 +21,7 @@
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
 # stage builds uv from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
-# docker provider plugin the envoy-infra live tests install,
+# docker provider plugin the envoy-infra live tests install from Bazel's download of its row,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # .bun-version for the three bun rows,
@@ -557,7 +557,8 @@ tools:
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
 
-  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
+  # The docker provider plugin the envoy-infra live tests install, from Bazel's download of this
+  # row (MODULE.bazel), and tool-fallback.yaml's installs read. Its version is
   # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
   # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
   # that address and no copy.

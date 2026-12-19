@@ -39,8 +39,8 @@ exports_files(
 # The module of each Go tool under pinned/ that a script, a test or an image builds from that
 # module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
 # go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
-# modules it links, which the builds of //packages/envoy:merge_window_image and
-# //packages/envoy:smoke_image read in place of a module proxy.
+# modules it links, which the build of //packages/envoy:merge_window_image reads in place of a
+# module proxy.
 # keep
 filegroup(
     name = "pinned_go_licenses",

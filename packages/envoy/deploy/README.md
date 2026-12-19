@@ -106,25 +106,25 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
-- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself; it is separate so production Compose
+- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for an
+  acceptance run of the checkout's image; it is separate so production Compose
   commands need no acceptance-only harness variables, and the acceptance recipe none of
   production's.
-- `scripts/up-listener.sh` — starts the listener with `docker compose`.
-- `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
+- `scripts/up-listener.sh` — starts the listener on the checkout's image with `docker compose`.
+- `scripts/up-dispatch.sh` — starts Dispatch on the checkout's image with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.
 - `scripts/install-docker-debian.sh` — Docker install helper for fresh hosts.
 - `scripts/read-secret.sh` — reads a secret from local SOPS-encrypted state.
 
 ## Image
 
-The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
-build context is the repository root: a Bun stage builds the SPA and generates
-the Go contracts, then a Go stage builds `envoy-listener` and `envoy-dispatch`.
+The listener and Dispatch share the Envoy image, `//packages/envoy/image:listener`, which Bazel builds from the checkout: the servers, `agent-secrets` and the web app's build.
+`scripts/up-listener.sh` and `scripts/up-dispatch.sh` load it with `bazel run //packages/envoy/image:listener_built_load`, tag it as the compose file names it, and start Compose, which builds nothing.
+An image is published only by `.github/workflows/release-envoy-listener.yaml`'s attested release of `main`; nothing here pushes one.
 
-`ENVOY_IMAGE_TAG` has no Compose default. `scripts/up-listener.sh` and
-`scripts/up-dispatch.sh` set it to `local` for a checkout build. A host synced
-without the Dockerfile must set a published image tag and pull it:
+`ENVOY_IMAGE_TAG` has no Compose default.
+`scripts/up-listener.sh` and `scripts/up-dispatch.sh` set it to `local` for the checkout's image.
+A host synced without the checkout must set a published image tag and pull it:
 
 ```bash
 export ENVOY_IMAGE_TAG=<sha-or-release-tag>

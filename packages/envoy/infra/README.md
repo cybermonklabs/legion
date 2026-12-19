@@ -7346,9 +7346,11 @@ lacks. Two of them, which call the listener over the machine's own non-loopback 
 run as `gcp_natslive_pod_address_test` instead, with the machine's network: the sandbox's holds
 loopback alone, and Bazel reuses no result of that target.
 
-The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
-`ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
+The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` (the held-port image
+`bazel run //packages/envoy/image:heldport_built_load` loads) and `ENVOY_INFRA_DOCKER_PLUGIN`;
+without them a test fails and prints the commands that make both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+`host_pulumilive_test` loads the image, lays out the plugin and runs the provider Bazel built.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
 `core_natslive_test`, `seed_natslive_test`, `gcp_natslive_test` and

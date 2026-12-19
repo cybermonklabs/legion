@@ -18,3 +18,11 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":ste"],
 )
+
+# The ste-lint rules' MIT license, which the listener image's Go notices carry, since
+# envoy-dispatch embeds the rules (//packages/envoy/image:go_notices).
+# keep
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/envoy/image:__pkg__"],
+)

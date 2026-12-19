@@ -355,7 +355,7 @@ type Deps struct {
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
 	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
-	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
+	// its own `buildCommit` and the image build stamps (STABLE_LEGION_COMMIT, packages/envoy/image). It
 	// is hashed into every list validator (listETag), so two builds never answer one ETag for
 	// two bodies; a build nothing stamped - every `go test` binary, a devbox `go run` - leaves
 	// it empty, which is one identity for every such build and is why a deploy is what it is

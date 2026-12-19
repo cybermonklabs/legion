@@ -1683,10 +1683,6 @@
       "uncached_runs": ["49384048764"],
       "cores": 1.31
     },
-    "//packages/envoy/infra/host/heldportwrapper:heldport_image": {
-      "uncached_seconds": 17.6,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/envoy/infra/host/heldportwrapper:heldportwrapper_test": {
       "uncached_seconds": 12.3,
       "uncached_runs": ["49384048764"],
@@ -2355,10 +2351,6 @@
     },
     "//packages/envoy:services_build_test": {
       "uncached_seconds": 0,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy:smoke_image": {
-      "uncached_seconds": 268.8,
       "uncached_runs": ["49384059347"]
     },
     "//packages/envoy:smoke_image_notices": {

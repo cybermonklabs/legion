@@ -41,18 +41,15 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      while no test's data holds the file. A change to a comment or a blank line alone widens
      nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
-     is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
-     image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
-     x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
-     does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
-     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
-     test of the browser class tagged requires-docker, ci-step or not, or closed-egress, since only
+     is one test job: test-browser, test-x86_64 and test-arm64. A test of the arm64 class that
+     carries a leg-prepare:<preparation> tag refuses the selection, since only a
+     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and so
+     does a test of the browser class tagged requires-docker, ci-step or not, or closed-egress, since only
      a test-arm64 or test-x86_64 leg starts the test Docker, checks its contract and makes its closed
      cgroup: a test-browser leg runs in a container image with no dockerd, and its job has no
      canary step.
-  3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4); pull_request leaves out the
-     tests tagged slow (placed in the merge group) and those tagged
+  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow (placed in
+     the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
      the suite whose tests need an image built at the head); group, and full when a
@@ -75,11 +72,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      than its job's maximum in JOBS. Its tests pack onto those legs
      longest first, each onto the leg it would end soonest, which spreads the tests that cannot run
      beside each other and, with every estimate equal, deals the sorted labels to the legs in turn.
-     The listener image's
-     readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
-     the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
-     it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
+     A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
      unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
@@ -156,7 +149,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from packing import TEST_MEMORY_MB, leg_seconds, partition
+from packing import TEST_MEMORY_MB, partition
 
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
@@ -167,17 +160,12 @@ from packing import TEST_MEMORY_MB, leg_seconds, partition
 # slowest (test-browser 3 of run 49956005393: 1,738 s). .github/scripts/ci-route.test.sh counts the
 # jobs each route starts at these.
 JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 16)}
-# The variables through which a test reads the listener image, which the image leg alone builds.
-IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
-# The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
-# holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
-IMAGE_JOB = "test-x86_64"
+# The job the release route starts, which runs its release-comparison tests.
+RELEASE_JOB = "test-x86_64"
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
-# The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
-SHARED_IMAGE_TAG = "ci-shared-image"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The tag of a test no merge group runs (left_out): a pull request runs it on the pull_request
@@ -198,7 +186,9 @@ TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
 EXTERNAL_TAG = "external"
-PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
+# The variables of what a leg's prepare step builds with the cache, so a test that reads one
+# leaves the daily set: its run from nothing would run that cached build too.
+PREPARED_VARIABLES = ("LEGION_ENVOY_STACK_BIN",)
 # The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
 # (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
 # test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
@@ -270,7 +260,7 @@ def started_jobs(route, named):
     if route == "named":
         return sorted(job for job in JOBS if job == named)
     if route == "release":
-        return [IMAGE_JOB]
+        return [RELEASE_JOB]
     return sorted(JOBS)
 
 
@@ -402,9 +392,8 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
-        if tag in tags:
-            return tag
+    if AUDIT_TAG in tags:
+        return AUDIT_TAG
     if route == "pull_request":
         for tag in ("slow", "merge-group-placement"):
             if tag in tags:
@@ -753,7 +742,6 @@ def select(args):
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
-    readers = []
     expected = []
     rules = {**tests, **steps}
     for label in sorted(rules):
@@ -788,14 +776,7 @@ def select(args):
             # the legs below give one of them the fact its tags name.
             stepped[job].append(label)
             continue
-        read = [variable for variable in IMAGE_VARIABLES if variable in tests[label]["env_inherit"]]
-        if read and job != IMAGE_JOB:
-            raise Refusal(f"{label} inherits {' and '.join(read)} and runs in the {klass} class, but the image is "
-                          f"linux/amd64 and only {IMAGE_JOB}'s image leg, its last, builds it: make it an x86_64 "
-                          f"test (tag x86_64, not browser) or take the variable out of its env_inherit")
         chosen[job].append(label)
-        if read:
-            readers.append(label)
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
@@ -814,15 +795,9 @@ def select(args):
         held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium"),
                              (rows.get(label) or {}).get("cores")) for label in times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
-        image = sorted(label for label in readers if label in times)
-        others = {label: seconds for label, seconds in times.items() if label not in image}
         started = time.perf_counter()
-        parts, predicted = partition(others, held, exclusive, most - 1 if image else most)
+        parts, predicted = partition(times, held, exclusive, most)
         packing[job] = time.perf_counter() - started
-        if image:
-            # The readers fill one more leg, the job's last, the image leg, alone.
-            parts.append(image)
-            predicted.append(leg_seconds({label: times[label] for label in image}, held, exclusive))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, predicted = [[]], [0]

@@ -1,0 +1,428 @@
+# The listener image and the held-port image the envoy-infra live tests run, built with rules_oci
+# from declared inputs alone (bazel/image), their loaders, and their contents tests. Each image is
+# one oci_image whose base and Debian packages select by the target CPU, so a native build on an
+# amd64 or an arm64 machine gives that platform's image; the release builds :listener on each of
+# its two legs (.github/workflows/release-envoy-listener.yaml).
+#
+# The two loaders are declared together, after both images, in one comprehension: Gazelle reads a
+# top-level built_image_loader call as a rule of the call's name, which its image also has.
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@envoy_listener//:packages.bzl", LISTENER_PACKAGES = "PACKAGES")
+load("@rules_distroless//distroless:defs.bzl", "cacerts")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "pkg_mkdirs")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//bazel/go:defs.bzl", "go_binary")
+load("//bazel/image:defs.bzl", "base_file")
+load("//bazel/image:dpkg.bzl", "apt_set", "deb_layer", "dpkg_db")
+load("//bazel/image:go_notices.bzl", "go_notices")
+load("//bazel/images:defs.bzl", "built_image_loader")
+load("//bazel/sh:defs.bzl", "built_image_tag", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":labels.bzl", "image_labels")
+
+# The system group and user envoy, at the ids `groupadd -r envoy && useradd -r -g envoy envoy`
+# gives them over this base: the highest free system id, 999. A deployed volume holds
+# /home/envoy/.local/share/dispatch, which these ids own.
+ENVOY_UID = 999
+
+ENVOY_GID = 999
+
+# The base, as an image of its own, so base_file reads the base's files: only an oci_image's base
+# may read a base_ pull (.github/scripts/check-ci-images.sh, rule 11).
+oci_image(
+    name = "bookworm",
+    base = "@base_debian_bookworm_slim",
+)
+
+# Each named for its file, base_<file>, and the dpkg path filters base_dpkg_filters.
+[
+    base_file(
+        name = "base_" + {"docker": "dpkg_filters"}.get(path.rpartition("/")[2], path.rpartition("/")[2]),
+        image = ":bookworm",
+        path = path,
+    )
+    for path in [
+        "/etc/dpkg/dpkg.cfg.d/docker",
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/passwd",
+        "/etc/shadow",
+        "/var/lib/dpkg/status",
+    ]
+]
+
+# ca-certificates and curl with their closure (MODULE.bazel's envoy_listener), less what the base
+# holds at its version, and the dpkg database an install of them over the base leaves.
+apt_set(
+    name = "apt",
+    packages = LISTENER_PACKAGES,
+)
+
+deb_layer(
+    name = "debs",
+    apt_set = ":apt",
+    base_status = ":base_status",
+    path_filters = ":base_dpkg_filters",
+)
+
+dpkg_db(
+    name = "dpkg_db",
+    apt_set = ":apt",
+    base_status = ":base_status",
+)
+
+# The bundle ca-certificates' install script writes, which rules_distroless runs no script to write.
+cacerts(
+    name = "cacerts",
+    package = "@envoy_listener//ca-certificates:data",
+)
+
+genrule(
+    name = "accounts",
+    srcs = [
+        ":base_passwd",
+        ":base_group",
+        ":base_shadow",
+        ":base_gshadow",
+    ],
+    outs = ["accounts.tar"],
+    cmd = " ".join([
+        "bash $(location accounts.sh) $(BSDTAR_BIN) envoy %d %d /home/envoy /bin/sh" % (ENVOY_UID, ENVOY_GID),
+        "$(location :base_passwd) $(location :base_group) $(location :base_shadow) $(location :base_gshadow) $@",
+    ]),
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    tools = ["accounts.sh"],
+)
+
+# The four programs, pure Go as the image runs them, each with the commit keys the release stamps
+# from STABLE_LEGION_COMMIT (bazel/image/status-release.sh); an unstamped build sets none. Each is
+# visible to //packages/envoy, whose go_tree_srcs lists every go_binary under it
+# (bazel/tree-aggregates.sh).
+_COMMIT = {"github.com/sjawhar/envoy/internal/buildversion.commit": "{STABLE_LEGION_COMMIT}"}
+
+_BUILD_COMMIT = {"main.buildCommit": "{STABLE_LEGION_COMMIT}"}
+
+[
+    go_binary(
+        name = name,
+        embed = [library],
+        pure = "on",
+        visibility = ["//packages/envoy:__pkg__"],
+        x_defs = _COMMIT | (_BUILD_COMMIT if build_commit else {}),
+    )
+    for name, library, build_commit in [
+        ("envoy-listener", "//packages/envoy/cmd/listener:listener_lib", False),
+        ("envoy-dispatch", "//packages/envoy/cmd/dispatch:dispatch_lib", True),
+        ("envoy-broker", "//packages/envoy/cmd/cipherd:cipherd_lib", True),
+        ("agent-secrets", "//packages/envoy/cmd/cipher:cipher_lib", False),
+    ]
+]
+
+# The notices of the Go modules the four programs compile in, of the npm packages the web app
+# inlines and its typeface, and of the plain-words rules envoy-dispatch embeds (ce-noslop's MIT
+# license), under the headings the image has always shipped them with. Either part fails the build
+# where a license cannot be determined (bazel/image/go-notices.sh, the web app's build).
+go_notices(
+    name = "go_notices",
+    srcs = ["//packages/envoy/internal/dispatch/specform/ste:LICENSE"],
+    binaries = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipher",
+    ],
+)
+
+_PLAIN_WORDS_LICENSE = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+
+genrule(
+    name = "third_party_notices",
+    srcs = [
+        ":go_notices",
+        "//packages/dispatch:web_dist",
+        _PLAIN_WORDS_LICENSE,
+    ],
+    outs = ["THIRD_PARTY_NOTICES"],
+    cmd = " ".join([
+        "sh $(location //scripts:assemble-third-party-notices.sh) $@",
+        shell.quote("Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright."),
+        shell.quote("Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets"),
+        "$(location :go_notices)",
+        shell.quote("npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)"),
+        "$(location //packages/dispatch:web_dist)/THIRD_PARTY_NOTICES.txt",
+        shell.quote("The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)"),
+        "$(location %s)" % _PLAIN_WORDS_LICENSE,
+    ]),
+    tools = ["//scripts:assemble-third-party-notices.sh"],
+)
+
+# The files this repository writes into the image, each at the owner and mode it has always had;
+# no parent directory is written, so each the base or a lower layer already holds keeps its own.
+_ROOT = pkg_attributes(
+    gid = 0,
+    mode = "0755",
+    uid = 0,
+)
+
+_ROOT_DOCUMENT = pkg_attributes(
+    gid = 0,
+    mode = "0644",
+    uid = 0,
+)
+
+_ENVOY = pkg_attributes(
+    gid = ENVOY_GID,
+    mode = "0755",
+    uid = ENVOY_UID,
+)
+
+pkg_files(
+    name = "programs",
+    srcs = [
+        ":agent-secrets",
+        ":envoy-broker",
+        ":envoy-dispatch",
+        ":envoy-listener",
+    ],
+    attributes = _ROOT,
+    prefix = "usr/local/bin",
+)
+
+pkg_files(
+    name = "documents",
+    srcs = [":third_party_notices"],
+    attributes = _ROOT_DOCUMENT,
+    prefix = "usr/share/doc/legion",
+)
+
+# The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to
+# name as BROKER_DATABASE_URL's sslrootcert. It sits outside every file and directory Go's
+# crypto/x509 reads the system roots from (/etc/ssl/certs among them), so no binary here trusts an
+# RDS CA for any other connection; the smoke test (internal/smoke/rdsbundle_test.go) checks both.
+pkg_files(
+    name = "rds_bundle",
+    srcs = ["//packages/envoy:docker/rds-global-bundle.pem"],
+    attributes = _ROOT_DOCUMENT,
+    prefix = "etc/ssl/rds",
+    renames = {"//packages/envoy:docker/rds-global-bundle.pem": "global-bundle.pem"},
+)
+
+pkg_files(
+    name = "web_app",
+    srcs = ["//packages/dispatch:web_dist"],
+    attributes = pkg_attributes(
+        gid = ENVOY_GID,
+        mode = "0644",
+        uid = ENVOY_UID,
+    ),
+    renames = {"//packages/dispatch:web_dist": "srv/dispatch-web"},
+)
+
+pkg_mkdirs(
+    name = "root_directories",
+    attributes = _ROOT,
+    dirs = [
+        "etc/ssl/rds",
+        "usr/share/doc/legion",
+    ],
+)
+
+pkg_mkdirs(
+    name = "envoy_directories",
+    attributes = _ENVOY,
+    dirs = [
+        "home/envoy",
+        "home/envoy/.local",
+        "home/envoy/.local/share",
+        "home/envoy/.local/share/dispatch",
+        "srv/dispatch-web",
+    ],
+)
+
+# What the packages' install scripts make, which rules_distroless runs none of: ca-certificates'
+# postinst makes /usr/local/share/ca-certificates at /usr/local's owner and mode.
+pkg_mkdirs(
+    name = "install_script_directories",
+    attributes = _ROOT,
+    dirs = ["usr/local/share/ca-certificates"],
+)
+
+# The envoy-owned directories, in a layer below the files: the web app's mapping writes the
+# entries under /srv/dispatch-web and not that directory itself, and one tar holds a path once.
+pkg_tar(
+    name = "envoy_home",
+    srcs = [":envoy_directories"],
+    create_parents = False,
+)
+
+pkg_tar(
+    name = "files",
+    srcs = [
+        ":documents",
+        ":install_script_directories",
+        ":programs",
+        ":rds_bundle",
+        ":root_directories",
+        ":web_app",
+    ],
+    create_parents = False,
+)
+
+image_labels(
+    name = "labels",
+    labels = {"org.opencontainers.image.source": "https://github.com/cybermonklabs/legion"},
+    revision = "org.opencontainers.image.revision",
+)
+
+# HEALTHCHECK is not written: rules_oci's oci_image has no attribute for it. Every reader of the
+# container's health in this repository gives its own check (the compose files, host.Listener's
+# container and envoy-watchdog.sh's, the ECS task definitions).
+oci_image(
+    name = "listener",
+    base = "@base_debian_bookworm_slim",
+    entrypoint = ["envoy-listener"],
+    env = {"DISPATCH_WEB_DIST": "/srv/dispatch-web"},
+    exposed_ports = ["9020/tcp"],
+    labels = ":labels",
+    tars = [
+        ":debs",
+        ":dpkg_db",
+        ":cacerts",
+        ":accounts",
+        ":envoy_home",
+        ":files",
+    ],
+    user = "envoy",
+    visibility = ["//visibility:public"],
+)
+
+# The held-port image: the listener image with host/heldportwrapper as its envoy-listener, which
+# serves on the socket a live test holds (pulumitest.HoldPort), and the real listener at
+# /usr/local/libexec/envoy-listener, where the wrapper executes it. No workflow pushes it.
+pkg_files(
+    name = "heldport_programs",
+    srcs = [
+        ":envoy-listener",
+        "//packages/envoy/infra/host/heldportwrapper",
+    ],
+    attributes = _ROOT,
+    renames = {
+        ":envoy-listener": "usr/local/libexec/envoy-listener",
+        "//packages/envoy/infra/host/heldportwrapper": "usr/local/bin/envoy-listener",
+    },
+)
+
+pkg_mkdirs(
+    name = "heldport_directories",
+    attributes = _ROOT,
+    dirs = ["usr/local/libexec"],
+)
+
+pkg_tar(
+    name = "heldport_files",
+    srcs = [
+        ":heldport_directories",
+        ":heldport_programs",
+    ],
+    create_parents = False,
+)
+
+oci_image(
+    name = "heldport",
+    base = ":listener",
+    tars = [":heldport_files"],
+)
+
+# The loader of each image, :listener_built_load and :heldport_built_load, under the tag
+# legion-built/packages/envoy/image:<image>.
+[
+    built_image_loader(
+        name = name,
+        image = ":" + name,
+        visibility = visibility,
+    )
+    for name, visibility in {
+        "heldport": ["//packages/envoy/infra/host:__pkg__"],
+        "listener": [
+            "//packages/envoy:__pkg__",
+            "//packages/envoy/internal/smoke:__pkg__",
+        ],
+    }.items()
+]
+
+# Job test-arm64: image-listing.sh over a stand-in docker that plays one image.
+harness_test(
+    name = "image_listing_test",
+    src = "image-listing.test.sh",
+    data = ["image-listing.sh"],
+)
+
+# Job test-arm64: the account layer over the base's account files, and accounts.sh's refusals.
+harness_test(
+    name = "accounts_test",
+    src = "accounts.test.sh",
+    args = [
+        "$(rootpath :accounts)",
+        "$(rootpath :base_passwd)",
+        "$(rootpath :base_group)",
+        "$(rootpath :base_shadow)",
+        "$(rootpath :base_gshadow)",
+    ],
+    data = [
+        "accounts.sh",
+        ":accounts",
+        ":base_group",
+        ":base_gshadow",
+        ":base_passwd",
+        ":base_shadow",
+    ],
+)
+
+_LISTENER = built_image_tag("//packages/envoy/image:listener_built_load")
+
+_HELDPORT = built_image_tag("//packages/envoy/image:heldport_built_load")
+
+# Job test-x86_64: the listener image against the listing captured once from the image
+# packages/envoy/docker/Dockerfile built (testdata/listener.listing, an amd64 image), failing on
+# any difference listener-differences.txt does not name; each of the four programs run in it; and
+# the Dockerfile's assertion RUNs, each a case named by its line: the bun tool is the Bun
+# //packages/dispatch:web_dist builds the web app with.
+tool_harness_test(
+    name = "listener_contents_test",
+    src = "listener-contents.test.sh",
+    data = [
+        "image-listing.sh",
+        "listener-differences.txt",
+        "testdata/listener.listing",
+        "//:.bun-version",
+    ],
+    env = {"LISTENER_IMAGE": _LISTENER},
+    images = [":listener_built_load"],
+    tags = [
+        "requires-docker",
+        "x86_64",
+    ],
+    tools = ["bun"],
+)
+
+# Job test-x86_64: the held-port image against the listener image it is built on: the same
+# listing but for the wrapper at /usr/local/bin/envoy-listener and the listener at
+# /usr/local/libexec/envoy-listener, each run in the image.
+tool_harness_test(
+    name = "heldport_contents_test",
+    src = "heldport-contents.test.sh",
+    data = ["image-listing.sh"],
+    env = {
+        "HELDPORT_IMAGE": _HELDPORT,
+        "LISTENER_IMAGE": _LISTENER,
+    },
+    images = [
+        ":heldport_built_load",
+        ":listener_built_load",
+    ],
+    tags = [
+        "requires-docker",
+        "x86_64",
+    ],
+)

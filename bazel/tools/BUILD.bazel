@@ -284,6 +284,15 @@ linux_tool(
     target = "cli",
 )
 
+# The docker provider plugin the envoy-infra live tests install, in its release's directory
+# (MODULE.bazel's pulumi_docker_linux_amd64); its row has a linux/amd64 asset alone.
+linux_tool(
+    name = "pulumi_docker",
+    arm64 = False,
+    repository = "pulumi_docker",
+    target = "plugin",
+)
+
 linux_tool(
     name = "bazel",
     repository = "bazel",

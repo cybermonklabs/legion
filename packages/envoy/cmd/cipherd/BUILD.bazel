@@ -17,7 +17,8 @@ go_library(
         "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
-    visibility = ["//visibility:private"],
+    # //packages/envoy/image links it into the listener image, as the release builds it.
+    visibility = ["//packages/envoy/image:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",

@@ -463,8 +463,7 @@ COPY docs/site/package.json docs/site/package.json
 # there once, and passed on its next attempt. Nothing of that build reaches the image, since no
 # later stage copies /repo/node_modules, and nothing in this stage runs esbuild, the one other
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
-# patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
-# workspace with the same flag.
+# patches the root package.json names.
 RUN bun install --frozen-lockfile --ignore-scripts
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated

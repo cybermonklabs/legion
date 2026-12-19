@@ -122,8 +122,22 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The debian-bookworm-slim row: the base of the listener image (//packages/envoy/image). Its name's
+# base_ form keeps it out of every loader and test: only an oci_image's base reads it
+# (.github/scripts/check-ci-images.sh, rule 11).
+oci.pull(
+    name = "base_debian_bookworm_slim",
+    digest = "sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 use_repo(
     oci,
+    "base_debian_bookworm_slim",
     "ci_busybox",
     "ci_nats_2_10",
     "ci_nats_2_15_4",
@@ -159,8 +173,11 @@ single_version_override(
 # rules_distroless records each package version once, under the suite of the last source that lists
 # it (apt/private/apt_deb_repository.bzl's _add_package), and an apt.install finds only the versions
 # recorded under its suites. So a source of a pocket that repeats a release's builds, such as
-# trixie-security or trixie-updates, comes before that release's own source, or a set whose suites
-# name the release alone loses those versions.
+# bookworm-security or bookworm-updates, comes before that release's own source, or a set whose
+# suites name the release alone loses those versions. It also fetches one source for each suite,
+# the first that names it (apt/extensions.bzl's _fetch_and_parse_sources), so a suite has one line
+# here. A line marked `# relock:<entry>` holds the snapshot date of a shipped image's lock, which
+# the weekly relock moves (bazel/image/relock).
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
 apt.sources_list(
     architectures = [
@@ -168,10 +185,30 @@ apt.sources_list(
         "arm64",
     ],
     components = ["main"],
-    suites = [
-        "bookworm",
-        "trixie",
+    suites = ["bookworm-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T000000Z"],  # relock:listener
+)
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
     ],
+    components = ["main"],
+    suites = [
+        "bookworm-updates",
+        "bookworm",
+    ],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],  # relock:listener
+)
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
+    suites = ["trixie"],
     types = ["deb"],
     uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],
 )
@@ -196,7 +233,23 @@ apt.install(
     packages = ["ca-certificates"],
     suites = ["trixie"],
 )
-use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture")
+
+# The packages the listener image (//packages/envoy/image) installs over its bookworm base, from
+# the suites the base's own apt sources name: bookworm, bookworm-updates and bookworm-security.
+# curl stays because the compose files' health checks run it in the container.
+apt.install(
+    dependency_set = "envoy_listener",
+    packages = [
+        "ca-certificates",
+        "curl",
+    ],
+    suites = [
+        "bookworm",
+        "bookworm-security",
+        "bookworm-updates",
+    ],
+)
+use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture", "envoy_listener")
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
@@ -314,6 +367,17 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pulumi-cli-aarch64",
     strip_prefix = "pulumi",
+)
+
+# The docker provider plugin the envoy-infra live tests install into their PULUMI_HOME
+# (pulumitest.DockerPluginVersion), extracted into a directory named as its release names the
+# tarball, which `pulumi plugin install --file` takes. Its row has a linux/amd64 asset alone.
+ci_tools_archive(
+    name = "pulumi_docker_linux_amd64",
+    build_file_content = 'filegroup(name = "plugin", srcs = ["pulumi-resource-docker-v{version}-linux-amd64/pulumi-resource-docker"], data = glob(["pulumi-resource-docker-v{version}-linux-amd64/*"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "pulumi-resource-docker-v{version}-linux-amd64",
+    row = "pulumi-docker",
 )
 
 ci_tools_archive(
@@ -727,38 +791,12 @@ go_module_proxy_repository(
 )
 
 # The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
-# the image targets //packages/envoy:merge_window_image and //packages/envoy:smoke_image hand their
-# builds in place of a module proxy, so those builds read no proxy.golang.org or sum.golang.org,
-# and the shared tree every go-tool test holds neither carries their zips nor changes its key when
-# go-licenses is raised.
+# the image target //packages/envoy:merge_window_image hands its build in place of a module proxy,
+# so that build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test
+# holds neither carries their zips nor changes its key when go-licenses is raised.
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
     srcs = ["@@//tools:pinned_go_licenses"],
-)
-
-# The modules a build of packages/envoy alone reads (GOWORK=off), which //packages/envoy:smoke_image
-# hands the listener image's `go mod download` in place of a module proxy: a tree of its own, a
-# fraction of the shared one, which also holds the other workspace modules'.
-go_module_proxy_repository(
-    name = "go_module_proxy_envoy",
-    srcs = [
-        "@@//packages/envoy:go.mod",
-        "@@//packages/envoy:go.sum",
-    ],
-)
-
-# The modules a build of packages/envoy/infra alone reads (GOWORK=off, with the envoy module its
-# replace names), which //packages/envoy/infra/host/heldportwrapper:heldport_image hands the
-# held-port wrapper's `go build` in place of a module proxy. The action also downloads the envoy
-# module's own, whose go.mod and go.sum the infra build reads through that replace.
-go_module_proxy_repository(
-    name = "go_module_proxy_envoy_infra",
-    srcs = [
-        "@@//packages/envoy:go.mod",
-        "@@//packages/envoy:go.sum",
-        "@@//packages/envoy/infra:go.mod",
-        "@@//packages/envoy/infra:go.sum",
-    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")

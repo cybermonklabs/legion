@@ -629,15 +629,14 @@ The job's services are not passed: a test that reads one is
 re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
 No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
 Bazel keys what an option line changes in a test's action, a pinned tool reaches a test whose result
-may be reused only as a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
+may be reused only as a declared tool or download (Claude Code and Codex, `bazel/tools/defs.bzl`, and the docker provider plugin, `MODULE.bazel`),
 and the pinned Oh My Pi and uv are installed at a path that names the pinned bytes, which only the
 targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neither is on a
 cacheable test's PATH, a leg that installs one and a leg that does not give the same keys, so a test
 leg installs each only where a test of its part, or a rule that test's data reaches (a timed service
 test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
 restores, from the selection's `env_inherit`; Oh My Pi in the "Lay out Oh My Pi from Bazel's
-repository" step of a test-x86_64 leg, `ci-leg.sh omp`), and so the docker provider plugin
-(`ENVOY_INFRA_DOCKER_PLUGIN`). The same holds for every tool a step installs off the system
+repository" step of a test-x86_64 leg, `ci-leg.sh omp`). The same holds for every tool a step installs off the system
 directories (jj, setup-go's go, setup-node's node, the host Bun): no cacheable test's PATH holds
 it, so a leg may skip it. A program a step installs into the system directories is in
 `LEGION_PLATFORM` (below) when a test runs it: `install-zsh` puts zsh in `/usr/bin`, which
@@ -738,7 +737,7 @@ Each leg's daily step and the `daily-report` job write the same two cases in the
 Which tests.
 Each leg's daily set is every label of its part not tagged `external` and not withheld (`targets.py`, the manifest's `daily`).
 A test tagged `external` executes on every run, so the cache holds no result of it to compare, and the report lists it as not compared.
-A test not tagged `external` that inherits a variable naming what the leg's prepare step builds with the cache (the listener images, `LEGION_ENVOY_STACK_BIN`; `targets.py`'s `PREPARED_VARIABLES`) is withheld by name, with why, in the manifest's `daily_withheld`: the run from nothing would run that cached build too, so a stale output there could not show. The report lists each.
+A test not tagged `external` that inherits a variable naming what the leg's prepare step builds with the cache (`LEGION_ENVOY_STACK_BIN`; `targets.py`'s `PREPARED_VARIABLES`) is withheld by name, with why, in the manifest's `daily_withheld`: the run from nothing would run that cached build too, so a stale output there could not show. The report lists each.
 So a test that loses `external`, as one whose target starts its own servers from declared inputs does ([Test-result inputs and execution evidence](#test-result-inputs-and-execution-evidence)), joins the daily run with no other change; no tag selects it.
 
 The run from nothing.

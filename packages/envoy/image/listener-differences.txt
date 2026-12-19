@@ -1,0 +1,33 @@
+# The differences listener-contents.test.sh allows between the listener image this package builds
+# and testdata/listener.listing, the image packages/envoy/docker/Dockerfile built, each with its
+# reason. A line is `<section> <key> <reason>`: section config (key: a field), file (key: a path),
+# passwd or group (key: a name), package (key: <name>:<arch>), each key a pattern in which *
+# matches any characters; or version (key: <name>:<arch>), a package that differs in its version
+# alone, which also allows each of its files that differs in size and digest alone.
+version *:* the image installs the builds its package lock names (MODULE.bazel.lock, relocked weekly from snapshot.debian.org with each suite's security fixes), where the Dockerfile installed what deb.debian.org served the day it built, and it takes the lock's newer build of a closure package the base holds older (libc6, zlib1g and libzstd1 at the capture)
+config Healthcheck rules_oci's oci_image writes no healthcheck; each reader of the container's health gives its own (the compose files, host.Listener's container and envoy-watchdog.sh, the ECS task definitions)
+file /usr/local/bin/envoy-listener built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
+file /usr/local/bin/envoy-dispatch built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
+file /usr/local/bin/envoy-broker built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
+file /usr/local/bin/agent-secrets built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
+file /etc/shadow envoy's last password change is the day of the base's own root line, where useradd wrote the day it ran
+file /etc/ca-certificates.conf written by ca-certificates' install script, which rules_distroless runs no script of; the bundle is rules_distroless's cacerts
+file /etc/ssl/rds/global-bundle.pem the header comment above the certificates names packages/envoy/image as the image that copies it, where the capture's named docker/Dockerfile; TestRDSBundle holds the image's copy to the vendored file byte for byte
+file /srv/dispatch-web/index.html the web app is //packages/dispatch:web_dist, built with DISPATCH_BUILD=bazel where the Dockerfile's build took the clock, so the page names the entry chunk of that build; listener-contents.test.sh holds the app's files, owners and modes in number to the capture's
+file /srv/dispatch-web/assets/* the web app's chunks: the build value is in the entry chunk, and each chunk's name carries a hash of its content and its imports, so every chunk that reaches the entry has another name and content (the same count, owners and modes, case 1)
+file /srv/dispatch-web/source-maps/* the source maps of those chunks, named and written after them (the same count, owners and modes, case 1)
+file /etc/ssl/certs/*.pem update-ca-certificates' link of each certificate, which no install script writes here; programs read the bundle /etc/ssl/certs/ca-certificates.crt
+file /etc/ssl/certs/*.[0-9] update-ca-certificates' hash link of each certificate, which no install script writes here; programs read the bundle /etc/ssl/certs/ca-certificates.crt
+file /etc/ld.so.cache ldconfig's cache, which no install trigger refreshes here; the dynamic linker searches the library directories itself
+file /var/cache/ldconfig/aux-cache ldconfig's own cache, as /etc/ld.so.cache
+file /var/lib/dpkg/status written by dpkg_db from the lock's packages over the base's status, where dpkg wrote it
+file /var/lib/dpkg/status-old dpkg's copy of its previous status, which only a dpkg run writes; here the base's
+file /var/lib/dpkg/triggers/update-ca-certificates* the trigger state dpkg leaves after ca-certificates' install script
+file /var/cache/debconf/*.dat debconf's database, which ca-certificates' configuration script changed; here the base's
+file /var/cache/apt/archives* apt-get's download cache, which no apt-get run makes here
+file /var/lib/apt/extended_states apt's record of automatic installs, which no apt-get run writes here; here the base's
+file /var/log/apt/* apt's logs, which no apt-get run writes here
+file /var/log/dpkg.log dpkg's log, which no dpkg run writes here
+file /usr/share/doc/ca-certificates/examples/ca-certificates-local/debian/source a directory of ca-certificates whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)
+file /usr/share/doc/ca-certificates/examples/ca-certificates-local/local a directory of ca-certificates whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)
+file /usr/share/doc/openssl/HOWTO a directory of openssl whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)

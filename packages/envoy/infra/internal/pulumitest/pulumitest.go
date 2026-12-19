@@ -18,30 +18,24 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
-const localRun = "From the repository root, build the listener image, then the held-port image the " +
-	"live tests run on top of it, and fetch the docker provider plugin v" + DockerPluginVersion +
-	", whose address and SHA-256 the `pulumi-docker` row of .github/ci-tools.yaml pins. That fetch " +
-	"reads the row with .github/scripts/ci-tools.sh, which parses the manifest with python3 and " +
-	"PyYAML, so this machine needs both:\n" +
-	"  docker buildx build --load -t legion-envoy-smoke:local -f packages/envoy/docker/Dockerfile .\n" +
-	"  docker buildx build --load --build-arg BASE=legion-envoy-smoke:local " +
-	"-t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .\n" +
-	"  bash -c '. .github/scripts/ci-tools.sh && ci_tools_fetch pulumi-docker /tmp/" +
-	dockerPluginTarball + "'\n" +
-	"then, in packages/envoy/infra, with the pulumi CLI on PATH:\n" +
-	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
-	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
+const localRun = "From the repository root, load the held-port image, the listener image with " +
+	"host/heldportwrapper as its envoy-listener, and lay out the docker provider plugin v" +
+	DockerPluginVersion + ", whose address and SHA-256 the `pulumi-docker` row of " +
+	".github/ci-tools.yaml pins:\n" +
+	"  bazel run //packages/envoy/image:heldport_built_load\n" +
+	"  bazel build //bazel/tools:pulumi_docker\n" +
+	"then, in packages/envoy/infra, with the pulumi CLI on PATH and the plugin's directory " +
+	"(pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64, which the build prints):\n" +
+	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-built/packages/envoy/image:heldport " +
+	"ENVOY_INFRA_DOCKER_PLUGIN=<that directory> " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
-	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI, a test-x86_64 leg of " +
-	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
-	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
-	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test."
+	"-count=1 because go's test cache cannot see the image behind a fixed tag. Under Bazel, " +
+	"//packages/envoy/infra/host:host_pulumilive_test loads the image, lays out the plugin " +
+	"(the pulumi_docker tool) and runs the provider Bazel built."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -49,15 +43,11 @@ const localRun = "From the repository root, build the listener image, then the h
 // tarball CI fetches from the row is of the version this constant pins.
 const DockerPluginVersion = "4.11.0"
 
-// dockerPluginTarball is the linux/amd64 tarball of DockerPluginVersion, as the docker provider's
-// release names it.
-const dockerPluginTarball = "pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64.tar.gz"
-
 // HeldPortImage returns ENVOY_SMOKE_HELD_PORT_IMAGE, the already-built image a live test runs: the
-// smoke image with host/heldportwrapper as its envoy-listener, which serves on the socket HoldPort
-// holds for the container's port. Unset, it fails the test at once and prints the build commands:
-// a build inside go test spends the test's deadline (LEGION-361), so no live test ever builds an
-// image itself.
+// listener image with host/heldportwrapper as its envoy-listener, which serves on the socket
+// HoldPort holds for the container's port. Unset, it fails the test at once and prints the
+// commands that load it: a build inside go test spends the test's deadline (LEGION-361), so no
+// live test ever builds an image itself.
 func HeldPortImage(t testing.TB) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
@@ -67,33 +57,28 @@ func HeldPortImage(t testing.TB) string {
 	return image
 }
 
-// DockerPluginEnv names the docker provider plugin tarball, DockerPluginVersion for this machine's
-// platform, that the test binary installs into its own PULUMI_HOME. The live programs pin that
-// version, so the CLI loads it from there and never downloads a plugin itself.
+// DockerPluginEnv names the docker provider plugin, DockerPluginVersion for this machine's
+// platform, that the test binary installs into its own PULUMI_HOME: its release's tarball, or the
+// directory it is laid out in (the pulumi_docker tool's). The live programs pin that version, so
+// the CLI loads it from there and never downloads a plugin itself.
 const DockerPluginEnv = "ENVOY_INFRA_DOCKER_PLUGIN"
 
 var (
-	mainRuns   bool
-	homeOnce   sync.Once
-	home       string
-	homeErr    error
-	pluginOnce sync.Once
-	pluginDir  string
-	pluginErr  error
+	mainRuns bool
+	homeOnce sync.Once
+	home     string
+	homeErr  error
 )
 
-// Main runs the package's tests, then removes the PULUMI_HOME and the plugin build they shared,
-// and returns the exit code. A package whose tests use NewCLI or Plugin calls it from TestMain:
-// os.Exit(pulumitest.Main(m)).
+// Main runs the package's tests under cmdtest.Run, which removes the plugin build they shared,
+// then removes the PULUMI_HOME they shared, and returns the exit code. A package whose tests use
+// NewCLI or Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
-	code := m.Run()
-	for _, shared := range []struct{ what, dir string }{{"PULUMI_HOME", home}, {"plugin build", pluginDir}} {
-		if shared.dir == "" {
-			continue
-		}
-		if err := os.RemoveAll(shared.dir); err != nil {
-			fmt.Fprintf(os.Stderr, "remove the tests' %s %s: %v\n", shared.what, shared.dir, err)
+	code := cmdtest.Run(m.Run)
+	if home != "" {
+		if err := os.RemoveAll(home); err != nil {
+			fmt.Fprintf(os.Stderr, "remove the tests' PULUMI_HOME %s: %v\n", home, err)
 			if code == 0 {
 				code = 1
 			}
@@ -125,8 +110,8 @@ func pulumiHome(t testing.TB) string {
 }
 
 // newHome makes a temporary PULUMI_HOME and installs the docker plugin into it. It refuses a
-// tarball whose name is not of DockerPluginVersion before it makes anything, and returns the
-// directory even when the install fails, so Main removes it.
+// tarball or directory whose name is not of DockerPluginVersion before it makes anything, and
+// returns the directory even when the install fails, so Main removes it.
 func newHome() (string, error) {
 	tarball := os.Getenv(DockerPluginEnv)
 	if tarball == "" {
@@ -152,37 +137,18 @@ func newHome() (string, error) {
 // PluginName is the plugin binary's file name, which Pulumi looks for in a plugin directory.
 const PluginName = "pulumi-resource-envoy-infra"
 
-// Plugin returns the path of the plugin binary, built from this module on the test binary's first
-// call into a directory of its own, which Main removes. Every test gets that one build: a program
-// only reads the binary through its plugin path, and nothing writes beside it.
+// Plugin returns the path of the plugin binary, version 0.0.1, from cmdtest: under Bazel the one
+// //packages/envoy/infra:pulumi-resource-envoy-infra_live declares (ENVOY_TEST_BINARIES), and
+// elsewhere the host go's build of this module, made once per test binary. A program only reads
+// the binary through its plugin path, the directory it is alone in.
 func Plugin(t testing.TB) string {
 	t.Helper()
 	requireMain(t)
-	pluginOnce.Do(func() { pluginDir, pluginErr = buildPlugin() })
-	if pluginErr != nil {
-		t.Fatal(pluginErr)
-	}
-	return filepath.Join(pluginDir, PluginName)
-}
-
-// buildPlugin builds the plugin into a temporary directory. It returns the directory even when
-// the build fails, so Main removes it. The build runs in the checkout's directory of the test's
-// package (testcheckout): under Bazel the working directory is the runfiles tree, whose links
-// go:embed refuses.
-func buildPlugin() (string, error) {
-	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
-	if err != nil {
-		return "", fmt.Errorf("make the plugin's directory: %w", err)
-	}
-	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
-		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
-	if build.Dir, err = testcheckout.Find(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %w", err)
-	}
-	if out, err := build.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
-	}
-	return dir, nil
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:   PluginName,
+		Target: "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra",
+		Flags:  []string{"-ldflags", "-X main.version=0.0.1"},
+	})
 }
 
 // CLI runs pulumi in one directory, on a file backend of its own.

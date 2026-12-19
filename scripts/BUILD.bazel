@@ -232,8 +232,8 @@ filegroup(
 
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
-# pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
+# pack writes into its manifest (daemon-contract.sh); the image build that copies them too
+# (//packages/daemon:worker_image).
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -481,8 +481,9 @@ filegroup(
 )
 
 # The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
-# notices check runs (//.github/scripts:go_release_notices).
+# //packages/envoy:merge_window_image), the notices the listener image assembles
+# (//packages/envoy/image:third_party_notices), and the notices script the notices check runs
+# (//.github/scripts:go_release_notices).
 # keep
 exports_files(
     [
@@ -494,6 +495,7 @@ exports_files(
         "//bazel/image:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy/image:__pkg__",
     ],
 )
 

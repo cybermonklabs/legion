@@ -470,11 +470,9 @@ REACH = (
     *BUILT_IMAGES,
     # The oci.pull calls, which fetch the images a requires-docker test loads.
     "MODULE.bazel",
-    "packages/envoy/docker/Dockerfile",
     # The merge window worker's image, which //packages/envoy:merge_window_image builds in a
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
-    "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -1459,7 +1457,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
             if left:
                 # Each variable left is one the Dockerfile declares with no default anywhere.
                 # Whoever runs the build passes it with --build-arg, so this FROM names no image
-                # to read (packages/envoy/infra/host/heldportwrapper/Dockerfile is that case).
+                # to read.
                 continue
             if resolved.lower() in stages:
                 continue

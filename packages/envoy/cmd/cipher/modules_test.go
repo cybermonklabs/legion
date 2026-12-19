@@ -143,7 +143,7 @@ var agentSecretsModulesWithoutAWS = []string{
 
 // brokerModules is every module the broker binary links, read as agentSecretsModules is, from
 // the broker built with CGO_ENABLED=0 for linux, the one GOOS its image runs
-// (packages/envoy/docker/Dockerfile).
+// (packages/envoy/image builds it as a pure go_binary).
 var brokerModules = []string{
 	"authelia.com/provider/oauth2",
 	"cloud.google.com/go/auth",

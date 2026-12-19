@@ -136,7 +136,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
-    "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/docker" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -210,7 +210,11 @@ jobs:
     steps:
       - run: echo the build no fixture runs
 YAML
+  # A Go build stage on the golang row, which the rule 6 and rule 7 cases move, and the image's
+  # own stage.
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
 YAML
@@ -218,20 +222,11 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
-  cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
-FROM $REGISTRY@$GOLANG AS build
-RUN go build ./...
-FROM build
-YAML
   # The merge window worker's image: a Go build stage on the golang row and a runtime stage.
   cat > "$root/packages/envoy/docker/merge-window.Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM $REGISTRY@$NATS
-YAML
-  cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
-ARG BASE
-FROM ${BASE} AS base
 YAML
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
 ARG GO_VERSION=1.25.0
@@ -1007,12 +1002,12 @@ echo "case: rule 6 — a FROM whose digest no row holds"
 # row. A FROM on a digest no row holds says no release, so it would build with one no check read:
 # the package still serves the Go 1.27.1 copy whose row #2811 deleted.
 root=$(fixture from-digest-unknown)
-sed -i "s|$GOLANG|$UNKNOWN|" "$root/packages/envoy/docker/Dockerfile"
+sed -i "s|$GOLANG|$UNKNOWN|" "$root/$PGVECTOR_DOCKERFILE"
 run_check tree "$root"
 check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
 check "says which checks read the row" \
   "$(contains "$out" "this FROM names a digest no row of .github/ci-images.yaml holds")"
-check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+check "and the line of the FROM" "$(contains "$out" "$PGVECTOR_DOCKERFILE:1:")"
 
 echo "case: the merge window worker's Dockerfile is in CI's reach"
 # //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
@@ -1039,7 +1034,7 @@ for variant in moved-early left-behind moved-together; do
     left-behind) from=$GOLANG arg=1.26.3 copies=1.25.0 ;;
     moved-together) from=$GOLANG_NEXT arg=1.26.3 copies= ;;
   esac
-  sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/Dockerfile"
+  sed -i "s|$GOLANG|$from|" "$root/$PGVECTOR_DOCKERFILE"
   if [ "$variant" = moved-together ]; then
     sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
   fi
@@ -1053,7 +1048,7 @@ for variant in moved-early left-behind moved-together; do
   check "$variant: names the row and the Go it copies" \
     "$(contains "$out" "the row for docker.io/library/golang:$copies-alpine on line .*, which copies Go $copies-alpine")"
   check "$variant: and the ARG it disagrees with" "$(contains "$out" "pins ARG GO_VERSION=$arg")"
-  check "$variant: and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+  check "$variant: and the line of the FROM" "$(contains "$out" "$PGVECTOR_DOCKERFILE:1:")"
 done
 
 # Rule 7 reads a FROM alone: a stage builds with its row's Go. A job's container outside a
@@ -1063,13 +1058,13 @@ done
 for variant in container-on-kept-row from-on-kept-row; do
   root=$(fixture "golang-$variant")
   golang_next_row "$root"
-  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
+  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/$PGVECTOR_DOCKERFILE" \
     "$root/packages/envoy/docker/merge-window.Dockerfile"
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
   if [ "$variant" = container-on-kept-row ]; then
     browser_job "$root" "$GOLANG"
   else
-    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/packages/envoy/docker/Dockerfile"
+    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/$PGVECTOR_DOCKERFILE"
   fi
   run_check tree "$root"
   case "$variant" in
@@ -1080,7 +1075,7 @@ for variant in container-on-kept-row from-on-kept-row; do
     from-on-kept-row)
       check "a FROM on the golang row the ARG left fails" "$(is "$status" 1)"
       check "naming the row and the ARG" \
-        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
+        "$(contains "$out" "$PGVECTOR_DOCKERFILE:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
       ;;
   esac
 done
@@ -1098,7 +1093,7 @@ cat >> "$root/.github/ci-images.yaml" <<YAML
     tag: golang-1.26.3-alpine-5f607182
     digest: $GOLANG_NEXT
 YAML
-sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
+sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/$PGVECTOR_DOCKERFILE"
 run_check tree "$root"
 check "a FROM on the short-spelled other golang row fails" "$(is "$status" 1)"
 check "names that row and the Go it copies" \
@@ -1593,7 +1588,7 @@ check "rejects the expression as an unreadable image" \
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
-cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
 FROM ${NOT_AN_ARG} AS build
 YAML
 run_check tree "$root"
@@ -1607,7 +1602,7 @@ echo "case: a FROM on an ARG whose default is a third-party image"
 # (`ARG BUN_VERSION=1.4.4` with `FROM oven/bun:${BUN_VERSION}`), so it is the shape a return to a
 # third-party registry takes.
 root=$(fixture from-arg-default)
-cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
 ARG BASE_IMAGE=docker.io/library/debian:trixie-slim
 FROM ${BASE_IMAGE} AS build
 YAML
@@ -1620,11 +1615,22 @@ echo "case: FROM scratch, the empty base, which pulls nothing"
 # reference. merge-window.Dockerfile starts such a stage, which a build replaces with a named
 # context of the stage's name.
 root=$(fixture from-scratch)
-cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
+cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
 FROM scratch AS empty
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM build
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a FROM on an ARG with no default, which the build passes"
+# A FROM whose variable the Dockerfile declares with no default names no image this check can
+# read: whoever runs the build passes it with --build-arg.
+root=$(fixture from-arg-no-default)
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
+ARG BASE
+FROM ${BASE} AS base
 YAML
 run_check tree "$root"
 check "passes" "$(is "$status" 0)"

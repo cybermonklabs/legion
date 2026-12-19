@@ -27,7 +27,7 @@ const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 // binary there loads it, holds none of its certificates, while a pool made from the bundle holds
 // all of them. A bundle copied under /etc/ssl/certs, which crypto/x509 reads file by file, would
 // make every binary in the image trust each RDS CA for every TLS connection. The probe is a small
-// static program (systemroots) built here for the image's architecture, which is this host's.
+// static program (systemroots) for the image's architecture, which is this host's.
 func TestRDSBundle(t *testing.T) {
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
@@ -35,11 +35,7 @@ func TestRDSBundle(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	probe := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   "systemroots",
-		Target: "./systemroots",
-		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
-	})
+	probe := cmdtest.BuildCommand(t, systemrootsCommand())
 
 	container, err := testcontainers.Run(ctx, image,
 		testcontainers.WithEntrypoint("sleep", "300"),
@@ -92,4 +88,15 @@ func TestRDSBundle(t *testing.T) {
 	if system != 0 {
 		t.Fatalf("Go's system root pool in the image holds %d of the RDS bundle's %d certificates: every binary there trusts them for every TLS connection", system, total)
 	}
+}
+
+// systemrootsCommand is the probe's build: under Bazel the declared go_binary, pure Go
+// (ENVOY_TEST_BINARIES, which refuses an environment beside it); elsewhere the host go builds it
+// static, for linux and this host's architecture.
+func systemrootsCommand() cmdtest.Command {
+	command := cmdtest.Command{Name: "systemroots", Target: "./systemroots"}
+	if _, declared := os.LookupEnv("ENVOY_TEST_BINARIES"); !declared {
+		command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	}
+	return command
 }

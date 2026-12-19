@@ -5,13 +5,14 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/sh:defs.bzl", "built_image_tag", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests and images of other packages read, each named in the data of that test or the
+# srcs of that image's layer.
 # keep
 exports_files(
     [
@@ -19,6 +20,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/image:__pkg__",
         "//packages/envoy/infra/aws:__pkg__",
         "//packages/envoy/internal/cipher/config:__pkg__",
         "//packages/envoy/internal/smoke:__pkg__",
@@ -59,14 +61,11 @@ exports_files(
     ],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
 # that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
+    ["docker/merge-window.Dockerfile"],
     visibility = [
         "//.github/scripts:__pkg__",
     ],
@@ -133,6 +132,7 @@ filegroup(
         "//packages/envoy/going/chips:all_files",
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/httpoutage:all_files",
+        "//packages/envoy/image:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
@@ -581,6 +581,7 @@ filegroup(
         "//packages/envoy/going/chips:context_files",
         "//packages/envoy/going/goingtest:context_files",
         "//packages/envoy/httpoutage:context_files",
+        "//packages/envoy/image:context_files",
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
         "//packages/envoy/infra/aws/rendering:context_files",
@@ -969,10 +970,8 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and
-# @go_module_proxy_envoy and @go_module_proxy_envoy_infra (MODULE.bazel), the trees of the modules
-# this module, and envoy-infra through its replace, build with.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -981,21 +980,14 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
-        "@go_module_proxy_envoy//:__pkg__",
-        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the two
-# module trees above.
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
-    visibility = [
-        "//:__pkg__",
-        "@go_module_proxy_envoy//:__pkg__",
-        "@go_module_proxy_envoy_infra//:__pkg__",
-    ],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
@@ -1084,109 +1076,20 @@ harness_test(
     data = ["merge-window-image.sh"],
 )
 
-# Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
-# runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
-# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
-# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
-# //packages/envoy:smoke_image_notices, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree, and
-# the two module trees the build stage reads as its go-licenses-modules and go-modules contexts
-# (@go_module_proxy_go_licenses and @go_module_proxy_envoy, MODULE.bazel), with GOPROXY=off, so
-# the build's go-licenses build and `go mod download` read no module proxy; go.sum keeps them off
-# the checksum database in readonly mode, and GOSUMDB=off keeps any later go command off it too.
-# Each tree is a Bazel action, cached remotely; on a cache miss it downloads its modules from
-# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The web stage's
-# installs, the runtime stage's packages and the base images still come from the network:
-# requires-network.
+# Job test-x86_64: "List the image's third-party notices": smoke-image-notices.sh lists both
+# notices files in the listener image and prints the section of the Go notices that names
+# ce-noslop, and fails naming a missing file or the missing ce-noslop line. with-tools.sh loads the
+# image this tree builds into the test's Docker under the tag its loader's label gives, which the
+# check takes as its argument, so a change to an input of the image reaches this check.
 # keep
-step_test(
-    name = "smoke_image",
-    timeout = "eternal",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
-        "$${ENVOY_SMOKE_IMAGE}",
-        "--build-arg",
-        "GOPROXY=off",
-        "--build-arg",
-        "GOSUMDB=off",
-        "--build-context",
-        "go-licenses-modules=$${TEST_SRCDIR}/$${ENVOY_GO_LICENSES_MODULES}",
-        "--build-context",
-        "go-modules=$${TEST_SRCDIR}/$${ENVOY_GO_MODULES}",
-        "--file",
-        "packages/envoy/docker/Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/Dockerfile",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
-        "//:.dockerignore",
-        # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:all_files",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-        "@go_module_proxy_envoy//:proxy",
-        "@go_module_proxy_go_licenses//:proxy",
-    ],
-    deadline = 1200,
-    env = {
-        "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
-        "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
-    },
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
-)
-
-# Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
-# image built: smoke-image-notices.sh lists both notices files in the image and prints the section
-# of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
-# line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
-# (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
-# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
-# target beside it builds the same inputs under the same tag, so either image it reads is this
-# commit's. Its data hold the image target, so a change to an input of the image reaches this check
-# too.
-# keep
-step_test(
+tool_harness_test(
     name = "smoke_image_notices",
-    timeout = "moderate",
-    command = [
-        "bash",
-        "packages/envoy/smoke-image-notices.sh",
-        "$${ENVOY_SMOKE_IMAGE}",
-    ],
-    data = [
-        "smoke-image-notices.sh",
-        ":smoke_image",
-    ],
+    src = "smoke-image-notices.sh",
+    args = [built_image_tag("//packages/envoy/image:listener_built_load")],
     deadline = 120,
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
+    images = ["//packages/envoy/image:listener_built_load"],
     tags = [
-        "no-sandbox",
+        "requires-docker",
         "x86_64",
     ],
 )
@@ -3032,6 +2935,10 @@ go_srcs(
         "//packages/envoy/going/chips",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/image:agent-secrets",
+        "//packages/envoy/image:envoy-broker",
+        "//packages/envoy/image:envoy-dispatch",
+        "//packages/envoy/image:envoy-listener",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
@@ -3449,6 +3356,7 @@ filegroup(
         "//packages/envoy/going/chips:go_files",
         "//packages/envoy/going/goingtest:go_files",
         "//packages/envoy/httpoutage:go_files",
+        "//packages/envoy/image:go_files",
         "//packages/envoy/internal/alonetest:go_files",
         "//packages/envoy/internal/buildversion:go_files",
         "//packages/envoy/internal/bus:go_files",

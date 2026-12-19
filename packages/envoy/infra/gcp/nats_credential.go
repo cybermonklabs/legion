@@ -67,7 +67,7 @@ const natsSeedPath = natsCredentialDir + "/" + natsSeedFile
 // file") and %a is the octal mode with no leading zero. It reads no file's content, sets no shell
 // option, and ends in exit 0 whatever stat answered, so the container always succeeds and never
 // holds its pod: it reports, and the reader's own check of the file decides. The envoy image's
-// last stage, debian:bookworm-slim, holds sh (dash), stat and id (packages/envoy/docker/Dockerfile).
+// base, debian:bookworm-slim, holds sh (dash), stat and id (packages/envoy/image).
 const seedStatScript = `printf 'seed-stat reader uid=%s groups=%s\n' "$(id -u)" "$(id -G)"; ` +
 	`for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' "$path" 2>/dev/null || printf 'seed-stat path=%s stat=failed\n' "$path"; done; exit 0`
 

@@ -10,9 +10,8 @@
 # <directory>, the script writes; <output> the declared directory it goes to; <files> a file
 # listing every declared input, one path from the execution root a line.
 #
-# The script runs on the Bun runtime (`bun --bun run`), and `node` on PATH is the same Bun, as in
-# the image build of the web app (packages/envoy/docker/Dockerfile builds it in the oven/bun image,
-# whose `node` is a link to bun): a Node from the host would be an input no key holds.
+# The script runs on the Bun runtime (`bun --bun run`), and `node` on PATH is the same Bun: a Node
+# from the host would be an input no key holds.
 #
 # The install is published inside the copy: a bundler resolves each module to its real path and
 # writes that path, relative to the root, into the build (Vite's source maps), so an install

@@ -7,8 +7,10 @@ go_library(
     visibility = ["//visibility:private"],
 )
 
+# Pure Go, so the probe runs in the image whatever C library the machine that built it has.
 go_binary(
     name = "systemroots",
     embed = [":systemroots_lib"],
+    pure = "on",
     visibility = ["//packages/envoy:__subpackages__"],
 )

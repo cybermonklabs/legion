@@ -118,7 +118,8 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
-    visibility = ["//visibility:private"],
+    # //packages/envoy/image links it into the listener image, as the release builds it.
+    visibility = ["//packages/envoy/image:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
