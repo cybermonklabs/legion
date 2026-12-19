@@ -32,7 +32,12 @@ which a separate sweep reads). It reads:
   Python    *.py: list and tuple literals that hold "go", "test" or "go", "vet", with cwd=;
   Bazel     BUILD.bazel and *.bzl: each list of strings (with_tools_test's args, step_test's
             command, run in its directory =) read as argv, and each string, + concatenation
-            included, that a list holds or an = assigns, read as a shell line ($$ is Bazel's $).
+            included, that a list holds or an = assigns, read as a shell line ($$ is Bazel's $);
+  go_vet    BUILD.bazel: each go_vet and go_vet_test call (bazel/go/vet.bzl), whose nogo vet runs
+            no go command but builds under each tag set of its variants: each set, but a
+            darwin_arm64 one, read as a go vet of the file's module whose -tags value is the set,
+            split at commas as vet.bzl's transition splits it, at the set's line, its text the
+            call's target, platform and set (go_vet nogo_moto variant host "moto,testhooks").
 
 Shell is tokenized (source_tokens.py) as bash does for this purpose: quotes (a quoted string is one
 word), backslash escapes and backslash-newline, # comments at a word start, $(...), backticks and
@@ -135,14 +140,27 @@ whose text is the command exactly, as the check prints it before the cut; in a B
 is written in), is the command field. One that excuses no command is stale and one that excuses
 another number than its count fails, as does a line that is no such exception.
 
+A go_vet's tag sets are judged so too: each set of the Envoy module's go_vet targets holds
+testhooks, and an exception excuses one by its go_vet's target. So the one untagged vet on the
+legs' own platform, the production build's (nogo_linux's ""), is an exception of count 1, and a
+second untagged set, in nogo_linux or in another go_vet, fails. A darwin_arm64 set is not read:
+go_build_tags.py derives those sets from the module's build constraints, the production build's
+among them, and the go_vet's <name>_tag_sets fails once the module's files change them. Judging
+the sets that are there cannot see a target that is gone, so where the Envoy module's go_vet
+targets have a set the check reads, one of them must be nogo_linux_testhooks, the vet of the build
+each test of the module makes, on the legs' own platform; where none is, the check fails, naming
+it ("missing"). A variants value, platform or set that is no literal dict, string or list of
+strings reads as tags the check cannot read, which lack testhooks.
+
 It does not read: a go command a variable it does not see assigned or another file names ("$GO"
 test; a script whose callers in other files give its directory), exec.Command("go", args...) and
 other argv built at run time, shell lines in JS, Go or Python string data that no bash -c argv
 holds, a cd in a shell function's body (which holds after each call of the function), Dockerfiles,
 .bazelrc, JSON other than package.json and the models manifest, a GOFLAGS exported by an earlier
 command or a job's env, a reassignment or guarded assignment of a flag variable whose words pass no
--tags (flags=(-tags testhooks), then a guarded flags=(-short), passes), and prose (*.md, *.txt,
-comments). It credits an append in a subshell, in a function body no call reaches, or in a for
+-tags (flags=(-tags testhooks), then a guarded flags=(-short), passes), a go_vet call in a .bzl
+file (a macro's, whose package is its caller's), and prose (*.md, *.txt, comments). It credits an
+append in a subshell, in a function body no call reaches, or in a for
 body over a list that may be empty, and does not read an append that a shell function written
 above the array makes (a function's body is read where it is written), an in-place change of one
 element (cmd[2]=e2e, which it reads as a plain assignment of the whole array), the appends of an
@@ -172,7 +190,9 @@ same parser and the module rules of REV's go.mod directories, and pairs each com
 that the check holds to testhooks, its module envoy or unknown, with the same command at REV: an
 unknown module may be the Envoy module, and the other modules' tags are their own. A command's key
 is its path and its words with its tags taken out (-tags X and --tags X, a -tags=X word, a GOFLAGS
--tags=X part, the argv "-tags", X pair and a "-tags=X" element), its whitespace collapsed. Where a
+-tags=X part, the argv "-tags", X pair and a "-tags=X" element), its whitespace collapsed; a go_vet
+set's is its path, its target and its platform, so a set that loses its feature tag fails as such
+a loss (go_vet nogo_moto variant host "testhooks": lost moto). Where a
 key occurs more than once in a file, its commands pair so that as many as can keep all their tags
 at REV do (a maximum bipartite matching, by augmenting paths), and those left then pair in order of
 their lines; a command left over has no pair. A pair fails where its tags at REV, less testhooks,
@@ -185,9 +205,10 @@ it could not read, those whose tags in the tree it could not read, and the failu
 failure, 2 on a usage error or a REV git cannot read.
 
 Output: one line per failure, FAIL <path>:<line>: <the command, cut to 160 characters>: tags <the
--tags value go applies, or none>: <lacks testhooks | module unknown>, and a summary line of the
-commands read, the envoy commands, the exceptions used and the failures. Exit 1 on any failure, 2
-on a usage error.
+-tags value go applies, or none>: <lacks testhooks | module unknown>, a missing nogo_linux_testhooks
+as FAIL <path>:0: go_vet nogo_linux_testhooks: missing: ..., at the first file that holds a set of
+the module's go_vet targets, and a summary line of the commands read (each go_vet set one), the
+envoy commands, the exceptions used and the failures. Exit 1 on any failure, 2 on a usage error.
 """
 
 import argparse
@@ -209,6 +230,13 @@ FIXED_MODULES = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 NO_MODULE = ""
 EXCEPTIONS_PATH = ".github/scripts/envoy-test-tags-exceptions.txt"
 MODELS_MANIFEST = "tests/models/manifest.json"
+# The rules of bazel/go/vet.bzl whose calls name the tag sets their nogo vets build under, as data.
+VET_RULES = ("go_vet", "go_vet_test")
+VET_CALL = re.compile(r"(?<![\w.])go_vet(?:_test)?\s*\(")
+# The vet of the build each test of the Envoy module makes, on the legs' own platform.
+TESTHOOKS_VET = "nogo_linux_testhooks"
+# The platform whose go_vet sets go_build_tags.py derives, which the go_vet's <name>_tag_sets holds.
+DERIVED_PLATFORM = "darwin_arm64"
 
 SKIP = re.compile(
     r"(?:^|/)(?:\.changes|pinned|node_modules|testdata)/|^docs/(?:plans|solutions|superpowers)/|\.(?:md|txt)$"
@@ -1283,13 +1311,14 @@ def applied(cmdline, goflags):
 
 class Found:
     """A go test or vet the check read: its line, its text, the -tags value go applies to it (None
-    where it passes none), its modules, its key in --base, and, in a Bazel file, the target or
-    macro that holds it."""
+    where it passes none), its modules, its key in --base, in a Bazel file the target or macro
+    that holds it, and whether it is a tag set of a go_vet's variants."""
 
-    __slots__ = ("line", "text", "value", "modules", "key", "target")
+    __slots__ = ("line", "text", "value", "modules", "key", "target", "vet")
 
-    def __init__(self, line, text, value, modules, key, target=None):
+    def __init__(self, line, text, value, modules, key, target=None, vet=False):
         self.line, self.text, self.value, self.modules, self.key, self.target = line, text, value, modules, key, target
+        self.vet = vet
 
     @property
     def tags(self):
@@ -1769,6 +1798,54 @@ def bazel_invocations(path, text, modules):
         for f in sub.invocations():
             f.target = target
             yield f
+    if os.path.basename(path) == "BUILD.bazel":
+        yield from vet_sets(path, tk, modules)
+
+
+def vet_sets(path, tk, modules):
+    """The Found of each tag set of the variants of a BUILD.bazel file's go_vet and go_vet_test
+    calls, but DERIVED_PLATFORM's: a go vet of the file's module whose -tags value is the set,
+    split at commas as vet.bzl's transition splits it. A variants value, platform or set that is no
+    literal dict, string or list of strings reads as tags the check cannot read."""
+    found = modules.location(path)
+
+    def unread(x, y, label, key, target):
+        arg = element_arg(tk, x, y)
+        return Found(arg.line, f"{label} {arg.text}", TagValue(arg.text, False, None), found, key, target, vet=True)
+
+    for c in range(1, len(tk.toks)):
+        if not (tk.is_op(c, "(") and tk.toks[c - 1][0] == "name" and tk.toks[c - 1][1] in VET_RULES):
+            continue
+        for a, b in tk.elements(c):
+            if not (b - a > 2 and tk.toks[a][:2] == ("name", "variants") and tk.is_op(a + 1, "=")):
+                continue
+            target = bazel_target(tk, a)
+            call = f"{tk.toks[c - 1][1]} {target}"
+            d = a + 2
+            if not (tk.is_op(d, "{") and tk.match[d] == b - 1):
+                yield unread(d, b, f"{call} variants", (target, None), target)
+                continue
+            for x, y in tk.elements(d):
+                colon = next((k for k in range(x, y) if tk.parent[k] == d and tk.is_op(k, ":")), y)
+                if colon in (x, y, y - 1):
+                    yield unread(x, y, f"{call} variants", (target, None), target)
+                    continue
+                platform = element_arg(tk, x, colon)
+                if platform.lit == DERIVED_PLATFORM:
+                    continue
+                label, key = f"{call} variant {platform.text}", (target, platform.text)
+                v = colon + 1
+                if not (tk.is_op(v, "[") and tk.match[v] == y - 1):
+                    yield unread(v, y, label, key, target)
+                    continue
+                for s, e in tk.elements(v):
+                    arg = element_arg(tk, s, e)
+                    if arg.lit is None:
+                        yield unread(s, e, label, key, target)
+                        continue
+                    tags = [t for t in arg.lit.split(",") if t]
+                    value = TagValue(arg.lit, "testhooks" in tags, frozenset(tags)) if tags else None
+                    yield Found(arg.line, f'{label} "{arg.lit}"', value, found, key, target, vet=True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1901,7 +1978,7 @@ def invocations_of(path, kind, text, modules):
     """The Found of each go test or vet of one file."""
     if kind == "models":
         return models_invocations(path, text, modules)
-    if not (GO_WORD.search(text) and SUB_WORD.search(text)):
+    if not (GO_WORD.search(text) and SUB_WORD.search(text)) and not (kind == "bazel" and VET_CALL.search(text)):
         return []
     if kind == "sh":
         unit = ShellUnit(path, modules, self_dir=os.path.dirname(path))
@@ -2068,11 +2145,25 @@ def evaluate(found, exceptions):
     return failures, commands, envoy
 
 
+def missing_vet(found):
+    """[the failure of a missing TESTHOOKS_VET] where the Envoy module's go_vet targets have a tag
+    set the check reads and none of them is TESTHOOKS_VET, named at the first file that holds one;
+    else []. Judging the sets that are there cannot see a target that is gone."""
+    vets = [(path, f.target) for path, commands in found for f in commands if f.vet and ENVOY in f.modules]
+    if not vets or any(target == TESTHOOKS_VET for _, target in vets):
+        return []
+    note = (
+        f"go_vet {TESTHOOKS_VET}: missing: the Envoy module's go_vet targets hold no tag set of it, "
+        "and it vets the build each test of the module makes"
+    )
+    return [Failure(vets[0][0], 0, note=note)]
+
+
 def check(root, files, modules):
     exceptions, malformed = load_exceptions(root)
     found, unreadable = read_tree(root, files, modules)
     failures, commands, envoy = evaluate(found, exceptions)
-    failures = malformed + unreadable + failures
+    failures = malformed + unreadable + failures + missing_vet(found)
     used = sum(1 for x in exceptions if x.used)
     for failure in failures:
         print(failure)

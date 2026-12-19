@@ -2,9 +2,10 @@
 # <path><TAB><command><TAB><count><TAB><reason>.
 # Each excuses the failing go test or go vet commands at that exact path whose text is the command
 # exactly as the check prints it before its cut (in a BUILD.bazel or .bzl file, the name of the
-# target, else the macro, that holds the command), and count is how many it excuses: an envoy
-# command without testhooks, or one whose module the check cannot read. An entry that excuses no
-# command fails the check as stale, and one that excuses another number than its count fails too.
+# target, else the macro, that holds the command; a go_vet's tag set is such a command, named by its
+# go_vet's target), and count is how many it excuses: an envoy command without testhooks, or one
+# whose module the check cannot read. An entry that excuses no command fails the check as stale,
+# and one that excuses another number than its count fails too.
 #
 # The daemon (packages/daemon) and infra (packages/envoy/infra) modules need no entry where a
 # command names their directory, nor does a Go or Python file of a module other than the Envoy
@@ -15,6 +16,7 @@
 
 # The production actions, untagged by design.
 packages/envoy/scripts/production-unit.sh	env -u TEST_SRCDIR -u TEST_WORKSPACE -u TEST_TARGET go test -count=1 -json -run "^(${tests[*]})\$" "$dir"	1	The production unit (//packages/envoy:production_unit) runs, untagged, each top-level test that only the build without testhooks compiles; testhooks would leave those tests out.
+packages/envoy/BUILD.bazel	nogo_linux	1	//packages/envoy:nogo_linux's one variant, the host's untagged set, is the nogo vet of the production build, which no test of the module builds; //packages/envoy:nogo_linux_testhooks vets the same packages with testhooks.
 
 # Throwaway modules a test or a fixture script writes, which are not the envoy module.
 packages/envoy/cmd/spec-check/citations_test.go	go test -count=1 -run ^$ ./a	1	The test builds ./a in the throwaway module it writes beside its fixture repository.

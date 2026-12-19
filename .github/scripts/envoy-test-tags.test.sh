@@ -15,9 +15,12 @@
 # the array; a command that expands an array holding a go test reads as a call of it, and another
 # assignment of such an array is read where it is made; arrays that expand one another in a cycle
 # are solved once; the committed exception list parses; fixture copies of five fixes of the tree
-# pass with each fix and fail, named at the reverted line, without it; and --base, over a fixture
-# git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
-# none it can read, that lost a feature tag it had at the base, and on no other.
+# pass with each fix and fail, named at the reverted line, without it; fixture copies of the tree's
+# go_vet targets pass, and fail, named by target and variant, on a host set without testhooks but
+# nogo_linux's one untagged set, which the committed exception excuses, and on nogo_linux_testhooks
+# deleted; and --base, over a fixture git repository of a base commit and a head commit, fails on a
+# command, of the Envoy module or of none it can read, or a go_vet set, that lost a feature tag it
+# had at the base, and on no other.
 #
 # Run from anywhere: .github/scripts/envoy-test-tags.test.sh
 # CI runs it as //.github/scripts:envoy_test_tags_test, in a test leg of ci.yaml.
@@ -924,6 +927,162 @@ check "an import path that is a flag's value is no package argument" \
 check "a with_tools_test's args read the same" \
   "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:3: go vet ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
 check "those 11 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 11)"
+
+# The go_vet target that vets the Envoy module's test hooks' build, as vet_targets writes it.
+testhooks_vet='go_vet(
+    name = "nogo_linux_testhooks",
+    data = ["//packages/envoy/internal/bus:bus_test_vet"],
+    libraries = ["//packages/envoy/internal/bus"],
+    scope = ["..."],
+    variants = {"host": ["testhooks"]},
+)'
+
+# vet_targets <root>: fixture copies of the go_vet targets of the tree, each with its variants as
+# the tree holds them (packages/envoy's, the daemon module's), and the committed exception of
+# nogo_linux, the production build's vet.
+vet_targets() {
+  local root=$1
+  put "$root/packages/envoy/BUILD.bazel" <<BZL
+load("//bazel/go:vet.bzl", "go_vet")
+
+go_vet(
+    name = "nogo_linux",
+    data = ["//packages/envoy/internal/bus:bus_test_vet"],
+    libraries = ["//packages/envoy/internal/bus"],
+    scope = ["..."],
+    twins = "race_or_tagged",
+    variants = {"host": [""]},
+)
+
+$testhooks_vet
+
+go_vet(
+    name = "nogo_darwin",
+    data = ["//packages/envoy/internal/bus:bus_test_vet"],
+    libraries = ["//packages/envoy/internal/bus"],
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": [
+            "e2e,moto,testhooks",
+            "e2e,moto",
+        ],
+    },
+)
+
+go_vet(
+    name = "nogo_modellive",
+    data = ["//packages/envoy/agentloop:agentloop_test_vet"],
+    libraries = ["//packages/envoy/agentloop"],
+    scope = ["agentloop"],
+    variants = {"host": ["modellive,testhooks"]},
+)
+
+go_vet(
+    name = "nogo_moto",
+    data = ["//packages/envoy/cmd/cipher:cipher_test_vet"],
+    libraries = ["//packages/envoy/cmd/cipher"],
+    scope = ["cmd/cipher"],
+    variants = {"host": ["moto,testhooks"]},
+)
+
+go_vet(
+    name = "nogo_cipher_no",
+    data = ["//packages/envoy/cmd/cipher:cipher_test_vet"],
+    libraries = ["//packages/envoy/cmd/cipher"],
+    scope = ["cmd/cipher"],
+    variants = {
+        "host": [
+            "cipher_no_github,testhooks",
+            "cipher_no_google,testhooks",
+            "cipher_no_kubernetes,testhooks",
+        ],
+    },
+)
+BZL
+  put "$root/packages/daemon/BUILD.bazel" <<'BZL'
+go_vet(
+    name = "nogo",
+    libraries = ["//packages/daemon/internal/api"],
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": ["e2e"],
+        "host": ["e2e"],
+    },
+)
+BZL
+  grep $'^packages/envoy/BUILD.bazel\tnogo_linux\t' "$script_dir/envoy-test-tags-exceptions.txt" \
+    > "$root/.github/scripts/envoy-test-tags-exceptions.txt"
+}
+
+# vet_control <name> <text> <changed text>: the check over the go_vet targets with the text changed;
+# its output in $out, its exit in $status.
+vet_control() {
+  local root
+  root=$(tree "$1")
+  vet_targets "$root"
+  revert "$root/packages/envoy/BUILD.bazel" "$2" "$3"
+  run_check "$root"
+}
+
+echo "case: a go_vet's tag sets read as go vets of its module: each holds testhooks but nogo_linux's untagged set, and nogo_linux_testhooks is there"
+root=$(tree vets)
+vet_targets "$root"
+run_check "$root"
+check "the go_vet targets as the tree holds them pass, the committed exception excusing nogo_linux's untagged set" \
+  "$(is "$status $(grep -c '^FAIL' <<<"$out" || true)" "0 0")"
+check "each host set is a command, the darwin_arm64 sets none, and the daemon module's e2e set is its own" \
+  "$(contains "$out" '^envoy_test_tags: 8 commands read, 7 envoy commands, 1 of 1 exceptions used, 0 failures$')"
+vet_control vet-testhooks-dropped '"host": ["testhooks"]' '"host": [""]'
+check "nogo_linux_testhooks's variant without testhooks fails, naming the target and the variant, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL packages/envoy/BUILD.bazel:17: go_vet nogo_linux_testhooks variant host "": tags none: lacks testhooks')"
+vet_control vet-testhooks-deleted "$testhooks_vet" ''
+check "nogo_linux_testhooks deleted fails as missing, named, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" "FAIL packages/envoy/BUILD.bazel:0: go_vet nogo_linux_testhooks: missing: the Envoy module's go_vet targets hold no tag set of it, and it vets the build each test of the module makes")"
+root=$(tree vet-second-untagged)
+vet_targets "$root"
+cat >> "$root/packages/envoy/BUILD.bazel" <<'BZL'
+
+go_vet(
+    name = "nogo_linux_race",
+    libraries = ["//packages/envoy/internal/bus"],
+    scope = ["..."],
+    variants = {"host": [""]},
+)
+BZL
+run_check "$root"
+check "a second untagged go_vet beside nogo_linux fails, naming it, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL packages/envoy/BUILD.bazel:67: go_vet nogo_linux_race variant host "": tags none: lacks testhooks')"
+vet_control vet-linux-second-set '"host": [""]' '"host": ["", "e2e"]'
+check "a second set without testhooks in nogo_linux fails as the exception's count, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL .github/scripts/envoy-test-tags-exceptions.txt:1: exception packages/envoy/BUILD.bazel nogo_linux excuses 2 failing commands, and its count is 1')"
+vet_control vet-moto-untagged '"host": ["moto,testhooks"]' '"host": ["moto"]'
+check "nogo_moto without testhooks fails, naming the target and the variant, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL packages/envoy/BUILD.bazel:46: go_vet nogo_moto variant host "moto": tags moto: lacks testhooks')"
+
+echo "case: --base fails on a go_vet set that lost its feature tag, and on no other"
+root=$(tree vet-base)
+f=$root/packages/envoy/BUILD.bazel
+vet_targets "$root"
+revert "$f" "$testhooks_vet" ''
+revert "$f" '"modellive,testhooks"' '"modellive"'
+for kind in github google kubernetes; do
+  revert "$f" "\"cipher_no_$kind,testhooks\"" "\"cipher_no_$kind\""
+done
+git_in "$root" init -q
+git_in "$root" add -A
+git_in "$root" commit -q -m base
+base=$(git_in "$root" rev-parse HEAD)
+vet_targets "$root"
+revert "$f" '"moto,testhooks"' '"testhooks"'
+git_in "$root" add -A
+git_in "$root" commit -q -m head
+run_check "$root" --base "$base"
+check "the comparison exits 1" "$(is "$status" 1)"
+check "nogo_moto's set that keeps testhooks and loses moto fails as lost moto, named at its line" \
+  "$(contains "$out" "^FAIL packages/envoy/BUILD.bazel:46: go_vet nogo_moto variant host \"testhooks\": lost moto (at ${base:0:7}[0-9a-f]*: moto,testhooks)$")"
+check "and alone" "$(is "$(grep -c '^FAIL' <<<"$out")" 1)"
+check "the sets that gain testhooks beside their feature tags pair, three of one go_vet each with its own, and nogo_linux_testhooks, new at the head, has no pair" \
+  "$(contains "$out" "^envoy_test_tags --base ${base:0:7}[0-9a-f]*: 6 pairs compared, 0 whose tags at ${base:0:7}[0-9a-f]* it could not read, 0 whose tags in the tree it could not read, 1 failures$")"
 
 echo "case: a usage error exits 2"
 run_check "$work/no-such-tree"
