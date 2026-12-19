@@ -197,10 +197,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if len(walked) == 0 {
 			t.Fatalf("%s walks no graph of the projects with one, %v, so its arms read nothing", name, graphed)
 		}
-		// The comment arm reads the comments of no project for a search that names no project,
-		// whatever the caller may read, as meaningVectorReachOf binds it.
-		every := parameters.projectScope() != searchSeveralProjects && parameters.project == ""
-		return parameters, meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: every}
+		return parameters, meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked},
+			noProject: meaningVectorReadsNoProject(parameters)}
 	}
 	vectors := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
 		statement := search(name+planCorpusVectorsSuffix, sql, scope, true, true)

@@ -516,6 +516,21 @@ func meaningVectorReadProjects(parameters searchParameters) []string {
 	return readable(parameters.viewer.Sees)
 }
 
+// meaningVectorReadsNoProject reports whether a search's vector arms read the rows of no project:
+// a search that names no project, ranking a kind whose arm has such a read
+// (meaningVectorArmKind.none), whatever its caller may read.
+func meaningVectorReadsNoProject(parameters searchParameters) bool {
+	if parameters.projectScope() == searchSeveralProjects || parameters.project != "" {
+		return false
+	}
+	for _, arm := range meaningVectorArmKinds {
+		if arm.none != nil && parameters.kinds&(1<<arm.search) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // meaningVectorReachOf reads, on q, how the vector arms of parameters' kinds reach the projects it
 // reads (store.ReadMeaningVectorReach), walking a project only where walkable says this process may
 // (meaningVectorWalkable), with exact as the size bound of an exact read. A search at a cut, a set
@@ -527,16 +542,13 @@ func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searc
 	}
 	var ranked []*meaningVectorArmKind
 	var kinds []string
-	readsNoProject := false
 	for _, arm := range meaningVectorArmKinds {
 		if parameters.kinds&(1<<arm.search) == 0 {
 			ranked, kinds = append(ranked, arm), append(kinds, arm.kind)
-			readsNoProject = readsNoProject || arm.none != nil
 		}
 	}
 	projects := meaningVectorReadProjects(parameters)
-	every := parameters.projectScope() != searchSeveralProjects && parameters.project == ""
-	reach.noProject = every && readsNoProject
+	reach.noProject = meaningVectorReadsNoProject(parameters)
 	if projects != nil && len(projects) == 0 {
 		return reach, nil
 	}

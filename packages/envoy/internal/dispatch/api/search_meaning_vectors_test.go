@@ -329,6 +329,12 @@ func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 // meaning, and VCOL's, whose partition the database no longer records as read though this process
 // still holds it warm, are not, as before the arms. The control prewarms VCOL again, after which the
 // same search finds its comment and document as well.
+//
+// It holds the database's record of what was read (store.ReadMeaningVectorReach), not this
+// process's own warm gate (meaningVectorWalkable): the process holds VCOL warm throughout, so a gate
+// that walked every project whatever this process published would still pass it.
+// TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt holds that gate, and fails with it
+// broken (walkable(project) || project != "" in meaningVectorReachOf).
 func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VWRM")
