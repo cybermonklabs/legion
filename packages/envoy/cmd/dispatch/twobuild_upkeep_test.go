@@ -280,7 +280,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	waitForNoUpkeepMarks(t, db)
 	// The head's own reading of every item and count before the rollback.
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
-	requireUpkeepItemsKept(t, seededItems, requireUpkeepItemsMatchSource(t, db, headShape))
+	requireUpkeepItemsKept(t, seededItems, requireUpkeepItemsMatchSource(t, db, headShape), issue.Key, "document_block:"+issue.PrimaryArtifactID)
 	requireUpkeepWindowsKept(t, seeded, upkeepWindows(t, db, headShape))
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
@@ -949,21 +949,30 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 
 // requireUpkeepItemsKept fails naming each item of before that after lost or changed: each is
 // held after at its hash, project and dead mark, and an item that waited for its vector before
-// may hold it since. An item first held after is not compared, since requireUpkeepItemsMatchSource
-// judges it. The items of except, which the test wrote between the two reads, are left out: an
-// issue by its key, a window by its owner (<kind>:<owner>).
+// may hold it since. An item first held after holds no dead mark, since nothing the operation
+// did should fail it; requireUpkeepItemsMatchSource judges its hash. The items of except, which
+// the test wrote between the two reads, are left out: an issue by its key, a window by its owner
+// (<kind>:<owner>).
 func requireUpkeepItemsKept(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
 	t.Helper()
+	excepted := func(item upkeepItem) bool {
+		owner, _, _ := strings.Cut(item.id, "#")
+		return item.kind == "issue" && slices.Contains(except, item.id) || slices.Contains(except, item.kind+":"+owner)
+	}
 	var differences []string
 	for item, old := range before {
-		owner, _, _ := strings.Cut(item.id, "#")
-		if item.kind == "issue" && slices.Contains(except, item.id) || slices.Contains(except, item.kind+":"+owner) {
+		if excepted(item) {
 			continue
 		}
 		got, isHeld := after[item]
 		lostVector := old.stored && !got.stored
 		if !isHeld || got.hash != old.hash || got.project != old.project || got.dead != old.dead || lostVector {
 			differences = append(differences, fmt.Sprintf("%s %s holds %+v (present %t); before the operation it held %+v", item.kind, item.id, got, isHeld, old))
+		}
+	}
+	for item, got := range after {
+		if _, wasHeld := before[item]; !wasHeld && got.dead && !excepted(item) {
+			differences = append(differences, fmt.Sprintf("%s %s, first held after the operation, is dead: %+v", item.kind, item.id, got))
 		}
 	}
 	if len(differences) != 0 {
