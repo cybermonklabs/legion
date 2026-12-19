@@ -601,6 +601,8 @@ func accessCaseShortIDRows() []accessCaseRow {
 		accessCaseTwin("1", "GET /api/v1/artifacts/{id} (an id written short that the private project's document alone carries)",
 			bob, accessCaseBob, http.MethodGet, "/api/v1/artifacts/{short_document}", ""),
 		accessCaseSharedPrefixRow(),
+		accessCaseTwin("1", "GET /api/v2/comments/{id} (an id written short that a comment on the private project's document alone carries)",
+			bob, accessCaseBob, http.MethodGet, "/api/v2/comments/{short_document_comment}", ""),
 	}
 }
 
@@ -673,6 +675,20 @@ func accessCaseItemRows() []accessCaseRow {
 		accessCaseStatementsRow("2c", "GET /api/v1/asks/{id} (the statements its handler sends)",
 			bob, accessCaseBob, http.MethodGet, "/api/v1/asks/{id}", ask, noBody,
 			accessCaseStatementsControl{path: ask, body: noBody, status: http.StatusOK}),
+		// The reads of a comment and an ask on the private project's own document rather than on
+		// its issue: the routes an item's path names, read for a document's item.
+		accessCaseTwin("2", "GET /api/v2/comments/{id} (a comment on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v2/comments/{document_comment}", ""),
+		accessCaseTwin("2", "GET /api/v2/comments/{id}/body (a comment on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v2/comments/{document_comment}/body", ""),
+		accessCaseTwin("2", "GET /api/v2/comments/{id}/corrections (a comment on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v2/comments/{document_comment}/corrections", ""),
+		accessCaseTwin("2", "GET /api/v1/comments/{id}/blocks (a comment on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v1/comments/{document_comment}/blocks", ""),
+		accessCaseTwin("2", "GET /api/v1/comments/{id}/history (a comment on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v1/comments/{document_comment}/history", ""),
+		accessCaseTwin("2", "GET /api/v2/asks/{id} (an ask on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v2/asks/{document_ask}", ""),
 	}
 }
 
@@ -713,6 +729,8 @@ func accessCaseAskRows() []accessCaseRow {
 		accessCaseNamesRow("5", "GET /api/v1/asks/open?project=", bob, accessCaseBob, http.MethodGet,
 			"/api/v1/asks/open?project={project}", "", "{ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/inbox", bob, accessCaseBob, http.MethodGet, "/api/v1/inbox", "", "{owner_ask}"),
+		accessCaseNamesRow("5", "GET /api/v1/inbox (an open ask on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v1/inbox", "", "{document_ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/agents/{session_id}/answers", bob, accessCaseBob, http.MethodGet,
 			"/api/v1/agents/"+brokerTestSession+"/answers", "", "{list_ask}"),
 		accessCaseCountRow("5", "GET /api/v2/projects/{key}/asks/waiting-count", bob, accessCaseBob,
@@ -765,6 +783,8 @@ func accessCaseInboxRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
 		accessCaseNamesRow("6", "GET /api/v1/me/replies", bob, accessCaseBob, http.MethodGet, "/api/v1/me/replies", "", "{thread}"),
+		accessCaseNamesRow("6", "GET /api/v1/me/replies (a thread on the private project's document)", bob, accessCaseBob,
+			http.MethodGet, "/api/v1/me/replies", "", "{document_thread}"),
 		accessCaseNamesRow("6", "GET /api/v2/me/threads", bob, accessCaseBob, http.MethodGet, "/api/v2/me/threads", "",
 			"{thread}", "{document_thread}"),
 		accessCaseTwin("6", "GET /api/v2/me/threads?artifact= (a document of the private project)", bob, accessCaseBob,

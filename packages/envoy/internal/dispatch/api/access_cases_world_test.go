@@ -73,6 +73,19 @@ const (
 	accessCaseMissingDefinition         = "2e8f4a61-3b5c-4d7e-8f9a-0b1c2d3e4f5a"
 	accessCaseMissingDocumentDefinition = "5c4b3a29-1807-4f6e-9d5c-4b3a29180765"
 	accessCaseMissingListAsk            = "7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2910"
+	accessCaseMissingDocumentAsk        = "0d9c8b7a-6f5e-4d3c-9b2a-1f0e9d8c7b6a"
+)
+
+// accessCaseDocumentCommentPrefix is the short id of a comment on a project's own document: the
+// eight-character prefix one such comment of each project carries (shared), the one a comment on
+// the private project's document alone carries (hidden), and one no comment carries (unheld).
+// The ids are chosenID(prefix, nth), as id_prefix_test.go spells them.
+var accessCaseDocumentCommentPrefix = accessCaseShortKind{"document comment", "b1000001", "b1000002", "e9999995"}
+
+const (
+	// accessCaseDocumentAskQuestion is the question of the ask the world opens on each project's
+	// own document, which names its project.
+	accessCaseDocumentAskQuestion = "Which way does the handbook of %s take?"
 )
 
 // accessCaseShortKind is one kind of item written with a short id (case 1): the eight-character
@@ -102,6 +115,10 @@ type accessCasePlace struct {
 	thread, documentThread                string
 	definitionOfAsk, definitionOfDocument string
 	listAsk, ownerAsk                     string
+	// documentAsk is an ask on this place's own document, and shortDocumentComment the short id
+	// of a comment on that document: the private project's is the prefix its comment alone
+	// carries, the public project's a whole id, the twin's a prefix no comment carries.
+	documentAsk, shortDocumentComment string
 	// The four prefixes an id written short carries here (case 1): the private project's are the
 	// ones its own item alone carries, the public project's are whole ids, since no prefix names
 	// one item of the public project alone, and the twin's are prefixes no item carries.
@@ -136,6 +153,8 @@ func (place accessCasePlace) fill(pattern string) string {
 		"{document_definition}", place.definitionOfDocument,
 		"{list_ask}", place.listAsk,
 		"{owner_ask}", place.ownerAsk,
+		"{document_ask}", place.documentAsk,
+		"{short_document_comment}", place.shortDocumentComment,
 		"{short_ask}", place.shortAsk,
 		"{short_comment}", place.shortComment,
 		"{short_message}", place.shortMessage,
@@ -192,6 +211,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 		shortComment:  accessCaseShortKinds[1].unheld,
 		shortMessage:  accessCaseShortKinds[2].unheld,
 		shortDocument: accessCaseShortKinds[3].unheld,
+		documentAsk:   accessCaseMissingDocumentAsk, shortDocumentComment: accessCaseDocumentCommentPrefix.unheld,
 	}
 	world.hidden = world.seedItems(t, rig.private)
 	world.shown = world.seedItems(t, rig.public)
@@ -242,7 +262,7 @@ func (world *accessCaseWorld) identityNames() *strings.Replacer {
 			{place.at.ask, "ask"}, {place.at.comment, "comment"}, {place.at.message, "message"},
 			{place.at.document, "document"}, {place.at.documentComment, "document-comment"},
 			{place.at.thread, "thread"}, {place.at.documentThread, "document-thread"},
-			{place.at.listAsk, "list-ask"}, {place.at.ownerAsk, "owner-ask"},
+			{place.at.listAsk, "list-ask"}, {place.at.ownerAsk, "owner-ask"}, {place.at.documentAsk, "document-ask"},
 			{place.at.definitionOfAsk, "def-ask"}, {place.at.definitionOfDocument, "def-doc"},
 		} {
 			add(row.id, "<"+place.tag+"-"+row.kind+">")
@@ -253,6 +273,9 @@ func (world *accessCaseWorld) identityNames() *strings.Replacer {
 		add(chosenID(short.shared, 2), "<priv-short-"+short.kind+">")
 		add(chosenID(short.hidden, 1), "<priv-short-"+short.kind+"-alone>")
 	}
+	add(chosenID(accessCaseDocumentCommentPrefix.shared, 1), "<pub-short-document-comment>")
+	add(chosenID(accessCaseDocumentCommentPrefix.shared, 2), "<priv-short-document-comment>")
+	add(chosenID(accessCaseDocumentCommentPrefix.hidden, 1), "<priv-short-document-comment-alone>")
 	add(accessCasePrivateLens, "<priv-lens>")
 	add(accessCaseMissingLens, "<twin-lens>")
 	return strings.NewReplacer(pairs...)
@@ -274,6 +297,11 @@ func (world *accessCaseWorld) seedItems(t *testing.T, place documentPlace) acces
 		map[string]any{"body": "A note on the handbook of " + place.project + "."}, brokerTestPerson)
 	requireTaken(t, "comment on "+place.project+"'s handbook", written, http.StatusCreated)
 	seeded.documentComment = decodeBody[model.Comment](t, written).ID
+	asked := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+place.document+"/asks", map[string]any{
+		"question": fmt.Sprintf(accessCaseDocumentAskQuestion, place.project), "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, brokerTestPerson)
+	requireTaken(t, "open an ask on "+place.project+"'s handbook", asked, http.StatusCreated)
+	seeded.documentAsk = decodeBody[model.Ask](t, asked).ID
 	return seeded
 }
 
@@ -462,6 +490,20 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 	world.hidden.shortComment = accessCaseShortKinds[1].hidden
 	world.hidden.shortMessage = accessCaseShortKinds[2].hidden
 	world.hidden.shortDocument = accessCaseShortKinds[3].hidden
+	// A comment on each project's own document under the shared prefix, and one more on the
+	// private project's document under the prefix it alone carries, by raw SQL as the comments
+	// above: a comment holds its document's id and no issue key (comments_one_owner).
+	comment := func(place accessCasePlace, id, name string) {
+		t.Helper()
+		seedExec(t, world.database, "a comment on a document", `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
+			id, place.document, idPrefixAuthor, "A remark on the handbook, "+name+".")
+	}
+	prefix := accessCaseDocumentCommentPrefix
+	comment(world.shown, chosenID(prefix.shared, 1), "of "+world.shown.project)
+	comment(world.hidden, chosenID(prefix.shared, 2), "of "+world.hidden.project)
+	comment(world.hidden, chosenID(prefix.hidden, 1), "alone")
+	world.shown.shortDocumentComment = chosenID(prefix.shared, 1)
+	world.hidden.shortDocumentComment = prefix.hidden
 }
 
 // seedLens writes the lens of the private project's issue that a write under the public project's
@@ -565,6 +607,8 @@ func accessCaseReplacer(from, to accessCasePlace, extra []string) *strings.Repla
 		{from.definitionOfDocument, to.definitionOfDocument},
 		{from.listAsk, to.listAsk},
 		{from.ownerAsk, to.ownerAsk},
+		{from.documentAsk, to.documentAsk},
+		{from.shortDocumentComment, to.shortDocumentComment},
 		{from.shortAsk, to.shortAsk},
 		{from.shortComment, to.shortComment},
 		{from.shortMessage, to.shortMessage},
