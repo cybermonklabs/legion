@@ -339,9 +339,12 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     ])
 
     await appendFile(transcriptFile(configDir), jsonl(rows.slice(firstDone + 1, agentCall + 1)))
+    // The records read again a meta file that names no kind of agent, so the later one that says
+    // the subagent finished is read too.
+    const { agentType, ...untyped } = meta
     await writeFile(
       subagentFile(configDir, ".meta.json"),
-      JSON.stringify({ ...meta, finished: false }),
+      JSON.stringify({ ...untyped, finished: false }),
     )
     await writeFile(subagentFile(configDir, ".jsonl"), jsonl(childRows.slice(0, childBash + 1)))
     await waitFor(
@@ -352,7 +355,6 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     expect(lastSubagents(live)).toMatchObject([
       {
         activity: "Print today's date",
-        agent: "general-purpose",
         id: AGENT,
         recentCalls: [
           { kind: "other", status: "completed", toolName: "ToolSearch" },
@@ -390,8 +392,8 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     })
     expect(lastSubagents(live)[0]?.state).toBe("running")
 
-    // The subagent's final response does not end it. Claude Code then marks its meta file
-    // `finished` and writes its call's result.
+    // The subagent's final response does not end it, nor does its meta file's `finished`, which
+    // Claude Code writes before its call's result.
     await appendFile(subagentFile(configDir, ".jsonl"), jsonl(childRows.slice(childFinal)))
     const lastWords = String(
       blocks(childRows.at(-1) ?? {}).find((block) => block["type"] === "text")?.["text"],
@@ -400,10 +402,14 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
       async () => lastSubagents(live)[0]?.activity === firstLine(lastWords),
       "the subagent's final response",
     )
+    await writeFile(subagentFile(configDir, ".meta.json"), JSON.stringify(meta))
+    await waitFor(
+      async () => lastSubagents(live)[0]?.agent === agentType,
+      "the meta file that says the subagent finished",
+    )
     expect(lastSubagents(live)[0]).toMatchObject({ state: "running", toolCount: 4 })
     expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
     expect(lastSubagents(live)[0]?.outcome).toBeUndefined()
-    await writeFile(subagentFile(configDir, ".meta.json"), JSON.stringify(meta))
 
     const agentResult = rows.find(resultRow(AGENT_CALL))?.["toolUseResult"] as Row | undefined
     expect(agentResult?.["status"]).toBe("completed")
@@ -435,9 +441,10 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
   }
 })
 
-// A session taken up after the process that ran it ended: its subagent's call has no result, and
-// its rows, its final response among them, and its meta file say nothing of an end Claude Code
-// recorded, so the subagent reads incomplete.
+// A session taken up by a Claude Code process that started after the one that ran it: its
+// subagent's call has no result, and its rows, its final response among them, and its meta file
+// say nothing of an end Claude Code recorded, so the subagent ended with the earlier process, as
+// incomplete.
 test("a subagent of an earlier process that no record of Claude Code's ended reads incomplete, whatever its own rows say", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
@@ -451,7 +458,13 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
     subagentFile(configDir, ".meta.json"),
     JSON.stringify({ ...meta, finished: false }),
   )
-  const live = running(undefined, SESSION_ID, { transcript: { configDir, sessionId: SESSION_ID } })
+  const live = running(undefined, SESSION_ID, {
+    transcript: {
+      configDir,
+      processStarted: rowTime(rows, (row) => row === rows.at(-1)) + 1,
+      sessionId: SESSION_ID,
+    },
+  })
   try {
     await live.control(SESSION_ID, watchRequest)
     await waitFor(

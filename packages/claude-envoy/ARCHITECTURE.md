@@ -30,7 +30,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A row no record names shows a stated unknown that lists every possible sender.
 
 - The live view's state of work is derived in pi-shared alone (`AgentWork`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, and to the end of the session's process.
-  Which record means which event is the adapter's choice: for Claude Code, a background subagent ends only with Claude Code's task notification, read by its status and its summary's words, a foreground one with its call's result, and a job with its task notification, a `TaskStop` call that names its task, or its subagent's end (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
+  Which record means which event is the adapter's choice: for Claude Code, a background subagent ends only with Claude Code's task notification, read by its status and its summary's words, a foreground one with its call's result, and a job with its task notification, a `TaskStop` call that names its task, or its subagent's end, where a stop, Claude Code's or a call's, ends work as incomplete (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
+  Codex's adapter (`src/codex/codex-subagents.ts`) only maps rollout records to `AgentWork` events.
+  An earlier process's end is `processGone` at the start of the process that now writes the records, less a millisecond: the Claude Code process the server runs under (`processStartedAt`), and for Codex the time this server began to follow the session (`since`), so neither adapter keeps a rule of its own for that process's work.
 
 - The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
   An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.

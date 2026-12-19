@@ -194,6 +194,7 @@ import {
 } from "./replay-state"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 import {
+  processStartedAt,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
   readPersistedRole,
@@ -3593,6 +3594,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
+  // The server's parent is the Claude Code process, as for the session's handoff: a restart of
+  // this server inside it is no end of the process that writes the session's records.
+  const claudeStarted = processStartedAt(process.ppid)
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox)
 
   const server = new Server(MCP_SERVER_INFO, {
@@ -4024,6 +4028,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             configDir:
               configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
             sessionId: claudeRuntimeId,
+            ...(claudeStarted === undefined ? {} : { processStarted: claudeStarted }),
           },
           // Track Claude's turn regardless of whether this id has a Dispatch router. The router
           // records a row as the Dispatch message its writer names (`./user-turn-router`).

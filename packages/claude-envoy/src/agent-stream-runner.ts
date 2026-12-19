@@ -73,10 +73,12 @@ export interface AgentStreamOptions {
   readonly connection: ChannelConnection
   /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
-  /** The configuration directory and Claude's own id, which may differ from the Envoy id. */
+  /** The configuration directory and Claude's own id, which may differ from the Envoy id, and
+   *  when the Claude Code process started (`ClaudeSessionRecordsOptions`' `processStarted`). */
   readonly transcript?: {
     readonly configDir: string
     readonly sessionId: string
+    readonly processStarted?: number
     readonly discover?: typeof waitForTranscript
   }
   /**
@@ -378,6 +380,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       framesSubject,
       publisher,
       readThrough: () => (current() ? owner?.flush() : undefined),
+      ...(options.transcript.processStarted === undefined
+        ? {}
+        : { processStarted: options.transcript.processStarted }),
       sessionId: runtimeSession,
       warn,
     })

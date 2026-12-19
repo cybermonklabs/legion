@@ -3,10 +3,11 @@
  * work from real Claude Code 2.1.310 sessions (`./fixtures/claude-2.1.310-taskstop`, recorded for
  * these tests), each of whose fixtures holds only user, assistant and queue-operation rows and a
  * subagent's meta file. A command run with `run_in_background` and a `Monitor`'s watch start a
- * job with their call's result; a `TaskStop` call that names the job's task ends it once a result
- * that is no error answers the call, since Claude Code writes no notice of such a stop; and a
- * subagent's end ends the jobs its own calls started. Driven through the session's records, each
- * recorded row of the session's fed in order and each of the subagent's written to its file.
+ * job with their call's result; a `TaskStop` call that names the job's task ends it, incomplete,
+ * once a result that is no error answers the call, since Claude Code writes no notice of such a
+ * stop; and a subagent's end ends the jobs its own calls started. Driven through the session's
+ * records, each recorded row of the session's fed in order and each of the subagent's written to
+ * its file.
  */
 import { expect, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
@@ -112,12 +113,12 @@ async function watched(session: string) {
 
 // Claude Code answers a command it runs in the background, or a watch, at once with its task
 // (`backgroundTaskId`, `taskId`), and writes no notice where a `TaskStop` call stops it: the
-// call's result is the only record of that end.
+// call's result is the only record of that end, which says nothing of how the work went.
 test.each([
   ["case-a", "a background command", CASE_A, STOP_A],
   ["case-b", "a Monitor's watch", CASE_B, STOP_B],
 ] as const)(
-  "from a fixture of user, assistant and queue-operation rows (%s), %s of the session's reads in progress until the result of the TaskStop that names its task, and is drawn again then",
+  "from a fixture of user, assistant and queue-operation rows (%s), %s of the session's reads in progress until the result of the TaskStop that names its task, and incomplete from then, drawn again",
   async (name, _kind, started, stop) => {
     const rows = await recordedRows(caseFile(name, started.session))
     const stopped = rows.findIndex(resultRow(stop))
@@ -129,9 +130,58 @@ test.each([
       fed(...rows.slice(stopped))
       expect(records.resultStatus(started.call)).toEqual({
         endedAt: timeOfRow(rows[stopped]),
-        status: "completed",
+        status: "incomplete",
       })
       expect(redrawn.slice(drawn)).toEqual([started.call])
+    } finally {
+      records.stop()
+    }
+  },
+)
+
+// A task another agent or a person stopped is notified with the status `killed` or `stopped`,
+// which, like an owner's `TaskStop`, says nothing of how its work went; one that failed says so.
+// The notification here stands where case a's session stopped its command itself.
+test.each([
+  ["killed", "incomplete"],
+  ["stopped", "incomplete"],
+  ["failed", "failed"],
+] as const)(
+  "from a fixture of user, assistant and queue-operation rows, a background command of the session's that a notification with the status %s names ends %s at that notification",
+  async (status, ended) => {
+    const rows = await recordedRows(caseFile("case-a", CASE_A.session))
+    const stopCall = rows.findIndex((row) => blocks(row).some((block) => block["id"] === STOP_A))
+    const notified: Row = {
+      isSidechain: false,
+      message: {
+        content: [
+          "<task-notification>",
+          "<task-id>b43tv8byo</task-id>",
+          `<tool-use-id>${CASE_A.call}</tool-use-id>`,
+          `<status>${status}</status>`,
+          '<summary>Background command "sleeper-a" was stopped</summary>',
+          "</task-notification>",
+        ].join("\n"),
+        role: "user",
+      },
+      origin: { kind: "task-notification", producer: "session-task" },
+      parentUuid: rows[stopCall - 1]?.["uuid"] ?? null,
+      promptSource: "system",
+      sessionId: CASE_A.session,
+      timestamp: rows[stopCall]?.["timestamp"],
+      turnOrigin: "task_notification",
+      type: "user",
+      uuid: "notified",
+    }
+    const { fed, records } = await watched(CASE_A.session)
+    try {
+      fed(...rows.slice(0, stopCall))
+      expect(records.resultStatus(CASE_A.call)).toEqual({ status: "in_progress" })
+      fed(notified)
+      expect(records.resultStatus(CASE_A.call)).toEqual({
+        endedAt: timeOfRow(notified),
+        status: ended,
+      })
     } finally {
       records.stop()
     }
@@ -181,13 +231,13 @@ test("from a fixture of user, assistant and queue-operation rows, two TaskStop c
     fed(...rows.slice(firstStop, secondStop))
     expect(records.resultStatus(COMMAND_D)).toEqual({
       endedAt: timeOfRow(rows[firstStop]),
-      status: "completed",
+      status: "incomplete",
     })
     expect(records.resultStatus(WATCH_D)).toEqual({ status: "in_progress" })
     fed(...rows.slice(secondStop))
     expect(records.resultStatus(WATCH_D)).toEqual({
       endedAt: timeOfRow(rows[secondStop]),
-      status: "completed",
+      status: "incomplete",
     })
   } finally {
     records.stop()
@@ -218,9 +268,10 @@ async function caseC(childRows: readonly Row[]) {
 
 // Case c: a subagent's rows carry no `toolUseResult`, so its command's task is read from the words
 // Claude Code writes in that command's result, "Command running in background with ID: <id>.";
-// the subagent's `TaskStop` names that task. Claude Code then tells the session that the subagent
+// the subagent's `TaskStop` names that task and leaves the command incomplete, which the
+// subagent's end does not change. Claude Code then tells the session that the subagent
 // "finished", which alone ends it: its final response does not.
-test("from a fixture of user, assistant and queue-operation rows, a background subagent's TaskStop ends the command its result's words named, and the subagent runs past its final response until Claude Code says it finished", async () => {
+test("from a fixture of user, assistant and queue-operation rows, a background subagent's TaskStop ends the command its result's words named as incomplete, and the subagent runs past its final response until Claude Code says it finished", async () => {
   const childRows = await recordedRows(caseFile("case-c", SESSION_C, `${AGENT_C}.jsonl`))
   const stopped = childRows.findIndex(resultRow(STOP_C))
   const { child, childFile, fed, launched, records, rows } = await caseC(childRows)
@@ -240,13 +291,11 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1, stopped + 1)),
     )
     await waitFor(
-      async () => records.resultStatus(COMMAND_C)?.status === "completed",
+      async () => records.resultStatus(COMMAND_C)?.status === "incomplete",
       "the command the subagent's TaskStop ends",
     )
-    expect(records.resultStatus(COMMAND_C)).toEqual({
-      endedAt: timeOfRow(childRows[stopped]),
-      status: "completed",
-    })
+    const stop = { endedAt: timeOfRow(childRows[stopped]), status: "incomplete" } as const
+    expect(records.resultStatus(COMMAND_C)).toEqual(stop)
 
     await appendFile(childFile, jsonl(childRows.slice(stopped + 1)))
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's final response")
@@ -266,6 +315,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       endedAt: timeOfRow(notified),
       status: "completed",
     })
+    expect(records.resultStatus(COMMAND_C)).toEqual(stop)
   } finally {
     records.stop()
   }
@@ -306,6 +356,8 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
     )
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's final response")
     expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    const card = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+    expect(card()).toBe("in_progress")
 
     fed(...rows.slice(launched + 1))
     const notified = rows.find(
@@ -319,9 +371,7 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
       endedAt: timeOfRow(notified),
       status: "completed",
     })
-    expect(child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status).toBe(
-      "completed",
-    )
+    expect(card()).toBe("completed")
   } finally {
     records.stop()
   }
@@ -337,11 +387,31 @@ const launchedWords = (agentId: string): string =>
   ].join("\n")
 
 // A subagent's own `Agent` call with `run_in_background` starts a job of the subagent's, named by
-// the words of its result (`agentId: <id>`), which the notice Claude Code hands the subagent of
-// that task ends. Case c's command is changed into such a call, its `TaskStop` into that notice.
-test("a background subagent's own Agent call run in the background reads in progress until the notice among the subagent's rows that names its task", async () => {
+// the words of its result (`agentId: <id>`). Claude Code hands the subagent a notice of that task
+// at each of its stops: one that says it waits on background work of its own runs it on, and the
+// one that says it finished ends it. Case c's command is changed into such a call, its `TaskStop`
+// call into the first notice, and a second notice follows the subagent's reply.
+test("a background subagent's own Agent call run in the background reads in progress through the notice among the subagent's rows that says its task waits, until the one that says it finished", async () => {
   const recorded = await recordedRows(caseFile("case-c", SESSION_C, `${AGENT_C}.jsonl`))
   const grandchild = "a0123456789abcdef"
+  /** `row` made the notice Claude Code hands the subagent of its own subagent's stop. */
+  const notice = (row: Row, summary: string): Row => ({
+    ...row,
+    isMeta: true,
+    message: {
+      content: [
+        "<task-notification>",
+        `<task-id>${grandchild}</task-id>`,
+        `<tool-use-id>${COMMAND_C}</tool-use-id>`,
+        "<status>completed</status>",
+        `<summary>${summary}</summary>`,
+        "</task-notification>",
+      ].join("\n"),
+      role: "user",
+    },
+    origin: { kind: "task-notification", producer: "session-task" },
+    type: "user",
+  })
   const childRows = recorded.flatMap((row): Row[] => {
     const message = row["message"] as Row
     if (blocks(row).some((block) => block["id"] === COMMAND_C)) {
@@ -380,32 +450,23 @@ test("a background subagent's own Agent call run in the background reads in prog
         },
       ]
     }
-    if (blocks(row).some((block) => block["id"] === STOP_C)) return []
-    if (resultRow(STOP_C)(row)) {
-      return [
-        {
-          ...row,
-          isMeta: true,
-          message: {
-            content: [
-              "<task-notification>",
-              `<task-id>${grandchild}</task-id>`,
-              `<tool-use-id>${COMMAND_C}</tool-use-id>`,
-              "<status>completed</status>",
-              '<summary>Agent "grandchild" finished</summary>',
-              "</task-notification>",
-            ].join("\n"),
-            role: "user",
-          },
-          origin: { kind: "task-notification", producer: "session-task" },
-        },
-      ]
+    if (blocks(row).some((block) => block["id"] === STOP_C)) {
+      return [notice(row, 'Agent "grandchild" is waiting on its own background work')]
     }
-    return [row]
+    return resultRow(STOP_C)(row) ? [] : [row]
   })
-  const noticed = childRows.findIndex(
-    (row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
+  const last = childRows.at(-1) ?? {}
+  childRows.push(
+    notice(
+      {
+        ...last,
+        timestamp: new Date(timeOfRow(last) + 1_000).toISOString(),
+        uuid: "grandchild-finished",
+      },
+      'Agent "grandchild" finished',
+    ),
   )
+  const finished = childRows.length - 1
   const { child, childFile, records } = await caseC(childRows)
   try {
     await waitFor(
@@ -415,18 +476,125 @@ test("a background subagent's own Agent call run in the background reads in prog
     expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
     await appendFile(
       childFile,
-      jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1, noticed + 1)),
+      jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1, finished)),
     )
+    await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's reply")
+    expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    await appendFile(childFile, jsonl(childRows.slice(finished)))
     await waitFor(
       async () => records.resultStatus(COMMAND_C)?.status === "completed",
-      "the notice of the subagent's own subagent",
+      "the notice that the subagent's own subagent finished",
     )
     expect(records.resultStatus(COMMAND_C)).toEqual({
-      endedAt: timeOfRow(childRows[noticed]),
+      endedAt: timeOfRow(childRows[finished]),
       status: "completed",
     })
     expect(child()?.state).toBe("running")
   } finally {
     records.stop()
   }
+})
+
+/** The recorded subagent whose foreground command Claude Code moved to the background
+ *  (`./fixtures/claude-2.1.310-moved`): the command's result, and the notice of its task that
+ *  Claude Code hands the subagent, which names the call (`<tool-use-id>`) and the task. */
+const MOVED = join(import.meta.dir, "fixtures", "claude-2.1.310-moved", "projects", PROJECT)
+const MOVED_SESSION = "7be9d13e-5192-4638-a508-e3bcb2a09f7a"
+const MOVED_AGENT = "ad2f70b3ff1cb8a40"
+const MOVED_CALL = "toolu_01Tda9VfhAiMsu7fqzbjXbMG"
+const MOVED_COMMAND = "toolu_01UpUWKnwvfMKApX6fdFWJLh"
+/** The subagent's second command, which ran in the foreground to its end. */
+const FOREGROUND_COMMAND = "toolu_01LPVyWCi7ScrfNAySzmps2i"
+const MOVED_OUTPUT = `/tmp/claude/claude-1000/-work-project/${MOVED_SESSION}/tasks/budl434u7.output`
+
+/** The records of the recorded subagent with its moved command's result changed to `words`: the
+ *  command reads in progress once its result is read, and ends at the notice of its task. */
+async function movedCommand(words: string): Promise<void> {
+  const rows = await recordedRows(join(MOVED, `${MOVED_SESSION}.jsonl`))
+  const recorded = await recordedRows(
+    join(MOVED, MOVED_SESSION, "subagents", `agent-${MOVED_AGENT}.jsonl`),
+  )
+  const childRows = recorded.map((row) =>
+    resultRow(MOVED_COMMAND)(row)
+      ? {
+          ...row,
+          message: {
+            content: [
+              { content: words, is_error: false, tool_use_id: MOVED_COMMAND, type: "tool_result" },
+            ],
+            role: "user",
+          },
+        }
+      : row,
+  )
+  const moved = childRows.findIndex(resultRow(MOVED_COMMAND))
+  const noticed = childRows.findIndex(
+    (row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
+  )
+  const { fed, records, subagents } = await watched(MOVED_SESSION)
+  try {
+    await writeFile(
+      join(subagents, `agent-${MOVED_AGENT}.meta.json`),
+      await readFile(join(MOVED, MOVED_SESSION, "subagents", `agent-${MOVED_AGENT}.meta.json`)),
+    )
+    const childFile = join(subagents, `agent-${MOVED_AGENT}.jsonl`)
+    await writeFile(childFile, jsonl(childRows.slice(0, moved + 1)))
+    fed(...rows.slice(0, rows.findIndex(resultRow(MOVED_CALL)) + 1))
+    await waitFor(
+      async () => records.resultStatus(MOVED_COMMAND)?.status === "in_progress",
+      "the command Claude Code runs on in the background",
+    )
+    await appendFile(childFile, jsonl(childRows.slice(moved + 1, noticed + 1)))
+    await waitFor(
+      async () => records.resultStatus(MOVED_COMMAND)?.status === "completed",
+      "the notice of the command's task",
+    )
+    expect(records.resultStatus(MOVED_COMMAND)).toEqual({
+      endedAt: timeOfRow(childRows[noticed]),
+      status: "completed",
+    })
+    expect(records.resultStatus(FOREGROUND_COMMAND)).toBeUndefined()
+  } finally {
+    records.stop()
+  }
+}
+
+// A subagent's rows carry no `toolUseResult`, and its foreground command has no
+// `run_in_background`: only the words Claude Code 2.1.310 writes in the command's result say it
+// runs on in the background. Each form is pinned by the offset of its template in the 2.1.310
+// binary (`pIr`, sha256 b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56).
+test.each([
+  [
+    "moved at its timeout",
+    249_971_361,
+    `Command did not complete within its 600s timeout and was moved to the background (ID: budl434u7). Output is being written to: ${MOVED_OUTPUT}.`,
+  ],
+  [
+    "moved at the person's hand",
+    249_971_081,
+    `Command was manually backgrounded by user with ID: budl434u7. Output is being written to: ${MOVED_OUTPUT}.`,
+  ],
+  [
+    "moved to hand the subagent a message",
+    249_971_176,
+    `Command was moved to the background (ID: budl434u7) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: ${MOVED_OUTPUT}.`,
+  ],
+  [
+    "runs in the background, as at a turn's abort or the subagent's final response",
+    249_971_520,
+    `Command running in background with ID: budl434u7. Output is being written to: ${MOVED_OUTPUT}.`,
+  ],
+] as const)(
+  "from a fixture of user, assistant and queue-operation rows, a subagent's foreground command whose result says Claude Code %s (binary offset %d) reads in progress until the notice of its task",
+  async (_form, _offset, words) => {
+    await movedCommand(words)
+  },
+)
+
+// Where the opening of a form matches and the words that name the task do not, the command is
+// still background work, with no task of its own: the notice that names its call ends it.
+test("from a fixture of user, assistant and queue-operation rows, a subagent's foreground command whose result opens as Claude Code's words of a command the person moved, with the task's words changed, reads in progress until the notice that names its call", async () => {
+  await movedCommand(
+    `Command was manually backgrounded by user; its task is budl434u7. Output is being written to: ${MOVED_OUTPUT}.`,
+  )
 })

@@ -2,6 +2,7 @@
 // file and rows beside the session's transcript (`subagents/agent-<agentId>.meta.json` and
 // `.jsonl`), the background work of its own its rows start and end, and Claude Code's records of
 // its end, each mapped onto the session's work (`AgentWork`), which derives the child's state.
+import { statSync } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -14,7 +15,7 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import type { AgentWork } from "@legion/pi-shared/agent-work"
+import type { AgentWork, AgentWorkEnd } from "@legion/pi-shared/agent-work"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -51,15 +52,35 @@ const AGENT_ID = /^[\w-]{1,128}$/
 const META_FILE = /^agent-([\w-]{1,128})\.meta\.json$/
 
 /** The words a background call's result names its task by in a subagent's own rows, which carry
- *  no `toolUseResult` (2.1.310): a watch's `Monitor started (task <id>, …`, a command's `Command
- *  running in background with ID: <id>.`, a foreground command's `Command did not complete within
- *  its <n>s timeout and was moved to the background (ID: <id>).` and a subagent's `agentId: <id>`.
- *  Read only to join a notice or a `TaskStop` that names the task alone to the call. */
+ *  no `toolUseResult` (2.1.310): a watch's `Monitor started (task <id>, …` and a subagent's
+ *  `agentId: <id>`. Read only to join a notice or a `TaskStop` that names the task alone to the
+ *  call. */
 const WATCH_TASK = /^Monitor started \(task ([\w-]{1,128}),/m
-const COMMAND_TASK = /^Command running in background with ID: ([\w-]{1,128})\./m
-const MOVED_TASK =
-  /^Command did not complete within its \d+s timeout and was moved to the background \(ID: ([\w-]{1,128})\)\./m
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
+
+/** The words of a `Bash` result Claude Code 2.1.310 writes where the command runs on in the
+ *  background (`pIr` in its binary): started with `run_in_background`, or moved there at a turn's
+ *  abort or at the subagent's final response, all in one sentence; and moved at its timeout, by
+ *  the person, or to hand the subagent a message. A subagent's rows carry no `toolUseResult`, so
+ *  each opening marks a foreground command as background work, and the rest names its task. */
+const COMMAND_STARTS: readonly { readonly opening: RegExp; readonly task: RegExp }[] = [
+  {
+    opening: /^Command running in background\b/m,
+    task: /^Command running in background with ID: ([\w-]{1,128})\./m,
+  },
+  {
+    opening: /^Command did not complete within its\b/m,
+    task: /^Command did not complete within its \d+s timeout and was moved to the background \(ID: ([\w-]{1,128})\)\./m,
+  },
+  {
+    opening: /^Command was manually backgrounded by user\b/m,
+    task: /^Command was manually backgrounded by user with ID: ([\w-]{1,128})\./m,
+  },
+  {
+    opening: /^Command was moved to the background\b/m,
+    task: /^Command was moved to the background \(ID: ([\w-]{1,128})\) so that a message that arrived while it was running can reach you;/m,
+  },
+]
 
 export interface CallRecord {
   readonly name: string
@@ -77,6 +98,10 @@ export interface ChildBackgroundWork {
 interface StartRecord {
   readonly title: string | undefined
   readonly agent: string | undefined
+  /** Its input asks Claude Code to run the child on in the background (`run_in_background`). */
+  readonly background: boolean
+  /** When the call's row was written, which dates the child's start. */
+  readonly at: number | undefined
   /** Read before the follower caught up: the call is an earlier process's or this one's. */
   readonly restored: boolean
 }
@@ -93,8 +118,8 @@ export interface ClaudeChild {
   readonly id: string
   title: string | undefined
   agent: string | undefined
-  /** A row of the child reached this process while it watched: the child runs here, so its rows
-   *  run it again after an end. A child of an earlier process ends `incomplete` as it is linked. */
+  /** A row of the child reached this process while it watched, or its call was read after the
+   *  session's transcript was read through: its task tools' results go out at once. */
   live: boolean
   startedAt: number | undefined
   toolCount: number
@@ -107,6 +132,9 @@ export interface ClaudeChild {
   follower: TranscriptFollower | undefined
   /** Whether the child's file is still on its first read, from the moment the child is linked. */
   reading: boolean
+  /** The bytes the child's file held when a record of Claude Code's ended the child: those are
+   *  its rows, read through, and a row written after them is not read. Undefined while it runs. */
+  closedAt: number | undefined
 }
 
 export function timeOf(value: unknown): number | undefined {
@@ -136,17 +164,17 @@ async function readMeta(
 }
 
 /** The background work the child's call `call` started, as its result `content` reads: a
- *  `Monitor`'s watch, which always runs on, a command or a subagent started with
- *  `run_in_background`, and a command Claude Code moved to the background at its timeout.
- *  Undefined for any other call. */
+ *  `Monitor`'s watch, which always runs on, a subagent started with `run_in_background`, and a
+ *  command started with `run_in_background` or whose result says Claude Code runs it on in the
+ *  background (`COMMAND_STARTS`). Undefined for any other call. */
 function childBackgroundWork(call: CallRecord, content: unknown): ChildBackgroundWork | undefined {
   const text = claudeRowText(content)
   if (call.name === CLAUDE_MONITOR_TOOL) return { task: WATCH_TASK.exec(text)?.[1], watch: true }
   const background = fieldsOf(call.input)?.["run_in_background"] === true
   if (call.name === "Bash") {
-    if (background) return { task: COMMAND_TASK.exec(text)?.[1], watch: false }
-    const moved = MOVED_TASK.exec(text)?.[1]
-    return moved === undefined ? undefined : { task: moved, watch: false }
+    const start = COMMAND_STARTS.find(({ opening }) => opening.test(text))
+    if (start === undefined && !background) return undefined
+    return { task: start?.task.exec(text)?.[1], watch: false }
   }
   return background && isClaudeSubagentTool(call.name)
     ? { task: AGENT_TASK.exec(text)?.[1], watch: false }
@@ -264,14 +292,12 @@ export interface ClaudeSubagentsOptions {
     at: number | undefined,
     live: boolean,
   ) => void
-  /** A call of the child `agentId`'s own started background work that runs on (`work`), at `at`,
-   *  its result read while this process watched where `live`. */
+  /** A call of the child `agentId`'s own started background work that runs on (`work`), at `at`. */
   readonly jobStarted: (
     agentId: string,
     toolCallId: string,
     work: ChildBackgroundWork,
     at: number | undefined,
-    live: boolean,
   ) => void
   /** A task notification Claude Code handed the child `agentId` as a row of its own, at `at`. */
   readonly notice: (agentId: string, text: string, at: number | undefined) => void
@@ -281,11 +307,12 @@ export interface ClaudeSubagentsOptions {
  * The subagents of one Claude Code session, mapped onto the session's work (`work`), which alone
  * derives each child's state. A subagent is found by the meta file Claude Code writes beside the
  * transcript, which names the call that started it (`toolUseId`), or by its call's result
- * (`toolUseResult.agentId`). Its rows are followed while it runs, for its activity, calls and
- * outcome, and each row it writes runs it again. Only Claude Code's own records end it: a child it
- * runs in the background ends with its task notification (`notified`), and one it runs in the
- * foreground with its call's result (`result`), never with its final response. Past the most a
- * `subagents` frame lists, the work forgets a child, and a later record of it finds it no more.
+ * (`toolUseResult.agentId`), and starts at the time of its call's row. Its rows are followed, for
+ * its activity, calls and outcome, and each row it writes runs it again. Only Claude Code's own
+ * records end it: a child it runs in the background ends with its task notification
+ * (`notified`), and one it runs in the foreground with its call's result (`result`), never with
+ * its final response. Past the most a `subagents` frame lists, the work forgets a child, and a
+ * later record of it finds it no more.
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
@@ -331,14 +358,16 @@ export class ClaudeSubagents {
     child.follower = undefined
   }
 
-  /** A subagent call the session made, as the call `toolCallId` with `input`. */
-  started(toolCallId: string, input: unknown): void {
+  /** A subagent call the session made at `at`, as the call `toolCallId` with `input`. */
+  started(toolCallId: string, input: unknown, at: number | undefined): void {
     const args = fieldsOf(input)
     rememberBoundedEntry(
       this.#starts,
       toolCallId,
       {
         agent: stringOf(args?.["subagent_type"]),
+        at,
+        background: args?.["run_in_background"] === true,
         restored: !this.#caughtUp,
         title: firstLine(args?.["description"]) ?? firstLine(args?.["prompt"]),
       },
@@ -351,8 +380,9 @@ export class ClaudeSubagents {
    * The result of the subagent call `toolCallId`, at `at`, with its record `toolUseResult`: it
    * joins the call to the child the record names (`agentId`), and a child Claude Code ran in the
    * foreground returns with it, so it ends the child as completed, or failed where the result is
-   * an error. A child Claude Code launched to run on (`status: "async_launched"`, `isAsync`) runs
-   * on. The child's id, where the call has one.
+   * an error. A child Claude Code runs on in the background, as the call's input asked
+   * (`run_in_background`) or as the record says it launched it (`status: "async_launched"`,
+   * `isAsync`), runs on. The child's id, where the call has one.
    */
   result(
     toolCallId: string,
@@ -367,9 +397,12 @@ export class ClaudeSubagents {
     const id =
       named !== undefined && AGENT_ID.test(named) ? named : this.#callChildren.get(toolCallId)
     if (id === undefined) return undefined
-    this.#link(id, toolCallId, undefined, start)
-    const launched = record?.["status"] === "async_launched" || record?.["isAsync"] === true
-    if (failed || !launched) this.#end(id, failed ? "failed" : "completed", at)
+    this.#link(id, toolCallId, undefined, start, at)
+    const background =
+      start?.background === true ||
+      record?.["status"] === "async_launched" ||
+      record?.["isAsync"] === true
+    if (failed || !background) this.#end(id, failed ? "failed" : "completed", at)
     return id
   }
 
@@ -380,17 +413,16 @@ export class ClaudeSubagents {
 
   /**
    * A task notification of the session's says how the background child its `<task-id>` or its
-   * `<tool-use-id>` names stopped, at `at`. Claude Code writes one at each stop of the child, and
-   * `completed` also where the child stopped with background work of its own still running and
-   * runs again once that work ends, which only the summary's words say (`waits`). So `failed`
-   * ends the child, and `completed` ends it where the words say it finished, and runs it again
-   * where they say it waits: a child of an earlier process, read before the follower caught up,
-   * keeps the end it has.
+   * `<tool-use-id>` names stopped (`end`), at `at`. Claude Code writes one at each stop of the
+   * child, and `completed` also where the child stopped with background work of its own still
+   * running and runs again once that work ends, which only the summary's words say (`waits`). So
+   * a `completed` one ends the child where the words say it finished, and runs it again where they
+   * say it waits; any other ends it.
    */
   notified(
     toolCallId: string | undefined,
     task: string | undefined,
-    end: "completed" | "failed",
+    end: AgentWorkEnd,
     at: number | undefined,
     waits: boolean,
   ): void {
@@ -402,13 +434,11 @@ export class ClaudeSubagents {
           ? undefined
           : this.#callChildren.get(toolCallId)
     if (id === undefined) return
-    if (end === "failed" || !waits) {
+    if (end !== "completed" || !waits) {
       this.#end(id, end, at)
       return
     }
-    if ((this.#caughtUp || work.facts(id)?.live === true) && work.running(id, at)) {
-      this.#options.changed()
-    }
+    if (work.running(id, at)) this.#options.changed()
   }
 
   list(): AgentStreamSubagent[] {
@@ -481,13 +511,14 @@ export class ClaudeSubagents {
   }
 
   /** The child `agentId`, which the call `toolCallId` started, as the session's work keeps it: a
-   *  new one runs, but one of an earlier process, whose start was read before the follower caught
-   *  up, ends `incomplete` until a record says more. Undefined for one the work forgot. */
+   *  new one starts at its call's row (`start`), else at the record that found it (`at`).
+   *  Undefined for one the work forgot. */
   #link(
     agentId: string,
     toolCallId: string,
     agentType: string | undefined,
     start: StartRecord | undefined,
+    at: number | undefined,
   ): ClaudeChild | undefined {
     const { work } = this.#options
     const known = work.facts(agentId)
@@ -501,22 +532,27 @@ export class ClaudeSubagents {
     rememberBoundedEntry(this.#callChildren, toolCallId, agentId, RECORDS_MAX)
     const live = start === undefined ? this.#caughtUp : !start.restored
     const omitted = work.omitted
-    const child = work.child(agentId, toolCallId, () => ({
-      activity: undefined,
-      agent: agentType ?? start?.agent,
-      calls: new Map(),
-      follower: undefined,
-      id: agentId,
-      lastText: undefined,
-      live,
-      reading: false,
-      recent: [],
-      seen: new Set(),
-      startedAt: undefined,
-      title: start?.title,
-      toolCount: 0,
-    }))
-    if (child !== undefined && !live) work.ended(agentId, { state: "incomplete" })
+    const child = work.child(
+      agentId,
+      toolCallId,
+      () => ({
+        activity: undefined,
+        agent: agentType ?? start?.agent,
+        calls: new Map(),
+        closedAt: undefined,
+        follower: undefined,
+        id: agentId,
+        lastText: undefined,
+        live,
+        reading: false,
+        recent: [],
+        seen: new Set(),
+        startedAt: undefined,
+        title: start?.title,
+        toolCount: 0,
+      }),
+      dated(start?.at ?? at),
+    )
     if (child !== undefined) this.#follow(child)
     if (child !== undefined || work.omitted !== omitted) this.#options.changed()
     return child
@@ -524,17 +560,13 @@ export class ClaudeSubagents {
 
   /** Ends the child `id` as Claude Code's own record of its end says, at that record's time, and
    *  stops following its file once it is read through. */
-  #end(id: string, state: "completed" | "failed", at: number | undefined): void {
+  #end(id: string, state: AgentWorkEnd, at: number | undefined): void {
     if (!this.#options.work.ended(id, { state, ...dated(at) })) return
     this.#options.changed()
     const child = this.#options.work.facts(id)
-    if (child !== undefined) this.#unfollow(child)
-  }
-
-  /** Whether a record of Claude Code's ended the child `id`, not only the end of a process. */
-  #recordedEnd(id: string): boolean {
-    const state = this.#options.work.state(id)?.state
-    return state === "completed" || state === "failed"
+    if (child === undefined) return
+    child.closedAt = this.#fileSize(child)
+    this.#unfollow(child)
   }
 
   /** Follows the child's file. The bytes it holds when the child is linked are its rows so far;
@@ -555,7 +587,11 @@ export class ClaudeSubagents {
         if (this.#stopped || this.#options.work.facts(child.id) !== child) return
         const follower = followTranscript(
           path,
-          (line, at) => this.#childLine(child, line, at.start >= held),
+          (line, at) => {
+            if (at.start < (child.closedAt ?? Number.POSITIVE_INFINITY)) {
+              this.#childLine(child, line, at.start >= held)
+            }
+          },
           { name: "Claude Code subagent", warn: this.#options.warn },
         )
         child.follower = follower
@@ -563,9 +599,19 @@ export class ClaudeSubagents {
           if (child.follower !== follower) return
           child.reading = false
           this.#options.changed()
-          if (this.#recordedEnd(child.id)) this.#unfollow(child)
+          if (child.closedAt !== undefined) this.#unfollow(child)
         })
       })
+  }
+
+  /** The size of the child's file now, or no bound where it cannot be read. */
+  #fileSize(child: ClaudeChild): number {
+    if (this.#directory === undefined) return Number.POSITIVE_INFINITY
+    try {
+      return statSync(join(this.#directory, `agent-${child.id}.jsonl`)).size
+    } catch {
+      return Number.POSITIVE_INFINITY
+    }
   }
 
   /** Stops following an ended child once its file is read through. */
@@ -595,10 +641,10 @@ export class ClaudeSubagents {
     if (written) child.live = true
     const message = fieldsOf(row["message"])
     const notice = subagentTaskNotification(row)
-    // A row of the child's own that this process saw it write, also after its final response, as
-    // when it is handed a notice of its own background work: it runs.
+    // A row of the child's own, also after its final response, as when it is handed a notice of
+    // its own background work: it runs from the row's time, which the session's work weighs
+    // against the end of an earlier process. An undated row says nothing of when it ran.
     if (
-      child.live &&
       time !== undefined &&
       (row["type"] === "assistant" ||
         (row["type"] === "user" && (row["isMeta"] !== true || notice !== undefined)))
@@ -643,17 +689,16 @@ export class ClaudeSubagents {
         const failed = block["is_error"] === true
         const call = child.calls.get(toolCallId)
         child.calls.delete(toolCallId)
-        const live = child.live && this.#caughtUp
         const started =
           failed || call === undefined ? undefined : childBackgroundWork(call, block["content"])
-        if (started !== undefined) {
-          this.#options.jobStarted(child.id, toolCallId, started, time, live)
-        }
+        if (started !== undefined) this.#options.jobStarted(child.id, toolCallId, started, time)
         const status = failed ? "failed" : "completed"
         child.recent = child.recent.map((recent) =>
           recent.id === toolCallId ? { ...recent, status } : recent,
         )
-        if (call !== undefined) this.#options.callResult(call, toolCallId, failed, time, live)
+        if (call !== undefined) {
+          this.#options.callResult(call, toolCallId, failed, time, child.live && this.#caughtUp)
+        }
       }
     }
   }
@@ -697,7 +742,13 @@ export class ClaudeSubagents {
         rememberBoundedEntry(this.#metaCalls, agentId, toolCallId, RECORDS_MAX)
         const start = this.#starts.get(toolCallId)
         if (known === undefined && start === undefined) continue
-        const child = this.#link(agentId, toolCallId, stringOf(meta?.["agentType"]), start)
+        const child = this.#link(
+          agentId,
+          toolCallId,
+          stringOf(meta?.["agentType"]),
+          start,
+          undefined,
+        )
         if (child !== undefined) child.title ??= firstLine(meta?.["description"])
       }
     } finally {

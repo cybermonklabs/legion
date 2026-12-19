@@ -58,8 +58,9 @@ function backgroundAnswer(offset: number, uuid: string, text: string): Row {
 /**
  * A session taken up after it started a subagent in the background (`run_in_background`), which
  * Claude Code launched to run on (`status: "async_launched"`) and which has read its prompt and
- * said one thing, followed live: the session's transcript and the child's file, and the latest
- * subagents and result of the call that started it.
+ * said one thing, by a Claude Code process that started after those rows, followed live: the
+ * session's transcript and the child's file, and the latest subagents and result of the call that
+ * started it.
  */
 async function backgroundSession() {
   const configDir = temp()
@@ -110,7 +111,13 @@ async function backgroundSession() {
       backgroundAnswer(40, "child-reading", "Reading the build log."),
     ]),
   )
-  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  const live = running(undefined, SESSION, {
+    transcript: {
+      configDir,
+      processStarted: Date.parse("2026-12-18T09:00:00.043Z"),
+      sessionId: SESSION,
+    },
+  })
   const subagents = () =>
     live
       .frames(SESSION)
@@ -120,8 +127,8 @@ async function backgroundSession() {
   try {
     await live.control(SESSION, watchRequest)
     await replayNaming(live, "_INBOX.taken-up", SESSION)
-    // Read as the session is taken up, the child has no end record: until a row of its own
-    // reaches this process, it is no child this process saw run.
+    // No record ended the child, so it ended with the process that wrote its rows so far; a row of
+    // its own written since this process started runs it.
     await waitFor(
       async () => subagents()[0]?.activity === "Reading the build log.",
       "the taken-up background subagent",
@@ -193,45 +200,64 @@ test("a background subagent runs once its rows grow and ends with its task notif
   }
 })
 
-// A task a person stops mid-turn is notified as a command Claude Code queues, an attachment of the
-// transcript inside its system reminder, with no origin of the notification's own. That record
-// ends the child as it ended, and nothing follows the child's file after it.
-test("a background subagent stopped mid-turn reads failed from the notification Claude Code queued, and its file is followed no more", async () => {
-  const { childFile, launch, live, subagents, transcript } = await backgroundSession()
-  const queued = [
-    "<system-reminder>",
-    "[SYSTEM NOTIFICATION - NOT USER INPUT]",
-    "This is an automated background-task event, NOT a message from the user.",
-    "",
-    "<task-notification>",
-    `<task-id>${BACKGROUND_AGENT}</task-id>`,
-    `<tool-use-id>${BACKGROUND_CALL}</tool-use-id>`,
-    "<status>killed</status>",
-    "<summary>The build watch was stopped.</summary>",
-    "</task-notification>",
-    "</system-reminder>",
-  ].join("\n")
+// A subagent call's input that asks Claude Code to run the child on in the background
+// (`run_in_background`) says so where the result's row carries no record of it (`async_launched`):
+// the result does not end the child, which runs on until its notification.
+test("a subagent whose call asked to run it in the background runs on past a result with no record of its launch, until its notification", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const subagentsDir = join(project, SESSION, "subagents")
+  await mkdir(subagentsDir, { recursive: true })
+  await writeFile(transcript, "")
+  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  const subagents = () => subagentsOf(live.frames(SESSION))
   try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () =>
+        (await replayNaming(live, "_INBOX.input", SESSION)).frames.some(
+          (frame) => frame.kind === "subagents",
+        ),
+      "the session's transcript read through",
+    )
+    await writeFile(
+      join(subagentsDir, `agent-${BACKGROUND_AGENT}.meta.json`),
+      JSON.stringify({ agentType: "general-purpose", toolUseId: BACKGROUND_CALL }),
+    )
     await appendFile(
       transcript,
       jsonl([
-        chainRow("stopped", "launched", 60, {
-          attachment: { commandMode: "task-notification", prompt: queued, type: "queued_command" },
-          type: "attachment",
+        chainRow("call", null, 10, {
+          message: {
+            content: [
+              {
+                id: BACKGROUND_CALL,
+                input: { description: "Watch the build", prompt: "watch", run_in_background: true },
+                name: "Agent",
+                type: "tool_use",
+              },
+            ],
+            id: "msg_background",
+            model: "claude-haiku-4-5",
+            role: "assistant",
+          },
+          type: "assistant",
         }),
       ]),
     )
-    await waitFor(async () => subagents()[0]?.state === "failed", "the stopped subagent")
-    expect(subagents()[0]?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.060Z"))
-    await waitFor(async () => launch()?.status === "failed", "the launch's result drawn again")
-
-    // A row of the child's written after its end is not read, though the session's own row written
-    // after it is.
-    await appendFile(childFile, jsonl([backgroundAnswer(70, "child-late", "Still watching.")]))
+    await waitFor(async () => subagents()[0]?.id === BACKGROUND_AGENT, "the subagent's meta file")
     await appendFile(
       transcript,
       jsonl([
-        chainRow("later", "stopped", 80, {
+        chainRow("launched", "call", 20, {
+          message: {
+            content: [{ content: "launched", tool_use_id: BACKGROUND_CALL, type: "tool_result" }],
+            role: "user",
+          },
+          type: "user",
+        }),
+        chainRow("later", "launched", 30, {
           attachment: { type: "date" },
           rendered: [{ content: "Today is the date." }],
           renderedRole: "system",
@@ -244,14 +270,99 @@ test("a background subagent stopped mid-turn reads failed from the notification 
         live
           .frames(SESSION)
           .some((frame) => frame.kind === "message" && frame.message.id === "e:later"),
-      "the session's row written after the child's",
+      "the session's row after the call's result",
     )
-    expect(subagents()[0]?.activity).toBe("The build passed.")
+    expect(subagents()[0]?.state).toBe("running")
+    await appendFile(
+      transcript,
+      jsonl([
+        childStopped(
+          "notified",
+          50,
+          BACKGROUND_AGENT,
+          BACKGROUND_CALL,
+          'Agent "Watch the build" finished',
+        ),
+      ]),
+    )
+    await waitFor(async () => subagents()[0]?.state === "completed", "the subagent's notification")
+    expect(subagents()[0]?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.050Z"))
   } finally {
     live.runner.stop()
     live.mod.close()
   }
 })
+
+// A task a person stops mid-turn is notified as a command Claude Code queues, an attachment of the
+// transcript inside its system reminder, with no origin of the notification's own. Its status,
+// `killed` or `stopped`, says nothing of how the child's work went: that record ends the child as
+// incomplete, and nothing follows the child's file after it.
+test.each(["killed", "stopped"])(
+  "a background subagent stopped mid-turn reads incomplete from the notification Claude Code queued with the status %s, and its file is followed no more",
+  async (status) => {
+    const { childFile, launch, live, subagents, transcript } = await backgroundSession()
+    const queued = [
+      "<system-reminder>",
+      "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+      "This is an automated background-task event, NOT a message from the user.",
+      "",
+      "<task-notification>",
+      `<task-id>${BACKGROUND_AGENT}</task-id>`,
+      `<tool-use-id>${BACKGROUND_CALL}</tool-use-id>`,
+      `<status>${status}</status>`,
+      "<summary>The build watch was stopped.</summary>",
+      "</task-notification>",
+      "</system-reminder>",
+    ].join("\n")
+    try {
+      await appendFile(
+        transcript,
+        jsonl([
+          chainRow("stopped", "launched", 60, {
+            attachment: {
+              commandMode: "task-notification",
+              prompt: queued,
+              type: "queued_command",
+            },
+            type: "attachment",
+          }),
+        ]),
+      )
+      await waitFor(async () => subagents()[0]?.state === "incomplete", "the stopped subagent")
+      expect(subagents()[0]?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.060Z"))
+      await waitFor(
+        async () => launch()?.status === "incomplete",
+        "the launch's result drawn again",
+      )
+
+      // A row of the child's written after its end is not read, though the session's own row written
+      // after it is.
+      await appendFile(childFile, jsonl([backgroundAnswer(70, "child-late", "Still watching.")]))
+      await appendFile(
+        transcript,
+        jsonl([
+          chainRow("later", "stopped", 80, {
+            attachment: { type: "date" },
+            rendered: [{ content: "Today is the date." }],
+            renderedRole: "system",
+            type: "attachment",
+          }),
+        ]),
+      )
+      await waitFor(
+        async () =>
+          live
+            .frames(SESSION)
+            .some((frame) => frame.kind === "message" && frame.message.id === "e:later"),
+        "the session's row written after the child's",
+      )
+      expect(subagents()[0]?.activity).toBe("The build passed.")
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 /**
  * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-waiting`, recorded in step 5 of the
@@ -545,6 +656,182 @@ test("a background subagent still waiting on its own work when the session's eve
   }
 })
 
+/** The row of the task notification Claude Code hands the session as its background child
+ *  `agent`, started by the call `call`, stops, at `offset`, with the summary `summary`. */
+function childStopped(uuid: string, offset: number, agent: string, call: string, summary: string) {
+  return chainRow(uuid, null, offset, {
+    message: {
+      content: [
+        "<task-notification>",
+        `<task-id>${agent}</task-id>`,
+        `<tool-use-id>${call}</tool-use-id>`,
+        "<status>completed</status>",
+        `<summary>${summary}</summary>`,
+        "</task-notification>",
+      ].join("\n"),
+      role: "user",
+    },
+    origin: { kind: "task-notification", producer: "session-task" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  })
+}
+
+// A Claude Code process wrote every row of this session, then died, and a later process takes it
+// up. Of its two background subagents, the first finished, a message (`SendMessage`) resumed it,
+// and Claude Code then said it waits on background work of its own, which the process ended
+// with: no record says how it ended, so it reads incomplete, and so does its call. The second
+// finished and nothing ran it again, so it reads completed, at its notification's time.
+test("a taken-up session's background subagent that a message resumed after it finished and its process left waiting reads incomplete, and so does its call, while one that finished reads completed", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const done = "a1111111111111111"
+  const doneCall = "toolu_done"
+  const call = (uuid: string, offset: number, id: string, description: string) =>
+    chainRow(uuid, null, offset, {
+      message: {
+        content: [
+          {
+            id,
+            input: { description, prompt: description, run_in_background: true },
+            name: "Agent",
+            type: "tool_use",
+          },
+        ],
+        id: `msg_${uuid}`,
+        model: "claude-haiku-4-5",
+        role: "assistant",
+      },
+      type: "assistant",
+    })
+  const launched = (uuid: string, offset: number, id: string, agentId: string) =>
+    chainRow(uuid, null, offset, {
+      message: {
+        content: [{ content: "launched", tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      toolUseResult: { agentId, isAsync: true, status: "async_launched" },
+      type: "user",
+    })
+  const childRow = (agent: string, offset: number, uuid: string, fields: Row): Row => ({
+    ...backgroundChildRow(offset, uuid, fields),
+    agentId: agent,
+  })
+  const answer = (agent: string, offset: number, uuid: string, text: string) =>
+    childRow(agent, offset, uuid, {
+      message: {
+        content: [{ text, type: "text" }],
+        id: `msg_${uuid}`,
+        model: "claude-haiku-4-5",
+        role: "assistant",
+        stop_reason: "end_turn",
+      },
+      type: "assistant",
+    })
+  const prompt = (agent: string, offset: number, uuid: string, text: string) =>
+    childRow(agent, offset, uuid, { message: { content: text, role: "user" }, type: "user" })
+  await mkdir(join(project, SESSION, "subagents"), { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    jsonl(
+      [
+        call("call", 10, BACKGROUND_CALL, "Watch the build"),
+        launched("launched", 20, BACKGROUND_CALL, BACKGROUND_AGENT),
+        call("call-done", 30, doneCall, "Read the log"),
+        launched("launched-done", 40, doneCall, done),
+        childStopped(
+          "finished",
+          1_000,
+          BACKGROUND_AGENT,
+          BACKGROUND_CALL,
+          'Agent "Watch the build" finished',
+        ),
+        childStopped("finished-done", 1_100, done, doneCall, 'Agent "Read the log" finished'),
+        chainRow("resume", null, 2_000, {
+          message: {
+            content: [
+              {
+                id: "toolu_resume",
+                input: { message: "Watch it again.", to: BACKGROUND_AGENT },
+                name: "SendMessage",
+                type: "tool_use",
+              },
+            ],
+            id: "msg_resume",
+            model: "claude-haiku-4-5",
+            role: "assistant",
+          },
+          type: "assistant",
+        }),
+        chainRow("resumed", null, 2_010, {
+          message: {
+            content: [
+              { content: "Message sent.", tool_use_id: "toolu_resume", type: "tool_result" },
+            ],
+            role: "user",
+          },
+          type: "user",
+        }),
+        childStopped(
+          "waiting",
+          3_000,
+          BACKGROUND_AGENT,
+          BACKGROUND_CALL,
+          'Agent "Watch the build" is waiting on its own background work',
+        ),
+      ].map((row, index, rows) => ({ ...row, parentUuid: rows[index - 1]?.["uuid"] ?? null })),
+    ),
+  )
+  await writeFile(
+    join(project, SESSION, "subagents", `agent-${BACKGROUND_AGENT}.jsonl`),
+    jsonl([
+      prompt(BACKGROUND_AGENT, 50, "watch", "Watch the build"),
+      answer(BACKGROUND_AGENT, 900, "watched", "The build passed."),
+      prompt(BACKGROUND_AGENT, 2_020, "again", "Watch it again."),
+      answer(BACKGROUND_AGENT, 2_900, "watching", "Still watching."),
+    ]),
+  )
+  await writeFile(
+    join(project, SESSION, "subagents", `agent-${done}.jsonl`),
+    jsonl([
+      prompt(done, 60, "read", "Read the log"),
+      answer(done, 1_050, "read-it", "The log is clean."),
+    ]),
+  )
+  const live = running(undefined, SESSION, {
+    transcript: {
+      configDir,
+      processStarted: Date.parse("2026-12-18T09:00:10.000Z"),
+      sessionId: SESSION,
+    },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    const shown = async () => replayNaming(live, `_INBOX.resumed-${Date.now()}`, SESSION)
+    await waitFor(async () => {
+      const children = subagentsOf((await shown()).frames)
+      return (
+        children.find(({ id }) => id === BACKGROUND_AGENT)?.activity === "Still watching." &&
+        children.find(({ id }) => id === done)?.activity === "The log is clean."
+      )
+    }, "both subagents' rows")
+    const { frames } = await shown()
+    expect(subagentsOf(frames)).toMatchObject([
+      { id: BACKGROUND_AGENT, state: "incomplete" },
+      { endedAt: Date.parse("2026-12-18T09:00:01.100Z"), id: done, state: "completed" },
+    ])
+    expect(toolResults(frames).get(BACKGROUND_CALL)?.status).toBe("incomplete")
+    expect(toolResults(frames).get(doneCall)).toMatchObject({
+      endedAt: Date.parse("2026-12-18T09:00:01.100Z"),
+      status: "completed",
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 /**
  * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-moved`, recorded in step 5 of the
  * live view's checks), whose fixture holds only user, assistant and queue-operation rows and the
@@ -659,7 +946,7 @@ const STOPPED_COMMAND = "toolu_01UhCDiQR2wqBk7K49aFUVAc"
 const SUBAGENT_STOP = "toolu_01Srb8FP1YGx4y7LzFUNzppy"
 
 // The subagent's card and its own page draw the command's result as the session's work gives it,
-// in progress until the result of the subagent's `TaskStop`, and then completed at that result.
+// in progress until the result of the subagent's `TaskStop`, and then incomplete at that result.
 test("from a fixture of user, assistant and queue-operation rows, a background subagent's command its TaskStop ends reads one status on the subagent's card and on its page", async () => {
   const { childRows, configDir, launch, live, page } = await recordedSession(
     STOPPING,
@@ -693,10 +980,10 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     expect(card()?.status).toBe("in_progress")
 
     await appendFile(childFile, jsonl(childRows.slice(started + 1, stopped + 1)))
-    await waitFor(async () => card()?.status === "completed", "the stopped command on the card")
+    await waitFor(async () => card()?.status === "incomplete", "the stopped command on the card")
     expect(await onPage()).toMatchObject({
       endedAt: timeOfRow(childRows[stopped]),
-      status: "completed",
+      status: "incomplete",
     })
   } finally {
     live.runner.stop()

@@ -167,6 +167,40 @@ export function processStarted(pid: number): string | undefined {
   return fromPs === "" ? undefined : `ps:${fromPs}`
 }
 
+/** `ps`'s start of a process (`lstart`) under `PS_OPTIONS`' C locale and UTC. */
+const PS_START = /^\w{3} (\w{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/** When process `pid` started, in milliseconds since the epoch on the clock now: its start in
+ *  clock ticks since boot (`procStarted`), each 10 ms (Linux's `USER_HZ`), after the boot that
+ *  `/proc/uptime` puts against the clock, to about 10 ms; or where there is no /proc (macOS),
+ *  `ps`'s start, to the second. Undefined where neither can be read. */
+export function processStartedAt(pid: number): number | undefined {
+  const ticks = Number(procStarted(pid))
+  if (Number.isSafeInteger(ticks)) {
+    try {
+      const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0])
+      if (Number.isFinite(uptime)) return Math.round(Date.now() - uptime * 1_000) + ticks * 10
+    } catch {
+      return undefined
+    }
+  }
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
+  const start = ps.status === 0 ? PS_START.exec(ps.stdout.trim()) : null
+  if (start === null) return undefined
+  const [, month = "", day, hours, minutes, seconds, year] = start
+  const monthIndex = MONTHS.indexOf(month)
+  if (monthIndex === -1) return undefined
+  return Date.UTC(
+    Number(year),
+    monthIndex,
+    Number(day),
+    Number(hours),
+    Number(minutes),
+    Number(seconds),
+  )
+}
+
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, "sessions"), (file) => {
     const pid = basename(file)

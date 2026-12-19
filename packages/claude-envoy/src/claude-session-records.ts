@@ -10,7 +10,7 @@ import type {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { AgentWork } from "@legion/pi-shared/agent-work"
+import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
 import {
   type CallRecord,
@@ -82,6 +82,19 @@ export interface ClaudeSessionRecordsOptions {
    *  before a subagent's row is read before that row's task is looked up in the store. */
   readonly readThrough?: () => Promise<void> | undefined
   readonly pollMs?: number
+  /** When the Claude Code process the session runs in started (`processStartedAt`): a record
+   *  dated before it is of an earlier process, which ended by then, so work it starts ends with
+   *  that process, as incomplete, and only a record of how it ended, or one written since that
+   *  says it runs, changes that. Undefined where the start cannot be read. */
+  readonly processStarted?: number
+}
+
+/** How a task notification's `<status>` ended its task: `completed`; `incomplete` for a task
+ *  stopped (`killed`, `stopped`), by another agent or a person, which says nothing of how its work
+ *  went; else `failed`. */
+function notifiedEnd(status: string): AgentWorkEnd {
+  if (status === "completed") return "completed"
+  return status === "killed" || status === "stopped" ? "incomplete" : "failed"
 }
 
 /** Whether a row's content holds an image block, itself or inside a tool result. */
@@ -174,8 +187,8 @@ export class ClaudeSessionRecords {
         this.#childrenChanged = true
         this.#schedule()
       },
-      jobStarted: (agent, toolCallId, { task, watch }, at, live) =>
-        this.#jobStarted(toolCallId, { at, live, owner: agent, task, watch }),
+      jobStarted: (agent, toolCallId, { task, watch }, at) =>
+        this.#jobStarted(toolCallId, { at, owner: agent, task, watch }),
       notice: (agent, text, at) => this.#notification(text, at, agent),
       ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
       publisher: options.publisher,
@@ -183,6 +196,7 @@ export class ClaudeSessionRecords {
       warn: options.warn,
       work: this.#work,
     })
+    if (options.processStarted !== undefined) this.#work.processGone(options.processStarted - 1)
   }
 
   /** The follower found the session's transcript at `path`: its subagents' files are beside it. */
@@ -214,7 +228,7 @@ export class ClaudeSessionRecords {
           continue
         }
         rememberBoundedEntry(this.#calls, id, { input, name }, RECORDS_MAX)
-        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input)
+        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input, time)
       }
       return
     }
@@ -348,9 +362,7 @@ export class ClaudeSessionRecords {
     const record = fieldsOf(toolUseResult)
     const watch = call.name === CLAUDE_MONITOR_TOOL
     const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
-    if (task !== undefined) {
-      this.#jobStarted(toolCallId, { at, live: this.#caughtUp, owner: undefined, task, watch })
-    }
+    if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
     this.#taskStopped(call, failed, at)
     const created = taskId(fieldsOf(record?.["task"])?.["id"])
     this.#taskResult(
@@ -367,52 +379,48 @@ export class ClaudeSessionRecords {
   }
 
   /** The call `toolCallId` started a job at `at`, the session's or the child `owner`'s, which its
-   *  `task` names where its result does. One whose result was read before this process watched
-   *  (`live`) is an earlier process's or this one's, and ends `incomplete` until a record of its
-   *  end is read. */
+   *  `task` names where its result does. */
   #jobStarted(
     toolCallId: string,
-    start: Job & {
-      readonly at: number | undefined
-      readonly live: boolean
-      readonly task: string | undefined
-    },
+    start: Job & { readonly at: number | undefined; readonly task: string | undefined },
   ): void {
-    const { at, live, owner, task, watch } = start
+    const { at, owner, task, watch } = start
     rememberBoundedEntry(this.#jobs, toolCallId, { owner, watch }, RECORDS_MAX)
     if (task !== undefined) rememberBoundedEntry(this.#taskCalls, task, toolCallId, RECORDS_MAX)
     this.#work.jobStarted(toolCallId, toolCallId, {
       ...dated(at),
       ...(owner === undefined ? {} : { owner }),
     })
-    if (!live) this.#work.ended(toolCallId, { state: "incomplete" })
   }
 
-  /** A `TaskStop` call's result, the session's or a subagent's: one that is no error ended the job
-   *  the call's own `task_id` names, at the result's time, since Claude Code writes no notice of a
-   *  stop a call asked for (2.1.310). The result's words never name the task here. */
+  /** A `TaskStop` call's result, the session's or a subagent's: one that is no error stopped the
+   *  job the call's own `task_id` names, at the result's time, since Claude Code writes no notice of
+   *  a stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job ends
+   *  `incomplete`, as Claude Code's `killed` does. The result's words never name the task here. */
   #taskStopped(call: CallRecord, failed: boolean, at: number | undefined): void {
     if (call.name !== "TaskStop" || failed) return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
     const job = task === undefined ? undefined : this.#taskCalls.get(task)
-    if (job !== undefined) this.#work.ended(job, { state: "completed", ...dated(at) })
+    if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...dated(at) })
   }
 
   /**
    * A task notification Claude Code delivered to the session, or, as a row of its own, to its
    * subagent `agent`. The session's tells how a child of its stopped (`ClaudeSubagents`'
-   * `notified`). Either ends a job it names by its call (`<tool-use-id>`) or its task
-   * (`<task-id>`) as its `<status>` says: `completed`, or `failed` for any other, such as a task
-   * another agent or a person stopped or killed. A notice with no status is an event of work that
-   * runs on, but where it says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
+   * `notified`). Either names a job by its call (`<tool-use-id>`) or its task (`<task-id>`): a
+   * subagent's own subagent, which a `completed` one whose summary says it waits on background work
+   * of its own runs again, as the session's does its child; else it ends the job as its `<status>`
+   * says (`notifiedEnd`). A notice with no status is an event of work that runs on, but where it
+   * says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
    */
   #notification(text: string, at: number | undefined, agent?: string): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")
     const task = taskNotificationField(text, "task-id")
     const status = taskNotificationField(text, "status")
-    const ended = status === undefined ? undefined : status === "completed" ? "completed" : "failed"
+    const ended = status === undefined ? undefined : notifiedEnd(status)
+    const waits = ended === "completed" && taskNotificationWaits(text)
     if (agent === undefined && ended !== undefined) {
-      this.#subagents.notified(toolCallId, task, ended, at, taskNotificationWaits(text))
+      this.#subagents.notified(toolCallId, task, ended, at, waits)
     }
     const job =
       toolCallId !== undefined && this.#jobs.has(toolCallId)
@@ -421,6 +429,10 @@ export class ClaudeSessionRecords {
           ? undefined
           : this.#taskCalls.get(task)
     if (job === undefined) return
+    if (waits) {
+      this.#work.running(job, at)
+      return
+    }
     const end =
       ended ?? (this.#jobs.get(job)?.watch === true ? taskNotificationWatchEnd(text) : undefined)
     if (end !== undefined) this.#work.ended(job, { state: end, ...dated(at) })
