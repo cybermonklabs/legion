@@ -126,10 +126,10 @@ At `778c42de`, whose order took only the processes the reading before had not re
 Growth since a kill is in the order because a pod short of CPU takes its readings 170 to more than 300 ms apart, so the window can hold one read of each process and show no growth at all:
 at `a55c6e50`, before growth since a kill was in the order, 8 kills after a kill in INFRA-3531's runs ended a sleeping fork or a parent while a grower lived (dispatch://INFRA-3531/comment/13452df7-caa9-462a-9d26-49614851a66b).
 At an `interval_milliseconds` above 300, no process has an earlier read in the window, so none grows over it.
-The ordinary tiers then choose the largest new process with memory of its own, else the most grown since the stay's first kill.
-If neither tier applies, they choose the largest.
+The ordinary order then ranks by the memory each process added during the stay, the most first: a new process with memory of its own by its rank size, and every other process by its growth since the stay's first kill where that is 1 MiB or more.
+Where neither measure gives any process anything, it chooses the largest.
 Of two processes of the same growth and size as ranked it ends the newer, since of a parent and a child it forked that has run a program of its own, which read the same, the child is the one started for the work.
-Growth leads the ordinary tiers because under gVisor a forked child reports the pages it shares with its parent as its own.
+Growth leads the ordinary order because under gVisor a forked child reports the pages it shares with its parent as its own.
 No `smaps` line distinguishes those pages.
 The largest process can be a sleeping fork whose end frees nothing while another process fills the pod.
 INFRA-3531's tester measured that on 2026-11-17 in gVisor pods of 4 GiB and 8 GiB (dispatch://INFRA-3531/comment/487c6241-44e5-4be8-8fcf-394c3eb67209):
@@ -173,10 +173,10 @@ It applies the rules of "What it protects, and why" to the new processes it read
 A new process whose parent is neither one of the band's processes nor a new process it read and placed is left out of this decision, since those rules place a process by its ancestors; the listing after the kill reads it.
 It reads the `smaps` of the new ones it may end, the newest first and no descriptor, within the same half interval, and past it only as below.
 Then, within the same half interval, it reads again the `smaps` of the processes the band found new to the stay that ranked at nothing at their band read, forks whose parent's size covered their own, the newest first, with their programs read again (above), and past it only as below.
-Within the ordinary tiers, processes new to the stay that a read at the mark reached and that hold memory of their own come second.
-Those the band found and read again and those started since form one tier, largest first.
-Where the reads reached none such, the lower tiers decide.
-Before the stay's first kill, that leaves the largest process the guard may end, a fork at its rank size.
+In the ordinary order, a process new to the stay that a read at the mark reached and that holds memory of its own counts its rank size as the memory it added, whether the band found it and the mark read it again or it started since.
+A process new to the stay that no read at the mark reached does not count as new at that decision: it ranks with the band's other processes, by its growth since the stay's first kill or by its held size.
+The reached new processes' rank sizes and the other processes' growth since the stay's first kill, where that is 1 MiB or more, compete together, the most added first; size alone decides only where neither measure gives any process anything.
+Before the stay's first kill no process has grown since one, so the largest reached new process ends, and where the reads reached none such, the largest process the guard may end, a fork at its rank size.
 Whatever the half interval, the guard reads at the mark at least one process new to the stay that it may end, where one exists, and it reads on until it has read one that holds memory of its own, also at or above the urgent share where a process the band found grew, since a grower is not new to the stay:
 where the half interval has passed and it has read none such, it reads on past it in the same order, the processes the band found new to the stay with memory of their own at their band read that it has not read, then the processes started since, then the forks that ranked at nothing at their band read, each the newest first.
 It reads on, one process at a time, until it has read one it may end that holds memory of its own, or, once it has read any, until one interval from the reading at the mark has passed, and stops after the read in hand; past the half interval the reads that choose the first kill read nothing more, the listing of the processes included, and the reads after the first kill at or above the urgent share are below.
@@ -341,7 +341,7 @@ The second acts again after a give-up (`actAfterStop`).
 Once the guard has given a rise up, for either reason, it keeps the lowest reading since, while the reading stays at or above the mark, and at each reading 1% of the limit or more above that lowest (81.9 MiB at 8 GiB), a step, it assesses the pod again and ends, in this order:
 
 1. where the processes it may end hold the floor between them, a ranked decision as at any reading at the mark ("What it ends", above).
-   A qualifying warm-up set goes first with `rule=warm-up`, otherwise the ordinary first process ends by its tier.
+   A qualifying warm-up set goes first with `rule=warm-up`, otherwise the ordinary first process ends by the rule of the order that ranked it.
 
 2. else the process it may end that grew the most since the give-up, where it grew by 1% of the limit or more, whatever the others hold, with `rule=since-stop` and `sizes=reading`.
    Its growth is its size at the step less its size where the give-up's assessment read it, and a process that started since the give-up, one the give-up's table did not list by its pid or listed with another start time, counts its whole size.

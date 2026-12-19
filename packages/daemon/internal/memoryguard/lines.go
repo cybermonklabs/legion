@@ -40,7 +40,7 @@ import (
 // the reading at the mark read that process's smaps (rereadHeld, startedSince, readOn), and for
 // every other kill the reading it is sent at. The line's reading is always the one the kill is sent
 // at. Its rule and sizes, which come before the executable so that the name stays last, say why
-// that process was first (INFRA-3531 R3 of spec version 31): rule is the tier of the order of ends
+// that process was first (INFRA-3531 R3 of spec version 31): rule is the measure of the order of ends
 // that put it first, or the urgent rule for a process ended beside the first at a reading at or
 // above the urgent share, one that grew over the window or, where the decision holds a process that
 // is not new to the stay, one of the sets the urgent rule ends for the stay, grown since the stay's
@@ -63,7 +63,7 @@ import (
 // not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
 // its parent's arguments, its parent being one the guard has read in this stay, its parent's size
 // at the guard's latest read of the parent, or its own size where that is less, so that size less
-// less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
+// less_parent is the size it ranked by where the order ranks it by size (candidate.lessParent); 0 for
 // every other process and for a process the guest kernel killed. The line's size is always the
 // process's own. An agent's ended line is still one stopped process to a reader that counts each
 // line matching `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's

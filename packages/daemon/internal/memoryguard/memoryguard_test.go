@@ -3457,7 +3457,8 @@ func TestMemoryGuardCountsAGrowerWhoseStepsAreWiderThanTheWindowAsGrownSinceTheK
 // and the 25th, which at the pod was above the urgent share, stays below it, so that each decision
 // ends one process. Ranked with the processes new to the stay by memory added during the stay (the
 // decision of 2026-12-19 11:39Z on dispatch://INFRA-9312), the grower, which has added one step
-// since the first kill, more than any of the commands holds, ends at the second decision.
+// since the first kill, more than any of the commands holds, ends at the second decision, by
+// rule=grew-since-kill.
 func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t *testing.T) {
 	const (
 		limit            = 16 * gib
@@ -3520,8 +3521,11 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 		}
 		h.tickAfter(900*time.Millisecond - Defaults().Interval)
 	}
+	// The first kill, at the mark, is the command the search finds; the second is the grower, by its
+	// growth since that kill, and by no other rule.
+	want := []endedChoice{{59001, ruleNew, sizesSearch, 0}, {grower, ruleGrewSinceKill, sizesReading, 0}}
 	ended := endedChoices(h)
-	if len(ended) >= 2 && ended[1].pid == grower {
+	if len(ended) >= 2 && slices.Equal(ended[:2], want) {
 		return
 	}
 	at := "at no decision"
@@ -3532,7 +3536,7 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 	for i, c := range ended {
 		decisions[i] = fmt.Sprintf("%d. pid %d (%s) by rule=%s sizes=%s", i+1, c.pid, names[c.pid], c.rule, c.sizes)
 	}
-	t.Fatalf("the guard ended the grower, pid %d (python3.14), %s, want at the second; its decisions ended:\n%s\nthe log:\n%s",
+	t.Fatalf("the guard ended the grower, pid %d (python3.14), %s; want its first two decisions to end pid 59001 (legion) by rule=new sizes=search and then the grower by rule=grew-since-kill sizes=reading; its decisions ended:\n%s\nthe log:\n%s",
 		grower, at, strings.Join(decisions, "\n"), strings.Join(h.log.all(), "\n"))
 }
 

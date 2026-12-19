@@ -270,7 +270,7 @@
 // killed process has exited or the wait has passed, the guard first reads again, one at a time,
 // the smaps of the processes it read at the reading before, in the order that reading ranked them,
 // and ends each one that grew since the previous kill as soon as it reads it, the first by its
-// tier, where those processes hold the floor with the sizes read again, and the rest by the urgent
+// rule of the order, where those processes hold the floor with the sizes read again, and the rest by the urgent
 // rule, one read before the first, at whose read they did not hold the floor, with that first
 // kill; with that first kill it ends too each process that the urgent rule ends, the three sets of
 // the stay where one of the processes it is to read again is not new to it and still runs, which
@@ -1423,10 +1423,10 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 			// the order of ends with each one's growth since the stay's first kill (sinceStayKill), set before the sizes
 			// as of the kill are kept, as act's callers rank before act. The order matters at the
 			// stay's first kill: the stay has had none before keepKillSizes, so these reads keep
-			// the order without that tier, since at the reading of that kill no process has grown
+			// the order without that growth, since at the reading of that kill no process has grown
 			// since it (endsInStay); kept first, those sizes would count a step between a held
 			// process's band read and its read here as growth since that kill. At a later kill
-			// either order sets the same tier: there keepKillSizes changes the sizes as of the
+			// either order sets the same growth: there keepKillSizes changes the sizes as of the
 			// stay's first kill only by takes again that sinceStayKill makes too (takeFirstSince),
 			// and by taking again the size of a process that ended before these reads, which
 			// sinceStayKill has just dropped (dropEnded) and which none of these processes is
@@ -2526,8 +2526,8 @@ type readAgain struct {
 // the second showed nothing grown since it, and the growers stepped before the next, 95.16%, where
 // the guard listed and read every process for 205 ms before it ended the four left; the reading
 // came 12.3 MiB from the 4 GiB kill point. The growers rank first there by their growth since the
-// stay's first kill, before the probe's 2.4 GB parent and its sleeping forks, which grow by none
-// of the order's tiers, so they are read first.
+// stay's first kill, before the probe's 2.4 GB parent and its sleeping forks, which added nothing
+// by any measure of the order, so they are read first.
 //
 // The history is whether the processes it is to read again hold one that is not new to the stay at
 // this reading and still runs. It takes it before its first read, and so before any kill, from what
@@ -3276,8 +3276,8 @@ func withHistory(cs []candidate) bool {
 // started during the stay is not ended for that, whether it ranks at nothing beside its parent, at
 // the 1 MiB it holds over it (`4g-latepool-6gd5t`) or, its parent ended, at its whole size. A held
 // process new to the stay that no read at the mark has reached is in none of these
-// (candidate.unreached): the read-on reads it and decides on that read (readOn), as for the new
-// tier.
+// (candidate.unreached): the read-on reads it and decides on that read (readOn), as for the
+// processes the order counts as new.
 //
 // They are there because of `4g-r15latepool-r206` at 00405eb3: four growers that started together
 // inside the band, read three times and not yet stepped at an urgent reading of 93.95%, were in no
@@ -3516,7 +3516,7 @@ func (g *Guard) applyKillFailures(t *Table) {
 // stay in the band (sinceStayKill), 0 under growthNoise and wherever the stay has had no kill.
 // descriptorBytes is the part of size that the memfds it holds by a descriptor alone make up
 // (addHeldMemfds), which a read of its smaps again at the mark adds as it was counted
-// (rereadHeld). lessParent is how much of size the tiers that rank by size do not count, for a
+// (rereadHeld). lessParent is how much of size the order does not count where it ranks by size, for a
 // fork that has not run a new program, and 0 for every other process, by the fork test alone
 // (discountForks). fork is whether its read is a fork's read (discountFork): set where the read
 // passes that test, or where the process still runs the executable and arguments that a read which
