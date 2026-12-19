@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,51 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// artifactRemovalLockWait bounds the removal's wait for the document's room, which it holds before
-// its transaction begins, after the issue's owner lock (removalRoomHold, store.HoldStep.Within).
-// Every comment, ask and upload of the issue queues behind that owner lock, so a removal that meets
-// a room it cannot take gives up rather than hold them for as long as the room's holder lives: the
-// wait ends with lock_not_available (55P03) before any transaction has begun, and the route
-// answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The document
-// stands as it was, and the removal sent again once the holder lets go removes it.
+// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
+// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
+// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
+// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
+// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
+// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
+// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
+// document stands as it was, and the removal sent again once the holder lets go removes it.
 //
-// The owner's lock is waited for before it, outside the transaction too and unbounded, as every
-// writer of the issue waits its turn for it. The removal waits on purpose for a room's own writer
-// - a batch of browser updates, a compaction, a snapshot - to let the room's lock go, so that it
-// reads what that writer stored and refuses (artifactIsUntouched). It is five seconds, the bound
-// legion-envoy-v36.7.0's lock_timeout gives that wait inside its transaction, and not the 200 ms
-// of a search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can
-// do without: 200 ms would refuse a removal behind any room writer that ran longer.
-const artifactRemovalLockWait = 5 * time.Second
-
-// removalRoomHold is the room's lock of a removal whose row passes the refusals the row alone
-// answers (artifactRowIsUntouched), held before its transaction begins after the owner's lock
-// (beginRemovalWrite), in the order the removal takes the two, for at most artifactRemovalLockWait.
-// A removal that row refuses takes no room lock and waits for no room writer. Once the owner is
-// held the hold reads the issue and the row again, as the transaction then reads them under that
-// lock, and a closed issue, a row that now refuses, or a document a database holds marked deleted
-// ends the hold at the owner (store.ErrHoldEnds): the transaction answers each of them before any
-// room wait, as legion-envoy-v36.7.0 answers them before its room lock.
-func removalRoomHold(artifact model.Artifact) []store.HoldStep {
-	if artifactRowIsUntouched(artifact) != nil || artifact.IssueKey == nil {
-		return nil
-	}
-	key := *artifact.IssueKey
-	return []store.HoldStep{
-		store.HoldKeys().Then(func(ctx context.Context, q store.Queryer) error {
-			if _, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q), readsDeleted); err != nil || !open {
-				return store.ErrHoldEnds
-			}
-			locked, err := scanArtifactOrNotFound(q.QueryRow(ctx, `select `+docs.ArtifactColumns+`
-				from artifacts`+docs.ArtifactDeletionJoin+` where id = $1`, artifact.ID))
-			if err != nil || locked.DeletedAt != nil || artifactRowIsUntouched(locked) != nil {
-				return store.ErrHoldEnds
-			}
-			return nil
-		}),
-		store.HoldKeys(store.RoomKey(artifact.ID)).Within(artifactRemovalLockWait),
-	}
-}
+// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the
+// migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a search's
+// progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do without. The
+// removal waits on purpose for a room's own writer - a batch of browser updates, a compaction, a
+// snapshot - to let the room's lock go, so that it reads what that writer stored and refuses
+// (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer that ran longer.
+const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
 // /api/v2/artifacts/{id}/restores, one row at both: Dispatch restores no document, so every
@@ -95,16 +66,56 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
 }
 
-// beginRemovalWrite is beginArtifactWrite without the closed issue's refusal and without the
-// deleted document's, for the removal of an untouched document (removeArtifact), which answers a
-// document a database already holds marked deleted 204 before it refuses a closed issue's: it holds
-// the owner's locks beginArtifactWrite holds, in its order, and then the document's room
-// (removalRoomHold), before its transaction begins, and answers the row it re-read under them and
-// whether its issue is open, true for a project document.
+// Control: a plain transaction that takes the issue's owner lock itself, so the removal waits for
+// that lock inside its transaction, and for the room inside it too, under lock_timeout (below).
 func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
-	tx, artifact, _, open, ok := s.openArtifactWrite(w, r, true, removalRoomHold)
-	return tx, artifact, open, ok
+	ctx := r.Context()
+	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, model.Artifact{}, false, false
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, model.Artifact{}, false, false
+	}
+	open := true
+	if artifact.IssueKey != nil {
+		if _, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx), readsDeleted); err != nil {
+			_ = tx.Rollback(ctx)
+			s.writeHandlerError(w, r, err)
+			return nil, model.Artifact{}, false, false
+		}
+	}
+	locked, err := loadArtifactRowByID(ctx, tx, artifact.ID)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		s.writeHandlerError(w, r, err)
+		return nil, model.Artifact{}, false, false
+	}
+	return tx, locked, open, true
 }
+
+// Control: the names the tests read, holding this removal's statements: the delete of the artifact
+// row alone, and the read of what points at the document with an `or` of a column and an anchor's
+// text in its arms, which no index serves; $3 is taken and not used.
+const artifactRemovalLockWait = 5 * time.Second
+
+const removeArtifactRow = `delete from artifacts where id = $1`
+
+var artifactPointsQuery = `
+	select exists(select 1 from comments c
+	              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
+	       exists(select 1 from asks k where k.kind <> 'approval'
+	              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
+	       exists(select 1 from asks k where k.kind = 'approval'
+	              and (k.artifact_id = $1 or k.block_artifact_id = $1
+	                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
+	       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
+	       exists(select 1 from check_results c where c.check_artifact_id = $1),
+	       exists(select 1 from user_document_reads u where u.artifact_id = $1)
+	where $3::text is not null`
 
 // deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the restore of an artifact
 // that is no document of an issue or a project, or nil: a file or an image, which is replaced by
@@ -201,30 +212,19 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 // (artifactRowIsUntouched); and what the document holds (artifactIsUntouched).
 //
-// It takes two locks: the owner's lock, as the title correction does (renameArtifact), so a
-// correction and a removal of one owner cannot each miss the other, and then the document's room
-// (docs.LockDocumentRoom), which is the lock a durable write of the document takes. In that order,
-// which is the one docs/persistence.go states: the owner's lock first, then the room, as a
-// settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
-// Both are held before its transaction begins (beginRemovalWrite, removalRoomHold), so it waits for
-// them outside it, the room for at most artifactRemovalLockWait while it holds the owner. After
-// both it writes the document's node, whose every writer takes the owner's lock first.
+// It takes two locks: the owner's lock (beginRemovalWrite), as the title correction does
+// (renameArtifact), so a correction and a removal of one owner cannot each miss the other, and then
+// the document's room (docs.LockDocumentRoom), which is the lock a durable write of the document
+// takes. In that order, which is the one docs/persistence.go states: the owner's lock first, then
+// the room, as a settlement takes them, and a room's own writers take no owner lock, so this joins
+// no lock cycle. After both it writes the document's node, whose every writer takes the owner's
+// lock first.
 //
-// Inside its transaction it waits for no lock another process can hold. Each delete of what the
-// document leaves - the rows no key ties to the artifact row, the reference rows, and the artifact
-// row in one statement with the rows of the keys that would refuse its delete, the cascades of the
-// keys that cascade and the checks that delete runs (removeArtifactRow) - is a try that names its
-// row (store.TryWrite, lock_timeout 1 ms): a row another transaction holds without the owner's lock
-// or the room's, a queue's drain or an indexer, refuses it at once, the transaction rolls back with
-// nothing removed, and the removal logs rowsHeldRewrite with writer artifact-removal and the
-// document's id as owner, waits for that row outside any transaction
-// (store.Pool.WaitForRefusedTry), and removes again. Each read of the untouched test is a try too
-// (artifactIsUntouched, store.TryRow), which a table another transaction holds in access exclusive
-// mode, as a migration does, refuses the same way. Those waits share artifactRemovalLockWait, the
-// bound legion-envoy-v36.7.0's lock_timeout gives them inside its transaction: past it the removal
-// answers 500 INTERNAL with the document standing, as that release answers. Its other writes - the
-// document's node, each lens on it, the issue's row its event advances - are ones every writer
-// makes under the issue's owner lock, which the removal holds.
+// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
+// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
+// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
+// led by its key's column. A wait past it ends the statement, the transaction rolls back with
+// nothing removed, and the route answers as it answers any statement that failed.
 //
 // What the document holds needs the room's lock and is read under it (artifactIsUntouched),
 // inside this transaction and from the row this transaction re-read: a version written, an edit
@@ -233,16 +233,15 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // document. An append of another process either committed before the room's lock was taken,
 // which refuses the removal, or waits for this transaction and then meets the row that has gone.
 //
-// The rows go in one transaction: first the rows the artifact's own delete would leave behind
-// (artifactRemovalClears) and the reference rows package refs keeps for the document
-// (refs.ForgetDocument); then the document's node, stated gone with each changed_by_run it states
-// now retracted; then the artifact row, with the rows that would refuse its delete
-// (removeArtifactRow), which cascades the keys that do cascade, its row of artifact_deletions among
-// them; then every lens on the document that the delete left stale, with all that stands under
-// each. The artifact.removed event is appended after them and outlives the document: an issue
-// document's events are the issue's (events_one_owner, ownerForArtifact), so that row carries no
-// artifact id. A document made again under the same title takes the removed one's ref_key, the id
-// of the same node, and so names no run as having changed it but its own.
+// The rows go in one transaction: first the rows the artifact's own delete would leave behind or
+// be refused by (artifactRemovalClears) and the reference rows package refs keeps for the
+// document (refs.ForgetDocument); then the document's node, stated gone with each changed_by_run
+// it states now retracted; then the artifact row, which cascades the keys that do cascade, its row
+// of artifact_deletions among them; then every lens on the document that the delete left stale,
+// with all that stands under each. The artifact.removed event is appended after them and outlives
+// the document: an issue document's events are the issue's (events_one_owner, ownerForArtifact),
+// so that row carries no artifact id. A document made again under the same title takes the removed
+// one's ref_key, the id of the same node, and so names no run as having changed it but its own.
 //
 // The document's node is stated gone before its row goes, in the store's order (node, row, event,
 // facts), and the state tuple is appended in the batch that appends the artifact.removed event
@@ -270,75 +269,42 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var waits context.Context
-	for {
-		busy := s.removeArtifactOnce(w, r, actor)
-		if busy == nil {
-			return
-		}
-		s.log().Info(rowsHeldRewrite, "writer", "artifact-removal", "owner", r.PathValue("id"), "error", busy)
-		if waits == nil {
-			var cancel context.CancelFunc
-			waits, cancel = context.WithTimeout(r.Context(), artifactRemovalLockWait)
-			defer cancel()
-		}
-		refused, err := pool.WaitForRefusedTry(waits, busy)
-		switch {
-		case !refused, err != nil && r.Context().Err() == nil:
-			s.writeHandlerError(w, r, busy)
-			return
-		case err != nil:
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-}
-
-// removeArtifactOnce is one attempt of removeArtifact: it answers the request itself, unless one of
-// its tries was refused a row another transaction holds, which it rolls back and hands back as
-// busy, answering nothing, for removeArtifact to wait out.
-func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, actor model.Actor) (busy error) {
 	ctx := r.Context()
 	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
 	if !ok {
-		return nil
+		return
 	}
 	defer tx.Rollback(ctx)
-	failed := func(err error) error {
-		if errors.Is(err, store.ErrRowsBusy) {
-			return err
-		}
-		s.writeHandlerError(w, r, err)
-		return nil
-	}
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
-		return nil
+		return
 	}
 	if err := refuseClosed(open, refusedWhenClosed); err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The refusals the artifact row alone answers, judged before the room's lock: the removal of
 	// the spec, of a role document or of anything that is no document waits for no lock a room's
 	// own writers hold.
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
-		return failed(refusal)
+		s.writeHandlerError(w, r, refusal)
+		return
 	}
-	// The document's room, after the owner's lock and before anything of the document is read: an
-	// append that commits between the read of its stored updates and their delete would be deleted
-	// with the document, and one still in flight at the artifact's own delete would meet the
-	// foreign key of doc_updates rather than this handler's refusal. The hold took it before the
-	// transaction began (removalRoomHold), so this returns at once.
+	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
+		return
+	}
+	// The document's room, taken after the owner's lock and before anything of the document is
+	// read: an append that commits between the read of its stored updates and their delete would
+	// be deleted with the document, and one still in flight at the artifact's own delete would meet
+	// the foreign key of doc_updates rather than this handler's refusal.
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
-		return failed(refusal)
+		s.writeHandlerError(w, r, refusal)
+		return
 	}
 	// What the document's node write reads - whether the store holds the node, each
 	// changed_by_run it states now, the time its gone statement takes, and whether a lens stands on
@@ -351,32 +317,38 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 	if fits {
 		var err error
 		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			return failed(err)
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		if removedAt, err = graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			return failed(err)
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		if !held && !removedAt.After(artifact.CreatedAt) {
 			removedAt = artifact.CreatedAt.Add(time.Microsecond)
 		}
 		if held {
 			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
-				return failed(err)
+				s.writeHandlerError(w, r, err)
+				return
 			}
 		}
 		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
 		if err != nil {
-			return failed(err)
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := store.TryWrite(ctx, tx, clear.statement, clear.args...); err != nil {
-			return failed(fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			return
 		}
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The document's node, stated gone before its row goes; its state tuple waits for the event.
 	var goneNode graphstore.Uncaused
@@ -384,7 +356,8 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 		if !held {
 			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{made}, nil); err != nil {
-				return failed(fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
+				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
+				return
 			}
 		}
 		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
@@ -404,11 +377,13 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
-			return failed(fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			return
 		}
 	}
-	if _, err := store.TryWrite(ctx, tx, removeArtifactRow, artifact.ID); err != nil {
-		return failed(fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+		return
 	}
 	// Every lens on the document is stale from the delete on, since the row it recorded no longer
 	// stands at the address; each goes gone with all that stands under it, by the person who removed
@@ -419,22 +394,26 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 			_, err = graphstore.WriteState(ctx, tx, lenses, graphstore.StateGone, removedAt.UTC(), actor)
 		}
 		if err != nil {
-			return failed(fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
+			s.writeHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
+			return
 		}
 	}
 	// Every process closes its room of the document, from this transaction's commit. Sent here,
 	// after the row is gone and before the commit: a removal that fails to commit announces nothing.
 	if err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID); err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	), goneNode)
 	if err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return failed(err)
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	s.publish(ctx, event)
 	// The eviction outlives the request: a caller that hung up still leaves no room open on a row
@@ -444,23 +423,7 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
-	return nil
 }
-
-// removeArtifactRow is the removal's delete of the artifact row, which runs the cascades of the
-// keys that cascade and the checks of those that do not. The same statement deletes the rows of
-// the four keys to artifacts(id) that carry no `on delete cascade` and that an untouched document
-// can hold - its versions, stored updates, snapshots and checkpoint - since a key's check runs at
-// the statement's end and finds them gone. So the statement stands alone: removeArtifact's wait
-// for a row it was refused sends it again in a transaction of its own
-// (store.Pool.WaitForRefusedTry), where a delete of the artifact row alone would meet those rows'
-// keys and fail rather than wait.
-const removeArtifactRow = `
-	with versions as (delete from artifact_versions where artifact_id = $1),
-	updates as (delete from doc_updates where artifact_id = $1),
-	snapshots as (delete from doc_snapshots where artifact_id = $1),
-	checkpoints as (delete from doc_checkpoints where artifact_id = $1)
-	delete from artifacts where id = $1`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row is
 // a document of an issue: the kind, the role, the issue's spec and the owner. Each reads a column
@@ -492,14 +455,8 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 // are what need that lock: a room's own writer takes no owner lock, so the issue's owner lock this
 // transaction holds does not order it. The writers of a comment, an ask, a review, an approval
 // request and a check result do take the issue's owner lock, so one that arrives meanwhile waits
-// behind this transaction, reads the document again and is refused. Each read is a try
-// (store.TryRow): a table another transaction holds in access exclusive mode, as a migration does,
-// refuses it at once rather than keep the issue's owner lock and the room held behind it, and the
-// removal waits for that table outside its transaction (removeArtifact).
+// behind this transaction, reads the document again and is refused.
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
-	if _, err := tx.Exec(ctx, untouchedReadsBound); err != nil {
-		return fmt.Errorf("bound the reads of what %s holds: %w", artifact.ID, err)
-	}
 	// The versions, read in one row: how many there are, whether the version the document was made
 	// at holds text, and whether any later version does. A document made by typing a title holds
 	// version 1 and nothing in it; one made with content holds that content at version 1; one
@@ -508,16 +465,14 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var versions int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error {
-		return row.Scan(&versions, &madeWithContent, &writtenSince, &settledThrough)
-	}, `
+	if err := tx.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
 		       coalesce((select latest.doc_update_version from artifact_versions latest
 		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
 		from artifact_versions v where v.artifact_id = $1
-	`, artifact.ID); err != nil {
+	`, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
 		return fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
 	}
 	// Only a document that holds exactly one version whose markdown is empty is removed. More than
@@ -542,9 +497,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// reason: a settlement pass that writes nothing may leave a row in each, and both cascade with
 	// the artifact row.
 	var unsettled bool
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&unsettled) }, `
+	if err := tx.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
-	`, artifact.ID, settledThrough); err != nil {
+	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
 	}
 	if unsettled {
@@ -554,13 +509,24 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// through its anchor or, for an ask written back as a question block, through
 	// block_artifact_id: asks_one_owner and comments_one_owner keep artifact_id for a project's
 	// documents, which this route does not remove. An approval request names every document it asks
-	// about in approval.documents (artifactPointsQuery).
+	// about in approval.documents.
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error {
-		return row.Scan(&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read)
-	}, artifactPointsQuery, artifact.ID, artifact.ID, *artifact.IssueKey); err != nil {
+	if err := tx.QueryRow(ctx, `
+		select exists(select 1 from comments c
+		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
+		       exists(select 1 from asks k where k.kind <> 'approval'
+		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
+		       exists(select 1 from asks k where k.kind = 'approval'
+		              and (k.artifact_id = $1 or k.block_artifact_id = $1
+		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
+		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
+		       exists(select 1 from check_results c where c.check_artifact_id = $1),
+		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
+	`, artifact.ID, artifact.ID).Scan(
+		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+	); err != nil {
 		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
 	}
 	switch {
@@ -587,57 +553,8 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	if cited {
 		return artifactNotUntouched(artifact, "something in Dispatch links to it")
 	}
-	if _, err := tx.Exec(ctx, untouchedReadsBoundEnd); err != nil {
-		return fmt.Errorf("end the bound of the reads of what %s holds: %w", artifact.ID, err)
-	}
 	return nil
 }
-
-// untouchedReadsBound sets artifactIsUntouched's transaction-local lock_timeout to its tries' 1 ms
-// before the first of them, and untouchedReadsBoundEnd gives the transaction its own back. pgx
-// prepares a statement it has not prepared on the connection before the batch that sends it runs,
-// so before a try's own bound, and that prepare takes the table's lock: a table held in access
-// exclusive mode would keep it waiting inside the transaction for as long as the holder lives.
-const (
-	untouchedReadsBound    = `set local lock_timeout = '1ms'`
-	untouchedReadsBoundEnd = `set local lock_timeout to default`
-)
-
-// artifactPointsQuery is artifactIsUntouched's read of what points at the document: $1 and $2 its
-// id, $3 its issue's key. Every arm is a read through an index, so the read costs a few pages of
-// each index whatever the tables hold: a comment's and an ask's own artifact_id
-// (comments_artifact_id, asks_artifact_id), an ask's block_artifact_id through asks_anchor_artifact,
-// whose coalesce reads it first, each anchor through its table's anchor index, written as that
-// index's expression with the text comparison beside it (docs' anchoredOn says why), and the
-// approval requests of the document's own issue (asks_issue_key): a request is an ask of the issue
-// of the document it was opened on, and names that document and the issue's Verification document
-// (openApprovalAsk, requestArtifactApproval). An `or` of a column and an anchor's text, as
-// legion-envoy-v36.7.0 reads them, can use no index, so each such arm was a scan of the whole
-// table, every comment and every ask of the instance, inside the removal's transaction.
-var artifactPointsQuery = `
-	select exists(select 1 from comments c where c.artifact_id = $1)
-	       or exists(select 1 from comments c
-	                 where c.anchor is not null and c.anchor->>'artifact_id' = $2 and ` + commentsAnchorUUID + ` = $1::uuid),
-	       exists(select 1 from asks k where k.artifact_id = $1 and k.kind <> 'approval')
-	       or exists(select 1 from asks k
-	                 where coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1::uuid
-	                   and k.block_artifact_id = $1 and k.kind <> 'approval')
-	       or exists(select 1 from asks k
-	                 where k.anchor is not null and k.anchor->>'artifact_id' = $2 and ` + asksAnchorUUID + ` = $1::uuid
-	                   and k.kind <> 'approval'),
-	       exists(select 1 from asks k where k.issue_key = $3 and k.kind = 'approval'
-	              and (k.artifact_id = $1 or k.block_artifact_id = $1
-	                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
-	       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
-	       exists(select 1 from check_results c where c.check_artifact_id = $1),
-	       exists(select 1 from user_document_reads u where u.artifact_id = $1)`
-
-// commentsAnchorUUID and asksAnchorUUID are the expressions of comments_anchor_artifact (0032) and
-// asks_anchor_artifact_id (0148), which a read must write byte for byte for its index to serve it.
-var (
-	commentsAnchorUUID = `(c.anchor->>'artifact_id')::uuid`
-	asksAnchorUUID     = store.CanonicalUUID(`k.anchor->>'artifact_id'`)
-)
 
 // artifactNotUntouched is the 409 ARTIFACT_NOT_UNTOUCHED refusing the removal of a document that
 // holds something or that something names, saying which test it failed. A document is removed
@@ -674,26 +591,28 @@ type artifactClear struct {
 }
 
 // artifactRemovalClears is every row the artifact's own delete leaves behind that this route can
-// meet: the artifact-keyed rows no foreign key reaches at all, since a `references` on them would
-// lock the large table it points at for the migration, which those tables say in their own
-// migrations (20261101182447_document_search.up.sql, 20261028195714_doc_compaction_owed.up.sql).
-// The rows of the keys to artifacts(id) that carry no cascade, which would refuse that delete, go in
-// the artifact row's own statement (removeArtifactRow); the keys that do cascade are left to that
-// delete, artifact_deletions among them; and the reference rows, which carry no key either, to
-// package refs (refs.ForgetDocument).
+// meet, in key order.
+//
+// The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and that
+// an untouched document can hold, so the delete of the artifact row would be refused while any of
+// them stood. The rest are the artifact-keyed rows no foreign key reaches at all: a `references` on
+// them would lock the large table it points at for the migration, which those tables say in their
+// own migrations (20261101182447_document_search.up.sql, 20261028195714_doc_compaction_owed.up.sql).
+// The keys that do cascade are left to the artifact row's own delete, artifact_deletions among them,
+// and the reference rows, which carry no key either, to package refs (refs.ForgetDocument).
 // document_search_backfill's one row is not cleared, though it carries an artifact_id: that id is
 // the search fill's keyset cursor, a position in the fill and not a row of the document, and the
 // boot's fill reads that row every time, so deleting it when the cursor named the removed document
 // would leave no Dispatch process able to start.
 //
-// Five other keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
-// comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement of
-// the removal clears them, because no row of them can be there. The untouched test refuses the
-// removal while any of them names the document (artifactIsUntouched), and every writer of those
-// tables takes the issue's owner lock first, so one that arrives meanwhile waits behind this
-// transaction, reads the document again and is refused. A delete written for them would take a
-// person's comment, ask or review the day a gap in that test let one through, where the foreign key
-// refuses the removal instead.
+// Five more keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
+// comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement here
+// clears them, because no row of them can be there. The untouched test refuses the removal while
+// any of them names the document (artifactIsUntouched), and every writer of those tables takes the
+// issue's owner lock first, so one that arrives meanwhile waits behind this transaction, reads the
+// document again and is refused. A delete written for them would take a person's comment, ask or
+// review the day a gap in that test let one through, where the foreign key refuses the removal
+// instead.
 //
 // Four tables name an artifact that legion-envoy-v36.7.0's removal never met. artifact_deletions
 // (migration 20261210055750) holds a key to artifacts(id) that cascades, and so do
@@ -718,6 +637,10 @@ type artifactClear struct {
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
+		{what: "versions", statement: `delete from artifact_versions where artifact_id = $1`, args: id},
+		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
+		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
+		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},

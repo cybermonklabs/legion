@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every line push.go logs: each message is held once, here, for the code and the tests alike.
@@ -32,22 +31,12 @@ const (
 	// markDueFailedMessage is readAtNextPass's WARN line for a write that failed: the sources of a
 	// push no import covered then wait for syncCover, not for the next pass.
 	markDueFailedMessage = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync"
-	// markDueHeldMessage is readAtNextPass's INFO line for a try of its write that a source row
-	// another transaction holds refused, before it waits for that row and writes again.
-	markDueHeldMessage = "dispatch architecture: the mark of a push's sources for the next import found a source row held; waiting for it outside the write"
 )
 
-// markDueTimeout bounds readAtNextPass's write, its waits for a held row included, which can run
-// as the process stops: long beside an update of a few rows, and short beside the delivery
-// intakes' 15-second stop budget, so a database that hangs holds neither the importer's Close nor
-// an intake's handler for long.
+// markDueTimeout bounds readAtNextPass's one write, which can run as the process stops: long
+// beside an update of a few rows, and short beside the delivery intakes' 15-second stop budget, so
+// a database that hangs holds neither the importer's Close nor an intake's handler for long.
 const markDueTimeout = 5 * time.Second
-
-// markDueStatement clears the recorded success of every enabled source on a repository ($1) and
-// branch ($2).
-const markDueStatement = `
-	update architecture_sources set succeeded_at = null
-	where enabled and lower(repo) = lower($1) and branch = $2`
 
 // pushedSource is the pushes of one source that no import has covered yet. Its entry in
 // Importer.pushes exists exactly while the source's push worker runs: a push that finds the entry
@@ -126,45 +115,15 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 // the importer's own is cancelled as the process stops; the pool closes only after the importer
 // and the intakes have stopped (cmd/dispatch/shutdown.go). A failed write is logged
 // (markDueFailedMessage).
-//
-// An import's write holds its source's row from its transaction's start (lockSourceRow,
-// lockProjectSources), so the update is a try (store.TryWrite, lock_timeout 1 ms): a held row rolls
-// it back, logs markDueHeldMessage at INFO, waits for that row outside any transaction
-// (store.Pool.WaitForRefusedTry) and writes again, within markDueTimeout all told.
 func (i *Importer) readAtNextPass(repo, branch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
-	for {
-		err := i.markDue(ctx, repo, branch)
-		if errors.Is(err, store.ErrRowsBusy) {
-			slog.Info(markDueHeldMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
-			refused, waitErr := i.store.Pool.WaitForRefusedTry(ctx, err)
-			if refused && waitErr == nil {
-				continue
-			}
-			if waitErr != nil {
-				err = waitErr
-			}
-		}
-		if err != nil {
-			slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
-		}
-		return
+	if _, err := i.store.Pool.Exec(ctx, `
+		update architecture_sources set succeeded_at = null
+		where enabled and lower(repo) = lower($1) and branch = $2
+	`, repo, branch); err != nil {
+		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
 	}
-}
-
-// markDue is one attempt of readAtNextPass's write: markDueStatement as a try, in a transaction of
-// its own that it commits, or rolls back where the try was refused.
-func (i *Importer) markDue(ctx context.Context, repo, branch string) error {
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := store.TryWrite(ctx, tx, markDueStatement, repo, branch); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // recordPush records a push of branch against source, now, and starts the source's push worker

@@ -1103,7 +1103,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 // publishHeld is one attempt of publish.
 func (c *checkStatesSettler) publishHeld(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	owner := issueOwner(issue)
-	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, owner.hold())
+	// Control: a plain transaction, so the owner lock (LockOwners, below) is waited for inside it.
+	tx, err := c.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
