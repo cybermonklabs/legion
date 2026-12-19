@@ -30,7 +30,7 @@ tar tzf "${tarballs[0]}" > "$scratch/listing"
 for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md; do
   grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-envoy tarball does not ship $shipped" >&2; exit 1; }
 done
-for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-pr-state/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do
+for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-fast-feedback/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do
   if grep -qF "$legion" "$scratch/listing"; then
     echo "::error::the pi-envoy tarball ships $legion, which is the Legion plugin's" >&2
     exit 1
