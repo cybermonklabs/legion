@@ -139,6 +139,9 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			<-held
 		}
 		askPage, err = readHalf(exportCtx, exporter, asks)
+		if err == nil {
+			_, err = readHalf(exportCtx, exporter, asks)
+		}
 		if importState.CompareAndSwap(importPending, importDropped) {
 			dropImporter()
 			if err == nil {
