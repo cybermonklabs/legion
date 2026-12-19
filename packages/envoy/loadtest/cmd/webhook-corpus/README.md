@@ -45,10 +45,10 @@ The committed provisional mix produces 10,301 files: 10,291 bodies, eight derive
   (`GitHub-Hookshot/webhook-corpus`), `Content-Type` and `X-Hub-Signature-256`. A Slack delivery
   carries `Content-Type`, `X-Slack-Request-Timestamp` (2026-12-07T00:00:00Z plus its number in
   seconds) and `X-Slack-Signature`. GitHub's SHA-1 `X-Hub-Signature` is left out.
-- Each is signed with the manifest's `test_secret` by `internal/verify`'s `GithubSignature` and
-  `SlackSignature`, the forms `verify.Github` and `verify.Slack` check. The secret is a test
-  value, no secret: a replay that gives each send a new delivery id, and every Slack replay,
-  whose signature holds the time, signs again with it.
+- Each is signed with the manifest's `test_secret` by `webhooksig`'s `GithubSignature` and
+  `SlackSignature`, the listener's own (`internal/verify`), the forms `webhooksig.Github` and
+  `webhooksig.Slack` check. The secret is a test value, no secret: a replay that gives each send a
+  new delivery id, and every Slack replay, whose signature holds the time, signs again with it.
 - Sizes: each route with at least 100 mixed deliveries samples its histogram at evenly spaced
   quantile midpoints, the smallest given to the delivery of the smallest payload. A route with
   2–99 deliveries keeps those samples except at the nearest-rank p50 and p99 positions, which
