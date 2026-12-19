@@ -9,12 +9,17 @@ body: |-
   refused the name. The key alone is the credential: any listed machine whose entry names no person
   qualifies with it. The token names the machine's fleet and no person; the Envoy hub and listener
   take it as the session, and Dispatch reads as the session and refuses every write it makes
-  (`SIGN_IN_REQUIRED`). While Dispatch holds the name's holder, the trade is refused, and every
-  token the rule minted under that holder's name answers held at introspection. A key enrolled
-  under another name, one whose enrollment ended or lapsed, a token acting for a person, a job
-  entry's machine, a token of another kind of credential and a name the configuration fixes are
-  refused as before. Ending the enrollment refuses the next such trade; a token already minted
-  lives out its `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default). Each such trade logs
+  (`SIGN_IN_REQUIRED`). The holder's Dispatch hold is enforced at the trade, at the hub and at the
+  broker's session routes, not at Dispatch: while Dispatch holds the holder, or cannot be asked
+  about them, the trade is refused, and every token the rule minted answers held at introspection
+  (it records the holder as `held_for`), which the NATS auth service and the Envoy listener refuse;
+  the listener's refusal names the session's person by that role, since the token names none.
+  Dispatch reads no hold on any broker token yet, so a token minted before a hold can still read
+  Dispatch as the session for the rest of its `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as
+  a person's own can. A key enrolled under another name, one whose enrollment ended or lapsed, a
+  token acting for a person, a job entry's machine, a token of another kind of credential and a
+  name the configuration fixes are refused as before. Ending the enrollment refuses the next such
+  trade; a token already minted lives out its lifetime. Each such trade logs
   `broker: the token exchange wrote under a session name with the key of its holder's own
   enrollment of it` at INFO, naming the session, the holder, the trade's principal and the
   enrollment.

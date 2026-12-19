@@ -1893,15 +1893,20 @@ Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch r
 and refuses every write it makes (`SIGN_IN_REQUIRED`).
 The listener records such a session's principal as the fleet's service, which every box of that
 fleet shares, and its handover and successor-reply fences compare that principal.
-While Dispatch holds the name's holder, the trade is refused, and every token the rule minted under
-that holder's name answers held at introspection, which the hub and the listener refuse as they
-refuse the person's own tokens.
-The broker asks Dispatch about the holder only once the trade's key matches, so a trade without
-the key gets the plain refusal of a held name, whether or not Dispatch can be asked.
+The holder's Dispatch hold is enforced at the trade, at the Envoy hub and at the broker's session
+routes, not at Dispatch.
+While Dispatch holds the name's holder, the trade is refused (the broker asks Dispatch about the
+holder only once the trade's key matches, so a trade without the key gets the plain refusal of a
+held name, whether or not Dispatch can be asked); every token the rule minted under that holder's
+name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
+they refuse the person's own tokens; and the enrollment's own session routes refuse the held
+person.
+Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
-instead: the trade, every introspection of a token the rule minted, and the session routes refuse a
-held person, and one the hold cannot decide.
+instead, and each use refuses a held person, and one the hold cannot decide.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
 A name whose holder's hold has run out while that holder's enrollment of it is still live is
