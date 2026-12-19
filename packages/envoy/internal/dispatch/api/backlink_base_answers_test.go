@@ -24,16 +24,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// baseAnswersWorld is one state the reads of TestEveryReadWithoutTheOptionAnswersAsTheBaseServer
-// are sent on: a server of this build over a database of its own, and a server of the base (the
+// baseAnswersWorld is one state the reads of TestEveryReadAnswersAsTheBaseServerButItsCount are
+// sent on: a server of this build over a database of its own, and a server of the base (the
 // binary DISPATCH_BASE_BINARY names) over a clone of that database, made once the state was
-// written, each reading the same stand-in listener. issue is the issue the reads name, and cut a
-// moment after every write of the state.
+// written, each reading the same stand-in listener. issue is the issue the reads name, cut a
+// moment after every write of the state, q the issue's Q(NULL), and stored its stored count under
+// the process's definition, nil where none is stored.
 type baseAnswersWorld struct {
-	head  http.Handler
-	base  *baseServer
-	issue string
-	cut   asof.Cut
+	head   http.Handler
+	base   *baseServer
+	issue  string
+	cut    asof.Cut
+	q      int
+	stored *int
 }
 
 // newBaseAnswersWorld writes the state of project ACME through this build's server: issue, with a
@@ -97,7 +100,10 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 		if untaken, issueMarks := refstest.BacklinkOwed(t, raw.Pool, definition.ID); untaken+issueMarks == 0 {
 			t.Fatal("the last comment left no mark owed")
 		}
+		stored := q - 1
+		world.stored = &stored
 	}
+	world.q = refstest.BacklinkCount(t, raw.Pool, world.issue, nil)
 	var now time.Time
 	if err := raw.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's time: %v", err)
@@ -171,11 +177,11 @@ func baseAnswerOf(status int, header http.Header, body []byte) baseAnswer {
 	}
 }
 
-// read sends GET path as alice, with Dispatch-Trees: 1 where trees is true, to this build's server
-// and to the base's, and answers each answer.
-func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, base baseAnswer) {
+// read sends GET headPath to this build's server and GET basePath to the base's, each as alice,
+// with Dispatch-Trees: 1 where trees is true, and answers each answer.
+func (w *baseAnswersWorld) read(t *testing.T, headPath, basePath string, trees bool) (head, base baseAnswer) {
 	t.Helper()
-	request := newDispatchRequest(t, http.MethodGet, path, nil, "alice")
+	request := newDispatchRequest(t, http.MethodGet, headPath, nil, "alice")
 	if trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}
@@ -183,7 +189,7 @@ func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, ba
 	w.head.ServeHTTP(recorded, request)
 	head = baseAnswerOf(recorded.Code, recorded.Header(), recorded.Body.Bytes())
 
-	sent, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(w.base.port)+path, nil)
+	sent, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(w.base.port)+basePath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,34 +199,93 @@ func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, ba
 	}
 	response, err := w.base.client.Do(sent)
 	if err != nil {
-		t.Fatalf("GET %s on the base's server: %v", path, err)
+		t.Fatalf("GET %s on the base's server: %v", basePath, err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatalf("read the base's answer to GET %s: %v", path, err)
+		t.Fatalf("read the base's answer to GET %s: %v", basePath, err)
 	}
 	return head, baseAnswerOf(response.StatusCode, response.Header, body)
 }
 
-// Each read below, sent with no form of the count to a server of this build and to a server of
-// the base over a clone of its database, answers the same status, body bytes and headers at a cut.
-// It compares a state with stored counts, whose issue's stored count is one below its Q(NULL)
-// with the worker paused and a mark owed (stored), and a state with none (none):
+// requireSameAnswer holds this build's answer to GET path to the base's: the same status, body
+// bytes and headers at a cut, and a 200.
+func requireSameAnswer(t *testing.T, path string, trees bool, head, base baseAnswer) {
+	t.Helper()
+	if head.status != http.StatusOK {
+		t.Errorf("this build answered GET %s %d %s, want 200", path, head.status, cutBody(head.body))
+	}
+	if head != base {
+		t.Errorf("GET %s (trees %v): this build answered %d %q (as of %q, absent %q)\n%s\nand the base %d %q (as of %q, absent %q)\n%s",
+			path, trees, head.status, head.contentType, head.asOf, head.absent, head.body,
+			base.status, base.contentType, base.asOf, base.absent, base.body)
+	}
+}
+
+// requireBaseAnswerButCount holds this build's answer to GET headPath to the base's answer to GET
+// basePath: both 200 with the same headers at a cut, the base's issue count Q(NULL), q, its live
+// count, and this build's want, nil for null, and this build's body the base's byte for byte once
+// its count is the base's.
+func requireBaseAnswerButCount(t *testing.T, headPath, basePath string, trees bool, head, base baseAnswer, want *int, q int) {
+	t.Helper()
+	if head.status != http.StatusOK || base.status != http.StatusOK {
+		t.Fatalf("this build answered GET %s %d %s and the base GET %s %d %s, want 200 to both",
+			headPath, head.status, cutBody(head.body), basePath, base.status, cutBody(base.body))
+	}
+	if head.contentType != base.contentType || head.asOf != base.asOf || head.absent != base.absent {
+		t.Errorf("this build answered GET %s with %q (as of %q, absent %q) and the base GET %s with %q (as of %q, absent %q)",
+			headPath, head.contentType, head.asOf, head.absent, basePath, base.contentType, base.asOf, base.absent)
+	}
+	// topLevelMember reads the issue's own count, not an open ask's of the same name.
+	headStart, headEnd, inHead := topLevelMember([]byte(head.body), "referenced_by_count")
+	baseStart, baseEnd, inBase := topLevelMember([]byte(base.body), "referenced_by_count")
+	if !inHead || !inBase {
+		t.Fatalf("this build's answer to GET %s carries referenced_by_count %v and the base's to GET %s %v, want it in both:\n%s\n%s",
+			headPath, inHead, basePath, inBase, cutBody(head.body), cutBody(base.body))
+	}
+	if got := base.body[baseStart:baseEnd]; got != strconv.Itoa(q) {
+		t.Errorf("the base answered GET %s with referenced_by_count %s, want its live count Q(NULL) = %d", basePath, got, q)
+	}
+	wanted := "null"
+	if want != nil {
+		wanted = strconv.Itoa(*want)
+	}
+	if got := head.body[headStart:headEnd]; got != wanted {
+		t.Errorf("this build answered GET %s (trees %v) with referenced_by_count %s, want %s", headPath, trees, got, wanted)
+	}
+	if recounted := head.body[:headStart] + base.body[baseStart:baseEnd] + head.body[headEnd:]; recounted != base.body {
+		t.Errorf("GET %s (trees %v): this build answered, but for referenced_by_count,\n%s\nand the base to GET %s\n%s",
+			headPath, trees, head.body, basePath, base.body)
+	}
+}
+
+// Each read below is sent to a server of this build and to a server of the base over a clone of
+// its database, and answers the base's status, headers at a cut and body bytes, but for the issue's
+// own referenced_by_count where the read carries it. It compares a state with stored counts, whose
+// issue's stored count is one below its Q(NULL) with the worker paused and a mark owed (stored),
+// and a state whose process holds no definition and whose store holds no stored count (none):
 //
-//   - v1, v1-trees: GET /api/v1/issues/{key}, without and with Dispatch-Trees: 1;
+//   - v1, v1-trees: GET /api/v1/issues/{key}, without and with Dispatch-Trees: 1, in each form.
+//     With no form and with stored_or_live it answers the stored count where one is stored, and
+//     Q(NULL), the live count, where none is; with stored it answers the stored count or null.
+//     Each is held to the base's read with no form, since the base refuses both stored forms 400.
+//     With none it is held to the base's none, byte for byte, its null count included;
 //   - v2-count, v2-count-trees: GET /api/v2/issues/{key}?include=referenced_by_count, without and
-//     with Dispatch-Trees: 1;
+//     with Dispatch-Trees: 1, whose count is the v1 read's with no form;
 //   - v2-no-count: GET /api/v2/issues/{key} with every other member include= names but legion,
 //     which reads a Legion daemon neither server has;
-//   - as-of: GET /api/v1/issues/{key} at a cut after every write;
+//   - as-of: GET /api/v1/issues/{key} at a cut after every write, which reads no stored count;
 //   - open-ask-counts: GET /api/v1/issues/{key}/asks, each open ask with its count;
 //   - issue-list, inbox, agents: GET /api/v1/issues?project=ACME, GET /api/v1/inbox and GET
 //     /api/v1/agents, which both servers read the one stand-in listener for.
 //
+// Every other read answers the base's bytes whole. The base's count, where it carries one, is
+// Q(NULL): alice, who reads, holds no part of her own.
+//
 // It skips where DISPATCH_BASE_BINARY is unset, as the issue pod and CI leave it (database-skips.sh
 // names it); the check's Job sets it.
-func TestEveryReadWithoutTheOptionAnswersAsTheBaseServer(t *testing.T) {
+func TestEveryReadAnswersAsTheBaseServerButItsCount(t *testing.T) {
 	t.Parallel()
 	binary := os.Getenv(baseServerBinary)
 	if binary == "" {
@@ -230,19 +295,65 @@ func TestEveryReadWithoutTheOptionAnswersAsTheBaseServer(t *testing.T) {
 		"stored": newBaseAnswersWorld(t, binary, true),
 		"none":   newBaseAnswersWorld(t, binary, false),
 	}
+	storedOrLive := func(w *baseAnswersWorld) *int {
+		if w.stored != nil {
+			return w.stored
+		}
+		return &w.q
+	}
+	for _, read := range []struct {
+		name  string
+		trees bool
+	}{{"v1", false}, {"v1-trees", true}} {
+		t.Run(read.name, func(t *testing.T) {
+			for _, form := range []struct {
+				name string
+				// count is this build's count in a world, nil for the form none, which answers the
+				// base's none whole.
+				count func(w *baseAnswersWorld) *int
+			}{
+				{"no-form", storedOrLive},
+				{"stored_or_live", storedOrLive},
+				{"stored", func(w *baseAnswersWorld) *int { return w.stored }},
+				{"none", nil},
+			} {
+				t.Run(form.name, func(t *testing.T) {
+					for _, counts := range []string{"stored", "none"} {
+						t.Run(counts, func(t *testing.T) {
+							world := worlds[counts]
+							plain := "/api/v1/issues/" + world.issue
+							if form.count == nil {
+								target := withCountForm(plain, form.name)
+								head, base := world.read(t, target, target, read.trees)
+								requireSameAnswer(t, target, read.trees, head, base)
+								return
+							}
+							target := plain
+							if form.name != "no-form" {
+								target = withCountForm(plain, form.name)
+							}
+							head, base := world.read(t, target, plain, read.trees)
+							requireBaseAnswerButCount(t, target, plain, read.trees, head, base, form.count(world), world.q)
+						})
+					}
+				})
+			}
+		})
+	}
 	for _, read := range []struct {
 		name  string
 		path  func(t *testing.T, w *baseAnswersWorld) string
 		trees bool
+		// counted is whether the read carries the issue's count, which this build answers as its
+		// read with no form does.
+		counted bool
 	}{
-		{name: "v1", path: func(_ *testing.T, w *baseAnswersWorld) string { return "/api/v1/issues/" + w.issue }},
-		{name: "v1-trees", path: func(_ *testing.T, w *baseAnswersWorld) string { return "/api/v1/issues/" + w.issue }, trees: true},
 		{name: "v2-count", path: func(_ *testing.T, w *baseAnswersWorld) string {
 			return "/api/v2/issues/" + w.issue + "?include=referenced_by_count"
-		}},
+		}, counted: true},
 		{name: "v2-count-trees", path: func(_ *testing.T, w *baseAnswersWorld) string {
 			return "/api/v2/issues/" + w.issue + "?include=referenced_by_count"
-		}, trees: true},
+		}, trees: true, counted: true},
 		{name: "v2-no-count", path: func(_ *testing.T, w *baseAnswersWorld) string {
 			return "/api/v2/issues/" + w.issue + "?include=blocks,comment_count,open_asks,children,progress,design_gates,reach"
 		}},
@@ -257,15 +368,12 @@ func TestEveryReadWithoutTheOptionAnswersAsTheBaseServer(t *testing.T) {
 				t.Run(counts, func(t *testing.T) {
 					world := worlds[counts]
 					path := read.path(t, world)
-					head, base := world.read(t, path, read.trees)
-					if head.status != http.StatusOK {
-						t.Errorf("this build answered GET %s %d %s, want 200", path, head.status, cutBody(head.body))
+					head, base := world.read(t, path, path, read.trees)
+					if read.counted {
+						requireBaseAnswerButCount(t, path, path, read.trees, head, base, storedOrLive(world), world.q)
+						return
 					}
-					if head != base {
-						t.Errorf("GET %s (trees %v): this build answered %d %q (as of %q, absent %q)\n%s\nand the base %d %q (as of %q, absent %q)\n%s",
-							path, read.trees, head.status, head.contentType, head.asOf, head.absent, head.body,
-							base.status, base.contentType, base.asOf, base.absent, base.body)
-					}
+					requireSameAnswer(t, path, read.trees, head, base)
 				})
 			}
 		})

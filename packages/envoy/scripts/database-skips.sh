@@ -82,7 +82,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseli
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have
 github.com/sjawhar/envoy/internal/dispatch/api TestTheBaseServersWritesAreCountedAfterRedeploy needs DISPATCH_BASE_BINARY, the Dispatch server binary of the base the backlink count kept in the background stands on, which CI does not build
-github.com/sjawhar/envoy/internal/dispatch/api TestEveryReadWithoutTheOptionAnswersAsTheBaseServer needs DISPATCH_BASE_BINARY, as TestTheBaseServersWritesAreCountedAfterRedeploy does
+github.com/sjawhar/envoy/internal/dispatch/api TestEveryReadAnswersAsTheBaseServerButItsCount needs DISPATCH_BASE_BINARY, as TestTheBaseServersWritesAreCountedAfterRedeploy does
 github.com/sjawhar/envoy/internal/dispatch/refs TestTheRestoreScriptEndsByMarkingEveryIssue needs pg_dump, pg_restore and psql on PATH, pg_dump no older than the PostgreSQL 18 server CI runs, which no envoy-go runner carries (Ubuntu 24.04 ships 16, whose pg_dump refuses a newer server)'
 
 work="$(mktemp -d)"

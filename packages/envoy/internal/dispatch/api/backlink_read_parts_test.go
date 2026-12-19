@@ -25,8 +25,10 @@ import (
 // nobody owns (a job's token, liveJobNamedToken), for its comment citing target, whose node and
 // whose citing block's node are reserved for it (the count reads a comment's links from its
 // blocks, comment_block_refs). Each node is reserved straight in the store (reserveForItsAuthor).
-// Once the worker settles, each reader's read in either form answers the stored first part plus
-// that reader's own part, which equals the reader's own read with no form, the live count:
+// Once the worker settles, each reader's read with no form and in either form answers the stored
+// first part plus that reader's own part, which equals the reader's live count: the read with no
+// form of a second process over the same store that holds no definition, which sends the live
+// statement:
 //
 //   - author: alice's answers Q(NULL) + 1;
 //   - other-reader: bob's, who wrote neither node, answers Q(NULL);
@@ -55,9 +57,11 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 		t.Fatal("the process registered no count definition over a database its own build migrated")
 	}
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: raw, backlinkCounts: identity})
+	live := newBrokerTokenRigOn(t, testServerOptions{store: raw})
 	caller := newBrokerCaller(t)
 	const sessionToken = "a-job-token-proving-a-session-nobody-owns"
 	rig.broker.Says(sessionToken, liveJobNamedToken(caller.jkt))
+	live.broker.Says(sessionToken, liveJobNamedToken(caller.jkt))
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -133,14 +137,14 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 			return caller.presenting(t, http.MethodGet, target, sessionToken, nil)
 		},
 	}
-	// counted is reader's referenced_by_count of issue in form, "" for no form.
-	counted := func(t *testing.T, issue, reader, form string) int {
+	// counted is reader's referenced_by_count of issue in form, "" for no form, as server answers it.
+	counted := func(t *testing.T, server *brokerTokenRig, issue, reader, form string) int {
 		t.Helper()
 		path := "/api/v1/issues/" + issue
 		if form != "" {
 			path = withCountForm(path, form)
 		}
-		response := rig.serve(readers[reader](path))
+		response := server.serve(readers[reader](path))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s: status=%d body=%s", path, reader, response.Code, cutBody(response.Body.String()))
 		}
@@ -148,21 +152,21 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 			ReferencedByCount *int `json:"referenced_by_count"`
 		}](t, response).ReferencedByCount
 		if count == nil {
-			t.Fatalf("GET %s as %s answers a null referenced_by_count, want the stored count", path, reader)
+			t.Fatalf("GET %s as %s answers a null referenced_by_count, want a count", path, reader)
 		}
 		return *count
 	}
-	// requireSum holds reader's both forms of issue's count to its live count, which is public,
-	// the issue's Q(NULL), plus part.
+	// requireSum holds reader's read of issue's count with no form and in either form to its live
+	// count, which is public, the issue's Q(NULL), plus part.
 	requireSum := func(t *testing.T, issue string, public int, reader string, part func(int) bool) {
 		t.Helper()
-		live := counted(t, issue, reader, "")
-		if !part(live - public) {
-			t.Fatalf("%s's live count of %s is %d against Q(NULL) = %d, a part this row does not expect", reader, issue, live, public)
+		liveCount := counted(t, live, issue, reader, "")
+		if !part(liveCount - public) {
+			t.Fatalf("%s's live count of %s is %d against Q(NULL) = %d, a part this row does not expect", reader, issue, liveCount, public)
 		}
-		for _, form := range []string{"stored", "stored_or_live"} {
-			if got := counted(t, issue, reader, form); got != live {
-				t.Errorf("%s's read of %s in the form %s answers %d, want %d, its own live count: Q(NULL) = %d plus its part", reader, issue, form, got, live, public)
+		for _, form := range []string{"", "stored", "stored_or_live"} {
+			if got := counted(t, rig, issue, reader, form); got != liveCount {
+				t.Errorf("%s's read of %s in the form %q answers %d, want %d, its own live count: Q(NULL) = %d plus its part", reader, issue, form, got, liveCount, public)
 			}
 		}
 	}
@@ -242,15 +246,15 @@ func backlinkState(t *testing.T, world *driveWorld) string {
 // storedReadStatement is a statement that reads the counts kept in the background.
 var storedReadStatement = statementOf(`\bpublic\.issue_backlink_counts\b`)
 
-// Both count forms use the drive rig (newDriveRig), whose tracer records every statement the
-// whole pool runs, whatever its context:
+// Each form of the count, the read with no form among them, uses the drive rig (newDriveRig), whose
+// tracer records every statement the whole pool runs, whatever its context:
 // over a drive project issue that a comment cites, counted by the worker, each form is read by an
 // ordinary credential (the drive's writer token), by a read-only one (its read-only token) and at
 // a cut (as_of, by the writer token), each in a window of its own that holds every statement the
 // read and its background work ran. Each window holds no write a read may not make
 // (requireReadsWrites), no write of the count's tables, so no registration and no fill, and the
-// stored read where the read is not at a cut and none where it is; and the store's whole state of
-// the count after every read is what it was before them.
+// stored read where the read is neither at a cut nor in the form none, and none where it is; and
+// the store's whole state of the count after every read is what it was before them.
 func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 	t.Parallel()
 	world := newDriveRig(t)
@@ -282,9 +286,12 @@ func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 		{"as-of", world.brokerSend("the drive's writer token", world.writer), true},
 	} {
 		t.Run(credential.name, func(t *testing.T) {
-			for _, form := range []struct{ name, value string }{{"stored", "stored"}, {"stored-or-live", "stored_or_live"}} {
+			for _, form := range []struct{ name, value string }{{"no-form", ""}, {"stored", "stored"}, {"stored-or-live", "stored_or_live"}, {"none", "none"}} {
 				t.Run(form.name, func(t *testing.T) {
-					target := withCountForm("/api/v1/issues/"+target, form.value)
+					target := "/api/v1/issues/" + target
+					if form.value != "" {
+						target = withCountForm(target, form.value)
+					}
 					if credential.cut {
 						target = withAsOf(t, target, cut)
 					}
@@ -300,9 +307,9 @@ func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 							t.Errorf("%s wrote %s: the read registers, fills and marks nothing", what, write)
 						}
 					}
-					if read := holdsStatement(statements, storedReadStatement); read == credential.cut {
-						t.Errorf("%s: the window holds the stored read %s, want it %s:\n%s", what, strconv.FormatBool(read),
-							map[bool]string{true: "absent at the cut", false: "there"}[credential.cut], statementList(statements))
+					want := !credential.cut && form.value != "none"
+					if read := holdsStatement(statements, storedReadStatement); read != want {
+						t.Errorf("%s: the window holds the stored read %s, want %s:\n%s", what, strconv.FormatBool(read), strconv.FormatBool(want), statementList(statements))
 					}
 					if after := backlinkState(t, world); after != before {
 						t.Errorf("%s changed the count's state from\n%s\nto\n%s", what, before, after)
