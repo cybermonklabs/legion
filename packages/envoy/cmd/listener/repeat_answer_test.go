@@ -56,6 +56,22 @@ func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 		repeat.requireUnnamed(t, "the repeated send")
 		rig.requireCount(t, sender, true)
 	})
+
+	// A key of the caller's own form, no UUID, is the same promise: the daemon's answer loop sends
+	// under an envelope's dedupe key, and a caller answered 503 maybe_stored sends again under the
+	// key it gave (listenerwire.CodeMaybeStored).
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+		const sender, target = "ses_repeat_own_key_send", "ses_repeat_own_key_send_target"
+		rig.live(t, target, nil)
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
+		first := held(t, rig.sendFrom(t, sender, target, key))
+		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
+		first.requireHeld(t, "the first send", kept, false)
+		repeat.requireHeld(t, "the repeated send", kept, true)
+		repeat.requireUnnamed(t, "the repeated send")
+		rig.requireCount(t, sender, true)
+	})
 }
 
 // TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check
@@ -112,6 +128,18 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		repeat.requireHeld(t, "the repeated publish", kept, true)
 		repeat.requireUnnamed(t, "the repeated publish")
 		rig.requireCount(t, sender, true)
+	})
+
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		const sender = "ses_repeat_own_key_publish"
+		subject := topic()
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
+		first := held(t, rig.publishFrom(t, sender, subject, key))
+		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, subject)
+		first.requireHeld(t, "the first publish", kept, false)
+		repeat.requireHeld(t, "the repeated publish", kept, true)
 	})
 }
 
