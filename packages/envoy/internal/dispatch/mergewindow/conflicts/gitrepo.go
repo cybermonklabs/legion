@@ -964,9 +964,12 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair. Both require From
 // to be an ancestor of To and every added commit that base lacks to be a merge of the base: a
 // commit of exactly two parents, at least one of which base holds, in either order.
-// BaseMergesOnly holds whatever tree each such merge records: a clean merge, a conflict's
+// BaseMergesOnly holds whatever tree each merge of the base records: a clean merge, a conflict's
 // resolution, or a merge that adds an edit. ForwardMergeOnly holds only where each such merge's
-// parents also merge again cleanly to the tree it records.
+// parents also merge again cleanly to the tree it records. A commit beside a base commit its other
+// parent already holds brings no base commit in (addsBaseAncestry): it counts only where it
+// records that other parent's tree, so it hides no edit, as git merge --no-ff with the base first
+// or jj new main@origin @ makes it before the base moves.
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
 // parents or cannot be re-merged cleanly to its recorded tree.
@@ -1054,9 +1057,37 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 		}
 		if conflict {
 			merges = append(merges, commit[0])
+			// Merging a parent the other holds never conflicts, so a conflict merge beside such a
+			// parent records another tree than the other parent's: an edit no base commit brought.
+			if baseOnly {
+				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
+				if err != nil {
+					return ForwardMergeAnswer{}, err
+				}
+				baseOnly = adds
+			}
 		}
 	}
 	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
+}
+
+// addsBaseAncestry answers whether a commit of the parents first and second brings base commits
+// in: whether a parent the base holds, one that added lacks, is not an ancestor of the other
+// parent.
+func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
+	for _, parents := range [][2]string{{first, second}, {second, first}} {
+		if added[parents[0]] {
+			continue
+		}
+		held, err := g.isAncestor(ctx, parents[0], parents[1])
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,

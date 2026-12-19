@@ -172,6 +172,102 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 	}
 }
 
+// TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds makes a two-parent
+// commit of the accepted head, p11, and main's old head, which p11 already holds, with a file of
+// its own, in either parent order. It brings no base commit in, so the owner's acceptance at p11
+// does not carry to it.
+func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		baseFirst bool
+	}{
+		{"the accepted head first", false},
+		{"main's old head first", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, true)
+			accepted, held := h.Origin.SHA("p11"), h.Origin.SHA("main")
+			passOwnerAcceptance(t, r, accepted)
+			work := h.Origin.Clone(t)
+			base := h.Origin.Commit(t, work, held, "advance the base", map[string]string{"base.txt": "a base change\n"})
+			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+			if err := os.WriteFile(filepath.Join(work, "own.txt"), []byte("an own change beside a held commit\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.Origin.Git(t, work, "add", "-A")
+			first, second := accepted, held
+			if row.baseFirst {
+				first, second = held, accepted
+			}
+			head := h.Origin.Git(t, work, "commit-tree", "-m", "merge main's old head, with an edit", "-p", first, "-p", second, h.Origin.Git(t, work, "write-tree"))
+			h.Origin.Push(t, work, head)
+			writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+			r.base = base
+			requireAcceptanceReadiness(t, r, head, false)
+		})
+	}
+}
+
+// TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker carries the owner's
+// acceptance at p11 to a clean merge of the base into it through a worker built before
+// base_merges_only was added: the worker in front of the real one keeps the real answer but drops
+// that key, so only forward_merge_only can carry it.
+func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	accepted := h.Origin.SHA("p11")
+	passOwnerAcceptance(t, r, accepted)
+	work := h.Origin.Clone(t)
+	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance the base", map[string]string{"base.txt": "a base change\n"})
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, head)
+	var calls atomic.Int64
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var input conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid worker request", http.StatusBadRequest)
+			return
+		}
+		answer, err := h.Evaluator.Worker.ForwardMerges(request.Context(), input)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "forward-merge read failed", http.StatusBadGateway)
+			return
+		}
+		calls.Add(1)
+		type oldAnswer struct {
+			Pair             conflicts.ForwardMergePair `json:"pair"`
+			ForwardMergeOnly bool                       `json:"forward_merge_only"`
+			ConflictMerges   []string                   `json:"conflict_merges"`
+			Error            string                     `json:"error,omitempty"`
+		}
+		out := struct {
+			Answers []oldAnswer `json:"answers"`
+		}{}
+		for _, a := range answer.Answers {
+			out.Answers = append(out.Answers, oldAnswer{a.Pair, a.ForwardMergeOnly, a.ConflictMerges, a.Error})
+		}
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			t.Error(err)
+		}
+	}))
+	testcleanup.Add(t, worker.Close)
+	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
+	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+	r.base = base
+	requireAcceptanceReadiness(t, r, head, true)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the older worker answered %d carry reads, want one", got)
+	}
+}
+
 func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
