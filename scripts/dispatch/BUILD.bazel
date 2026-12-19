@@ -20,6 +20,7 @@ _DATA = glob(
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 64.1 s
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/dispatch"],
     data = _DATA,
@@ -44,12 +45,14 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the Dispatch census script's typecheck (`bunx tsc --noEmit -p scripts/dispatch`
 # from the root), over the Dispatch API's generated types (API_GENERATED).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.2 s
     command = [
         "bun",
         "x",
@@ -64,6 +67,7 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

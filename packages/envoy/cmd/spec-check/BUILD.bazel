@@ -86,6 +86,7 @@ go_binary(
 
 go_test(
     name = "spec-check_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 196.4 s
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
@@ -124,7 +125,7 @@ go_test(
     deadline = 600,  # keep
     embed = [":spec-check_lib"],
     # Its tests run the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), the runner's git
-    # (LEGION_RUNNER_TOOLS), and the declared go with its module proxy, which they and the command
+    # (LEGION_PLATFORM), and the declared go with its module proxy, which they and the command
     # (go list, go test) run over copies of specgraph's fixture module. They read the fixtures in the
     # tree of the files declared here (source_tree, testcheckout): the runfiles hold links, which
     # the importer passes over as no spec file. So they run in the sandbox and Bazel can reuse their

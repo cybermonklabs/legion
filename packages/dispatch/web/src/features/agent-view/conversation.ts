@@ -206,17 +206,38 @@ export function applyRenderableFrame(
   // late streaming snapshot is the one with the higher number; letting it win would leave a
   // finished turn rendered as still streaming.
   if (before !== undefined && !before.streaming && frame.message.streaming) {
-    return { ...state, applied: { ...state.applied, [key]: frame.seq } };
+    return withoutSuperseded({ ...state, applied: { ...state.applied, [key]: frame.seq } }, frame);
   }
   const messages = [...state.messages];
   if (index === -1) messages.push(frame.message);
   else messages[index] = frame.message;
   messages.sort(compareMessages);
-  return {
-    ...state,
-    applied: { ...state.applied, [key]: frame.seq },
-    messages,
-  };
+  return withoutSuperseded(
+    { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
+    frame
+  );
+}
+
+/** The ids a message frame takes the place of (`supersedes`), its own aside; none where this
+ *  build cannot read the field, which then shows the frame as one without it. */
+function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
+  const { supersedes } = frame as { readonly supersedes?: unknown };
+  if (!Array.isArray(supersedes) || !supersedes.every((id) => typeof id === "string")) return [];
+  return supersedes.filter((id) => id !== frame.message.id);
+}
+
+/** `state` without the messages `frame` supersedes, unless it holds one at a higher `seq`. Each
+ *  superseded id keeps the frame's `seq`, so an older frame of it, live or replayed, draws no copy
+ *  again. */
+function withoutSuperseded(
+  state: AgentConversation,
+  frame: Extract<AgentStreamFrame, { kind: "message" }>
+): AgentConversation {
+  const ids = supersededIds(frame).filter((id) => (state.applied[`m:${id}`] ?? 0) < frame.seq);
+  if (ids.length === 0) return state;
+  const applied = { ...state.applied };
+  for (const id of ids) applied[`m:${id}`] = frame.seq;
+  return { ...state, applied, messages: state.messages.filter(({ id }) => !ids.includes(id)) };
 }
 
 export function applyFrames(
@@ -263,6 +284,14 @@ export function mergeReplay(
       byID.set(message.id, message);
       messagesChanged = true;
     }
+  }
+  // A replay's message that supersedes a copy leaves the copy's id applied with no message of it
+  // (`withoutSuperseded`): the page drops a copy it holds at a lower `seq`.
+  const replayed = new Set(replay.messages.map(({ id }) => id));
+  for (const key of Object.keys(replay.applied)) {
+    if (!key.startsWith("m:") || replayed.has(key.slice(2)) || !accept(key)) continue;
+    byID ??= new Map(state.messages.map((known) => [known.id, known]));
+    if (byID.delete(key.slice(2))) messagesChanged = true;
   }
   const incomingResults = Object.entries(replay.results).filter(([id]) => accept(`t:${id}`));
   const context = accept("context") ? replay.context : state.context;

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -47,7 +48,7 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 			"user": map[string]any{"login": "olga"}, "html_url": "https://github.com/" + repository + "/pull/7#r99",
 			"submitted_at": "2026-12-18T10:00:00Z", "commit_id": sha},
 	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request_review", Delivery: "guid-review-" + tag, EventID: "evt-review-" + tag, Body: review}, "@legion")
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request_review", Delivery: "guid-review-" + tag, EventID: "evt-review-" + tag, Body: contractstest.Github(t, "pull_request_review", review)}, "@legion")
 	if len(envelopes) == 0 {
 		t.Fatalf("contracts.GithubEnvelopes built nothing for a review on %s", repository)
 	}
@@ -58,8 +59,9 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: job}
-	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: job}
+	jobBody := contractstest.Github(t, contracts.GithubWorkflowJob, raw)
+	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: jobBody}
+	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: jobBody}
 	run := map[string]any{"action": "completed", "repository": repo,
 		"workflow_run": map[string]any{"id": 6600, "run_attempt": 1, "workflow_id": 901, "name": "CI", "path": ".github/workflows/ci.yaml",
 			"event": "push", "status": "completed", "conclusion": "success", "head_branch": "a branch of " + repository, "head_sha": sha}}
@@ -67,7 +69,7 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: "guid-run-" + tag, EventID: "evt-run-" + tag, Body: run}
+	runInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: "guid-run-" + tag, EventID: "evt-run-" + tag, Body: contractstest.Github(t, contracts.GithubWorkflowRun, rawRun)}
 	var rows []string
 	add := func(stream string, envelope contracts.Envelope) {
 		body, err := json.Marshal(envelope)

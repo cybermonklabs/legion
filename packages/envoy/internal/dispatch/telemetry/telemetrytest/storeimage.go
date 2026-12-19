@@ -10,8 +10,8 @@
 // is killed, and those of starts still running then; each test's cleanup removes its own before.
 //
 // A target whose tests start a container this way holds the helper in its data and names its
-// runfiles path in TELEMETRY_STORE_IMAGE_HELPER; a test given running servers (EnvOptions,
-// DISPATCH_TEST_DATABASE_URL) needs neither.
+// runfiles path in TELEMETRY_STORE_IMAGE_HELPER; a test given running servers (EnvOptions, and the
+// Postgres server testdb.Server answers) needs neither.
 
 package telemetrytest
 
@@ -32,33 +32,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The variables DispatchDatabaseURL reads: the Postgres server a test is given
-// (internal/dispatch/store/storetest's DatabaseURLEnv and internal/testpg's, spelled here rather
-// than imported, since storetest pulls Dispatch's whole store and testpg links testcontainers-go),
-// and the tag a requires-docker target's Docker holds testpg.Image under (testpg's imageEnv).
-const (
-	dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-	postgresImageEnv       = "LEGION_TEST_PG_IMAGE"
-)
+// postgresImageEnv is the tag a requires-docker target's Docker holds testpg.Image under (testpg's
+// imageEnv, spelled here rather than imported, since testpg links testcontainers-go).
+const postgresImageEnv = "LEGION_TEST_PG_IMAGE"
 
 // DispatchDatabaseURL is the connection URL of an empty Postgres database of t's own, for a test
-// that runs Dispatch beside the store, dropped when t ends and bounded by t's deadline. With
-// DISPATCH_TEST_DATABASE_URL set, the database is made on the server it names, as testpg.URL makes
-// it; with it unset, the store image helper runs Postgres in a container, internal/testpg's with
-// its settings, removed when t ends, and the database is made there. It is testpg.URL without
-// testpg, whose container half would link testcontainers-go into the test binary.
+// that runs Dispatch beside the store, dropped when t ends and bounded by t's deadline. With a
+// server set (testdb.Server: DISPATCH_TEST_DATABASE_URL, or the variable
+// DISPATCH_TEST_DATABASE_URL_FROM names), the database is made on it, as testpg.URL makes it; with
+// none, the store image helper runs Postgres in a container, internal/testpg's with its settings,
+// removed when t ends, and the database is made there. It is testpg.URL without testpg, whose
+// container half would link testcontainers-go into the test binary.
 func DispatchDatabaseURL(t testing.TB) string {
 	t.Helper()
-	server := os.Getenv(dispatchDatabaseURLEnv)
-	if server == "" {
+	server, set, err := testdb.Server()
+	if !set {
 		started := startContainers(t, helper.StartArgs{Kind: helper.KindPostgres, PostgresImage: os.Getenv(postgresImageEnv)}, "Dispatch's Postgres")
 		t.Cleanup(func() { stopContainers(t, started.ID, "Dispatch's Postgres") })
-		server = started.PostgresURL
+		server, err = started.PostgresURL, nil
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	parsed, err := url.Parse(server)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		t.Fatalf("the Postgres server's URL (%s, or the image helper's) does not parse", dispatchDatabaseURLEnv)
+		t.Fatal("the URL of the Postgres the image helper started does not parse")
 	}
 	parsed.Path = "/postgres"
 	return testdb.WithConnectDeadline(t, testdb.DatabaseOn(t, parsed.String(), "", "eventstore"))
