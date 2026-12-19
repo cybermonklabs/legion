@@ -55,7 +55,7 @@ func TestAWithdrawalReadThatReadsItsWholeBoundSaysSo(t *testing.T) {
 			cfg.keptScanMax = row.bound
 			frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"withdrawal-read-bound-"+strconv.Itoa(row.bound))
 			for read := 1; read <= row.reads; read++ {
-				withdrawn, err := noRecordWithdrawal(ctx, cfg, frame, 0, bus.Keep{}, role)
+				withdrawn, err := withdrawalMarkAfter(ctx, cfg, frameForwardKey(frame.DedupeKey), role, 0, bus.Keep{}, frame.EventID)
 				lines := linesIn(harness.logs.String(), roleWithdrawalScanBoundLine, map[string]any{"event_id": frame.EventID})
 				if read < row.reads {
 					if withdrawn || !errors.Is(err, errLateFrameUnsettled) {
@@ -113,7 +113,7 @@ func TestAWithdrawalReadsPlaceIsDroppedOnceTheDuplicateWindowHasPassed(t *testin
 	second := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"withdrawal-read-window-second")
 	read := func(frame contracts.Envelope) map[string]any {
 		t.Helper()
-		if withdrawn, err := noRecordWithdrawal(ctx, cfg, frame, 0, bus.Keep{}, role); withdrawn || !errors.Is(err, errLateFrameUnsettled) {
+		if withdrawn, err := withdrawalMarkAfter(ctx, cfg, frameForwardKey(frame.DedupeKey), role, 0, bus.Keep{}, frame.EventID); withdrawn || !errors.Is(err, errLateFrameUnsettled) {
 			t.Fatalf("the read of %s found the frame withdrawn %t (%v), want it unsettled: it ran out its bound", frame.EventID, withdrawn, err)
 		}
 		lines := linesIn(harness.logs.String(), roleWithdrawalScanBoundLine, map[string]any{"event_id": frame.EventID})

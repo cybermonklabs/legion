@@ -226,10 +226,11 @@ func promptWithdrawalFacts(t *testing.T, rig *crashRig, role, eventID string) in
 }
 
 // comeBack has a, which held role through the listener that is gone, register through the rig's
-// own listener, and returns its stand-in. Its relay meets the forward at seq while another
+// own listener, and returns its stand-in. Its relay meets the late forward at seq while another
 // session, or none, holds the role: it copies the frame to the kept lane, which the stream answers
-// a duplicate of the mark or the copy already there, and acknowledges it, so a receives nothing of
-// it. Only then does a claim the role, unless claim is false.
+// a duplicate of the late frame's mark or the copy already there, and acknowledges it, so a
+// receives nothing of it. Only then does a claim the role, unless claim is false. A prompt frame's
+// withdrawal is its index fact, which the relay meets differently (comeBackToAPromptWithdrawal).
 func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, claim bool) *sessionStandIn {
 	t.Helper()
 	back := startSessionStandIn(t, rig.url, a, answerDone)
@@ -241,6 +242,30 @@ func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, 
 	if claim {
 		rig.claim(rig.mux, a, role)
 	}
+	return back
+}
+
+// relayGaveBackAWithdrawnOriginalLine is the session relay's WARN line for a withdrawn prompt
+// original it cannot yet recover for a live holder (sessionRelays.takeOverFrame).
+const relayGaveBackAWithdrawnOriginalLine = "listener session relay gave a role message back to the server: its withdrawn original has no validated replacement"
+
+// comeBackToAPromptWithdrawal has a, which held role through the listener that is gone, register
+// through the rig's own listener, and returns its stand-in. Its relay meets the prompt frame of
+// eventID, whose withdrawal index fact the role lane stored, while no session holds the role: it
+// cannot recover the message for any live holder, so it gives the frame back with neither a send
+// nor an acknowledgement (sessionRelays.takeOverFrame), and a receives nothing of it. Only then
+// does a claim the role. The frame's recovery, or a forward past it, is then a's one delivery.
+func comeBackToAPromptWithdrawal(t *testing.T, rig *crashRig, a, role, message, eventID string) *sessionStandIn {
+	t.Helper()
+	back := startSessionStandIn(t, rig.url, a, answerDone)
+	rig.register(rig.mux, a, "epoch-2")
+	waitFor(t, a+"'s relay to give its withdrawn prompt frame back while no session holds "+role, func() bool {
+		return len(linesIn(rig.harness.logs.String(), relayGaveBackAWithdrawnOriginalLine, map[string]any{"session_id": a, "event_id": eventID})) > 0
+	})
+	if got := framesOf(rig.throughMarker(back, a), message); len(got) != 0 {
+		t.Fatalf("%s received its withdrawn prompt frame %d times while no session held the role, want none", a, len(got))
+	}
+	rig.claim(rig.mux, a, role)
 	return back
 }
 
