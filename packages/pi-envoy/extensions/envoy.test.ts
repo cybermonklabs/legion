@@ -12901,6 +12901,7 @@ describe("envoy OMP extension", () => {
           failHandBacks,
           handBacksStillFailing,
           gateHandBack,
+        holdRegistration,
           tick,
         } = await clock.waitOn(
           "the fixture's start",
@@ -12932,11 +12933,21 @@ describe("envoy OMP extension", () => {
         // first attempt has failed, then steps through the retry; a pass still running at the
         // span's end fails here, before its deadline would abandon it.
         failHandBacks(2);
+      // Forcing only: the second /new's registration waits at the listener for 2 s of real time,
+      // on Atomics.waitAsync, whose timeout no fake clock holds; then the marker, then the release.
+      const stalled = holdRegistration("ses_tw_m");
+      const stall = stalled.reached
+        .then(() => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000).value)
+        .then(() => {
+          writeFileSync(String(process.env.ROW1315_FORCED_MARKER), "held 2 s\n");
+          stalled.release();
+        });
         await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
         const switching = fixture.handlers.get("session_switch")?.(
           { reason: "new" },
           live("ses_tw_m", { fresh: true })
         );
+      await stall;
         await clock.hold(
           "the listener's failure of the hand-back of ses_tw_n",
           () => handBacksStillFailing() === 1
