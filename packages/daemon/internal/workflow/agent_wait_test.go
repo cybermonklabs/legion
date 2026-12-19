@@ -1003,6 +1003,10 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees k, and
 // c's reviewer's step starts for k, raising entry 2 on the run it starts, its row as it stands
 // (stepRunRow).
+// The same holds where c is `implementer tester+reviewer:k`: c's implementer passes into a join
+// that waits for k, its reviewer's row cleared at that move, and the round of that join is open
+// while it waits (record.Issue.ReviewRoundOpen), though its reviewer's step neither runs nor has
+// reported, so the hand-on starts both steps of it.
 // (1) A late review-App review of entry 1, the reviewer's own (the daemon's record of its
 // submission names c's reviewer's claim k, headOne and entry 1), writes no refusal and no decision on c's
 // reviewer's row, and the round the hand-on starts holds none.
@@ -1015,7 +1019,14 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // under which c's reviewer's row holds the refusal `it was submitted at 1111…, not the head head-c`
 // during the wait and in the round the hand-on starts, in (1)); a rule that drops a person's
 // review too (its control: `if wait == record.StepWaitAgent {` in place of that same line, under
-// which c's reviewer's row holds no decision, in (2)).
+// which c's reviewer's row holds no decision, in (2)); a round of the join that is open only once
+// its reviewer's step has reported (its control: pods.JoinedReviewColumn with
+// `and s.position = any(t.join_reported)`, under which the joined (2) finds no decision during the
+// wait); and a start of the join whose walk already waits for its agent that clears its reviewer's
+// row (its control: `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in
+// Engine.startWith in internal/workflow/effects.go, under which the tester-first join's person's
+// approval, the joined (2), finds no decision on c's reviewer's row during the wait, at
+// assertRound("during the wait", 1)).
 func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)
@@ -1026,6 +1037,7 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 		reviewer int
 	}{
 		{name: "a step of its own", steps: []string{"implementer", "reviewer:k"}, reviewer: 2},
+		{name: "a tester-first join", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, reviewer: 3},
 	} {
 		for _, tc := range []struct {
 			name   string
