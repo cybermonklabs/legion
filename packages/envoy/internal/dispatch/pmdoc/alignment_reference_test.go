@@ -26,8 +26,8 @@ func referenceKeysEqual(live, next *Node, written map[string]string, a, b *Node)
 }
 
 // alignRef is one run of referenceAlignment over two trees. Beside the pairs it records the
-// anchors, gaps, sub-gaps and the fourth rule's stand-ins it made, which the generated test reads
-// back to hold the code's pairs to the places they must keep.
+// anchors, gaps and sub-gaps it cut, which the generated test reads back to hold the code's pairs
+// to the places they must keep.
 type alignRef struct {
 	liveRoot, nextRoot     *Node
 	written                map[string]string
@@ -51,12 +51,10 @@ type alignRef struct {
 	pairs map[*Node]alignedPair
 	taken map[*Node]bool
 	queue []alignRefParents
-	// anchor is each live block of an in-place anchor; standInOnly each live block the fourth
-	// rule pairs where the run rule does not.
-	anchor      map[*Node]bool
-	standInOnly map[*Node]bool
-	gaps        []alignRefRun
-	subGaps     []alignRefRun
+	// anchor is each live block of an in-place anchor.
+	anchor  map[*Node]bool
+	gaps    []alignRefRun
+	subGaps []alignRefRun
 }
 
 // alignRefParents is a pair of parents whose children are still to align, and whether the pairs
@@ -178,7 +176,7 @@ func (r *alignRef) sameKey(a, b *Node) bool {
 
 func (r *alignRef) align() map[*Node]alignedPair {
 	r.pairs, r.taken = map[*Node]alignedPair{}, map[*Node]bool{}
-	r.anchor, r.standInOnly = map[*Node]bool{}, map[*Node]bool{}
+	r.anchor = map[*Node]bool{}
 	for _, uploaded := range r.nextBlocks {
 		if held := r.partner[uploaded]; held != nil {
 			r.pair(held, alignedPair{next: uploaded, kind: pairUnique, standsIn: true, carries: true})
@@ -331,9 +329,10 @@ func (r *alignRef) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 // does not name the live id is another block. Block children hold no text run, so the rule's
 // step past a text run never applies here. The fourth rule then says which blocks stand in,
 // changed in place: one live block against one uploaded block whatever their types, and in a
-// longer run a block whose type occurs once on each side against the block of its type. A
-// run-rule pair stands in where the fourth rule makes the same pair; a pair of the fourth rule
-// alone stands in and carries nothing.
+// longer run a block whose type occurs once on each side against the block of its type, where
+// that pair crosses no other such pair and no pair the run rule kept, since a block that changed
+// places with another is not in place. A run-rule pair stands in where the fourth rule makes the
+// same pair; a pair of the fourth rule alone stands in and carries nothing.
 func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 	nextRun = slices.DeleteFunc(slices.Clone(nextRun), func(block *Node) bool {
 		_, names := r.named[block]
@@ -342,7 +341,7 @@ func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
-	kept := map[*Node]*Node{}
+	var kept []alignRefPlace
 	left, right := 0, 0
 	for len(liveRun)-left-right > 0 && len(nextRun)-left-right > 0 {
 		leftLive, leftNext := liveRun[left], nextRun[left]
@@ -358,12 +357,12 @@ func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 		switch {
 		case leftMatches:
 			if !IsTypedBlock(leftNext.Type) {
-				kept[leftLive] = leftNext
+				kept = append(kept, alignRefPlace{next: left, live: left})
 			}
 			left++
 		case rightMatches:
 			if !IsTypedBlock(rightNext.Type) {
-				kept[rightLive] = rightNext
+				kept = append(kept, alignRefPlace{next: len(nextRun) - right - 1, live: len(liveRun) - right - 1})
 			}
 			right++
 		default:
@@ -380,29 +379,40 @@ func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 		stands[liveRun[0]] = nextRun[0]
 	} else {
 		liveTypes, nextTypes := map[string]int{}, map[string]int{}
-		nextOfType := map[string]*Node{}
+		nextOfType := map[string]int{}
 		for _, held := range liveRun {
 			liveTypes[held.Type]++
 		}
-		for _, uploaded := range nextRun {
+		for at, uploaded := range nextRun {
 			nextTypes[uploaded.Type]++
-			nextOfType[uploaded.Type] = uploaded
+			nextOfType[uploaded.Type] = at
 		}
-		for _, held := range liveRun {
+		var once []alignRefPlace
+		for at, held := range liveRun {
 			if liveTypes[held.Type] == 1 && nextTypes[held.Type] == 1 {
-				stands[held] = nextOfType[held.Type]
+				once = append(once, alignRefPlace{next: nextOfType[held.Type], live: at})
+			}
+		}
+		for _, place := range once {
+			crosses := false
+			for _, other := range slices.Concat(once, kept) {
+				crosses = crosses || other.live < place.live && other.next > place.next || other.live > place.live && other.next < place.next
+			}
+			if !crosses {
+				stands[liveRun[place.live]] = nextRun[place.next]
 			}
 		}
 	}
 
+	for _, place := range kept {
+		held, uploaded := liveRun[place.live], nextRun[place.next]
+		r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: stands[held] == uploaded, carries: carries})
+	}
 	for _, held := range liveRun {
-		if uploaded, paired := kept[held]; paired {
-			r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: stands[held] == uploaded, carries: carries})
-			continue
-		}
-		if uploaded, paired := stands[held]; paired {
-			r.standInOnly[held] = true
-			r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: true})
+		if uploaded, stood := stands[held]; stood {
+			if _, paired := r.pairs[held]; !paired {
+				r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: true})
+			}
 		}
 	}
 }

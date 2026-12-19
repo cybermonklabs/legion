@@ -12,7 +12,7 @@ import (
 
 // alignGenSeeds is how many documents the generated test draws, each uploaded twice: once as it
 // renders and once after one or two edits.
-const alignGenSeeds = 300
+const alignGenSeeds = 3_000
 
 // The upload's alignment (alignUpload) on drawn documents: each live document is drawn as
 // markdown, written as a room holds it (writeLiveDocument) with the marks and attributes no
@@ -34,6 +34,9 @@ func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 			}
 			g.decorate(tree)
 			_, _, live := writeLiveDocument(t, tree)
+			for _, spot := range alignGenSpots(live) {
+				tally["drawn "+spot.block().Type]++
+			}
 			rendered, err := Render(live)
 			if err != nil {
 				t.Fatalf("seed %d: render the live document: %v", seed, err)
@@ -144,20 +147,23 @@ func (g *alignGen) unique() int {
 	return g.serial
 }
 
-// document draws a live document's markdown: top-level paragraphs, headings, lists, callouts,
-// plan_tasks, asks and blockquotes, some of one repeated content and some unique, nested up to
-// three containers deep, of at most 40 blocks.
+// document draws a live document's markdown: top-level paragraphs, headings, bullet and ordered
+// lists, code blocks, tables, rules, callouts, plan_tasks, asks and blockquotes, some of one
+// repeated content and some unique, nested up to three containers deep, of at most 40 blocks. A
+// rule never opens it, where two of them would read as front matter.
 func (g *alignGen) document() string {
 	g.budget = min(g.budget, 40)
 	var blocks []string
 	for g.budget > 0 {
-		blocks = append(blocks, g.block(0))
+		if block := g.block(0); block != "---" || len(blocks) > 0 {
+			blocks = append(blocks, block)
+		}
 	}
 	return strings.Join(blocks, "\n\n") + "\n"
 }
 
 func (g *alignGen) block(depth int) string {
-	switch roll := g.rng.IntN(20); {
+	switch roll := g.rng.IntN(26); {
 	case roll < 7:
 		return g.paragraph()
 	case roll < 10:
@@ -166,13 +172,22 @@ func (g *alignGen) block(depth int) string {
 			return "## Notes"
 		}
 		return fmt.Sprintf("%s Section %d", strings.Repeat("#", 2+g.rng.IntN(2)), g.unique())
+	case roll < 12:
+		return g.list(depth, false)
 	case roll < 13:
-		return g.list(depth)
+		return g.list(depth, true)
 	case roll < 15:
+		return g.code()
+	case roll < 16:
+		g.budget--
+		return "---"
+	case roll < 17 && depth == 0:
+		return g.table()
+	case roll < 19:
 		return g.callout(depth)
-	case roll < 17:
+	case roll < 21:
 		return g.planTask()
-	case roll < 18:
+	case roll < 22:
 		return g.ask()
 	default:
 		g.budget -= 2
@@ -203,18 +218,21 @@ func (g *alignGen) paragraph() string {
 	return g.line()
 }
 
-// list draws a bullet list of two to four items, one of which may hold a list of its own while
-// the depth allows; a third of the lists are the one repeated list.
-func (g *alignGen) list(depth int) string {
-	if g.rng.IntN(3) == 0 {
+// list draws a bullet or an ordered list of two to four items, where a bullet item may hold a
+// list of its own while the depth allows; a third of the bullet lists are the one repeated list.
+func (g *alignGen) list(depth int, ordered bool) string {
+	if !ordered && g.rng.IntN(3) == 0 {
 		g.budget -= 5
 		return "- TBD\n- Same words here."
 	}
-	items := 2 + g.rng.IntN(3)
 	g.budget--
 	var lines []string
-	for range items {
+	for item := range 2 + g.rng.IntN(3) {
 		g.budget -= 2
+		if ordered {
+			lines = append(lines, fmt.Sprintf("%d. %s", item+1, g.line()))
+			continue
+		}
 		lines = append(lines, "- "+g.line())
 		if depth < 2 && g.rng.IntN(5) == 0 {
 			g.budget -= 5
@@ -224,8 +242,38 @@ func (g *alignGen) list(depth int) string {
 	return strings.Join(lines, "\n")
 }
 
+// alignGenLanguages are the languages code blocks are drawn in: blocks of one text in two of them
+// differ in that attribute alone.
+var alignGenLanguages = []string{"go", "py", "sh", "ts", "rb"}
+
+// code draws a code block with a language, most of one repeated text.
+func (g *alignGen) code() string {
+	g.budget--
+	body := "same()"
+	if g.rng.IntN(3) == 0 {
+		body = fmt.Sprintf("call(%d)", g.unique())
+	}
+	return "```" + alignGenLanguages[g.rng.IntN(len(alignGenLanguages))] + "\n" + body + "\n```"
+}
+
+// table draws a table of two columns and one or two rows, some of them the one repeated row.
+func (g *alignGen) table() string {
+	rows := []string{"| Name | Value |", "| --- | --- |"}
+	g.budget -= 6
+	for range 1 + g.rng.IntN(2) {
+		g.budget -= 5
+		if g.rng.IntN(2) == 0 {
+			rows = append(rows, "| TBD | TBD |")
+			continue
+		}
+		n := g.unique()
+		rows = append(rows, fmt.Sprintf("| row %d | value %d |", n, n))
+	}
+	return strings.Join(rows, "\n")
+}
+
 // callout draws a callout, named or not (the parse mints an id for one that is not), holding one
-// to three paragraphs and lists.
+// to three paragraphs, lists and code blocks.
 func (g *alignGen) callout(depth int) string {
 	g.budget--
 	open := ":::callout{}"
@@ -234,11 +282,14 @@ func (g *alignGen) callout(depth int) string {
 	}
 	var body []string
 	for range 1 + g.rng.IntN(3) {
-		if depth < 2 && g.rng.IntN(3) == 0 {
-			body = append(body, g.list(depth+1))
-			continue
+		switch roll := g.rng.IntN(6); {
+		case roll < 2 && depth < 2:
+			body = append(body, g.list(depth+1, false))
+		case roll < 3:
+			body = append(body, g.code())
+		default:
+			body = append(body, g.paragraph())
 		}
-		body = append(body, g.paragraph())
 	}
 	return open + "\n" + strings.Join(body, "\n\n") + "\n:::"
 }
@@ -324,7 +375,8 @@ func alignGenMarkPart(block *Node, mark Mark, rng *rand.Rand, inWord bool) bool 
 	return false
 }
 
-// alignGenEdit is one edit made to the live tree's copy before the upload renders it.
+// alignGenEdit is one edit made to the live tree's copy before the upload renders it: kind is
+// the name of the edit function that made it.
 type alignGenEdit struct{ kind, what string }
 
 func (e alignGenEdit) String() string { return e.kind + ": " + e.what }
@@ -338,16 +390,22 @@ var alignGenUnnamed = regexp.MustCompile(`#unnamed-[0-9]+ ?`)
 // It answers the edits made, none where no draw applied, which leaves the live document's own
 // rendering.
 func (g *alignGen) edit(tree *Node) []alignGenEdit {
-	edits := []func(*Node) (alignGenEdit, bool){
-		g.moveWithin, g.moveSection, g.moveAcross, g.insertCopy, g.deleteCopy, g.editTyped,
-		g.reorderTyped, g.renameTyped, g.changeAttribute, g.moveNextToEditedContainer,
-		g.moveAcrossCopies, g.editParagraph,
+	edits := []struct {
+		name string
+		make func(*Node) (string, bool)
+	}{
+		{"moveWithin", g.moveWithin}, {"moveSection", g.moveSection}, {"moveAcross", g.moveAcross},
+		{"moveAcrossCopies", g.moveAcrossCopies}, {"moveNextToEditedContainer", g.moveNextToEditedContainer},
+		{"insertCopy", g.insertCopy}, {"deleteCopy", g.deleteCopy}, {"editTyped", g.editTyped},
+		{"reorderTyped", g.reorderTyped}, {"renameTyped", g.renameTyped},
+		{"changeAttribute", g.changeAttribute}, {"editParagraph", g.editParagraph},
 	}
 	var made []alignGenEdit
 	for range 1 + g.rng.IntN(2) {
 		for range 20 {
-			if edit, done := edits[g.rng.IntN(len(edits))](tree); done {
-				made = append(made, edit)
+			edit := edits[g.rng.IntN(len(edits))]
+			if what, done := edit.make(tree); done {
+				made = append(made, alignGenEdit{kind: edit.name, what: what})
 				break
 			}
 		}
@@ -380,16 +438,25 @@ func alignGenSpots(root *Node) []alignGenSpot {
 	return spots
 }
 
+// alignGenFirstStays reports whether parent's first child must stay first: a list item's
+// paragraph and a table's header row.
+func alignGenFirstStays(parent *Node) bool {
+	return parent.Type == "list_item" || parent.Type == "table"
+}
+
 // alignGenRemovable reports whether the block at at can leave parent with the parent still
-// valid: a parent keeps one child, a list item its first paragraph, and an ask its shape.
+// valid: a parent keeps one child, a list item its first paragraph, a table its header row and a
+// body row, a row its cells, a cell its paragraph, and an ask its shape.
 func alignGenRemovable(parent *Node, at int) bool {
 	switch parent.Type {
-	case "ask":
-		return false
-	case "list_item":
-		return at > 0 && len(parent.Children) > 1
 	case "doc":
 		return true
+	case "ask", "table_row", "table_header_row", "table_cell", "table_header":
+		return false
+	case "table":
+		return at > 0 && len(parent.Children) > 2
+	case "list_item":
+		return at > 0 && len(parent.Children) > 1
 	}
 	return len(parent.Children) > 1
 }
@@ -399,15 +466,17 @@ func alignGenHolds(parent, child *Node, at int) bool {
 	typed := IsTypedBlock(child.Type)
 	switch parent.Type {
 	case "doc":
-		return child.Type != "list_item"
+		return child.Type != "list_item" && !strings.HasPrefix(child.Type, "table_")
 	case "callout", "blockquote":
-		return !typed && child.Type != "list_item"
+		return !typed && child.Type != "list_item" && child.Type != "table" && !strings.HasPrefix(child.Type, "table_")
 	case "plan_task":
 		return child.Type == "paragraph"
 	case "bullet_list", "ordered_list":
 		return child.Type == "list_item"
 	case "list_item":
 		return at > 0 && (child.Type == "paragraph" || child.Type == "bullet_list")
+	case "table":
+		return at > 0 && child.Type == "table_row"
 	}
 	return false
 }
@@ -422,16 +491,17 @@ func alignGenMove(from alignGenSpot, parent *Node, at int) *Node {
 	return block
 }
 
-// moveWithin moves one block to another place among its siblings.
-func (g *alignGen) moveWithin(tree *Node) (alignGenEdit, bool) {
+// moveWithin moves one block to another place among its siblings: cells within a row included,
+// since the row keeps its count of them.
+func (g *alignGen) moveWithin(tree *Node) (string, bool) {
 	var spots []alignGenSpot
 	for _, spot := range alignGenSpots(tree) {
-		if len(spot.parent.Children) > 1 && alignGenRemovable(spot.parent, spot.at) {
+		if parent := spot.parent; len(parent.Children) > 1 && parent.Type != "ask" && !(alignGenFirstStays(parent) && spot.at == 0) {
 			spots = append(spots, spot)
 		}
 	}
 	if len(spots) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot := g.pick(spots)
 	// The block leaves its parent first, so the places it can take are 0 to len-1 but its own.
@@ -439,16 +509,16 @@ func (g *alignGen) moveWithin(tree *Node) (alignGenEdit, bool) {
 	if at >= spot.at {
 		at++
 	}
-	if spot.parent.Type == "list_item" && at == 0 {
-		return alignGenEdit{}, false
+	if alignGenFirstStays(spot.parent) && at == 0 {
+		return "", false
 	}
 	block := alignGenMove(spot, spot.parent, at)
-	return alignGenEdit{kind: "move", what: fmt.Sprintf("%s %q within its %s, from %d to %d", block.Type, alignGenText(block), spot.parent.Type, spot.at, at)}, true
+	return fmt.Sprintf("%s %q within its %s, from %d to %d", block.Type, alignGenText(block), spot.parent.Type, spot.at, at), true
 }
 
 // moveSection moves a heading and the blocks under it to another place among the document's
 // blocks, or into a callout.
-func (g *alignGen) moveSection(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) moveSection(tree *Node) (string, bool) {
 	var headings []int
 	for at, child := range tree.Children {
 		if child.Type == "heading" {
@@ -456,7 +526,7 @@ func (g *alignGen) moveSection(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(headings) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	from := headings[g.rng.IntN(len(headings))]
 	level := IntOr(tree.Children[from].Attrs.Core.(HeadingAttrs).Level, 2)
@@ -469,33 +539,33 @@ func (g *alignGen) moveSection(tree *Node) (alignGenEdit, bool) {
 	}
 	section := slices.Clone(tree.Children[from:to])
 	rest := slices.Concat(tree.Children[:from], tree.Children[to:])
-	untyped := !slices.ContainsFunc(section, func(block *Node) bool { return IsTypedBlock(block.Type) })
+	fits := !slices.ContainsFunc(section, func(block *Node) bool { return IsTypedBlock(block.Type) || block.Type == "table" })
 	var callouts []*Node
 	for _, block := range rest {
 		if block.Type == "callout" {
 			callouts = append(callouts, block)
 		}
 	}
-	if untyped && len(callouts) > 0 && g.rng.IntN(3) == 0 {
+	if fits && len(callouts) > 0 && g.rng.IntN(3) == 0 {
 		callout := callouts[g.rng.IntN(len(callouts))]
 		at := g.rng.IntN(len(callout.Children) + 1)
 		callout.Children = slices.Insert(callout.Children, at, section...)
 		tree.Children = rest
-		return alignGenEdit{kind: "move", what: fmt.Sprintf("the section under %q into a callout", alignGenText(section[0]))}, true
+		return fmt.Sprintf("the section under %q into a callout", alignGenText(section[0])), true
 	}
 	if len(rest) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	at := g.rng.IntN(len(rest) + 1)
 	if at == from {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	tree.Children = slices.Insert(rest, at, section...)
-	return alignGenEdit{kind: "move", what: fmt.Sprintf("the section under %q from block %d to block %d", alignGenText(section[0]), from, at)}, true
+	return fmt.Sprintf("the section under %q from block %d to block %d", alignGenText(section[0]), from, at), true
 }
 
 // moveAcross moves one block under another parent.
-func (g *alignGen) moveAcross(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) moveAcross(tree *Node) (string, bool) {
 	spots := alignGenSpots(tree)
 	parents := []*Node{tree}
 	for _, spot := range spots {
@@ -511,7 +581,7 @@ func (g *alignGen) moveAcross(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(movable) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot := g.pick(movable)
 	block := spot.block()
@@ -522,15 +592,15 @@ func (g *alignGen) moveAcross(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(into) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	parent := into[g.rng.IntN(len(into))]
 	at := g.rng.IntN(len(parent.Children) + 1)
-	if parent.Type == "list_item" {
+	if alignGenFirstStays(parent) {
 		at = 1 + g.rng.IntN(len(parent.Children))
 	}
 	alignGenMove(spot, parent, at)
-	return alignGenEdit{kind: "move", what: fmt.Sprintf("%s %q from its %s into a %s at %d", block.Type, alignGenText(block), spot.parent.Type, parent.Type, at)}, true
+	return fmt.Sprintf("%s %q from its %s into a %s at %d", block.Type, alignGenText(block), spot.parent.Type, parent.Type, at), true
 }
 
 // alignGenContains reports whether node is root or stands under it.
@@ -542,7 +612,7 @@ func alignGenContains(root, node *Node) bool {
 
 // insertCopy inserts a copy of one block among its siblings: an equal copy of an untyped block,
 // and of a typed block a copy naming no id, since two blocks naming one id are refused.
-func (g *alignGen) insertCopy(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) insertCopy(tree *Node) (string, bool) {
 	var spots []alignGenSpot
 	for _, spot := range alignGenSpots(tree) {
 		if spot.parent.Type != "ask" {
@@ -550,7 +620,7 @@ func (g *alignGen) insertCopy(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(spots) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot := g.pick(spots)
 	block := cloneNode(spot.block())
@@ -560,18 +630,18 @@ func (g *alignGen) insertCopy(tree *Node) (alignGenEdit, bool) {
 		}
 	})
 	at := g.rng.IntN(len(spot.parent.Children) + 1)
-	if spot.parent.Type == "list_item" {
+	if alignGenFirstStays(spot.parent) {
 		at = 1 + g.rng.IntN(len(spot.parent.Children))
 	}
 	if !alignGenHolds(spot.parent, block, at) {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot.parent.Children = slices.Insert(spot.parent.Children, at, block)
-	return alignGenEdit{kind: "insert", what: fmt.Sprintf("a copy of %s %q at %d of its %s", block.Type, alignGenText(block), at, spot.parent.Type)}, true
+	return fmt.Sprintf("a copy of %s %q at %d of its %s", block.Type, alignGenText(block), at, spot.parent.Type), true
 }
 
 // deleteCopy deletes one of two blocks of one content.
-func (g *alignGen) deleteCopy(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) deleteCopy(tree *Node) (string, bool) {
 	spots := alignGenSpots(tree)
 	var copies []alignGenSpot
 	for index, spot := range spots {
@@ -586,16 +656,16 @@ func (g *alignGen) deleteCopy(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(copies) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot := g.pick(copies)
 	block := spot.block()
 	spot.parent.Children = slices.Delete(spot.parent.Children, spot.at, spot.at+1)
-	return alignGenEdit{kind: "delete", what: fmt.Sprintf("one of the copies of %s %q", block.Type, alignGenText(block))}, true
+	return fmt.Sprintf("one of the copies of %s %q", block.Type, alignGenText(block)), true
 }
 
 // editTyped changes the text of one paragraph inside a typed block.
-func (g *alignGen) editTyped(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) editTyped(tree *Node) (string, bool) {
 	var paragraphs []*Node
 	for _, spot := range alignGenSpots(tree) {
 		if IsTypedBlock(spot.parent.Type) && spot.block().Type == "paragraph" {
@@ -603,12 +673,12 @@ func (g *alignGen) editTyped(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(paragraphs) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	paragraph := paragraphs[g.rng.IntN(len(paragraphs))]
 	before := alignGenText(paragraph)
 	alignGenAppend(paragraph, " Edited.")
-	return alignGenEdit{kind: "edit", what: fmt.Sprintf("the paragraph %q inside a typed block", before)}, true
+	return fmt.Sprintf("the paragraph %q inside a typed block", before), true
 }
 
 // alignGenAppend adds text to the end of a textblock.
@@ -621,7 +691,7 @@ func alignGenAppend(block *Node, text string) {
 }
 
 // reorderTyped swaps two typed blocks of one parent.
-func (g *alignGen) reorderTyped(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) reorderTyped(tree *Node) (string, bool) {
 	for _, parent := range append([]*Node{tree}, alignGenParents(tree)...) {
 		var typed []int
 		for at, child := range parent.Children {
@@ -636,9 +706,9 @@ func (g *alignGen) reorderTyped(tree *Node) (alignGenEdit, bool) {
 		second := (first + 1 + g.rng.IntN(len(typed)-1)) % len(typed)
 		a, b := typed[first], typed[second]
 		parent.Children[a], parent.Children[b] = parent.Children[b], parent.Children[a]
-		return alignGenEdit{kind: "reorder", what: fmt.Sprintf("the typed blocks %d and %d of the %s", a, b, parent.Type)}, true
+		return fmt.Sprintf("the typed blocks %d and %d of the %s", a, b, parent.Type), true
 	}
-	return alignGenEdit{}, false
+	return "", false
 }
 
 // alignGenParents is every block under root that holds blocks.
@@ -652,8 +722,18 @@ func alignGenParents(root *Node) []*Node {
 	return parents
 }
 
+// alignGenReordered reports whether parent's children may change places: a document, a callout,
+// a blockquote, a plan_task or a list, whose children are of one kind or free.
+func alignGenReordered(parent *Node) bool {
+	switch parent.Type {
+	case "doc", "callout", "blockquote", "plan_task", "bullet_list", "ordered_list":
+		return true
+	}
+	return false
+}
+
 // renameTyped gives a typed block a new id, or none, and moves it in half the cases.
-func (g *alignGen) renameTyped(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) renameTyped(tree *Node) (string, bool) {
 	var spots []alignGenSpot
 	for _, spot := range alignGenSpots(tree) {
 		if IsTypedBlock(spot.block().Type) {
@@ -661,7 +741,7 @@ func (g *alignGen) renameTyped(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(spots) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	spot := g.pick(spots)
 	block := spot.block()
@@ -678,47 +758,58 @@ func (g *alignGen) renameTyped(tree *Node) (alignGenEdit, bool) {
 		alignGenMove(spot, spot.parent, at)
 		what += fmt.Sprintf(", moved from %d to %d", spot.at, at)
 	}
-	return alignGenEdit{kind: "rename", what: what}, true
+	return what, true
 }
 
-// changeAttribute changes one attribute and nothing else: a heading's level, or a callout's kind
-// or title.
-func (g *alignGen) changeAttribute(tree *Node) (alignGenEdit, bool) {
+// changeAttribute changes one attribute and nothing else: a heading's level, a callout's kind or
+// title, or a code block's language.
+func (g *alignGen) changeAttribute(tree *Node) (string, bool) {
 	var blocks []*Node
 	for _, spot := range alignGenSpots(tree) {
-		if block := spot.block(); block.Type == "heading" || block.Type == "callout" {
+		if block := spot.block(); block.Type == "heading" || block.Type == "callout" || block.Type == "code_block" {
 			blocks = append(blocks, block)
 		}
 	}
 	if len(blocks) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	block := blocks[g.rng.IntN(len(blocks))]
-	if block.Type == "heading" {
+	switch block.Type {
+	case "heading":
 		core := block.Attrs.Core.(HeadingAttrs)
 		level := IntOr(core.Level, 2)
 		core.Level = Some(float64(5 - level))
 		block.Attrs.Core = core
-		return alignGenEdit{kind: "attribute", what: fmt.Sprintf("the level of heading %q from %d to %d", alignGenText(block), level, 5-level)}, true
+		return fmt.Sprintf("the level of heading %q from %d to %d", alignGenText(block), level, 5-level), true
+	case "code_block":
+		core, _ := block.Attrs.Core.(CodeBlockAttrs)
+		language := alignGenLanguages[g.rng.IntN(len(alignGenLanguages))]
+		if language == core.Language.Value() {
+			language = "rust"
+		}
+		was := core.Language.Value()
+		core.Language = Some(language)
+		block.Attrs.Core = core
+		return fmt.Sprintf("the language of code block %q from %s to %s", alignGenText(block), was, language), true
 	}
 	block.Attrs.Block = maps.Clone(block.Attrs.Block)
 	if g.rng.IntN(2) == 0 {
 		block.Attrs.Block["kind"] = "warning"
-		return alignGenEdit{kind: "attribute", what: fmt.Sprintf("the kind of callout %q", block.ID())}, true
+		return fmt.Sprintf("the kind of callout %q", block.ID()), true
 	}
 	block.Attrs.Block["title"] = "Noted"
-	return alignGenEdit{kind: "attribute", what: fmt.Sprintf("the title of callout %q", block.ID())}, true
+	return fmt.Sprintf("the title of callout %q", block.ID()), true
 }
 
 // moveNextToEditedContainer edits one list item's text and moves a paragraph beside that list to
 // its other side.
-func (g *alignGen) moveNextToEditedContainer(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) moveNextToEditedContainer(tree *Node) (string, bool) {
 	for _, parent := range append([]*Node{tree}, alignGenParents(tree)...) {
-		if parent.Type == "ask" || parent.Type == "list_item" {
+		if !alignGenReordered(parent) {
 			continue
 		}
 		for at, child := range parent.Children {
-			if child.Type != "bullet_list" {
+			if child.Type != "bullet_list" && child.Type != "ordered_list" {
 				continue
 			}
 			for _, side := range []int{at - 1, at + 1} {
@@ -729,16 +820,16 @@ func (g *alignGen) moveNextToEditedContainer(tree *Node) (alignGenEdit, bool) {
 				alignGenAppend(item.Children[0], " Edited.")
 				mover := parent.Children[side]
 				parent.Children[side], parent.Children[at] = child, mover
-				return alignGenEdit{kind: "edit and move", what: fmt.Sprintf("paragraph %q moved past a list with an edited item", alignGenText(mover))}, true
+				return fmt.Sprintf("paragraph %q moved past a list with an edited item", alignGenText(mover)), true
 			}
 		}
 	}
-	return alignGenEdit{}, false
+	return "", false
 }
 
 // moveAcrossCopies moves a block of unique content past a block of a content its parent holds
 // twice.
-func (g *alignGen) moveAcrossCopies(tree *Node) (alignGenEdit, bool) {
+func (g *alignGen) moveAcrossCopies(tree *Node) (string, bool) {
 	spots := alignGenSpots(tree)
 	equals := func(block *Node) int {
 		count := 0
@@ -750,7 +841,7 @@ func (g *alignGen) moveAcrossCopies(tree *Node) (alignGenEdit, bool) {
 		return count
 	}
 	for _, parent := range append([]*Node{tree}, alignGenParents(tree)...) {
-		if parent.Type == "ask" || parent.Type == "list_item" {
+		if !alignGenReordered(parent) {
 			continue
 		}
 		var copies, uniques []int
@@ -777,13 +868,13 @@ func (g *alignGen) moveAcrossCopies(tree *Node) (alignGenEdit, bool) {
 		past := copies[g.rng.IntN(len(copies))]
 		block := parent.Children[from]
 		parent.Children = slices.Insert(slices.Delete(parent.Children, from, from+1), past, block)
-		return alignGenEdit{kind: "move", what: fmt.Sprintf("%s %q from %d to %d, across a copy", block.Type, alignGenText(block), from, past)}, true
+		return fmt.Sprintf("%s %q from %d to %d, across a copy", block.Type, alignGenText(block), from, past), true
 	}
-	return alignGenEdit{}, false
+	return "", false
 }
 
-// editParagraph changes one paragraph's text.
-func (g *alignGen) editParagraph(tree *Node) (alignGenEdit, bool) {
+// editParagraph changes one paragraph's text, a table cell's included.
+func (g *alignGen) editParagraph(tree *Node) (string, bool) {
 	var paragraphs []*Node
 	for _, spot := range alignGenSpots(tree) {
 		if spot.block().Type == "paragraph" {
@@ -791,12 +882,12 @@ func (g *alignGen) editParagraph(tree *Node) (alignGenEdit, bool) {
 		}
 	}
 	if len(paragraphs) == 0 {
-		return alignGenEdit{}, false
+		return "", false
 	}
 	paragraph := paragraphs[g.rng.IntN(len(paragraphs))]
 	before := alignGenText(paragraph)
 	alignGenAppend(paragraph, " Changed.")
-	return alignGenEdit{kind: "edit", what: fmt.Sprintf("the paragraph %q", before)}, true
+	return fmt.Sprintf("the paragraph %q", before), true
 }
 
 func alignGenText(block *Node) string {
@@ -1030,7 +1121,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 			}
 		}
 	}
-	if len(edits) == 1 && edits[0].kind == "insert" {
+	if len(edits) == 1 && edits[0].kind == "insertCopy" {
 		// An insert keeps every live id.
 		c.tally["uploads held to the insert rule"]++
 		kept := map[string]bool{}
@@ -1144,10 +1235,9 @@ func alignGenOnlyLiveIDTerms(ref *alignRef, live, next *Node) bool {
 }
 
 // alignGenOrder is the first fault of pairs' order, or "": among the children of two paired
-// parents, the pairs that are not moves - every pair but a unique pair that is no anchor and a
-// stand-in of the fourth rule alone, which may cross in a run - stand in one order on both sides,
-// and each pair of a key that is not unique has paired parents and as many anchors before it on
-// each side.
+// parents, the pairs that are not moves - every pair but a unique pair that is no anchor - stand
+// in one order on both sides, and each pair of a key that is not unique has paired parents and as
+// many anchors before it on each side.
 func alignGenOrder(ref *alignRef, pairs map[*Node]alignedPair) string {
 	liveOf := map[*Node]*Node{}
 	for held, paired := range pairs {
@@ -1161,7 +1251,7 @@ func alignGenOrder(ref *alignRef, pairs map[*Node]alignedPair) string {
 		last := -1
 		for _, uploaded := range blockChildren(parent[1]) {
 			held := liveOf[uploaded]
-			if held == nil || ref.parent[held] != parent[0] || ref.standInOnly[held] || pairs[held].kind == pairUnique && !ref.anchor[held] {
+			if held == nil || ref.parent[held] != parent[0] || pairs[held].kind == pairUnique && !ref.anchor[held] {
 				continue
 			}
 			if ref.index[held] <= last {

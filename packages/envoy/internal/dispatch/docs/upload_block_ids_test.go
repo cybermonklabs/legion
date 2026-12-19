@@ -301,8 +301,10 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 // table of 2,000 rows whose second column repeats one value, 6,000 equal paragraphs whose two
 // unique ends the upload swaps, and, with one paragraph inserted before them, 4,000 named callouts
 // of one body and 6,000 code blocks of one text in distinct languages, whose blocks differ in an
-// attribute alone. Each reupload's time is logged, before the ids are held; the head-against-base
-// bound on it is TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
+// attribute alone; and those code blocks with the first and the last swapped, where a key blind
+// to the language would carry each end's id onto the other. Each reupload's time is logged,
+// before the ids are held; the head-against-base bound on it is
+// TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
 func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) {
 	t.Parallel()
 	var table strings.Builder
@@ -337,6 +339,12 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 		},
 		{name: "4,000 named callouts of one body", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String(), inserted: 1},
 		{name: "6,000 code blocks of one text in distinct languages", live: code.String(), upload: "Inserted.\n\n" + code.String(), inserted: 1},
+		{
+			name:    "6,000 code blocks of one text in distinct languages, the first and the last swapped",
+			live:    code.String(),
+			upload:  swappedEnds(code.String()),
+			swapped: map[int]int{0: 5_999, 5_999: 0},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -498,4 +506,12 @@ func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
 			}
 		})
 	}
+}
+
+// swappedEnds is markdown with its first and its last block swapped, its blocks parted by blank
+// lines.
+func swappedEnds(markdown string) string {
+	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
+	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]
+	return strings.Join(blocks, "\n\n") + "\n"
 }

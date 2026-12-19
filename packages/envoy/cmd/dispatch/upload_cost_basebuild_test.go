@@ -50,7 +50,15 @@ func costShapes() []costShape {
 		{name: "6,000 equal paragraphs, their unique ends swapped", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
 		{name: "4,000 named callouts of one body, a paragraph inserted", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String()},
 		{name: "6,000 code blocks of one text in distinct languages, a paragraph inserted", live: code.String(), upload: "Inserted.\n\n" + code.String()},
+		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped", live: code.String(), upload: swapEnds(code.String())},
 	}
+}
+
+// swapEnds is markdown with its first and its last block swapped, its blocks parted by blank lines.
+func swapEnds(markdown string) string {
+	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
+	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]
+	return strings.Join(blocks, "\n\n") + "\n"
 }
 
 // uploadTimes writes each shape's live text as a document under binary on a database of its own,

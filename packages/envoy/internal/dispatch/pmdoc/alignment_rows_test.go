@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,78 @@ func TestTheReferenceAlignmentKeepsTheIDsEachRowNames(t *testing.T) {
 	})
 }
 
+// alignStandRow is one upload over one live document and the blocks that stand in: stands maps
+// the path of each live block that has a stand-in to the path of the uploaded block standing in,
+// and names every one.
+type alignStandRow struct {
+	name, live, upload string
+	stands             map[string]string
+}
+
+// A changed block stands in only for the live block it changed in place: two changed blocks that
+// changed places stand in for nothing, whatever their types, while a block that moved unchanged
+// still stands in where it went. Each row goes through the upload's parse (ParseWritten) and
+// StandInBlocks, and through the reference's pairs that stand in.
+func TestAnUploadStandsInOnlyForBlocksInPlaceEachRowNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []alignStandRow{
+		{
+			name:   "a changed paragraph and a changed heading left in place both stand in",
+			live:   alignRowDoc("Intro words.", "Alpha beta gamma.", "## Old head", "Outro words."),
+			upload: alignRowDoc("Intro words.", "Alpha beta gamma changed.", "## New head", "Outro words."),
+			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3"},
+		},
+		{
+			name:   "a changed paragraph and a changed heading that changed places: neither stands in",
+			live:   alignRowDoc("Intro words.", "Alpha beta gamma.", "## Old head", "Outro words."),
+			upload: alignRowDoc("Intro words.", "## New head", "Alpha beta gamma changed.", "Outro words."),
+			stands: map[string]string{"0": "0", "3": "3"},
+		},
+		{
+			name:   "a changed paragraph and a changed list that changed places: neither stands in, the list's unchanged item does",
+			live:   alignRowDoc("Intro words.", "Alpha beta gamma.", "- item one\n- item two", "Outro words."),
+			upload: alignRowDoc("Intro words.", "- item one\n- item three", "Alpha beta gamma changed.", "Outro words."),
+			stands: map[string]string{"0": "0", "2/0": "1/0", "2/0/0": "1/0/0", "3": "3"},
+		},
+		{
+			name:   "a changed heading moved past a paragraph changed in place: the heading does not stand in",
+			live:   alignRowDoc("Intro words.", "## Old head", "First para.", "Second para.", "Outro words."),
+			upload: alignRowDoc("Intro words.", "- new item", "First para changed.", "## New head", "Outro words."),
+			stands: map[string]string{"0": "0", "4": "4"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, live, _ := liveMarkdown(t, row.live)
+			next, written, _, err := ParseWritten(row.upload, live)
+			if err != nil {
+				t.Fatalf("ParseWritten: %v", err)
+			}
+			livePaths, nextPaths := blockPaths(live), blockPaths(next)
+			got := map[string]string{}
+			for held, stand := range StandInBlocks(live, next, written) {
+				got[livePaths[held]] = nextPaths[stand]
+			}
+			if !maps.Equal(got, row.stands) {
+				t.Errorf("the blocks standing in are %v, want %v", standInPaths(got), standInPaths(row.stands))
+			}
+			unstamped, err := parseUnstamped(row.upload, NewWriteBudget())
+			if err != nil {
+				t.Fatalf("parse the upload: %v", err)
+			}
+			ref := newAlignRef(StripAnchorMarks(live), unstamped, writtenBlockIDs(unstamped))
+			reference := map[string]string{}
+			for held, paired := range ref.align() {
+				if paired.standsIn {
+					reference[ref.path[held]] = ref.path[paired.next]
+				}
+			}
+			if !maps.Equal(reference, row.stands) {
+				t.Errorf("the reference's blocks standing in are %v, want %v", standInPaths(reference), standInPaths(row.stands))
+			}
+		})
+	}
+}
+
 // alignRowsRun writes each row's live document (liveMarkdown), uploads its markdown over it by
 // upload, which answers each uploaded block's id by path ("" for one the parse mints), and checks
 // the ids the row names.
@@ -76,6 +149,7 @@ func alignRowsRun(t *testing.T, upload func(t *testing.T, row alignRow, live *No
 		{"plan tasks reordered", alignRowsPlanReorder()},
 		{"repeated blocks around unique ones", alignRowsRepeatedAroundUniques()},
 		{"copies kept in order", alignRowsRotations()},
+		{"blocks that differ in one attribute alone", alignRowsAttributeOnly()},
 	} {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
@@ -488,5 +562,22 @@ func alignRowsRotations() []alignRow {
 			live:   alignRowDoc("# Title", "Intro.", "Body.", "---", "End."),
 			upload: alignRowDoc("# Title", "---", "Intro.", "Body.", "---", "End."),
 			keep:   [][2]string{{"0", "0"}, {"1", "2"}, {"2", "3"}, {"3", "4"}, {"4", "5"}}, fresh: []string{"1"}},
+	}
+}
+
+// Blocks of one text that differ in one attribute alone are told apart by it: code blocks in
+// distinct languages keep their own ids where the upload swaps two of them, which a key without
+// the attribute would give to the code block of the other language at that place.
+func alignRowsAttributeOnly() []alignRow {
+	code := func(languages ...string) string {
+		var blocks []string
+		for _, language := range languages {
+			blocks = append(blocks, alignRowFence+language+"\nsame()\n"+alignRowFence)
+		}
+		return alignRowDoc(blocks...)
+	}
+	return []alignRow{
+		{name: "code blocks of one text in distinct languages, the first and the last swapped", live: code("go", "py", "sh", "ts", "rb"), upload: code("rb", "py", "sh", "ts", "go"),
+			keep: [][2]string{{"0", "4"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "0"}}},
 	}
 }

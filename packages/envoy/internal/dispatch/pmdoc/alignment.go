@@ -251,14 +251,13 @@ func (a *aligner) readKeys(live, next *Node) {
 	read = func(parent *Node, side int) {
 		for index, block := range blockChildren(parent) {
 			a.parent[block], a.index[block] = parent, index
-			if key, keyed := a.blockKey(block, side == 0); keyed {
-				a.keys[block] = key
-				count := counts[key]
-				count[side]++
-				counts[key] = count
-				if side == 0 {
-					first[key] = block
-				}
+			key := a.blockKey(block, side == 0)
+			a.keys[block] = key
+			count := counts[key]
+			count[side]++
+			counts[key] = count
+			if side == 0 {
+				first[key] = block
 			}
 			read(block, side)
 		}
@@ -268,7 +267,7 @@ func (a *aligner) readKeys(live, next *Node) {
 	var pair func(parent *Node)
 	pair = func(parent *Node) {
 		for _, block := range blockChildren(parent) {
-			if key, keyed := a.keys[block]; keyed && counts[key] == [2]int{1, 1} {
+			if key := a.keys[block]; counts[key] == [2]int{1, 1} {
 				held := first[key]
 				a.unique[block], a.unique[held] = held, block
 				a.pair(held, block, alignedPair{kind: pairUnique, standsIn: true, carries: true})
@@ -282,17 +281,17 @@ func (a *aligner) readKeys(live, next *Node) {
 // blockKey is a block's key (alignUpload). An uploaded block naming an id that is no id:X key
 // keeps its content class, whose id term is the id it names, so it pairs only with a live block
 // holding that id and the same content: its written id decides.
-func (a *aligner) blockKey(block *Node, live bool) (blockKey, bool) {
+func (a *aligner) blockKey(block *Node, live bool) blockKey {
 	if live {
 		if id, holds := storedBlockID(block); holds && a.matchedID(id) {
-			return blockKey{id: id}, true
+			return blockKey{id: id}
 		}
-		return blockKey{class: a.classes[block]}, true
+		return blockKey{class: a.classes[block]}
 	}
 	if id, names := a.named[block]; names && a.matchedID(id) {
-		return blockKey{id: id}, true
+		return blockKey{id: id}
 	}
-	return blockKey{class: a.classes[block]}, true
+	return blockKey{class: a.classes[block]}
 }
 
 // matchedID reports whether exactly one uploaded block names id and exactly one live block, a
@@ -459,6 +458,7 @@ func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 	// again, unchanged, on the next pass.
 	leftAt, rightAt := -1, -1
 	var leftFactor, rightFactor int
+	var kept []anchorPlace
 	for len(liveRun)-left-right > 0 && len(nextRun)-left-right > 0 {
 		leftLive, leftNext := liveRun[left], nextRun[left]
 		rightLive, rightNext := liveRun[len(liveRun)-right-1], nextRun[len(nextRun)-right-1]
@@ -478,10 +478,14 @@ func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 		}
 		switch {
 		case leftMatches:
-			a.keep(leftLive, leftNext, carries)
+			if a.keep(leftLive, leftNext, carries) {
+				kept = append(kept, anchorPlace{next: left, live: left})
+			}
 			left++
 		case rightMatches:
-			a.keep(rightLive, rightNext, carries)
+			if a.keep(rightLive, rightNext, carries) {
+				kept = append(kept, anchorPlace{next: len(nextRun) - right - 1, live: len(liveRun) - right - 1})
+			}
 			right++
 		default:
 			run := 1
@@ -491,25 +495,29 @@ func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 			left += run
 		}
 	}
-	a.standInPlace(liveRun, nextRun)
+	a.standInPlace(liveRun, nextRun, kept)
 }
 
-// keep pairs two changed blocks of one kind the first rule keeps at their place. A typed block
-// whose markdown does not name the live block's id is another block, however alike, so the rule
-// keeps nothing of it; the second rule may still stand it in.
-func (a *aligner) keep(live, next *Node, carries bool) {
+// keep pairs two changed blocks of one kind the first rule keeps at their place, and reports
+// whether it paired them. A typed block whose markdown does not name the live block's id is
+// another block, however alike, so the rule keeps nothing of it; the second rule may still stand
+// it in.
+func (a *aligner) keep(live, next *Node, carries bool) bool {
 	if IsTypedBlock(next.Type) {
-		return
+		return false
 	}
 	a.pair(live, next, alignedPair{kind: pairChanged, carries: carries})
+	return true
 }
 
 // standInPlace is the run's second rule: one live block against one uploaded block stands in,
 // whatever their types, as that block changed in place; in a longer run a live block stands in
 // for the uploaded block of its type only where its type occurs once on each side of the run,
-// since a second block of that type could stand in the same place. A block the first rule did not
-// keep stands in alone: it carries no id, nor do the pairs found among its children.
-func (a *aligner) standInPlace(liveRun, nextRun []*Node) {
+// since a second block of that type could stand in the same place, and only where that pair
+// crosses no other such pair and no pair the first rule kept (kept, by their places in the run):
+// two blocks that changed places are not in place. A block the first rule did not keep stands in
+// alone: it carries no id, nor do the pairs found among its children.
+func (a *aligner) standInPlace(liveRun, nextRun []*Node, kept []anchorPlace) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
@@ -525,18 +533,30 @@ func (a *aligner) standInPlace(liveRun, nextRun []*Node) {
 		stand(liveRun[0], nextRun[0])
 		return
 	}
-	liveTypes, nextTypes := map[string]int{}, map[string]*Node{}
-	nextCounts := map[string]int{}
+	liveCounts, nextCounts := map[string]int{}, map[string]int{}
+	nextAt := map[string]int{}
 	for _, block := range liveRun {
-		liveTypes[block.Type]++
+		liveCounts[block.Type]++
 	}
-	for _, block := range nextRun {
+	for index, block := range nextRun {
 		nextCounts[block.Type]++
-		nextTypes[block.Type] = block
+		nextAt[block.Type] = index
 	}
-	for _, block := range liveRun {
-		if liveTypes[block.Type] == 1 && nextCounts[block.Type] == 1 {
-			stand(block, nextTypes[block.Type])
+	// The places of the pairs, in the live order. A run holds one pair a type at most, so the
+	// crossing check costs the run's length times the count of block types.
+	var places []anchorPlace
+	for index, block := range liveRun {
+		if liveCounts[block.Type] == 1 && nextCounts[block.Type] == 1 {
+			places = append(places, anchorPlace{next: nextAt[block.Type], live: index})
+		}
+	}
+	for _, place := range places {
+		cross := func(other anchorPlace) bool {
+			return other != place && (other.live < place.live) != (other.next < place.next)
+		}
+		crosses := slices.ContainsFunc(places, cross) || slices.ContainsFunc(kept, cross)
+		if !crosses {
+			stand(liveRun[place.live], nextRun[place.next])
 		}
 	}
 }
