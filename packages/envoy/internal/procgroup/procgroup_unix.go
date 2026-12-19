@@ -37,16 +37,6 @@ func Kill(pid int) {
 	_ = signalGroup(pid, syscall.SIGKILL)
 }
 
-// SysProcAttr is the attribute of a child that Prepare starts unsupervised (procAttr), for a caller
-// that starts it with exec.Command and signals the child's process itself, such as the load test's
-// process supervisor: a process group of its own, and SIGKILL as its parent-death signal where the
-// platform has one (Linux), with the same thread rule as Prepare's. The child is its own process,
-// with no supervisor, so a signal sent to its pid reaches it; procAttr supervises no command that
-// names no path (supervise).
-func SysProcAttr() *syscall.SysProcAttr {
-	return procAttr(new(exec.Cmd))
-}
-
 // Leads reports whether cmd starts as the leader of a process group of its own, as Setpgid with no
 // Pgid, or Setsid, starts it: then the group's id is its pid, and Kill reaches what it started that
 // is still in its group, also once its parent has died and left it to another.

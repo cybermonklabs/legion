@@ -8,68 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestSysProcAttrStartsTheChildItselfInAGroupOfItsOwn: a child started with SysProcAttr is its own
-// process, with no supervisor, so a signal its caller sends to its pid reaches the child; it leads
-// a process group of its own and carries SIGKILL as its parent-death signal. Control: the process
-// at the pid of a child Prepare starts is its supervisor, this test binary.
-func TestSysProcAttrStartsTheChildItselfInAGroupOfItsOwn(t *testing.T) {
-	t.Parallel()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sleepFile, err := filepath.EvalSymlinks(sleep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Readlink(selfExe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := func(cmd *exec.Cmd) (int, string) {
-		t.Helper()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			Kill(cmd.Process.Pid)
-			_ = cmd.Wait()
-		})
-		exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "exe"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cmd.Process.Pid, exe
-	}
-
-	attr := SysProcAttr()
-	if !attr.Setpgid || attr.Pdeathsig != syscall.SIGKILL {
-		t.Errorf("SysProcAttr() = %+v; want Setpgid and SIGKILL as the parent-death signal", *attr)
-	}
-	cmd := exec.Command(sleep, "60")
-	cmd.SysProcAttr = attr
-	pid, exe := start(cmd)
-	if exe != sleepFile {
-		t.Errorf("the process at the child's pid %d runs %s; want the child itself, %s", pid, exe, sleepFile)
-	}
-	if group, err := syscall.Getpgid(pid); err != nil || group != pid {
-		t.Errorf("the child %d is in group %d (%v); want a group of its own", pid, group, err)
-	}
-
-	supervised := exec.CommandContext(testwait.Context(t), sleep, "60")
-	Prepare(supervised)
-	if pid, exe := start(supervised); exe != self {
-		t.Errorf("control: the process at the pid %d of a child Prepare starts runs %s; want its supervisor, %s", pid, exe, self)
-	}
-}
 
 // TestTheSupervisorArgumentsActOnlyInAGroupLeader: only a complete private argument prefix in a
 // group leader starts a supervisor before the testing package parses flags. Other invocations
