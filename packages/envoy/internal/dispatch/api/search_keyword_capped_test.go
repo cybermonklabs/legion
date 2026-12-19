@@ -147,7 +147,7 @@ func TestAPhraseWhoseMatchesLieBelowEachKindsFirstSliceIsAnsweredByTheExactRead(
 // wordsBudgetPlanted is the budget a test server plants for the count of a condition's words
 // (server.searchWordsBudget): one the count passes at its first check, after 256 rows, as a cold
 // count would pass searchConditionWordsBudget.
-const wordsBudgetPlanted = time.Nanosecond
+const wordsBudgetPlanted = time.Hour
 
 // requireTheWordsCountGivesUp probes the planted read: the read's text holds the planted budget in
 // place of searchConditionWordsBudget's, and the words function at that budget, over the words of
