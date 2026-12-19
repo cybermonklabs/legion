@@ -19,7 +19,7 @@ import (
 // such an instance as absent, so a read of the document answers the stored text.
 func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
 	t.Parallel()
-	room := openRoomAcrossDelete(t, false)
+	room := openRoomAcrossDelete(t)
 	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{"rendering", "schema verdict"} {
 		t.Run(reader, func(t *testing.T) {
-			room := openRoomAcrossDelete(t, false)
+			room := openRoomAcrossDelete(t)
 			if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
 				t.Fatal(err)
 			}

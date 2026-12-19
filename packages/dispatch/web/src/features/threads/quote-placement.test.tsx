@@ -3,7 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 
-import { useQuotePlacement, withQuote } from "./quote-reply";
+import { useQuotePlacement } from "./quote-reply";
 
 function QuoteBox({ takeFocus }: { takeFocus?: () => boolean }) {
   const [text, setText] = useState("");
@@ -17,15 +17,7 @@ function QuoteBox({ takeFocus }: { takeFocus?: () => boolean }) {
         ref={field}
         value={text}
       />
-      <button
-        onClick={() => {
-          const quoted = withQuote(text, ["The ledger recovers."]);
-          if (quoted === null) throw new Error("the quote is empty");
-          place(quoted);
-          setText(quoted.text);
-        }}
-        type="button"
-      >
+      <button onClick={() => place(["The ledger recovers."], setText)} type="button">
         Quote reply
       </button>
     </>

@@ -19,6 +19,10 @@ go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module
 go.work.sum    quality-class=go-module
+# Module manifests with no package, read by @go_module_proxy or @go_module_proxy_served alone
+# (bazel/go/module_proxy.bzl): no Go tool has a package to read in them.
+bazel/tools/nats-server-modules/** quality-class=config
+bazel/tools/served-modules/** quality-class=config
 *.ts           quality-class=typescript
 *.tsx          quality-class=typescript
 *.mts          quality-class=typescript
@@ -106,6 +110,7 @@ REPO.bazel     quality-class=config
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
+.github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell

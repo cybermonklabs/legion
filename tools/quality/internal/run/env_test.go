@@ -57,6 +57,9 @@ func TestNewEnvResolvesTheRevisionsAndSetsTheDeadline(t *testing.T) {
 	if env.Repo != repo || env.HeadRoot != repo || env.BaseRoot != "" || env.Deadline != 6*time.Minute {
 		t.Fatalf("Repo %q, HeadRoot %q, BaseRoot %q, Deadline %v; want %q twice, \"\" and 6m0s", env.Repo, env.HeadRoot, env.BaseRoot, env.Deadline, repo)
 	}
+	if want := map[string]time.Duration{census.Golangci: 9 * time.Minute}; !reflect.DeepEqual(env.Deadlines, want) {
+		t.Fatalf("Deadlines %v, want %v: golangci-lint alone has a deadline of its own", env.Deadlines, want)
+	}
 	if _, err := NewEnv(context.Background(), repo, "no-such-branch", "HEAD", t.TempDir(), t.TempDir()); err == nil {
 		t.Fatal("NewEnv of an unknown base returned no error")
 	}

@@ -28,8 +28,10 @@ func NewClient(baseURL string, client *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
 
+// workerRequest is a request to the worker, with every credential it carries: its fetch token, and
+// its proxy's password where it names a proxy. No error of the call prints either.
 type workerRequest interface {
-	fetchToken() string
+	secrets() []string
 }
 
 // workerRequestError keeps the scrubbed diagnostic and only a standard context sentinel.
@@ -54,12 +56,16 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		return fmt.Errorf("make the conflict worker's request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	fetchToken := request.fetchToken()
+	secrets := slices.DeleteFunc(request.secrets(), func(secret string) bool { return secret == "" })
+	longest := 1
+	for _, secret := range secrets {
+		longest = max(longest, len(secret))
+	}
 	scrub := func(text string) string {
-		if fetchToken == "" {
-			return text
+		for _, secret := range secrets {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
 		}
-		return strings.ReplaceAll(text, fetchToken, "[redacted]")
+		return text
 	}
 	failure := func(prefix string, err error) error {
 		end := ctx.Err()
@@ -84,25 +90,39 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	if res.StatusCode != http.StatusOK {
 		const reasonBytes = 512
 		// Read past reasonBytes, so that a longer body reaches clip as one to cut and loses the
-		// character the cut splits, and far enough to finish any token that starts in the first
+		// character the cut splits, and far enough to finish any secret that starts in the first
 		// reasonBytes raw bytes.
-		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(max(len(fetchToken), 1))))
+		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(longest)))
 		status := scrub(res.Status)
 		if readErr != nil {
 			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
 		}
+		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
+			var refusal stagingRefusal
+			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
+				return &StaleStackError{Number: refusal.Number}
+			}
+		}
 		text := string(reason)
 		end := min(len(text), reasonBytes)
-		if fetchToken != "" && len(text) > reasonBytes {
-			// Keep the raw prefix, extending it only to finish a token it contains. Redacting
-			// earlier echoes must not pull a partial token from the read boundary into view.
-			for start := 0; start < end; {
-				at := strings.Index(text[start:], fetchToken)
-				if at < 0 || start+at >= end {
-					break
+		if len(text) > reasonBytes {
+			// Keep the raw prefix, extending it only to finish a secret it contains. Redacting
+			// earlier echoes must not pull a partial secret from the read boundary into view; one
+			// secret's extension can reach into another's, so it extends until neither does.
+			for extended := true; extended; {
+				extended = false
+				for _, secret := range secrets {
+					for start := 0; start < end; {
+						at := strings.Index(text[start:], secret)
+						if at < 0 || start+at >= end {
+							break
+						}
+						start += at + len(secret)
+						if start > end {
+							end, extended = start, true
+						}
+					}
 				}
-				start += at + len(fetchToken)
-				end = max(end, start)
 			}
 		}
 		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
@@ -128,13 +148,15 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 
 // ForwardMerges asks the worker, for each pair, for both rules in ForwardMergeAnswer:
 // ForwardMergeOnly accepts only clean base merges whose re-merge writes the recorded tree;
-// BaseMergesOnly also accepts base merges whose re-merge conflicts. Both require From to be an
-// ancestor of To and each commit From..To adds that Base lacks to have two parents, at least one
-// held by Base in either position. It also lists the conflict merges of each range, even when
-// From is not an ancestor of To. The worker answers at most 64 pairs a request and refuses more,
-// so ForwardMerges sends any number of pairs 64 at a time, one request after another, each under
-// ctx and, where ctx has a deadline, carrying it as the request's Deadline, by which the worker
-// answers what it has.
+// BaseMergesOnly accepts every base merge whatever tree it records, one whose re-merge conflicts
+// or writes another tree among them. Both require From to be an ancestor of To and each commit
+// From..To adds that Base lacks to have two parents, at least one held by Base in either
+// position. A commit beside a Base commit its other parent already holds counts for either rule
+// only where it records that other parent's tree. It also lists the conflict merges of each range,
+// even when From is not an ancestor of To. The worker answers at most 64 pairs a request and
+// refuses more, so ForwardMerges sends any number of pairs 64 at a time, one request after
+// another, each under ctx and, where ctx has a deadline, carrying it as the request's Deadline,
+// by which the worker answers what it has.
 // The response holds one answer per pair, in the pairs' order: the answers of each request that
 // completed, and, for each pair of a request that failed or answered the wrong number of pairs,
 // or that was never sent because ctx had ended, an error answer saying which. A request that
@@ -172,4 +194,17 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		res.Answers = append(res.Answers, got.Answers...)
 	}
 	return res, errors.Join(errs...)
+}
+
+// Stage asks the worker to build a staging chain and, with Push, push its ref.
+func (c *Client) Stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
+	var res StageAnswer
+	err := c.post(ctx, "/v1/staging", req, &res)
+	return res, err
+}
+
+// DeleteStagingRefs asks the worker to delete only the staging refs in req.
+func (c *Client) DeleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
+	var res struct{}
+	return c.post(ctx, "/v1/staging-refs/delete", req, &res)
 }

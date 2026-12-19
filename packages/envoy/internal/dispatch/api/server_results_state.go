@@ -12,7 +12,9 @@ import (
 
 // serverResultsState holds what the check and results routes keep across requests: their
 // process-scoped GitHub caches, the counter of result writes that named a role, and the clock and
-// live-window overrides and the hooks a test sets.
+// live-window overrides and the hooks a test sets. It also holds the check states settler's
+// timing and its test hooks, which the settler's loop and the handoff routes' wait for the settler
+// read.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -34,6 +36,12 @@ type serverResultsState struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
+	// ciReadHold replaces the bound of each read of GitHub a results read makes (ciReadBound);
+	// nil, which every server the deployment builds leaves it, bounds each read by ciReadDeadline
+	// on the server's clock. Only a test sets it (holdCIReadBounds), to end a read's bound on an
+	// event of its own once the reads it waits for have ended, never on a clock a stopped
+	// scheduler runs past, on that test's server alone.
+	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
 	// resultsPrefetched is called by each results read once its speculative reads of commits' pull
 	// requests have all returned and before its serial walk applies any of them
 	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
@@ -50,6 +58,11 @@ type serverResultsState struct {
 	resultsReadingThrough func(ctx context.Context, repo, sha string)
 	resultsClaiming       func(ctx context.Context, repo, sha string)
 	resultsClaimed        func(ctx context.Context, repo, sha string)
+	// resultsStored is called by a writer's results read once StoreCommitPulls succeeded and
+	// before it completes the claim and records the shared answer, with the read's own context,
+	// repository and commit. It is nil in every server the deployment builds. Only a test sets it,
+	// to end the request between the completed store and its shared record.
+	resultsStored func(ctx context.Context, repo, sha string)
 	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
 	// one repository at one commit on, before it asks GitHub about that commit
 	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
@@ -73,6 +86,12 @@ type serverResultsState struct {
 	// A read-only caller takes no claim and stores no answer. It reads what holds the pair
 	// (Held, Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
+	// checkStatesSchedule is the check states settler's timing (check_states.go): the loop this
+	// process runs (runCheckStates) takes it. register sets production's; a test shortens it.
+	checkStatesSchedule checkStatesSchedule
+	// checkStatesHooks hold the settler of the loop this process runs at fixed points in a test;
+	// nil in production.
+	checkStatesHooks checkStatesHooks
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
 	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64

@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`
+  (`internal/dispatch/legion`) no longer fails at random with "the intake has not acknowledged
+  through stream sequence 19". The test read INFRA's share of the durable's window, 17 messages,
+  with nothing pending, and took that as 32 and 33 having joined 31's hold. nats-server counts a
+  stored message as pending only once the stream signals its consumers of it, so the read could
+  pass before 32 and 33 were delivered. The read at 30 then landed first and cleared 31's hold, 32
+  took the hold of the next read, and once one of the two had made that read the test ended with
+  the other handed back on the rig's clock and never acknowledged. The test now reads the window
+  once the durable has delivered every message the rig stored, and a forced-order test holds the
+  stream's `stream.signal` point to show that the read waits for 32 and 33. Two other waits for
+  that window in `crowded_test.go` read it the same way.
+time: 2026-12-14T15:21:49Z
+custom:
+    Issue: past-cap-window-waits-for-stored-messages

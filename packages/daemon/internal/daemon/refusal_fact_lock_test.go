@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -191,7 +192,7 @@ func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, m
 // long fact holds it, and rolls that transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
-	fact, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}

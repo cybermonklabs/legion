@@ -33,11 +33,6 @@ pod_update_max_open_rounds: 2          # issues holding an open pod-update round
                                        # out for no limit
 pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daemon opens; a sweep within 50
                                        # seconds of the last opening opens none. Leave the key out for no limit
-# github_session_rest_budget: 1500     # positive hourly REST allowance per agent session; this default
-#                                      # leaves a third above the busiest measured session-hour.
-#                                      # Every daemon-launched role, including the controller, gets
-#                                      # LEGION_GH_SESSION_REST_BUDGET. Set this key, not pod.env or
-#                                      # pane_env; an operator-run controller uses the built-in default
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
@@ -99,6 +94,11 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
+# state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
+#                                      # state (GET /legion/v1/state); it opens that route, an issue's
+#                                      # record and the issue's pod release records, and no other
+#                                      # route. The same value goes in Dispatch's legionStateTokens
+#                                      # for this project, with this daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
 dispatch_token_file: ./dispatch-token
 envoy_url: http://envoy.example.com:9020

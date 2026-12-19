@@ -78,13 +78,27 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 	}
 	t.Cleanup(client.Close)
 	inbox := "_SWEEP_" + id.New()
-	rig := newSessionConsumerRigWithConnections(t, client, url, deliveryURL,
+	rig := sweepOver(newSessionConsumerRigWithConnectionsAt(t, client, url, deliveryURL,
 		credentials, append([]bus.ConnectOption{bus.WithInboxPrefix(inbox)}, credentials...),
+		now.Now, sweepSessionOptions(ttl)...), now)
+	rig.url, rig.inbox = url, inbox
+	return rig
+}
+
+// sweepSessionOptions are the session registry's options of a sweep rig whose bucket keeps a
+// record for ttl. The rig's clock goes to both of its registries apart from these
+// (newSessionConsumerRigAt).
+func sweepSessionOptions(ttl time.Duration) []session.SessionRegistryOption {
+	return []session.SessionRegistryOption{
 		session.WithSessionTTL(ttl),
-		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
-	)
+	}
+}
+
+// sweepOver is the sweep over rig, on the clock now that rig's registry was opened with. It
+// names no url or inbox: newSweepRigVia sets both for the rows that read the wire by them.
+func sweepOver(rig *sessionConsumerRig, now *stateClock) *sweepRig {
 	// A pass runs only on the task holding its machine's durable binding (sessionRelays.owned).
 	// The rig starts no relay - nothing here pulls a consumer - so the binding is held on a relay
 	// set of its own, which the pass reads and nothing else touches; a row that needs the relays'
@@ -95,8 +109,6 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 		sessionConsumerRig: rig,
 		sweep:              newSessionConsumerSweep(nil, rig.deps.consumers, rig.harness.sessions, rig.deps, relays, rig.harness.config.logger),
 		now:                now,
-		url:                url,
-		inbox:              inbox,
 	}
 }
 

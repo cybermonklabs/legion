@@ -61,6 +61,17 @@ const (
 
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
 
+// PushIntakeHold is the name of the hold (duty_holds) of the delivery intake's durable, under which
+// the one process that delivers from it hands each push of a branch to its importer (PushImports).
+// The intake takes the row before its NATS client has connected (attempt takes the hold before its
+// first call to NATS), renews it every intakeHoldRenew while the database answers, whether NATS
+// answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
+// last renewal. A live row so says that a process runs the intake that would hand a push over, not
+// that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
+// covers waits for the importer's one-hour cover, which bounds the lag
+// (architecture.Importer.ListDue).
+func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
+
 // intakeHoldToken is what an intake's hold records as its token:
 //
 //   - subject, the deliver subject the last holder made the durable deliver to, which tells the
@@ -216,6 +227,11 @@ type heldDurable struct {
 	// it arrived on: that is what carries the handler's context and what says whether an answer
 	// of the handler's own is still the hold's to make (intakeDelivery.mayAnswer).
 	handle func(delivery *intakeDelivery, message intakeMessage)
+	// beforeTakeOver, when not nil, runs in each take-over under this intake's hold, before the
+	// take-over changes the durable, and a take-over it fails does not go on: the delivery
+	// intake's mark of every issue with an open head (markOpenHeadsOwed). Nil for the job intake
+	// and for a held durable outside this package.
+	beforeTakeOver func(ctx context.Context) error
 
 	// hold is the durable's hold while this intake holds it.
 	hold *duty.Hold
@@ -243,7 +259,9 @@ type heldDurable struct {
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
-	// two intakes of this package set none; a held durable outside it names one (NewHeldDurable).
+	// delivery intake starts its CI record watch there (heldRecordWatch.start), which must not
+	// block the run loop; the job intake sets none; a held durable outside this package names one
+	// (NewHeldDurable).
 	bound func()
 	// boundHook, when not nil, runs once a take-over has bound the durable, before the take-over
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the

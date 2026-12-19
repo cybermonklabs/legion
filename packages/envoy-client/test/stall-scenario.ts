@@ -12,10 +12,11 @@ export const RECOVERY_BOUND_MS = 60_000;
 
 /**
  * The session's `ENVOY_HEARTBEAT_MS` for this scenario: an hour between heartbeats, past the
- * guard of each row that runs it and the 20-minute job that runs those rows. After the start's
- * registration no heartbeat registers within a row, so the reconnect's registration is the only
- * one that can carry a new epoch. `envoySettings` takes any finite number above zero and holds it
- * under 2 147 483 647 ms (`resolvedInterval`, `src/envoy-settings.ts`), so the hour stands.
+ * guard of each row that runs it and the 900 s deadline of each Bazel target that runs those rows.
+ * After the start's registration no heartbeat registers within a row, so the reconnect's
+ * registration is the only one that can carry a new epoch. `envoySettings` takes any finite number
+ * above zero and holds it under 2 147 483 647 ms (`resolvedInterval`, `src/envoy-settings.ts`), so
+ * the hour stands.
  */
 export const FREEZE_HEARTBEAT_MS = "3600000";
 

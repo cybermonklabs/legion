@@ -94,7 +94,7 @@ var testClones sync.Map
 
 // shortTempDir is a state directory short enough for the worker stream's unix socket: a socket
 // path is bounded at 108 bytes, and t.TempDir() spells the whole test name. The budget asked of
-// testtmp.Dir is streamSocket, the socket daemon.go binds under the state directory.
+// testtmp.Dir is streamSocket, the socket daemon_supervision.go binds under the state directory.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
@@ -1043,7 +1043,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -1095,7 +1095,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
@@ -1198,8 +1198,8 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	}
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	// The wall clock, in place of these tests' still one (daemon.go's RealClock for a nil
-	// override): a wake parked on a clock whose timers never fire would never take its turn.
+	// The wall clock, in place of these tests' still one (daemon_configuration.go's RealClock for a
+	// nil override): a wake parked on a clock whose timers never fire would never take its turn.
 	o.clock = nil
 	d := startDaemon(t, cfg, o)
 
@@ -1317,7 +1317,8 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Implementing))
+		_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Implementing), phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("record the running root: %v", err)
 	}
@@ -1639,8 +1640,8 @@ func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request under d.ctx, or under no context of its own where that is unset; a
-// nil body sends none. It returns the status and the body.
+// request sends one request under d.ctx, presenting the operator's bearer when requested.
+// A nil body sends none; it returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	ctx := d.ctx
@@ -1650,9 +1651,28 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	return d.requestUnder(ctx, method, path, body, operator)
 }
 
-// requestUnder is request under ctx, for a caller whose request carries a bound of its own: the
-// reply, its body included, is waited for until ctx ends.
+// requestUnder sends a request under its caller's context.
 func (d *daemon) requestUnder(ctx context.Context, method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	bearer := ""
+	if operator {
+		bearer = testOperatorToken
+	}
+	return d.requestWithBearer(ctx, method, path, body, bearer)
+}
+
+// requestAs sends a request under d.ctx with the given bearer.
+func (d *daemon) requestAs(method, path string, body any, bearer string) (int, []byte) {
+	d.t.Helper()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return d.requestWithBearer(ctx, method, path, body, bearer)
+}
+
+// requestWithBearer sends a request with its given context and optional bearer.
+func (d *daemon) requestWithBearer(ctx context.Context, method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1666,8 +1686,8 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
-	if operator {
-		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	response, err := d.client.Do(req)
 	if err != nil {
@@ -1679,6 +1699,26 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 		d.t.Fatalf("read the answer to %s %s: %v", method, path, err)
 	}
 	return response.StatusCode, answered
+}
+
+// operatorGet is a GET of url on client presenting the operator's bearer (testOperatorToken), which
+// every state read of a daemon of this package's tests needs (api's stateReader).
+func operatorGet(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return client.Do(request)
+}
+
+// operatorStateRequest is a GET of target for a handler, presenting the operator's bearer
+// (testOperatorToken), as every state and record read of this package's servers needs (api's
+// stateReader).
+func operatorStateRequest(target string) *http.Request {
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return request
 }
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
@@ -1750,9 +1790,11 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+// state is GET /legion/v1/state as the operator reads it, with the operator's bearer: every state
+// read presents a credential of this daemon (api's stateReader).
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		d.t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -1780,10 +1822,58 @@ func (d *daemon) claims() []api.OperatorClaim {
 	return list.Claims
 }
 
-// claim is the operator's view of one claim.
+// claim is the operator's exact-token view, including a retired claim from an ended tree.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
-	return listedClaim(d.t, d.claims(), token)
+	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("read claim %s = %d; body %s", token, status, body)
+	}
+	var list api.OperatorClaims
+	if err := json.Unmarshal(body, &list); err != nil {
+		d.t.Fatalf("decode claim %s: %v; body %s", token, err, body)
+	}
+	return listedClaim(d.t, list.Claims, token)
+}
+
+func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
+	t.Parallel()
+	const token claim.Token = "legion-legion-legion-3-reviewer"
+	claims := []api.OperatorClaim{
+		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+	}
+	for _, single := range []bool{true, false} {
+		t.Run(strconv.FormatBool(single), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wantQuery := ""
+				listed := claims
+				if single {
+					wantQuery = "token=" + string(token)
+					listed = claims[:1]
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" ||
+					r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer "+testOperatorToken {
+					t.Errorf("claims request = %s %s, want GET /legion/v1/operator/claims?%s with operator authorization", r.Method, r.URL, wantQuery)
+					http.Error(w, "unexpected claims request", http.StatusBadRequest)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listed}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
+			if single {
+				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
+				}
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
+				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			}
+		})
+	}
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is
@@ -2483,7 +2573,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/legion/v1/state"); err == nil {
+		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
 			err = json.NewDecoder(response.Body).Decode(&state)
 			response.Body.Close()
 			if err == nil && response.StatusCode == http.StatusOK {
@@ -2711,7 +2801,7 @@ type workflowTokenRecorder struct {
 	failing map[string]error
 }
 
-func (r *workflowTokenRecorder) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
+func (r *workflowTokenRecorder) Token(_ context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.roles = append(r.roles, role)
@@ -2761,17 +2851,21 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // every issue with a recent claim (daemon.queueRoleHoldersPublish) and each boot ready and each
 // change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); the
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
-// (bindGateRequest through dispatch.Client.Approval); and the list of projects, which a launch of
+// (bindGateRequest through dispatch.Client.Approval); the read of an issue's event log after
+// its cursor, which the boot's catch-up of check states makes for every issue the record holds
+// that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsPage),
+// answered as a log holding nothing past any cursor; and the list of projects, which a launch of
 // the controller reads for its project's default repository (repositoryRoles.projectRepository),
 // answered with the project alone and no `default_repo`, so the controller reads no role file or
-// skill of GitHub. It reports whether it answered r. A board
-// that leaves one of these to its own default arm fails the test with an unexpected request,
-// which is what this helper exists to stop: none of them belongs to a test here. A gate's
-// document is read too before each start the design gate holds and by the boot's gate seed of each
-// closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
-// asked to approve holds the start, and a version below the gate's resets it: a board whose test
-// seeds a gate row it runs a member or a merger on shows that document's approval ahead of this
-// helper (shownApprovals).
+// skill of GitHub. The board that keeps an issue's event log (liveDispatch's logEvents) answers
+// that read itself before it asks this helper. It reports
+// whether it answered r. A board that leaves one of these to its own default arm fails the test
+// with an unexpected request, which is what this helper exists to stop: none of them belongs to a
+// test here. A gate's document is read too before each start the design gate holds and by the
+// boot's gate seed of each closed step (the outbox's designGateStandsInDispatch and seedGate),
+// where a document nobody was asked to approve holds the start, and a version below the gate's
+// resets it: a board whose test seeds a gate row it runs a member or a merger on shows that
+// document's approval ahead of this helper (shownApprovals).
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
@@ -2811,6 +2905,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		// Only the read from a cursor, which every boot makes; the outbox's newest-first read of a
+		// log names no cursor and stays the caller's own default arm's. A board that asks this
+		// helper keeps no state event, so the log holds nothing after any cursor.
+		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
 	default:
@@ -2823,8 +2922,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	return true
 }
 
-func (r *workflowTokenRecorder) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
-	lease, err := r.Token(ctx, role, "")
+func (r *workflowTokenRecorder) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+	lease, err := r.Token(ctx, role, "", []string{"legion"})
 	lease.Token += "-read"
 	return lease, err
 }

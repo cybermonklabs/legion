@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  The worker image build no longer runs the CodeGraph plugin's text tests
+  (`docker/omp-plugins/codegraph-text.test.ts`), which ran under the build's load whenever their
+  stage was not cached, and there timed out at Bun's 5-second limit. The Bazel target
+  `//packages/daemon:codegraph_text_test` runs them against the plugin and CLI installed from the
+  image's own lockfiles at Bazel's fetch, the plugin with its patch, so a plugin or CLI bump that drops
+  the patch or changes an advice line still fails CI, and the tests rerun only when the lockfiles, the
+  patch or the test files change.
+time: 2026-12-16T04:58:07Z
+custom:
+    Issue: codegraph-text-test-out-of-image

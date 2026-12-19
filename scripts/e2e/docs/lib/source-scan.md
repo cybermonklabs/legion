@@ -19,12 +19,11 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, once per build directory, and builds it again where that directory has changed or the binary is gone.
-A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`buildShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the build fails.
-So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
-Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
-Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+The scan fetches its parser, `shfmt`, with `.github/scripts/fetch-ci-tool.sh shfmt <out>`: the release the `shfmt` row of `.github/ci-tools.yaml` pins (its `shfmt-aarch64` row on arm64), held to that row's sha256, once per directory, and it fetches it again where that directory has changed or the binary is gone.
+A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`fetchShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the fetch fails.
+So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `curl`, `python3` and GitHub's release assets, or the row's copy in `ghcr.io/cybermonklabs/legion/ci`, which the fetch reads when GitHub does not serve the bytes.
+Where it cannot fetch `shfmt`, the scan throws, naming that command and why it failed, and every row that scans fails by that name.
+In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox, holds `.github/scripts/fetch-ci-tool.sh` with the helper and the manifest it reads, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
 
 ## The start scan
 

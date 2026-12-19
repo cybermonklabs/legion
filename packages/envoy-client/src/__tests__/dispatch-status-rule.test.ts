@@ -180,6 +180,8 @@ function details(row: Row) {
 let listing: readonly Row[] = ACME;
 /** What the status change route answers next, or no route, as a build older than it does. */
 let statusChange: Answer | "no route" = changed;
+/** What the route answers a dry run next, where it has the route. */
+let statusDryRun: Answer = dryRun;
 /** What a PATCH answers next: the issue, or a refusal. */
 let patchAnswer: Answer | undefined;
 /** What a create answers next. */
@@ -234,12 +236,13 @@ const server = Bun.serve({
       }
       const status = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/status-change$/);
       if (status !== null && request.method === "POST") {
-        return statusChange === "no route"
-          ? Response.json(
-              { code: "NOT_FOUND", error: `no route for POST ${pathname}` },
-              { status: 404 }
-            )
-          : answer(statusChange);
+        if (statusChange === "no route") {
+          return Response.json(
+            { code: "NOT_FOUND", error: `no route for POST ${pathname}` },
+            { status: 404 }
+          );
+        }
+        return answer(body?.dry_run === true ? statusDryRun : statusChange);
       }
       const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
       if (messages !== null && request.method === "POST") {
@@ -280,6 +283,7 @@ beforeEach(() => {
   requests.length = 0;
   listing = ACME;
   statusChange = changed;
+  statusDryRun = dryRun;
   patchAnswer = undefined;
   createAnswer = undefined;
   stateDir = makeDirectory();
@@ -374,12 +378,23 @@ describe("dispatch issue-update with an option of the status change", () => {
     );
   });
 
+  /** The bodies of the status changes the run sent, in order. */
+  function statusChanges(key: string): Record<string, unknown>[] {
+    return requests
+      .filter(
+        (request) =>
+          request.method === "POST" && request.path === `/api/v1/issues/${key}/status-change`
+      )
+      .map((request) => request.body as Record<string, unknown>);
+  }
+
   // A close with include_children closes the open issues under the issue together with it, and
   // Dispatch takes it from every credential that may write the project. The reason is posted
-  // first, as for every close, and the status change carries the option. The dry run's record of
-  // that close, written, is the answer here. The stand-in's answer to the posted reason names no
-  // write_recipients, so the result says its recipients are unknown.
-  test("--include-children with --status done posts the reason, then closes the issue with the issues under it", async () => {
+  // first, as for every close, and the status change carries the option. Before the reason, the
+  // call asks the route's dry run of the same status change, so a close Dispatch refuses posts no
+  // reason. The dry run's record of that close, written, is the answer here. The stand-in's answer
+  // to the posted reason names no write_recipients, so the result says its recipients are unknown.
+  test("--include-children with --status done checks the status change, posts the reason, then closes the issue with the issues under it", async () => {
     statusChange = movedTo(dryRun, "done");
     const { code, stdout } = await run([
       "issue-update",
@@ -396,15 +411,14 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
       "POST /api/v1/issues/ACME-4/messages",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
-    const body = sent("POST", "/api/v1/issues/ACME-4/status-change").body as Record<
-      string,
-      unknown
-    >;
-    expect(Object.keys(body).sort()).toEqual(["actor", "include_children", "status"]);
+    const [check, body] = statusChanges("ACME-4");
+    expect(Object.keys(body ?? {}).sort()).toEqual(["actor", "include_children", "status"]);
     expect(body).toMatchObject({ status: "done", include_children: true });
+    expect(check).toEqual({ ...body, dry_run: true });
     expect(stdout).toBe(
       [
         "ACME-6: status in_progress -> done",
@@ -416,11 +430,90 @@ describe("dispatch issue-update with an option of the status change", () => {
     );
   });
 
-  // A refusal lists every problem of the call, so its caller fixes all of them and calls once
-  // (the dispatch skill), and so it does when the call names no owner: with no --issue and no
-  // LEGION_ISSUE, a document named rows.jsonl breaks the owner part of dispatch artifact's rule and
-  // its Markdown-name part. Supplying the owner alone still leaves the name, so the first refusal
-  // names both.
+  // A Dispatch from before the close with include_children took it from a token refuses it
+  // 403 BROWSER_SIGN_IN_REQUIRED, and its dry run refuses it the same way: the call stops there,
+  // with no reason on the issue and no close sent.
+  test("a close whose dry run Dispatch refuses posts no reason and sends no close", async () => {
+    const refusal = {
+      code: "BROWSER_SIGN_IN_REQUIRED",
+      error:
+        "Only a person who is signed in at a browser can close the open issues under an issue together with it (include_children with done). This request presents a token.",
+      changed: [],
+    };
+    statusDryRun = { status: 403, body: refusal };
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "done",
+      "--reason",
+      "Shipped with its tree.",
+      "--include-children",
+    ]);
+
+    expect(code).toBe(1);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    expect(statusChanges("ACME-4")).toEqual([
+      { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
+    ]);
+    expect(stdout).toBe(
+      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the reason was not posted and the close was not sent\n`
+    );
+  });
+
+  // A dry run answers 409 PARENT_STATUS_CONFLICT as the rule is on, whatever Dispatch's setting,
+  // so that answer does not say the call is refused: the reason is posted and the call is sent,
+  // and the call's own answer says whether Dispatch took it.
+  test("a close whose dry run answers PARENT_STATUS_CONFLICT still posts the reason and sends the close", async () => {
+    statusDryRun = conflict;
+    statusChange = movedTo(dryRun, "done");
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "done",
+      "--reason",
+      "Shipped with its tree.",
+      "--include-children",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
+      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
+  });
+
+  // A status change with no reason posts nothing before it, so it is sent with no dry run.
+  test("a status change with an option and no reason sends no dry run", async () => {
+    statusChange = movedTo(dryRun, "backlog");
+    const { code } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "backlog",
+      "--include-children",
+    ]);
+
+    expect(code).toBe(0);
+    expect(statusChanges("ACME-4").map((body) => body.dry_run)).toEqual([undefined]);
+  });
+
+  // A refusal lists every problem of the call, so its caller fixes all of them and calls once, and
+  // so it does when the call names no owner: with no --issue and no LEGION_ISSUE, a document named
+  // rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
+  // Supplying the owner alone still leaves the name, so the first refusal names both.
   test("dispatch artifact with no owner and a name that is not Markdown names both problems before anything is sent", async () => {
     const { code, stdout } = await run(["artifact", "--name", "rows.jsonl", "--content", "c"]);
 
@@ -688,6 +781,33 @@ describe("dispatch issue-update with an option of the status change", () => {
       `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children, unlink_children or include_parent, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option.`
     );
     expect(waits).toHaveLength(3);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
+    ]);
+  });
+
+  // A close's dry run goes to the same route, so a Dispatch without it is told the same way before
+  // the reason is posted, and the issue gets no reason.
+  test("a close with --include-children on a Dispatch without the route posts no reason", async () => {
+    statusChange = "no route";
+    const base = `http://127.0.0.1:${server.port}`;
+    const error: unknown = await executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: { issue: "ACME-4", status: "done", reason: "Shipped.", include_children: true },
+      cwd: stateDir,
+      host: "omp",
+      sessionId: "ses-1",
+      config: { url: base, credential: bearerCredential(TOKEN) },
+      env: {},
+      sleep: async () => {},
+    }).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(messageFor(error)).toBe(
+      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children, unlink_children or include_parent, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
+    );
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",

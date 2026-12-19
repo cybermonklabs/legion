@@ -45,9 +45,10 @@
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# .github/scripts/check-legion-release-paths.sh runs list, env and modules in ci.yaml's lint job,
-# and .github/scripts/go-release-notices.sh runs link in that job's notices step and in
-# ci-caches.yaml's notices job.
+# .github/scripts/check-legion-release-paths.sh runs list, env and modules
+# (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
+# link with a recording go that builds nothing (//.github/scripts:go_release_notices), to hold
+# Bazel's legion build to this script's command.
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
@@ -71,7 +72,8 @@ go_build() {
 build() {
   local list target dir flags
   local -a each
-  # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
+  # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
+  # have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")

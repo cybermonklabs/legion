@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "yamlerr_test",
     srcs = ["yamlerr_test.go"],
+    deadline = 900,  # keep
     embed = [":yamlerr"],
     tags = ["x86_64"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],

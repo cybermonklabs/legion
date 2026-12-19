@@ -56,6 +56,50 @@ def split_reference(text: str) -> tuple[str, str, str, str] | None:
     return host, "/".join(parts), tag, digest
 
 
+def canonical_host(host: str) -> str:
+    """`host` with an explicit :443 taken off. A job's `services:` and `container:` images name
+    the package as ghcr.io:443/…, so that the runner pulls them with no login (rule 4 of
+    .github/scripts/check-ci-images.sh), and that port names the registry the bare host names:
+    https is 443, so the two spellings are one registry and one package. Every reader of a
+    reference compares hosts through this, and tools/bazelci/runtimeinputs holds the same rule in
+    Go, so an image's identity and a check's verdict do not turn on which spelling a file uses.
+    Another port is another registry, and keeps its port."""
+    bare, found, port = host.rpartition(":")
+    return bare if found and port == "443" else host
+
+
+def same_repository(reference: str, repository: str) -> bool:
+    """Whether `reference` names `repository` (a host and path, as `ghcr.io/owner/name`), under
+    either spelling of its host. A reference this cannot read names no repository."""
+    parts = split_reference(reference)
+    if parts is None:
+        return False
+    host, path, _, _ = parts
+    return f"{canonical_host(host)}/{path}" == repository
+
+
+def canonical_reference(reference: str) -> str:
+    """`reference` with canonical_host applied to its registry host, so either spelling of the
+    package reads as `ghcr.io/…`. A first path element with a port is always a host, since a
+    repository's path components hold no colon; a reference without one is left as it is. The
+    shell readers call this (`python3 -c`), so no second copy of the rule is written in bash, and
+    with PYTHONDONTWRITEBYTECODE=1, so the call leaves no .pyc in the tree it reads. Usage from a
+    shell: PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]);
+    from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))'
+    <this directory> <ref>"""
+    host, slash, rest = reference.partition("/")
+    return f"{canonical_host(host)}/{rest}" if slash and ":" in host else reference
+
+
+def from_image(instruction: str) -> str:
+    """The image a Dockerfile `FROM` instruction names: its first word after `FROM` that is not
+    a flag (`--platform=…`), or "" where it names none. `FROM [--platform=<p>] <image> [AS <n>]`
+    puts its flags first, so the word after `FROM` is not always the image."""
+    words = instruction.split()
+    rest = [word for word in words[1:] if not word.startswith("--")]
+    return rest[0] if rest else ""
+
+
 def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
     """(host, path, tag, digest) of a row's upstream, each "" where the reference carries none.
 
@@ -94,6 +138,9 @@ BUILT_IMAGES = {
     ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
+    ".github/tar-build/tar-build.Dockerfile": BuiltImage(
+        "legion.tar-build-image.source-sha256", ("linux/amd64",)
     ),
 }
 
@@ -163,9 +210,10 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     without that path they would hash alike, and a row built from the other file of
     .github/docker would carry the hash the browser image's own label holds — rule 10 of
     .github/scripts/check-ci-images.sh would pass it on that label, and rule 8, which refuses
-    such a row in lint because rule 10 refuses it over the network, would be resting on a
-    refusal that never came. The build is told which file to build (the build step's `file:`),
-    so that name is as much of the recipe as the bytes it names.
+    such a row in the tree mode (//.github/scripts:check_ci_images_tree) because rule 10 refuses
+    it over the network, would be resting on a refusal that never came. The build is told which
+    file to build (the build step's `file:`), so that name is as much of the recipe as the bytes
+    it names.
 
     Each of these decides the bytes that get pushed. The Dockerfile and
     every other file of the context, because the build reads them: a `COPY` takes a context

@@ -22,7 +22,7 @@
 // imports, and the grants that matter are that release's, not this head's nor the listener's
 // commit's.
 //
-// The server listens at a loopback address of its own (testnats.LoopbackIP), its client and
+// The server listens at a loopback address of its own (testport.LoopbackIP), its client and
 // monitoring ports each the kernel's pick, read back from its log (docs/testing.md). It starts
 // once; the seams one check alone uses, such as an outage of the server, are added by that
 // check's piece.
@@ -50,10 +50,11 @@ import (
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -154,6 +155,7 @@ type rigNATS struct {
 	listenerSeedFile, daemonSeedFile string
 	adminSeed                        string
 	dispatchPassword                 string
+	fixturePassword                  string
 	sessionPublic                    string
 	listenerPublic, daemonPublic     string
 	adminPublic                      string
@@ -170,13 +172,14 @@ type rigNATS struct {
 func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
 	t.Helper()
 	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
-		host: testnats.LoopbackIP().String()}
+		host: testport.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
 	daemonSeed, n.daemonPublic = testnkeys.User(t)
 	n.adminSeed, n.adminPublic = testnkeys.User(t)
 	_, n.sessionPublic = testnkeys.User(t)
 	n.dispatchPassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
+	n.fixturePassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
 	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
@@ -212,6 +215,8 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
+	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
+		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
 	fmt.Fprintf(&b, "no_auth_user: %q\n", n.sessionPublic)
@@ -316,6 +321,23 @@ func (n *rigNATS) end() {
 	case <-time.After(15 * time.Second):
 		_ = n.cmd.Process.Kill()
 		<-n.exited
+	}
+}
+
+// provisionCopiedBuckets gives the server every bucket a listener copies, which a listener built
+// from this checkout creates none of, through Envoy's fixturebuckets command, as the package's
+// other tests that run that listener provision theirs (testbuild.ProvisionFixtureBuckets). The
+// command connects as the fixture's own user, whose password it reads from FIXTUREBUCKETS_URL
+// rather than from its arguments, which every user of the machine reads.
+func (n *rigNATS) provisionCopiedBuckets() {
+	t := n.t
+	t.Helper()
+	address := strings.TrimPrefix(n.url, "nats://")
+	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"),
+		"FIXTUREBUCKETS_URL=nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
 	}
 }
 

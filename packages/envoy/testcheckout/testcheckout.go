@@ -1,15 +1,19 @@
-// Package testcheckout names the checkout's directory of the package whose test is running, for a
-// test that runs the go command (go build, go list, go run, go test -c) there.
+// Package testcheckout names the source directory of the package whose test is running, for a
+// test that runs the go command (go build, go list, go run, go test -c) there or reads the
+// package's sources with go/build or go/packages.
 //
 // Under go test that is the test's working directory: go test starts a test binary in its
 // package's directory. Under Bazel a test runs in its package's directory of its runfiles tree,
-// which holds links to the files its target declares and nothing else, so a go command run there
-// finds no module and none of the sources the package imports, and go:embed refuses a link. Dir is
-// then the checkout's own directory of the package: the directory of the checkout's .bazelversion,
-// which the runfiles of every test target link to (//:bazel_pins), joined with the package of
-// the test target Bazel runs ($TEST_TARGET), as bazel/sh/checkout.sh finds the checkout. A copy
-// of the test binary the test starts inherits both, wherever it runs. Such a target runs outside
-// the sandbox (its BUILD.bazel tags it no-sandbox), and its data names what the go command reads.
+// which holds links to the files its target declares, where a go command finds no module and
+// go:embed refuses a link. Dir is then the package's directory of LEGION_TEST_CHECKOUT, the tree of
+// real files with-tools.sh copies the target's declared files into when the target names the
+// source_tree tool (bazel/tools/defs.bzl), joined with the package of the test target Bazel runs
+// ($TEST_TARGET). Such a target runs in the sandbox, and a file it does not declare is absent from
+// the tree. A target that names no source_tree reads the live checkout instead: the directory of
+// the checkout's .bazelversion, which every test's runfiles link to (//:bazel_pins). Every Envoy
+// target that reads its sources names source_tree; the daemon's targets that still read the
+// checkout run outside the sandbox until they do. A copy of the test binary the test starts
+// inherits the variables, wherever it runs.
 package testcheckout
 
 import (
@@ -58,7 +62,8 @@ func Path(dir string) (string, error) {
 // Find is Dir for a caller that has no testing.TB: the directory, or why it cannot be read.
 func Find() (string, error) {
 	srcdir, workspace := os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE")
-	pkg, _, found := strings.Cut(strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"), ":")
+	target := os.Getenv("TEST_TARGET")
+	pkg, _, found := strings.Cut(strings.TrimLeft(target, "@"), ":")
 	if srcdir == "" || workspace == "" || !found || !strings.HasPrefix(pkg, "//") {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -66,10 +71,13 @@ func Find() (string, error) {
 		}
 		return wd, nil
 	}
+	if tree := os.Getenv("LEGION_TEST_CHECKOUT"); tree != "" {
+		return filepath.Join(tree, strings.TrimPrefix(pkg, "//")), nil
+	}
 	root := filepath.Join(srcdir, workspace)
 	pins, err := filepath.EvalSymlinks(filepath.Join(root, ".bazelversion"))
 	if err != nil {
-		return "", fmt.Errorf("find the checkout the runfiles %s link to: %w", root, err)
+		return "", fmt.Errorf("%s names no source_tree tool and its runfiles %s link to no checkout: %w", target, root, err)
 	}
 	return filepath.Join(filepath.Dir(pins), strings.TrimPrefix(pkg, "//")), nil
 }

@@ -56,21 +56,26 @@ the files a case writes to <state dir>, read at each request:
                An absent or empty redirect-body sends Content-Length: 0, including with status 302.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
+  no-date      present: no answer carries a Date header.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
-body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
+body (gh sends one read from stdin chunked), a line of its own, to `bodies`. Each answer that
+carries x-ratelimit-* headers also appends `<epoch of its Date> <path> <name>=<value>...`, those
+headers in lower case, to `served`: a record of what it answered, apart from what gh-read.sh read.
 
-Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
-driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
-that waits one real second and then adds its seconds to clock-offset, and with a `date +%s` that
-answers the same clock. So a wait the helper sleeps takes a second, and the helper, the stand-in's
-spends and resets and the time logged for each request all read one clock: a call the helper makes
-before a reset, or before its sleep has ended, reaches the stand-in before that reset. The server
+Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent), and
+each answer's Date reads it. A case driven on the stand-in clock (gh-read.test.sh's
+drive_on_clock) runs the helper with a `sleep` that waits one real second and then adds its
+seconds to clock-offset, and with a `date +%s` that answers the same clock. So a wait the helper
+sleeps takes a second, and the helper, the stand-in's spends and resets and the time logged for
+each request all read one clock: a call the helper makes before a reset, or before its sleep has
+ended, reaches the stand-in before that reset. The server
 answers each request in a thread of its own, and gh release view and edit send two at once, so the
 steps that read a state file and then write one (spent-until, secondary-done, refused-calls,
 reply-made) run under one lock, and so does the read of spent-until each answer is made from. The
 two hold knobs make the interleavings that lock rules out certain, so a case can show each part of
 it is needed.
 """
+import email.utils
 import http.server
 import json
 import os
@@ -158,6 +163,8 @@ def read_spent_until(path, mine):
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body, headers=()):
         data = json.dumps(body, separators=(",", ":")).encode()
+        # One reading of the clock for the answer's Date and its line in served.
+        stamp = self.stamp = clock()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         for name, value in headers:
@@ -165,6 +172,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        rate = [f"{name.lower()}={value}" for name, value in headers if name.lower().startswith("x-ratelimit-")]
+        if rate:
+            write("served", f"{int(stamp)} {urllib.parse.urlsplit(self.path).path} {' '.join(rate)}\n", "a")
+
+    def date_time_string(self, timestamp=None):
+        stamp = self.__dict__.pop("stamp", None) if timestamp is None else timestamp
+        return email.utils.formatdate(clock() if stamp is None else stamp, usegmt=True)
+
+    def send_response(self, code, message=None):
+        if not os.path.exists(os.path.join(state, "no-date")):
+            super().send_response(code, message)
+            return
+        self.__dict__.pop("stamp", None)
+        self.log_request(code)
+        self.send_response_only(code, message)
+        self.send_header("Server", self.version_string())
 
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":

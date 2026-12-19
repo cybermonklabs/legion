@@ -304,6 +304,35 @@ describe("which processes start the pair", () => {
   );
 
   test(
+    "a declared spec group selects the broker from its own file list",
+    async () => {
+      expect(
+        await pairIn(playwrightArgv(unrelatedSpec), { DISPATCH_E2E_GROUP_BROKER: "0" })
+      ).toEqual(startsNeither);
+      expect(
+        await pairIn(playwrightArgv("e2e/broker-approval.e2e.ts"), {
+          DISPATCH_E2E_GROUP_BROKER: "1",
+        })
+      ).toEqual(startsBoth);
+      // These controls prove the declared group result, not a reread of a spec file, is used.
+      expect(
+        await pairIn(playwrightArgv(unrelatedSpec), { DISPATCH_E2E_GROUP_BROKER: "1" })
+      ).toEqual(startsBoth);
+      expect(
+        await pairIn(playwrightArgv("e2e/broker-approval.e2e.ts"), {
+          DISPATCH_E2E_GROUP_BROKER: "0",
+        })
+      ).toEqual(startsNeither);
+      const invalid = await tableIn(playwrightArgv(unrelatedSpec), {
+        DISPATCH_E2E_GROUP_BROKER: "invalid",
+      });
+      expect(invalid.code).not.toBe(0);
+      expect(invalid.stderr).toContain("DISPATCH_E2E_GROUP_BROKER must be");
+    },
+    rowLimit("short")
+  );
+
+  test(
     "a negative-number filter leaves only the unrelated spec after the post-dash drop",
     async () => {
       expect(await pairIn(playwrightArgv(unrelatedSpec, "--grep", "--", "-3"))).toEqual(
@@ -345,9 +374,10 @@ describe("which processes start the pair", () => {
     startsBoth
   );
 
-  // `bun run e2e:clock`, the view-switch timing project, `bun run e2e:bus` and `bun run e2e:stub`.
+  // `bun run e2e:clock`, the view-switch timing project, `bun run e2e:bus`, `bun run e2e:stub` and
+  // the layout target's run.
   rowOverLines(
-    "a run of the wall-clock, view-switch timing, bus or stub projects alone starts neither",
+    "a run of the wall-clock, view-switch timing, bus, stub or layout projects alone starts neither",
     [
       playwrightArgv(
         "--project=chromium-alone",
@@ -358,6 +388,7 @@ describe("which processes start the pair", () => {
       playwrightArgv("--project=chromium-view-ack-timing"),
       playwrightArgv("--project=chromium-bus"),
       playwrightArgv("--project=stub", "--project=stub-phone", "--project=stub-layout"),
+      playwrightArgv("--project=chromium-layout", "--workers=4"),
     ],
     startsNeither
   );

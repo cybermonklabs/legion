@@ -64,7 +64,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
-// (packages/dispatch/e2e/seed.ts), and it leaves comment_watermarks in place: a new issue under
+// (packages/dispatch/e2e/reset.ts), and it leaves comment_watermarks in place: a new issue under
 // an old key with no comment of its own stands at the old list's count, and the two validators
 // meet once its last_seq reaches the one the old list was read at. Its reader would be answered
 // 304, or written the old issue's comments this server kept. The feed hashes the same stamp for
@@ -446,7 +446,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
 // same way (readCommentBody). The answer is shaped once the transaction has ended
 // (shapeCommentThread), since the shaping reads the pool, which a request that holds a
-// transaction may not (store.ErrNestedAcquire), and the document service.
+// transaction may not (poolguard.ErrNestedAcquire), and the document service.
 func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
 	var comment model.Comment
 	var replies []model.Comment

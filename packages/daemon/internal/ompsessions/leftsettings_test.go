@@ -17,8 +17,9 @@ import (
 // query it was read with.
 var settingCaptures = []string{"postgresql-16.txt", "cloud-sql-postgresql-16.txt", "postgresql-18.txt"}
 
-// storeTables are the five tables of Oh My Pi's session store at the pinned release (createTables'
-// comment in ompsessions.go): a temporary table at each name is an entry of the class.
+// storeTables are five of the six tables of Oh My Pi's session store at the pinned release
+// (createTables' comment in ompsessions.go), all but its id table omp_session_files_ids, which no
+// statement of the client names: a temporary table at each name is an entry of the class.
 var storeTables = []string{"omp_session_files", "omp_session_files_parts", "omp_session_leases", "omp_session_files_blobs", "omp_session_files_refs"}
 
 // captureNames is every parameter name of the captures in testdata/settings, each once, sorted, and
@@ -58,6 +59,7 @@ func captureNames(t *testing.T) (names, files []string) {
 // five store tables' names, and nothing else. The test names each name of the class the list lacks,
 // each entry that is not of the class, and each name more than one entry holds.
 func TestLeftSettingsHoldsEveryParameterOfTheClass(t *testing.T) {
+	t.Parallel()
 	names, files := captureNames(t)
 	want := map[string]bool{"role": true}
 	for _, name := range names {
@@ -111,12 +113,13 @@ var openingHead = []string{
 
 // openingFaults is how one of the four whole opening messages differs from what
 // LeftSettings marks as set in the opening message, nil for nothing. It reads each SET LOCAL
-// statement's name and value, and the names of the last statement's IN list, each quoted. It names
+// statement's name and value, and the names of the set_config statement's IN list, each quoted. It names
 // each entry the list marks set by SET LOCAL that the opening does not set, or sets to a value other
 // than the list's for that opening, and each entry marked set by set_config that the IN list lacks;
 // each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN list
 // that comes twice or out of the order the openings keep (openingHead, then the list's order); and
-// any other statement. Capable forms must put their literal timer stop before BEGIN.
+// any other statement. The set_config statement comes last, before only the savepoint, which sets no
+// entry. Capable forms must put their literal timer stop before BEGIN.
 func openingFaults(opening string, read, capable bool) []string {
 	var faults []string
 	statements := strings.Split(opening, "\n")
@@ -133,7 +136,11 @@ func openingFaults(opening string, read, capable bool) []string {
 	local := map[string]string{}
 	var localOrder, configOrder []string
 	config := map[string]bool{}
-	for i := begin + 1; i < len(statements); i++ {
+	end := len(statements)
+	if strings.HasPrefix(statements[end-1], "SAVEPOINT ") {
+		end--
+	}
+	for i := begin + 1; i < end; i++ {
 		statement := strings.TrimSuffix(statements[i], ";")
 		switch {
 		case strings.HasPrefix(statement, "SET LOCAL "):
@@ -143,7 +150,7 @@ func openingFaults(opening string, read, capable bool) []string {
 			}
 			local[name] = value
 			localOrder = append(localOrder, name)
-		case i == len(statements)-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
+		case i == end-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
 			for quoted := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(statement, resetPrefix), ")"), ", ") {
 				name := strings.TrimSuffix(strings.TrimPrefix(quoted, "'"), "'")
 				if quoted != "'"+name+"'" || name == "" {
@@ -226,6 +233,7 @@ func openingFaults(opening string, read, capable bool) []string {
 // the form the list names and with the list's value for that opening, and no other name.
 // Capable forms stop the inherited timer first (openingFaults).
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
+	t.Parallel()
 	for _, opening := range openingForms {
 		t.Run(opening.name, func(t *testing.T) {
 			for _, fault := range openingFaults(opening.text, opening.read, opening.capable) {

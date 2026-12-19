@@ -41,8 +41,10 @@ test("the image provider is made on linux", () => {
   expect(provider("linux")?.name).toBe("the Postgres image example.invalid/postgres@sha256:0");
 });
 
-/** A stack's socket directory `length` bytes long, under a name no run uses. */
-const directoryOf = (length: number) => join(tmpdir(), "s".repeat(length - tmpdir().length - 1));
+/** A stack's socket directory `length` bytes long. Nothing makes or binds it, `socketUrl` only
+ *  measures it, so it is a fixed ASCII path rather than one under TMPDIR: a TMPDIR of 93 bytes or
+ *  more leaves no room for it, and one holding a multibyte character moves the boundary. */
+const directoryOf = (length: number) => `/${"s".repeat(length - 1)}`;
 
 test("a socket path past 107 bytes is refused, naming the path and its length", () => {
   // 94 bytes of directory is the first that does not fit: its socket file is 108 bytes, one past

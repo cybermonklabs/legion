@@ -78,6 +78,18 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
+// Beside the list, this check holds one kind of write to what its caller reads now: one whose path
+// names a document by its id (readsDocumentByID). There a document of a private project that the
+// credential names, whose caller does not read that project (requestViewer, the read the document
+// check behind reuses), gets this refusal too, so it answers as an id no document has, the answer
+// the document check gives every other caller (withinSeenDocument). On every other write the list
+// alone decides here, and the check reads no caller's projects: a token naming a private project,
+// held by a person that the project's access list does not name, passes this check. A document
+// such a write names by its issue's or its project's key is then the document check's to answer,
+// with the 404 of a document, an issue or a project that does not exist, where a key nobody holds
+// gets this refusal; and its writes of the project's issues, asks, comments, messages and results
+// reach their handlers, a gap left to row security.
+//
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
 // when its project scope is `named` or `public`: the two shapes of a job's token, which the
@@ -174,6 +186,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathMarkedDocument:
+		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
@@ -236,11 +250,14 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 // and of a blocked_by target (writeBlockedBy). A write check that needs more of the issue's row
 // reads the project and its visibility in a statement of its own, as a create's read of its
 // parent under its locks does (readCreateParent).
+// It names public's tables, so a read of the document check under a request's cut reads the
+// present rows, as access.VisibleProjectsSQL does, and no shadow of them: nothing moves an issue
+// between projects.
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
+		from public.issues i
+		join public.projects p on p.key = i.project_key
 		where i.key = $1
 	`, key))
 }
@@ -250,20 +267,71 @@ func issueProject(ctx context.Context, q queryer, key string) (project string, p
 // to none. It reads the key and the visibility alone rather than going through loadProject, whose
 // 404 this would only have to undo.
 func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from projects where key = $1`, r.PathValue("key")))
+	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, r.PathValue("key")))
 }
 
-// projectOfArtifact reads the project_key every artifact carries (docs.ArtifactColumns), which is
-// its issue's for an issue document and its own for a project document. An agent conversation's
-// artifact carries none, so it resolves to no project and a project-scoped caller is refused
-// it.
+// projectOfArtifact reads the project of the artifact the path's {id} names (artifactProject).
 func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return artifactProject(ctx, q, r.PathValue("id"))
+}
+
+// artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
+// its issue's for an issue document and its own for a project document, and that project's
+// visibility. An agent conversation's artifact carries none, so it resolves to no project and a
+// project-scoped caller is refused it. An id Postgres reads as no uuid (postgresUUID) is no
+// artifact's, so it resolves to no project and reads nothing: a route that takes such an id
+// refuses it itself, before it uses the database (TestArtifactIDRoutesValidateBeforeDatabaseUse).
+// Every spelling Postgres reads as a uuid is read, so this resolves the artifact each handler's
+// query resolves (TestAProjectScopedTokenWritesAnotherProjectsObjects).
+func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	if _, ok := postgresUUID(id); !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
-		from artifacts a
-		left join projects p on p.key = a.project_key
+		from public.artifacts a
+		left join public.projects p on p.key = a.project_key
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, id))
+}
+
+// postgresUUID answers the canonical form (lower case, 8-4-4-4-12) of value when Postgres's uuid
+// input reads value as a uuid, and false when it reads none. It reads what that input reads: 32
+// hex digits of either case, a single optional hyphen after any group of four digits but the
+// last, and the whole optionally between a brace and its closing brace. Go's uuid.Parse reads
+// fewer spellings (no hyphen after every four digits) and some Postgres refuses (a urn:uuid:
+// prefix), so a check that reads an id a handler's query reads uses this, not uuid.Parse.
+func postgresUUID(value string) (string, bool) {
+	if strings.HasPrefix(value, "{") {
+		if !strings.HasSuffix(value, "}") {
+			return "", false
+		}
+		value = value[1 : len(value)-1]
+	}
+	digits := make([]byte, 0, 32)
+	for index := range len(value) {
+		c := value[index]
+		switch {
+		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
+		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
+			digits = append(digits, c|0x20)
+		default:
+			return "", false
+		}
+	}
+	if len(digits) != 32 || strings.HasSuffix(value, "-") {
+		return "", false
+	}
+	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
+}
+
+// projectOfMarkedDocument reads the project of the document a mark's path names
+// (artifactProject), and resolves a mark of any other kind to no project.
+func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	if r.PathValue("kind") != "document" {
+		return "", false, nil
+	}
+	return artifactProject(ctx, q, r.PathValue("id"))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
@@ -389,11 +457,14 @@ func unaddressed(err error) bool {
 // that project alone. A target that resolves to no project or to nothing is refused, so the check
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
+// A write whose path names a document by its id is held to its caller's own projects too, as the
+// file comment says.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
+		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -433,6 +504,21 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
+			}
+			if namesDocumentByID && private {
+				// The file comment's one write held to what its caller reads. The document check
+				// behind reads the projects this reads (withRequestViewer).
+				caller, _ := s.brokerCredentialActor(r)
+				r = requestWithViewer(r, caller)
+				viewer, err := s.requestViewer(r.Context())
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if !viewerReads(viewer, belongsTo) {
+					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+					return
+				}
 			}
 			if second != nil {
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
@@ -510,8 +596,11 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	if !addressesOneSession(route) {
 		return handler
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call, for the routes returned unwrapped above too.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.refusesAnotherSession(w, r, route, r.PathValue(route.SessionPath)) {
+		if s.refusesAnotherSession(w, r, mounted, r.PathValue(mounted.SessionPath)) {
 			return
 		}
 		handler(w, r)

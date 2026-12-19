@@ -22,6 +22,7 @@ import {
   inboxQuery,
   inboxThreadsQuery,
   issueQuery,
+  issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
   myRepliesCountQuery,
@@ -168,6 +169,8 @@ const READS = {
   otherIssueMessage: { key: messageQuery("CORE-9", "message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
+  // CORE-9's checks and results, which its Verification tab reads.
+  otherResults: { key: issueResultsQuery("CORE-9").queryKey },
   // Another block of CORE-1's spec, which a link elsewhere on the page names. A block of a
   // document belongs to it (`parent`), as the server answers every one.
   otherSpecBlock: {
@@ -210,6 +213,8 @@ const READS = {
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
   replies: { key: myRepliesCountQuery().queryKey },
+  // CORE-1's checks and results, which its Verification tab reads.
+  results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
   // An answer the search palette keeps under the words typed and the request it sent: the
@@ -959,7 +964,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "rootComment", "comments"],
     spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
   },
-  "a reply on an ask refreshes the ask, its Inbox row and the answers page": {
+  "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
     refreshes: ["ask", "inbox", "asks", "answers"],
     spares: ["projects", "pinned"],
@@ -1494,6 +1499,30 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
+  // Review #4 of INFRA-8121: Done's answers read names who each answered ask waits on now, which
+  // its Assignee filter reads, so a move of either step of that chain reads it again.
+  "a project's default assignee moving refreshes Done's answers read": {
+    event: event(
+      "settings.project_default_assignee.updated",
+      { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+      { issue_key: null }
+    ),
+    refreshes: ["answers"],
+    spares: ["detail"],
+  },
+  "an issue's assignee moving refreshes Done's answers read": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
+    ),
+    refreshes: ["answers"],
+    spares: ["summary"],
+  },
+  "an issue write that moves no assignee leaves Done's answers read alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["detail"],
+    spares: ["answers"],
+  },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
   // badge read. A question the default decides - no explicit recipient, and nobody holds its issue
@@ -1710,9 +1739,9 @@ const rules: Record<string, Rule> = {
       refreshes: ["comment", "rootComment", "comments"],
       spares: ["inboxThreads", "replies"],
     },
-  // The answers page lists the viewer's answers and replies on asks: a comment on no ask is none
-  // of them, and neither is the ask list or the Inbox row of an ask.
-  "a delete of a comment on no ask leaves the answers page and every ask read alone": {
+  // Done's answers read lists the viewer's answers and replies on asks: a comment on no ask is
+  // none of them, and neither is the ask list or the Inbox row of an ask.
+  "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
@@ -1846,7 +1875,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
     commentCorrections,
     ["commentBlock", "commentBlockPinned"],
   ],
-  ["the answers page", commentCorrections, ["answers"]],
+  ["Done's answers read", commentCorrections, ["answers"]],
   ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
   [
     "the Agents page's conversation the message is aimed at",
@@ -2257,6 +2286,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "ask.resolved": event("ask.resolved", { anchor: null, id: "ask-1" }),
   "block.invalid": event("block.invalid", { block_id: "b-1" }),
   "block.repaired": event("block.repaired", { block_id: "b-1" }),
+  "check.state_changed": event(
+    "check.state_changed",
+    { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
+    { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
@@ -2282,6 +2316,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     superseded_approval: null,
     versions_through: 2,
   }),
+  "github_repository.invalidated": event(
+    "github_repository.invalidated",
+    { every_repository: false, repository_ids: ["3130"] },
+    { issue_key: null, project: "", seq: 0 }
+  ),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",
     phase: "implement",
@@ -2408,18 +2447,36 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
 };
 
+/**
+ * The types whose whole refresh is pinned: every read of the page the event marks stale, and no
+ * other. Each such type's case below holds it to this list as well as to the reads every issue
+ * event refreshes, so a type that falls to `ownerTargets`' last branch, which refreshes every
+ * issue read, the project counts and the Inbox, fails by its own name.
+ *
+ * A check's new state at a head moves the one read that shows it beyond those: the results of the
+ * check's issue, where the event sits, whose answer carries the state of each check at each head.
+ * The event names no other issue, so no other issue's results move.
+ */
+const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
+  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+};
+
 test.each(
   Object.entries(eventsByType).filter(
     ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
   )
 )(
-  "%s refreshes its issue's detail, its log and its project list, and no other issue's detail",
-  (_type, incoming) => {
+  "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
+  (type, incoming) => {
     const refreshed = refreshedReads(incoming);
     expect(refreshed).toContain("detail");
     expect(refreshed).toContain("log");
     expect(refreshed).toContain("projectList");
     expect(refreshed).not.toContain("otherProjectList");
+    const whole = WHOLE_REFRESH[type as EventType];
+    if (whole !== undefined) {
+      expect([...refreshed].sort()).toEqual([...whole].sort());
+    }
   }
 );
 

@@ -9,6 +9,7 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
@@ -57,6 +58,7 @@ const PAYLOAD_TYPES = [
   "CarriedBodyPayload",
   "CheckResultEventPayload",
   "CheckResultRetractedEventPayload",
+  "CheckStateChangedEventPayload",
   "ChildEventPayload",
   "ChildStatusEventPayload",
   "CommentDeliveryEventPayload",
@@ -65,6 +67,7 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "GitHubRepositoryInvalidatedPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -237,6 +240,55 @@ describe("every event payload is z.output of its own schema", () => {
   });
 });
 
+/** The bytes Go writes for a `check.state_changed` event: Go's
+ *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
+ *  from the payload's struct. So the schema is held to what the struct writes, in each of the
+ *  payload's two forms: the state of one check at one head, and a head's set of checks with no
+ *  check of its own. */
+describe("check.state_changed as Go writes it", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
+      "utf8"
+    )
+  ) as { type: string; check_form: unknown; set_form: unknown };
+
+  test("the event Go names is the union's member that carries this payload", () => {
+    expect(dispatchEventUnion()).toContain(
+      `readonly type: "${fixture.type}"; readonly payload: CheckStateChangedEventPayload;`
+    );
+  });
+
+  for (const form of ["check_form", "set_form"] as const) {
+    test(`the schema reads the ${form} as Go wrote it`, () => {
+      const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
+    });
+  }
+
+  test("the schema refuses a state outside yes, no and unknown", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, state: "pass" }).success
+    ).toBe(false);
+  });
+
+  test("the schema reads each CI case of the two lists, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, ci_case: ciCase }).success
+      ).toBe(true);
+    }
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({
+        ...checkForm,
+        ci_case: "a_case_no_dispatch_writes",
+      }).success
+    ).toBe(false);
+  });
+});
+
 /**
  * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
  * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
@@ -363,7 +415,7 @@ describe("a client already deployed reads an answered event that names its parti
   });
 });
 
-test("the project event schema reads both rank orders and accepts older events", () => {
+test("the project event schema reads the project row a project.updated carries, which holds no rank_order", () => {
   const project = {
     key: "ACME",
     name: "Acme",
@@ -373,10 +425,10 @@ test("the project event schema reads both rank orders and accepts older events",
     created_at: "2026-11-29T09:00:00Z",
   };
   expect(ProjectSchema.parse(project)).toEqual(project);
-  for (const rank_order of ["priority_first", "board_rank_alone"] as const) {
-    expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
-  }
-  expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
+  expect(ProjectSchema.parse({ ...project, default_repo: "acme/widgets" })).toEqual({
+    ...project,
+    default_repo: "acme/widgets",
+  });
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

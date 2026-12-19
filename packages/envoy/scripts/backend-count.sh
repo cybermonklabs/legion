@@ -16,7 +16,8 @@
 #   go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
 #
 # or `--report FILE -- TEST...`, which reads a go test -json event stream from FILE (for example
-# Bazel's test.log converted by `go tool test2json -p ...`) instead of running go test.
+# Bazel's test.log converted by the Go SDK's `test2json -p ...`, as backend-count-check.sh converts
+# it) instead of running go test.
 #
 # It prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the `pass` events
 # of `TEST/<store>` in any of the packages, then `go_test_exit=E` (for a run of its own). It
@@ -24,8 +25,9 @@
 # test's, and a named test that lives in none of the packages reads 0 on every store. The database
 # broker suites' skips are database-skips.sh's count, not this one's.
 #
-# On CI, tee keeps the same report in $RUNNER_TEMP/go-test-events/backend-count-*.jsonl for
-# the job's artifact. Locally only the temporary report is written, and it is removed on exit.
+# Where RUNNER_TEMP is set, tee keeps the same report in
+# $RUNNER_TEMP/go-test-events/backend-count-*.jsonl. Locally only the temporary report is written,
+# and it is removed on exit.
 #
 # It exits 1 when no package or no test is named (without --report), when --report is given with
 # a package or names a missing or empty file, when a package is not a ./ path, when a name is
@@ -114,7 +116,6 @@ else
   artifacts=()
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
-    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
   fi
   pipeline_status=(0 0)

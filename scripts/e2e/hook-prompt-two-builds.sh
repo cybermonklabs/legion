@@ -29,9 +29,9 @@
 # databases there, and lib/loopback-dsn.sh's require_loopback_env refuses any other host with exit
 # 2 before the run takes or builds anything. The test is skipped without it, and a skipped test is
 # never read as a pass or a loss: each case reads the subtest's own `--- PASS` or `--- FAIL` line.
-# By default the test starts its nats-server as a container, so Docker must answer. A run with
-# its own JetStream server may instead set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL
-# to its loopback sockets. The test empties that server's streams.
+# LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL are required and name a loopback JetStream
+# nats-server 2.15.3 or later, since outside Bazel no nats_jetstream service gives
+# packages/daemon/internal/testnats a server. The test empties that server's streams.
 # Each case writes its `go test -v` output under TMPDIR; a failed run keeps the work directory.
 #
 # The three cases, in the order the run makes them:
@@ -245,13 +245,13 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
-for tool in go git tar grep; do
+# This checkout's rig makes its fixture repositories with jj (the this-build case), as the doc says.
+for tool in go git tar grep jj; do
   command -v "$tool" >/dev/null || refuse "no $tool on PATH"
 done
 case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
   :)
-    command -v docker >/dev/null || refuse "no docker on PATH"
-    docker info >/dev/null 2>&1 || refuse "docker does not answer: the test starts its nats-server as a container"
+    refuse "set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL to a loopback JetStream nats-server 2.15.3 or later: outside Bazel no nats_jetstream service gives the test one"
     ;;
   set:set)
     is_loopback_nats_url LEGION_TEST_NATS_URL nats ||
@@ -259,7 +259,7 @@ case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
     is_loopback_nats_url LEGION_TEST_NATS_MONITOR_URL http ||
       refuse "LEGION_TEST_NATS_MONITOR_URL must be http://127.0.0.1:<port> or http://[::1]:<port>"
     ;;
-  *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, or neither" ;;
+  *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL" ;;
 esac
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   refuse "--base-commit '$base_commit' names no commit of this repository"

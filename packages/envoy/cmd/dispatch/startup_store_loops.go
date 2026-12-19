@@ -1,11 +1,21 @@
 package main
 
 import (
+	"log/slog"
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
+
+// textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
+// keeps it from starting the display tree fill.
+const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -17,6 +27,7 @@ func (startup *startupState) startStoreLoops() {
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	meaningVectorsFillLeases := leases.meaningVectorsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
@@ -37,7 +48,7 @@ func (startup *startupState) startStoreLoops() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(store.WithTransactionTracking(ctx))
+	}).Run(poolguard.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in
@@ -58,12 +69,17 @@ func (startup *startupState) startStoreLoops() {
 	// the other skips, since two of them would each pay the same hours for one result. The process
 	// that skipped tries again every five minutes until the labelling is over, so a holder killed
 	// mid-pass costs the fill that wait rather than lasting until something next boots
-	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items fill below both
-	// make their passes through, says why the retry is written there and not taken from duty's
-	// loops). It and the search items fill are the leased callers here that stop of their own
-	// accord, so each one's goroutine and its connection of the lease pool go back for good once
-	// its pass is over.
+	// (runLeasedFill in api/leased_fill.go, the loop this fill, the meaning vector fill and the
+	// search items fill below make their passes through, says why the retry is written there and
+	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
+	// connection go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
+	// remain paused for the backup even after the embeddings fill has completed.
+	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
+	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
+	// database connections on which it builds the indexes.
+	go api.RunMeaningVectorIndexBuild(ctx, database)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
@@ -112,6 +128,10 @@ func (startup *startupState) startStoreLoops() {
 	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
+	// The merge window's decision journal and the Dispatch changes its evaluator journals are
+	// pruned in every process, whether or not its window runs, so a repository the window stopped
+	// reading, or a stack whose window never runs, keeps no row for ever (mergewindow.PruneJournal).
+	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -134,11 +154,16 @@ func (startup *startupState) startStoreLoops() {
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
 	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
-	// Issues whose spec's task count is not their latest version's - every row the migration that
-	// added the count columns found, and any the task this one replaces versions while both run -
-	// are counted again once at start, so their progress shows without anyone editing them
-	// (LEGION-542). Every version write records its count in its own transaction, so no timer
-	// follows: only rows another writer held during the pass are retried, briefly.
+	// Issues whose stored task count is not this build's count of their spec's latest version -
+	// every row the migration that added the count columns found, every count an earlier build
+	// wrote with no stamp of the rule it read by (issue_task_progress_rules), and any version such
+	// a build writes while both run - are counted again at start
+	// (docs.Service.RunTaskProgressReconciliation), which then rests until ctx ends. No tick and no
+	// event starts another round, since each round reads every issue: a count an earlier build
+	// writes after this process's boot round stays drift until a process of this build next
+	// starts. It takes no lease: every process runs it, since a process of an earlier build could
+	// hold a shared lease without doing this work, and its batches try each issue's owner lock
+	// without waiting, so two processes never write one issue at once.
 	go documentService.RunTaskProgressReconciliation(ctx)
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
@@ -148,11 +173,21 @@ func (startup *startupState) startStoreLoops() {
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
-	// Every stored text written before INFRA-635 stored display trees, and every stored text at
-	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
-	// reader to open it; the same pass drops the trees of every version before the two newest,
-	// which is what lets a rolling deploy and a rollback read each other's rows.
-	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Every stored text written before display trees were stored, and every stored text at all
+	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
+	// open it.
+	// DISPATCH_TEXT_TREE_FILL=off starts neither the fill nor its retention: the lease it would take
+	// stays reserved, the cursor stays where the last pass left it, and a read of a text with no tree
+	// still reads the markdown and stores the tree, as it does with the fill on.
+	if boot.TextTreeFillOff {
+		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
+	} else {
+		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	}
+	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
+	// The worker owns one counted direct connection, not a shared request connection.
+	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
+		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
@@ -180,9 +215,19 @@ func (startup *startupState) startStoreLoops() {
 	// asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
-		go decisionStep.Run(ctx)
+		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+}
+
+// decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:
+// BlockIndexReconcileInterval in production, overridden only by a positive test setting.
+// kept for one release: decisions-step
+func decisionsStepInterval(boot bootConfig) time.Duration {
+	if boot.DecisionsStepInterval > 0 {
+		return boot.DecisionsStepInterval
+	}
+	return docs.BlockIndexReconcileInterval
 }

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -95,8 +95,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-		ghconfig.SessionRESTBudgetVariable: true,
-		"PATH":                             true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
+		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
@@ -314,9 +313,10 @@ type launch struct {
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
 	// pod but the controller's), which workspace-init is told.
 	cacheURL string
-	// Sorted owner directories of the pod's gh bundle; gitHubDefault is the owner whose directory
-	// is every agent's GH_CONFIG_DIR.
-	gitHubDirs    []string
+	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
+	// gitHubDefault is the owner whose directory every role holds and is every agent's
+	// GH_CONFIG_DIR.
+	gitHubDirs    map[claim.Role][]string
 	gitHubDefault string
 	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
 	gitHubCredential *shimwire.LauncherGitHubCredential
@@ -326,6 +326,16 @@ type launch struct {
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
+}
+
+// reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
+// type review the deployment or the issue's plan defines (the plan's type decides for a name both
+// define), by the spec's one answer of whether the role commits in its phase
+// (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
+// recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init prepares
+// them (reviewRoleAwaitsCommits).
+func (l launch) reviewRole() bool {
+	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
@@ -589,6 +599,12 @@ func (l launch) slot() claim.Agent {
 
 // A secret named for the provisioning token is refused here: it is the one key the runtime writes
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
+// Whether the role is a review role is the spec's one answer of whether it commits in its phase
+// (runtime.SpawnSpec.PhaseCommits), which every spec a claim's machine builds carries
+// (supervise.Machine.spawnSpec), taken before the frame check, so that check counts the review
+// variables. The runtime holds no reader of its own, so a spec that carries no answer is refused:
+// read as a role that commits it would leave a review role untold its recorded commits, and read
+// as one that does not it would make every role but the architect and the controller a review role.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -598,6 +614,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
+	}
+	if !spec.PhaseCommits.Known {
+		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
@@ -937,28 +956,18 @@ func kubeletEscape(text string) string {
 }
 
 // The gh volumes come from the same Secret as the launcher token, so the refresher's one Update
-// reaches the role's gh directory. A projection's items are fixed for the pod's life, so a pod
-// holds the directories of its creation. Beside the directories every projection holds the
-// bundle's pairs file and the deployment's trusted list in its root (ghconfig.PairsFile,
-// ghconfig.PrepushRepositoriesFile), at the volume's mode 0440, like every file of it. A launch
-// with no directory gets an empty directory instead, the pairs file and the list included: a
-// Secret projection with no items would project every key of the Secret, the launcher token
-// among them.
+// reaches the role's gh directory. Each role's volume projects the directories of its own bundle
+// (gitHubBundles), which its own Secret holds, so no role loses an owner another role of the pod
+// lacks. A projection's items are fixed for the pod's life, so a pod holds the directories of its
+// creation. Beside the directories every projection holds the bundle's pairs file and the
+// deployment's trusted list in its root (ghconfig.PairsFile, ghconfig.PrepushRepositoriesFile), at
+// the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
+// instead, the pairs file and the list included: a Secret projection with no items would project
+// every key of the Secret, the launcher token among them.
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
-	for _, dir := range l.gitHubDirs {
-		ghItems = append(ghItems,
-			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
-			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: dir + "/" + ghconfig.ConfigFile},
-		)
-	}
-	if len(ghItems) > 0 {
-		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
-	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -969,10 +978,10 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if len(ghItems) > 0 {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
-				Items:       slices.Clone(ghItems),
+				Items:       items,
 				DefaultMode: new(int32(0o440)),
 			}}
 		}
@@ -983,6 +992,23 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(r, l), []corev1.Volume{config}, roleVolumes,
 		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.kind, l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+}
+
+// ghItemsOf is the gh volume's items for dirs: each directory's two files, and beside them the
+// pairs file and the trusted list; none for no directory.
+func ghItemsOf(dirs []string) []corev1.KeyToPath {
+	if len(dirs) == 0 {
+		return nil
+	}
+	items := make([]corev1.KeyToPath, 0, 2*len(dirs)+2)
+	for _, dir := range dirs {
+		items = append(items,
+			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
+			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: dir + "/" + ghconfig.ConfigFile},
+		)
+	}
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 }
 
 // The token volume is shared, since the admission policy permits one volume per audience. Every
@@ -1427,7 +1453,6 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add("LEGION_DAEMON_URL", r.daemonURL)
 	}
 	add("LEGION_STATE_DIR", StateDir)
-	add(ghconfig.SessionRESTBudgetVariable, strconv.Itoa(cmp.Or(r.gitHubSessionRESTBudget, ghconfig.DefaultSessionRESTBudget)))
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}

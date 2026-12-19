@@ -50,6 +50,7 @@ go_test(
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "exchange_test.go",
+        "grant_refusal_test.go",
         "held_deadline_test.go",
         "held_test.go",
         "identity_registry_test.go",
@@ -79,6 +80,8 @@ go_test(
         "unreadable_key_set_test.go",
         "valid_for_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipher/api:all_files",  # keep
         "//packages/envoy/internal/cipher/exchange:all_files",  # keep
@@ -89,9 +92,8 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],
     embed = [":oauth"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -132,6 +134,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testtransport",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/rfc8693",

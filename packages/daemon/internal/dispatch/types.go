@@ -64,11 +64,16 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
-	// ISSUE_CHANGED rather than written over. The daemon's own queued writes (the outbox's status
-	// row) and every route that writes a status for its caller (set_status, release_children,
-	// rerun_child) go through it; the todo that starts a next change goes marked
-	// (SetStatusMarked), and through it only where Dispatch does not serve that route.
+	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it, but the
+	// todo that starts a next change goes marked (SetStatusMarked), and through it only where
+	// Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
+	// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), whose answer reads as a
+	// Verdict (VerdictOf): every status write the daemon makes for a caller who asked for it goes
+	// through it (api's sendOwnWrite; record.OwnWriteAsker names who asks), under the key it
+	// recorded with who asked before the write, and sends a write that did not settle again under
+	// that key.
+	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
 	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
 	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),
@@ -115,6 +120,10 @@ type Client interface {
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	// EventsPage is one page of the issue's event log after a sequence, as EventsAfter reads it a
+	// page at a time: the boot's catch-up of check states reads an issue's log page by page, so each
+	// page read and the applications of its events have a deadline of their own.
+	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	// IssueEvent reads one event of the issue's event log by its global id (GET
 	// /api/v1/issues/{key}/events?ids={id}), as Dispatch stores it: the event and true, false where
 	// Dispatch stores no event of that id on that issue, and an error for every answer that is
@@ -153,7 +162,7 @@ type Client interface {
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -368,7 +377,8 @@ type IssueSummary struct {
 	// LastSeq is how far Dispatch's own event log for the issue has run. A record whose applied
 	// sequence is behind it has events still to come on the stream, which carry the actor this
 	// snapshot does not.
-	LastSeq int64
+	LastSeq      int64
+	RankRevision *int64
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to: its own, else its
 	// nearest ancestor's, else its project's default; empty when it resolves to none.
 	ResolvedRepo string
@@ -388,7 +398,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -408,6 +418,7 @@ type Issue struct {
 	// ArtifactRoleVerification), empty when the issue holds none.
 	VerificationArtifactID string
 	LastSeq                int64
+	RankRevision           *int64
 	// Priority is IssueSummary.Priority.
 	Priority *int
 	Resolved *ResolvedPriority
@@ -1046,6 +1057,7 @@ type RankDecision struct {
 	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
 }
@@ -1063,7 +1075,7 @@ type RankHolder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// RankReadSet carries the sequences Dispatch read for visible inputs.
+// RankReadSet carries a value keyed by each visible issue and project.
 type RankReadSet struct {
 	Issues   map[string]int64 `json:"issues"`
 	Projects map[string]int64 `json:"projects"`

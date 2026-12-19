@@ -1,8 +1,10 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "config",
     srcs = [
+        "answers.go",
         "backends.go",
         "capabilities.go",
         "config.go",
@@ -34,7 +36,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
@@ -67,6 +68,11 @@ go_test(
     srcs = [
         "admission_p0_bound_test.go",
         "age_bound_test.go",
+        "answers_paths_test.go",
+        "answers_paths_written_test.go",
+        "answers_routes_test.go",
+        "answers_test.go",
+        "answers_websearch_test.go",
         "backends_test.go",
         "childenv_test.go",
         "config_test.go",
@@ -110,6 +116,7 @@ go_test(
         "sandbox_test.go",
         "service_token_file_test.go",
         "spendattrs_test.go",
+        "staged_join_test.go",
         "stallbackstop_test.go",
         "stalldefaults_test.go",
         "stalled_tree_notice_hours_test.go",
@@ -126,6 +133,7 @@ go_test(
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":config"],
     tags = ["x86_64"],
     deps = [
@@ -150,4 +158,14 @@ go_test(
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
     ],
+)
+
+# Job test-arm64: the control patch of controller-exchange.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_controller_exchange_no_account_accepted",
+    driver = "//scripts:e2e/controller-exchange.sh",
+    library = ":config",
+    patch = "//scripts:e2e/testdata/controller-exchange-no-account-accepted.patch",
 )

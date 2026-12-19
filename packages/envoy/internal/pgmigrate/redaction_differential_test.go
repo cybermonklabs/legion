@@ -44,7 +44,8 @@ package pgmigrate
 // them. If the answers differ under both settings, the marker was a token of its own under
 // both, and nothing may swallow it: that half asks our own reading nothing either, so a reading
 // that hides too much is caught by the same oracle as one that hides too little. The leg skips
-// without DISPATCH_TEST_DATABASE_URL, which CI's envoy-go lane sets.
+// without DISPATCH_TEST_DATABASE_URL, which the Postgres service of
+// //packages/envoy/internal/pgmigrate:pgmigrate_test sets.
 //
 // Two kinds of text the oracle cannot settle, both counted and reported rather than dropped
 // quietly: one whose error sits before the marker, where the parser stopped and nothing the
