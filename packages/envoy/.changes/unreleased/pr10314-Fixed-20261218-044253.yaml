@@ -6,4 +6,4 @@ body: |-
   `bus: NATS is reconnecting`. A first read refused while NATS reconnects still answers at once.
 time: 2026-12-18T04:42:53Z
 custom:
-    Issue: send-again-outage
+    Issue: pr10314
