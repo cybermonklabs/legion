@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -45,12 +46,16 @@ go_library(
 
 go_test(
     name = "config_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",
+        "introspectors_test.go",
         "minted_entry_test.go",
         "nats_callout_test.go",
+        "nats_clickhouse_test.go",
+        "nats_intake_test.go",
         "nats_services_test.go",
         "person_containers_test.go",
         "pod_operators_test.go",
@@ -66,6 +71,7 @@ go_test(
     embed = [":config"],
     deps = [
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",

@@ -303,15 +303,20 @@ func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, 
 	return queued, nil
 }
 
-// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
-// one due or backing off, which reads the record when it runs. A live lease is the one the store
-// reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until
-// after now(). So a row a lane runs now is not waiting, and a row whose lane died mid-run, whose
-// lease lapsed, is: the lane runs it again from the start. The read of the checks (CloseRead) and
-// the publish of the stored wait (CloseWaitPublish) are queued only where this finds none. The
-// close read applies its fact while its own row is leased, and that fact can owe the next read.
-// The earliest waiting row is the one answered, so a caller that makes the read it asks for due
-// (ExpediteOutbox) moves the row that runs first.
+// OutboxWaiting is the row of kind for issue that no runner has claimed since its last attempt
+// settled, and whether it found one: one due or backing off, which reads the record when it runs.
+// A claim sets the row's lease token and only a settle clears it (RetryOutbox, finishLease, the
+// hold's retry), so the rule is a lease token that is empty. A row a run holds is not waiting,
+// whether its lease is live or lapsed while the run goes on: that run may have read before the
+// caller's change, and may still finish the row, so a caller that relied on it would leave the
+// change no row. A row a crashed process left claimed is not waiting either: a lane claims it again
+// once its lease lapses, and for the reads of an issue's checks the first of two rows whose read
+// fails folds the other (the daemon's retryCloseRead). The read of the checks (CloseRead) and the
+// publish of the stored wait (CloseWaitPublish) are queued only where this finds none, and an
+// issue's leave drops only such a row (workflow's dropUnreadRows). The close read applies its
+// fact while its own row is claimed, and that fact can owe the next read. The earliest waiting row
+// is the one answered, so a caller that makes the read it asks for due (ExpediteOutbox) moves the
+// row that runs first.
 //
 // The row answered is held until tx ends (for update): a writer that finds it waiting queues none
 // and relies on it running after the writer's change commits, so a lane's claim of it (ClaimRow)
@@ -319,7 +324,7 @@ func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, 
 // and the row would run on the record before the change and finish, leaving the change no row.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		where issue = $1 and kind = $2 and lease_token = ''
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
@@ -516,14 +521,15 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
 // message are for the claim they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
-// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
-// token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim
-// it carries, the worker on that agent's step, which can be another role's claim
+// (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
+// The merge-queue message goes to the issue's merger, whose token its executor builds (the
+// daemon's mergeQueueRemoval); a role message names the claim's token itself
+// (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
+// the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
 		if named != "" {
 			return named
 		}

@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,16 +84,18 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
-// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
-// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
-// broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// binary made for itself (Open's, the server's, stays on the server), and inside it through
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary (countedWalkBinary, removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -160,6 +164,9 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
+	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
+	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
+	ciStamps CIStamps
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -216,6 +223,13 @@ type testServerOptions struct {
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
+	// identityCache is the server's identity cache (DepsInput.IdentityCache); nil is the one
+	// NewDeps builds on clock. A test that moves a personal token's row with SQL, or needs each
+	// request to read its token again, passes one on a fake it moves past the entry
+	// (identity.IdentityCacheTTL), as the time the move stands for would.
+	identityCache *identity.Cache
+	// identityCacheOff turns the server's identity cache off (DepsInput.IdentityCacheOff).
+	identityCacheOff bool
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
@@ -258,6 +272,9 @@ type testServerOptions struct {
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
+	// largeFileStorage is DISPATCH_LARGE_FILE_STORAGE, the place the deployment keeps files larger
+	// than an upload may be; empty is the deployment that names none.
+	largeFileStorage string
 	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
 	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
 	// test's own context (t.Context()), which ends before the cleanups that wait those
@@ -270,14 +287,15 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// credentialCheck replaces the sockets' one-second check of their caller
+	// (Deps.CredentialCheck).
+	credentialCheck time.Duration
 	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
 	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
 	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
 	pageWaits interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
-	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
-	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
@@ -401,7 +419,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -628,7 +646,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps, err := NewDeps(DepsInput{
 		Store:            database,
 		Identity:         people,
+		IdentityCache:    options.identityCache,
+		IdentityCacheOff: options.identityCacheOff,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		CIStamps:         options.ciStamps,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
@@ -644,7 +665,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		GitHubTokenKeys:  testSigningKey,
 		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
+		CredentialCheck:  options.credentialCheck,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
@@ -668,6 +689,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		Files:                    options.files,
+		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
 		TestModels:               options.testModels,
@@ -1267,6 +1289,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
@@ -2553,9 +2579,10 @@ func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *
 	return handler, sessions, cookie, request
 }
 
-// newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
-// (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+// newCookieServerOn is newCookieServer on database, with check as the API's CredentialCheck, how
+// often its sockets resolve their caller again (zero leaves it unset), also returning the server's
+// document service.
+func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
@@ -2566,7 +2593,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -2909,10 +2936,10 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 
 // quietProjects reads every project key of database: the keys a statistics refresh runs under
 // (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
-// (searchTermStatsProjects).
+// (SearchTermStatsProjects).
 func quietProjects(t testing.TB, database *store.Store) []string {
 	t.Helper()
-	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
 	}

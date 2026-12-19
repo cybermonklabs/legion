@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -60,6 +61,14 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	}))
 	testcleanup.Add(t, server.Close)
 	return server.URL
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // tourGitHub is GitHub as the tour fakes it: each method and path a step's setup tells it to

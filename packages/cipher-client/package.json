@@ -45,6 +45,10 @@
       "types": "./src/refusal-text.ts",
       "bun": "./src/refusal-text.ts"
     },
+    "./settings-file": {
+      "types": "./src/settings-file.ts",
+      "bun": "./src/settings-file.ts"
+    },
     "./signins": {
       "types": "./src/signins.ts",
       "bun": "./src/signins.ts"
@@ -94,7 +98,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
-    "@types/bun": "latest",
+    "@types/bun": "1.4.4",
     "typescript": "^5.3.0"
   }
 }

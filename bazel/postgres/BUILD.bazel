@@ -108,6 +108,12 @@ sh_binary(
     visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
+# The server options internal/dispatch/testlimits' connection test reads.
+exports_files(
+    ["pg_server.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/testlimits:__pkg__"],
+)
+
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
@@ -135,9 +141,10 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The server of a Bun target's services (bazel/go/services.bzl's postgres_bun): the postgres
-# service's settings, with postgres's password verifier stored at 4,096 SCRAM iterations, since Bun
-# 1.4.4's SQL client refuses fewer. Every other target keeps the one-iteration server.
+# The server of a target whose tests hand its URL to Bun's SQL client, such as the pinned Oh My Pi
+# (bazel/go/services.bzl's postgres_bun): the postgres service's settings, with postgres's password
+# verifier stored at 4,096 SCRAM iterations, since Bun 1.4.4's SQL client refuses fewer. Every
+# other target keeps the one-iteration server.
 postgres_server(
     name = "server_bun",
     scram_iterations = 4096,

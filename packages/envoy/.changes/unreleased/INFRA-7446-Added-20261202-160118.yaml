@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch's pre-merge checks refuse a changed statement or directive of a landed migration, also with its replaces line; prove that a pull request's migrations and the base's above them leave the same schema and rows in both apply orders; apply each down file after its up file and require the schema before it; run the two-build upgrade over rows the previous release writes; and time a cold migration of the whole set against 20 s. A boot that applies a marked migration reads it with pgmigrate's scanner and no longer compiles libpg_query.
+time: 2026-12-02T16:01:18.802716047Z
+custom:
+    Issue: INFRA-7446

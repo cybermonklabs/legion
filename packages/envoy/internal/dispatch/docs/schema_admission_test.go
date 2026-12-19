@@ -268,10 +268,9 @@ func admission(t *testing.T, serverURL, artifactID string, query url.Values, tok
 // admitting. The first pass once that process joins closes the two and counts 2; the second
 // finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
 // socket is writable throughout.
-func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
+func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.hooks = newTestHooks()
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	token := strconv.Itoa(version)
 	losing := schemaPage{version: version, creatable: creatable, valid: true}
@@ -285,21 +284,24 @@ func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	secondCtx, second := admitSchemaSocket(t, service, artifactID, token, losing, true)
 	controlCtx, control := admitSchemaSocket(t, service, artifactID, strconv.Itoa(version+1), staying, true)
 
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a pass under this process alone closed %d, %v; want 0, nil", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass under this process alone: %v", err)
 	}
+	requireRecheckCounts(t, service, "after a pass under this process alone", 1, 0)
 	fleetProcess(t, service, version+2, version+1, store.OwnerLockProtocol, 0)
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 2 {
-		t.Fatalf("the pass after a process creating version %d joined closed %d, %v; want the two pages reading version %d", version+1, closed, err, version)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after a process creating version %d joined: %v", version+1, err)
 	}
+	requireRecheckCounts(t, service, fmt.Sprintf("after the pass that closed the two pages reading version %d", version), 2, 2)
 	for what, ctx := range map[string]context.Context{"the first": firstCtx, "the second": secondCtx} {
 		if cause := context.Cause(ctx); !errors.Is(cause, errSchemaRevoked) {
 			t.Errorf("%s socket reading version %d ended with %v, want the revoke's cause", what, version, cause)
 		}
 	}
-	if closed, err := service.RecheckSchemaAdmission(context.Background()); err != nil || closed != 0 {
-		t.Fatalf("a second pass over the same registered admissions closed %d, %v; want 0: the two are closing already and the third is admitted", closed, err)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass over the same registered admissions: %v", err)
 	}
+	requireRecheckCounts(t, service, "after a second pass over the same registered admissions, the two closing already and the third admitted", 3, 2)
 	service.schemaAdmissions.mu.Lock()
 	registered := len(service.schemaAdmissions.sockets)
 	_, firstHeld := service.schemaAdmissions.sockets[first]
@@ -311,6 +313,15 @@ func TestTheSchemaRecheckHookCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	}
 	if controlCtx.Err() != nil || !service.schemaAdmissions.writable(control, artifactID, strconv.Itoa(version+1)) {
 		t.Errorf("the page reading version %d, which the fleet admits throughout, was closed (%v) or is no longer writable", version+1, controlCtx.Err())
+	}
+}
+
+// requireRecheckCounts fails the test unless service's re-check has counted passes passes and
+// closed closed sockets since it started; when names the moment the counts are read.
+func requireRecheckCounts(t *testing.T, service *Service, when string, passes, closed int64) {
+	t.Helper()
+	if gotPasses, gotClosed := service.schemaRechecks.passes.Load(), service.schemaRechecks.closed.Load(); gotPasses != passes || gotClosed != closed {
+		t.Fatalf("%s the re-check counted %d passes and %d closed sockets, want %d and %d", when, gotPasses, gotClosed, passes, closed)
 	}
 }
 
