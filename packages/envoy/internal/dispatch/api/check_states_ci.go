@@ -220,17 +220,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	wanted := head.ciMap.RunNames(names)
-	var runs []cichecks.Run
-	byID := map[int64]*ciRun{}
-	for _, run := range recorded.Runs {
-		if _, ok := wanted[run.Name]; ok {
-			runs = append(runs, run)
-			byID[run.ID] = ciRunOfSelection(run)
-		}
-	}
-	selected := cichecks.Select(cichecks.Head{Map: head.ciMap, Runs: runs, Suites: recorded.Suites, OpenCurrent: current,
-		RunsWhole: recorded.RunsWhole, Repo: head.repo, Place: ciHeadPlace(at)}, names)
+	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, current, at)
 	answers := make(map[string]checkStateCI, len(proved))
 	needsRead := !recorded.RunsWhole
 	for _, p := range proved {

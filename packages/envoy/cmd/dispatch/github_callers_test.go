@@ -711,7 +711,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			reader := api.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			listed := checkRunListings.Load()
-			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4, mergebot.SnapshotChecks{}); err != nil {
+			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4); err != nil {
 				t.Fatalf("read the merge bot's results: %v", err)
 			}
 			if listings := checkRunListings.Load() - listed; listings != 0 {

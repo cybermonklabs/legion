@@ -792,15 +792,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
-// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
-// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
+// An issue with no Verification document answers no check and a nil reader. gate is the merge bot
+// gate's records of the listener's CI record: with it, a read at a commit answers each check CI
+// proves from the record there and lists no check run, and a read naming no commit takes those
+// records (deriveCIResults); nil for every other read, which lists the runs. The count
 // it answers is the number of heads the read selected for its checks CI proves, 0 where it has
 // none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
 // none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
 // document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
 // compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGateRecords, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -853,7 +854,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return issueCheckResults{}, nil, 0, err
 		}

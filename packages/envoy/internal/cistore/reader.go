@@ -125,6 +125,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
+	countRead(ctx, 0, 1)
 	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, false, nil
@@ -153,6 +154,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 // expires each.
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	// A Reader holds no store clock, so its scan's RecordWait runs on the process clock.
+	countRead(ctx, 1, 0)
 	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
@@ -165,6 +167,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	var earliest, latest time.Time
 	overflowed := false
 	for _, found := range scanned {
+		countRead(ctx, 0, 1)
 		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
@@ -204,6 +207,35 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	merged := MergeStates(states...)
 	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
 	return merged, true, nil
+}
+
+// ReadCount counts the requests a Reader makes on the bucket under a context that carries it
+// (WithReadCount): each watch of a head's keys and each get of a key, whatever it answered. The
+// merge gate writes the count of its read at a head in a log line, so the line shows what one read
+// of the record cost.
+type ReadCount struct {
+	watches, gets atomic.Int64
+}
+
+// Watches is the count of watches of a head's keys.
+func (c *ReadCount) Watches() int64 { return c.watches.Load() }
+
+// Gets is the count of gets of a key.
+func (c *ReadCount) Gets() int64 { return c.gets.Load() }
+
+type readCountKey struct{}
+
+// WithReadCount is ctx carrying a new ReadCount, which each read of a Reader under it adds to.
+func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
+	count := &ReadCount{}
+	return context.WithValue(ctx, readCountKey{}, count), count
+}
+
+func countRead(ctx context.Context, watches, gets int64) {
+	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
+		count.watches.Add(watches)
+		count.gets.Add(gets)
+	}
 }
 
 // bucketMaxAge is the bucket's MaxAge, 0 where it has none: read from the bucket's status at the

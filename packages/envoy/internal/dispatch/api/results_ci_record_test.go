@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -340,7 +339,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
-				if _, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number, mergebot.SnapshotChecks{Head: head}); err != nil {
+				if _, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
 					t.Fatalf("the gate's answer of %s at %s: %v", key, head, err)
 				}
 			}},

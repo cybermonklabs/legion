@@ -50,18 +50,18 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // check's words moved does not stand. Where a check names branches, the gate also uses the
 // ordinary read to place checks and fails a branch check if the requested head is not known
 // (gateResultsOf).
-// A check CI proves is answered at head from checks, the window snapshot's checks of that pull
-// request that the bot judged ready before it asked (mergebot.SnapshotChecks), and no check run is
-// listed at GitHub for it (ciSnapshotReads): a name the snapshot holds failed or running fails, a
-// strict success passes, and any other answer fails closed, as for a run that proves nothing. Three
-// cases the snapshot cannot stand in for fail closed too: a commit status that shares the check
-// run's name, which the snapshot's lists merge with it; head heading a pull request of the issue in
-// another repository, of which the snapshot holds no view; and checks of another head than head.
-// The ordinary read, which names no commit, lists as the routes do, and where it holds the pull
-// request as a subject of a check, its answer there decides the check (gateResultsOf).
+// A check CI proves is answered at head from the listener's CI record of each of the issue's pull
+// requests there, through the reader the check-state settler reads (readCIRecordedHead), by the one
+// selection the results routes and the settler apply (readCIRecordsAt), and no check run is listed
+// at GitHub for it: a run of another App than the one the CI checks map gives the name proves
+// nothing, and a name the map renames is read through its entry. A record that is missing, not
+// whole, or lacks a needed suite's facts reads no pass (record_undecided), and the results stay
+// read; only a failed read of the bucket is a read that failed. The ordinary read, which names no
+// commit, lists as the routes do and takes the records the read at head read, and where it holds
+// the pull request as a subject of a check, its answer there decides the check (gateResultsOf).
 // CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
 // a listing read lists once. A read that fails after the read at head answers them alone with its
-// error, since a listing read had listed them by then.
+// error, since the read at head had selected them by then.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
@@ -71,18 +71,19 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // branches name parts.
 // A missing issue, invalid head or failed plan, step, carry or check read returns an error,
 // which the bot takes as facts not read.
-func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil)
+	gate := &ciGateRecords{records: map[ciHeadKey]ciGateRecord{}}
+	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -91,13 +92,14 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 }
 
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
-// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
+// CIHeads; gate holds the records that read read, which the ordinary read takes. ResultsAt answers
+// each error of it with CIHeads alone, whatever the error return here answered beside it, so no
+// return here has to carry the heads or keep a fact out of a failed read.
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, gate *ciGateRecords) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", gate, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}
@@ -245,8 +247,8 @@ type gateHead struct {
 // are not read (Read false), and Failing names the check too. The bot leaves such a pull request
 // out of its group either way, but the window must not take a failed read for the bot's refusal:
 // a lower pull request that conflicts with it is then not judged rather than free (spec R12).
-// A check the window's snapshot could not decide at head (snapshot_undecided,
-// passStandsReasonSnapshotUndecided) is unknown and fails, but no read failed, so the results stay
+// A check the gate's read of the listener's record could not decide at head (record_undecided,
+// passStandsReasonRecordUndecided) is unknown and fails, but no read failed, so the results stay
 // read.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
