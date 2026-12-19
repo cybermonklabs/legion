@@ -95,9 +95,8 @@ export function WorkspaceEmptyLine({
 }
 
 /** The row in hand while a reader drags one, portalled to `body` so no box of the list clips it.
- *  It stands above the Open agents sheet it may be dragged in (`z-50`, the highest layer any
- *  panel of the page takes), in the layer a reference's hover card takes (`z-[60]`), which no
- *  drag brings up. */
+ *  It stands above the Open agents sheet it may be dragged in (`z-50`), in the layer a
+ *  reference's hover card takes (`z-[60]`), which no drag brings up. */
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
@@ -529,10 +528,10 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
-        {/* A modal sheet stands with its backdrop above every panel and float of the page
-            (`z-50`, the highest layer any takes), so none of them - the selection bar, the status
-            corner, the chord indicator - is drawn over the backdrop or can be pressed while the
-            sheet is open. */}
+        {/* A modal sheet stands with its backdrop over the page, so nothing of the page can be
+            pressed while it is open: `z-50` is above the selection bar (`z-30`) and the chord
+            indicator (`z-40`), and the status corner, which takes `z-50` too, comes before the
+            sheet in the document, so the sheet is drawn over it. */}
         <div
           aria-hidden="true"
           className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}

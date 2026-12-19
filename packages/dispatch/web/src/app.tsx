@@ -1188,11 +1188,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
-            {/* A modal drawer stands with its backdrop above every panel and float of the page
-                (`z-50`, the highest layer any takes): the drawer comes before `<main>` in the
-                document, so at an equal layer what the page holds - Details, the selection bar,
-                the status corner - would be drawn over the backdrop and the drawer, and could be
-                pressed while the drawer is open. */}
+            {/* A modal drawer stands with its backdrop over the page, so nothing of the page can
+                be pressed while it is open. It comes before `<main>` in the document, so at an
+                equal layer what `<main>` holds would be drawn over it: `z-50` is above Details
+                (`z-40`) and the selection bar (`z-30`). The status corner takes `z-50` too, and
+                comes before the drawer, so the drawer is drawn over it. */}
             <div
               aria-hidden="true"
               className={`fixed inset-0 z-50 ${backdrop50}`}
