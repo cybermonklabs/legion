@@ -29,8 +29,8 @@ const RereadLine = "supervise: the claim was read again from the store after a r
 // "daemon restart", "restart question" or "unanswered prompt"); the claim is the machine logger's
 // own attribute. Such a task waits for its own result, and goes out again when none comes within
 // the bound (ResentInDoubtLine). It is exported for the reason RereadLine is: a production check
-// reads it whole, and counts it, by its event, to tell a rebuild that found no doubt from a doubt
-// its result ended.
+// reads it whole, and counts it to tell a rebuild that found no doubt from a doubt its result
+// ended.
 const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
 
 // ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),

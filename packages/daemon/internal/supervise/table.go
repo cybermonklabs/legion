@@ -2374,12 +2374,15 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	m.helloDuringSend = false
 	p := m.claim.Pending
 	unanswered := p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
-	if unanswered {
+	// A confirmation a turn took while the send was out is kept, in doubt, and is that turn's: no
+	// later turn needs taking for the prompt, so the mark is set only for a send no turn took.
+	kept := unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
+	if unanswered && !kept {
 		m.unansweredPrompt = r.DeliveryID
 	}
 	untold, cleared, handshakeMoved := false, false, false
 	switch {
-	case unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult():
+	case kept:
 		m.doubtConfirmation(p.ID, doubtEventUnanswered)
 	case !m.awaitsResult():
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
@@ -2392,6 +2395,15 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
 	outcome := m.agentRefusalOutcome(ctx, sendOutcome(r.Err))
+	switch outcome {
+	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised:
+		// The agent itself answered the task's prompt, refusing it; the shim fans its answer to an
+		// earlier prompt of the same id out to a re-send rather than writing the prompt again, so
+		// no prompt of the task is to run, and no later turn is taken for one.
+		if m.unansweredPrompt == r.DeliveryID {
+			m.unansweredPrompt = ""
+		}
+	}
 	level, msg := slog.LevelWarn, "supervise: the agent refused the prompt"
 	args := []any{"delivery", r.DeliveryID}
 	switch outcome {

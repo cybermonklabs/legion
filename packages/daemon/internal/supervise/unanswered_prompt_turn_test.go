@@ -162,3 +162,84 @@ func TestAnUnansweredPromptsTurnThatWasNotItsOwnSendsTheTaskAgainAfterTheBound(t
 		t.Fatalf("prompts after the bound = %+v, want the task sent once more under its id", prompts)
 	}
 }
+
+// The agent's own refusal of a re-send of the task ends what an unanswered prompt stood for: the
+// shim answers a second prompt of the same delivery id with Oh My Pi's answer to the first, so a
+// busy or refused answer says no prompt of the task is to run. A turn that starts after it,
+// naming no prompt, is the agent's own. The control is the same re-send failing before its prompt
+// is written, which says nothing of the first prompt: its late turn is still the task's.
+func TestTheAgentsRefusalOfAReSendEndsWhatAnUnansweredPromptStoodFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		resend error
+		entry  int64
+	}{
+		{name: "the agent answers the re-send busy", resend: busyRefusal(), entry: 1},
+		{name: "the re-send fails before its prompt is written", resend: errBoom, entry: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := adoptingHarness(t)
+			servingEntryOne(t, h)
+
+			h.conn.FailPrompt(unansweredFrame)
+			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+			task := h.pending()
+			// The sweep's re-send, with the agent not streaming, so the send is made.
+			h.conn.FailPrompt(tc.resend)
+			h.observe(runtime.Alive)
+			h.conn.FailPrompt(nil)
+			if prompts := h.prompts(); len(prompts) < 3 || prompts[len(prompts)-1].DeliveryID != task.ID {
+				t.Fatalf("prompts = %+v, want the sweep's re-send of %s", prompts, task.ID)
+			}
+
+			h.mustQuiet(StreamTurnStart{Claim: testToken})
+			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
+				t.Fatalf("in the turn after the re-send the claim serves entry %d, want %d", entry, tc.entry)
+			}
+		})
+	}
+}
+
+// A confirmation an unanswered send kept, in doubt, belongs to the turn that took it while the
+// send was out. When the bound then passes with no result, the task is taken back, and a later
+// turn that names no prompt is not taken for the task again on the strength of that first send:
+// the bound has shown no result came of it.
+func TestAKeptConfirmationTheBoundTakesBackLeavesNoMarkForALaterTurn(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
+	waitFor(t, "entry 1's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	handle(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
+	handle(StreamTurnEnd{Claim: testToken})
+	h.m.Wait()
+
+	h.conn.FailPrompt(unansweredFrame)
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+	waitFor(t, "entry 2's adoption", gated.entered)
+	task := h.pending()
+	handle(StreamTurnStart{Claim: testToken})
+	gated.release <- struct{}{}
+	h.m.Wait()
+	h.conn.FailPrompt(nil)
+	handle(StreamTurnEnd{Claim: testToken})
+	h.m.Wait()
+
+	// The bound passes with the agent in a turn the daemon has not seen start, which holds the
+	// task's re-send, and that turn's own start then arrives.
+	h.conn.SetStreaming(true)
+	h.advance(testRPC)
+	h.m.Wait()
+	if lines := h.logs.lines(ResentInDoubtLine, task.ID); len(lines) != 1 {
+		t.Fatalf("lines of the bound's take-back = %v, want one", lines)
+	}
+	handle(StreamTurnStart{Claim: testToken})
+	h.m.Wait()
+	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+		t.Fatalf("doubt lines naming the unanswered prompt = %v, want only the kept confirmation's", lines)
+	}
+}
