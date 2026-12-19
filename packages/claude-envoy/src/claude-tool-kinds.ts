@@ -30,7 +30,7 @@ import type {
 
 /** Claude Code's built-in tools by kind; every other tool, `ToolSearch` and an MCP server's among
  *  them, is `other`. `TodoWrite` keeps the list where `CLAUDE_CODE_ENABLE_TASKS=0`, the task tools
- *  everywhere else. */
+ *  everywhere else. `SendMessage` acts on a subagent, which it resumes where it had ended. */
 const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   Agent: "subagent",
   AskUserQuestion: "question",
@@ -41,6 +41,7 @@ const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   MultiEdit: "edit",
   NotebookEdit: "edit",
   Read: "read",
+  SendMessage: "subagent",
   Task: "subagent",
   TaskCreate: "plan",
   TaskGet: "plan",
@@ -52,9 +53,9 @@ const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   Write: "edit",
 }
 
-/** The tools that start a subagent. */
+/** The tools that start a subagent: of the `subagent` kind, `SendMessage` starts none. */
 export function isClaudeSubagentTool(name: string | undefined): boolean {
-  return name !== undefined && Object.hasOwn(KINDS, name) && KINDS[name] === "subagent"
+  return name === "Agent" || name === "Task"
 }
 
 /** The tool whose call starts a watch that runs on in the background: Claude Code answers it at
@@ -284,6 +285,8 @@ export function claudeCallFields(
         ],
       })
     }
+    case "SendMessage":
+      return titled(firstLine(input["summary"]) ?? firstLine(input["message"]))
     case "AskUserQuestion": {
       const asked = Array.isArray(input["questions"]) ? input["questions"] : []
       const view = agentStreamQuestionView(asked.flatMap((value) => questionOf(value) ?? []))
@@ -319,9 +322,10 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
 /**
  * What only a result's record says (Claude Code's `toolUseResult` on the result's row), by the kind
  * of the call it answers: an edit's applied hunks (`structuredPatch` of `filePath`), and the child a
- * subagent call started (`agentId`). Claude Code 2.1.310 records no exit code for a `Bash` result,
- * so an execute result has no view. A to-do update's whole list is the session's
- * (`ClaudeSessionRecords`), never the row's.
+ * subagent call started (`agentId`). A `SendMessage` lists the child it resumed only where the
+ * session started that child, which the session's records know (`ClaudeSessionRecords`). Claude
+ * Code 2.1.310 records no exit code for a `Bash` result, so an execute result has no view. A to-do
+ * update's whole list is the session's (`ClaudeSessionRecords`), never the row's.
  */
 export function claudeResultView(
   toolName: string | undefined,
@@ -339,7 +343,7 @@ export function claudeResultView(
       return diff === undefined ? undefined : { diff, kind: "edit" }
     }
     case "subagent": {
-      const agentId = stringOf(record["agentId"])
+      const agentId = isClaudeSubagentTool(toolName) ? stringOf(record["agentId"]) : undefined
       return agentId === undefined ? undefined : agentStreamChildrenView([agentId])
     }
     default:

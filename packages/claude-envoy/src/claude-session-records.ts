@@ -3,10 +3,11 @@
 // start and end, and the bytes of the images its rows hold. Read from the session's transcript as
 // the follower reads it, Claude Code's task store, and each subagent's files beside the transcript.
 import { open } from "node:fs/promises"
-import type {
-  AgentStreamHistoryPage,
-  AgentStreamToolResultView,
-  AgentStreamToolStatus,
+import {
+  type AgentStreamHistoryPage,
+  type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  agentStreamChildrenView,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -286,11 +287,18 @@ export class ClaudeSessionRecords {
 
   /** The status of the result of the call `toolCallId` that started work, a subagent or a job, as
    *  the session's work says it (`AgentWork`'s `callStatus`), and when that work ended; undefined
-   *  for any other call, whose result's own row says how it ended. */
+   *  for any other call, whose result's own row says how it ended. A child a later call resumed
+   *  runs as that call's work, so its end since is no end of this call's. */
   resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
     const status = this.#work.callStatus(toolCallId)
     if (status === undefined) return undefined
-    const endedAt = this.#work.state(this.#subagents.childOf(toolCallId) ?? toolCallId)?.endedAt
+    const child = this.#subagents.childOf(toolCallId)
+    const runsUnder =
+      child === undefined
+        ? toolCallId
+        : (this.#work.children().find(({ id }) => id === child)?.toolCallId ?? toolCallId)
+    const endedAt =
+      runsUnder === toolCallId ? this.#work.state(child ?? toolCallId)?.endedAt : undefined
     return endedAt === undefined ? { status } : { endedAt, status }
   }
 
@@ -364,6 +372,9 @@ export class ClaudeSessionRecords {
     const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
     if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
     this.#taskStopped(call, failed, at)
+    if (call.name === "SendMessage" && !failed) {
+      this.#resumed(toolCallId, record?.["resumedAgentId"], at)
+    }
     const created = taskId(fieldsOf(record?.["task"])?.["id"])
     this.#taskResult(
       call,
@@ -376,6 +387,21 @@ export class ClaudeSessionRecords {
     if (call.name === "TaskCreate") {
       for (const claim of this.#waitingCreates.splice(0)) this.#readStore(claim)
     }
+  }
+
+  /** The result of the `SendMessage` call `toolCallId`, at `at`, resumed the agent its record names
+   *  (`resumedAgentId`): where the session started that child, the call lists it and runs it
+   *  (`ClaudeSubagents`' `resumed`). */
+  #resumed(toolCallId: string, agentId: unknown, at: number | undefined): void {
+    const child = this.#subagents.sessionChild(agentId)
+    if (child === undefined) return
+    rememberBoundedEntry(
+      this.#resultViews,
+      toolCallId,
+      agentStreamChildrenView([child]),
+      RECORDS_MAX,
+    )
+    this.#subagents.resumed(child, toolCallId, at)
   }
 
   /** The call `toolCallId` started a job at `at`, the session's or the child `owner`'s, which its

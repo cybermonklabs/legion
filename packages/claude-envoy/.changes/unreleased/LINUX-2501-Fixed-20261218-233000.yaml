@@ -28,6 +28,9 @@ body: |-
   subagent a message, reads running, and its call in progress, through each notification that says
   it waits, where that notification, its final response and its meta file's `finished` drew it
   "completed" and dropped it from the pinned bar; the work it does after a final response is drawn.
+  A background subagent a `SendMessage` call resumes after it finished now runs again as that
+  call's work, which its card lists, and its later rows are drawn; the call that started it keeps
+  its first end.
   A subagent run in the foreground ends with its call's result. Each background call of a
   subagent's own, and a `Bash` or `Monitor` of the session's own, reads in progress until the notice
   that ends it, a `TaskStop` call that names its task, for which Claude Code writes no notice, or

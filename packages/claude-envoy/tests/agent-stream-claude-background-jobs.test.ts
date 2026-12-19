@@ -43,7 +43,7 @@ const STOP_B = "toolu_01WHsMkEcX2qde2mxoZpNhx1"
 /** Case c: the session starts a subagent in the background, which runs `sleep 633` with
  *  `run_in_background`, stops it with `TaskStop` and replies; the session is told it finished. */
 const SESSION_C = "c3f3e415-fbb2-4a71-8dcb-9bc21510d4e4"
-const AGENT_C = "a3785c83e2b21c008"
+const CHILD_C = "a3785c83e2b21c008"
 const LAUNCH_C = "toolu_01CAFxM82zCe89PbcnAsKzVR"
 const COMMAND_C = "toolu_01UhCDiQR2wqBk7K49aFUVAc"
 const STOP_C = "toolu_01Srb8FP1YGx4y7LzFUNzppy"
@@ -255,14 +255,14 @@ async function caseC(childRows: readonly Row[]) {
   const launched = rows.findIndex(resultRow(LAUNCH_C))
   const started = childRows.findIndex(resultRow(COMMAND_C))
   const watching = await watched(SESSION_C)
-  const childFile = join(watching.subagents, `agent-${AGENT_C}.jsonl`)
+  const childFile = join(watching.subagents, `agent-${CHILD_C}.jsonl`)
   await writeFile(
-    join(watching.subagents, `agent-${AGENT_C}.meta.json`),
-    await readFile(caseFile("case-c", SESSION_C, `${AGENT_C}.meta.json`)),
+    join(watching.subagents, `agent-${CHILD_C}.meta.json`),
+    await readFile(caseFile("case-c", SESSION_C, `${CHILD_C}.meta.json`)),
   )
   await writeFile(childFile, jsonl(childRows.slice(0, started + 1)))
   watching.fed(...rows.slice(0, launched + 1))
-  const child = () => watching.lists.at(-1)?.find(({ id }) => id === AGENT_C)
+  const child = () => watching.lists.at(-1)?.find(({ id }) => id === CHILD_C)
   return { ...watching, child, childFile, launched, rows }
 }
 
@@ -272,7 +272,7 @@ async function caseC(childRows: readonly Row[]) {
 // subagent's end does not change. Claude Code then tells the session that the subagent
 // "finished", which alone ends it: its final response does not.
 test("from a fixture of user, assistant and queue-operation rows, a background subagent's TaskStop ends the command its result's words named as incomplete, and the subagent runs past its final response until Claude Code says it finished", async () => {
-  const childRows = await recordedRows(caseFile("case-c", SESSION_C, `${AGENT_C}.jsonl`))
+  const childRows = await recordedRows(caseFile("case-c", SESSION_C, `${CHILD_C}.jsonl`))
   const stopped = childRows.findIndex(resultRow(STOP_C))
   const { child, childFile, fed, launched, records, rows } = await caseC(childRows)
   try {
@@ -325,7 +325,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
 // the `TaskStop` that names the task finds no command: the command stays tied to the subagent, and
 // ends as Claude Code's notification ends the subagent.
 test("from a fixture of user, assistant and queue-operation rows whose start words are changed, a background subagent's command stays in progress past its TaskStop and ends with the subagent", async () => {
-  const recorded = await recordedRows(caseFile("case-c", SESSION_C, `${AGENT_C}.jsonl`))
+  const recorded = await recordedRows(caseFile("case-c", SESSION_C, `${CHILD_C}.jsonl`))
   const childRows = recorded.map((row) =>
     resultRow(COMMAND_C)(row)
       ? {
@@ -392,7 +392,7 @@ const launchedWords = (agentId: string): string =>
 // one that says it finished ends it. Case c's command is changed into such a call, its `TaskStop`
 // call into the first notice, and a second notice follows the subagent's reply.
 test("a background subagent's own Agent call run in the background reads in progress through the notice among the subagent's rows that says its task waits, until the one that says it finished", async () => {
-  const recorded = await recordedRows(caseFile("case-c", SESSION_C, `${AGENT_C}.jsonl`))
+  const recorded = await recordedRows(caseFile("case-c", SESSION_C, `${CHILD_C}.jsonl`))
   const grandchild = "a0123456789abcdef"
   /** `row` made the notice Claude Code hands the subagent of its own subagent's stop. */
   const notice = (row: Row, summary: string): Row => ({
@@ -490,6 +490,26 @@ test("a background subagent's own Agent call run in the background reads in prog
       status: "completed",
     })
     expect(child()?.state).toBe("running")
+
+    // A message can resume a finished subagent, and Claude Code then says again that it waits.
+    const finishedRow = childRows[finished] ?? {}
+    await appendFile(
+      childFile,
+      jsonl([
+        notice(
+          {
+            ...finishedRow,
+            timestamp: new Date(timeOfRow(finishedRow) + 1_000).toISOString(),
+            uuid: "grandchild-waiting-again",
+          },
+          'Agent "grandchild" is waiting on its own background work',
+        ),
+      ]),
+    )
+    await waitFor(
+      async () => records.resultStatus(COMMAND_C)?.status === "in_progress",
+      "the later notice that the subagent's own subagent waits",
+    )
   } finally {
     records.stop()
   }

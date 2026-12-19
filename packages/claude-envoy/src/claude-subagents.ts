@@ -133,8 +133,12 @@ export interface ClaudeChild {
   /** Whether the child's file is still on its first read, from the moment the child is linked. */
   reading: boolean
   /** The bytes the child's file held when a record of Claude Code's ended the child: those are
-   *  its rows, read through, and a row written after them is not read. Undefined while it runs. */
+   *  its rows, read through, and a row written after them is not read, until a record resumes the
+   *  child (`resumed`). Undefined while it runs. */
   closedAt: number | undefined
+  /** Where the next line of the child's file to read starts, at or after: every line before it
+   *  was read, so a follower made again reads none of them twice. */
+  next: number
 }
 
 export function timeOf(value: unknown): number | undefined {
@@ -311,8 +315,9 @@ export interface ClaudeSubagentsOptions {
  * its activity, calls and outcome, and each row it writes runs it again. Only Claude Code's own
  * records end it: a child it runs in the background ends with its task notification
  * (`notified`), and one it runs in the foreground with its call's result (`result`), never with
- * its final response. Past the most a `subagents` frame lists, the work forgets a child, and a
- * later record of it finds it no more.
+ * its final response. A call that resumes an ended child (`resumed`) runs its next run as that
+ * call's work. Past the most a `subagents` frame lists, the work forgets a child, and a later
+ * record of it finds it no more.
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
@@ -406,9 +411,35 @@ export class ClaudeSubagents {
     return id
   }
 
-  /** The child the subagent call `toolCallId` started, where the records know it. */
+  /** The child the subagent call `toolCallId` started or resumed, where the records know it. */
   childOf(toolCallId: string): string | undefined {
     return this.#callChildren.get(toolCallId)
+  }
+
+  /** The child the agent id `value` names, where this session started it, kept or forgotten. */
+  sessionChild(value: unknown): string | undefined {
+    const id = stringOf(value)
+    return id !== undefined && AGENT_ID.test(id) && this.#options.work.linked(id) ? id : undefined
+  }
+
+  /**
+   * The call `toolCallId` resumed the child `id` at `at`, as Claude Code's `SendMessage` resumes a
+   * background agent that had finished: the child's next run is that call's work
+   * (`AgentWork`'s `resumed`), and its file is read again from the first row not read before its
+   * end, since the rows of that run follow the end's bound.
+   */
+  resumed(id: string, toolCallId: string, at: number | undefined): void {
+    rememberBoundedEntry(this.#callChildren, toolCallId, id, RECORDS_MAX)
+    if (!this.#options.work.resumed(id, toolCallId, at)) return
+    const child = this.#options.work.facts(id)
+    if (child !== undefined) {
+      child.closedAt = undefined
+      child.follower?.stop()
+      child.follower = undefined
+      child.reading = false
+      this.#follow(child)
+    }
+    this.#options.changed()
   }
 
   /**
@@ -544,6 +575,7 @@ export class ClaudeSubagents {
         id: agentId,
         lastText: undefined,
         live,
+        next: 0,
         reading: false,
         recent: [],
         seen: new Set(),
@@ -569,8 +601,9 @@ export class ClaudeSubagents {
     this.#unfollow(child)
   }
 
-  /** Follows the child's file. The bytes it holds when the child is linked are its rows so far;
-   *  a row written after them reached this process while it watched. */
+  /** Follows the child's file from the first line not read before. The bytes it holds as it is
+   *  followed are its rows so far; a row written after them reached this process while it
+   *  watched. */
   #follow(child: ClaudeChild): void {
     const directory = this.#directory
     if (child.follower !== undefined || child.reading || directory === undefined || this.#stopped) {
@@ -584,13 +617,21 @@ export class ClaudeSubagents {
         () => 0,
       )
       .then((held) => {
-        if (this.#stopped || this.#options.work.facts(child.id) !== child) return
+        if (
+          this.#stopped ||
+          this.#options.work.facts(child.id) !== child ||
+          child.follower !== undefined
+        ) {
+          return
+        }
         const follower = followTranscript(
           path,
           (line, at) => {
-            if (at.start < (child.closedAt ?? Number.POSITIVE_INFINITY)) {
-              this.#childLine(child, line, at.start >= held)
+            if (at.start < child.next || at.start >= (child.closedAt ?? Number.POSITIVE_INFINITY)) {
+              return
             }
+            child.next = at.start + 1
+            this.#childLine(child, line, at.start >= held)
           },
           { name: "Claude Code subagent", warn: this.#options.warn },
         )
@@ -619,7 +660,7 @@ export class ClaudeSubagents {
     const follower = child.follower
     if (follower === undefined || child.reading) return
     void follower.read().then(() => {
-      if (child.follower !== follower) return
+      if (child.follower !== follower || child.closedAt === undefined) return
       follower.stop()
       child.follower = undefined
     })

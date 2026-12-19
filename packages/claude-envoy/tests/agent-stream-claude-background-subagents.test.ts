@@ -7,7 +7,7 @@
  * `./fixtures/claude-2.1.310-taskstop`).
  */
 import { expect, test } from "bun:test"
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type {
   AgentStreamFrame,
@@ -16,7 +16,7 @@ import type {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock } from "../hooks/mod-protocol"
-import { firstLine } from "../src/claude-tool-kinds"
+import { claudeCallFields, firstLine } from "../src/claude-tool-kinds"
 import {
   BACKGROUND_AGENT,
   BACKGROUND_CALL,
@@ -985,6 +985,168 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       endedAt: timeOfRow(childRows[stopped]),
       status: "incomplete",
     })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+/**
+ * Case e of the Claude Code 2.1.310 runs (`./fixtures/claude-2.1.310-taskstop/case-e`), whose
+ * fixture holds only user, assistant and queue-operation rows and the subagent's meta file: the
+ * session starts a subagent in the background, Claude Code says it finished, a `SendMessage` call
+ * resumes it, it replies again, and Claude Code says it finished again under that call.
+ */
+const RESUMED = join(import.meta.dir, "fixtures", "claude-2.1.310-taskstop", "case-e")
+const RESUMED_SESSION = "96f664a8-8bc1-4d73-a66d-8f7d6559f469"
+const CHILD_E = "a3159317870bd0f67"
+const STARTED_E = "toolu_01UALcBydfDBQtqx65tAWeDm"
+const RESUME_E = "toolu_01PpAE8Z3nszB2Ex9iMXnf1c"
+
+/** What the frames say of case e's subagent under its two calls once Claude Code ended it again. */
+function expectResumedEnd(frames: readonly AgentStreamFrame[], resumedRows: readonly Row[]) {
+  expect(subagentsOf(frames)).toMatchObject([
+    { id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
+  ])
+  const results = toolResults(frames)
+  expect(results.get(STARTED_E)).toMatchObject({
+    status: "completed",
+    view: { children: [CHILD_E], kind: "subagent" },
+  })
+  expect(results.get(STARTED_E)?.view).not.toHaveProperty("omitted")
+  const call = blocks(
+    resumedRows.find((row) => blocks(row).some((block) => block["id"] === RESUME_E)) ?? {},
+  ).find((block) => block["id"] === RESUME_E)
+  expect(claudeCallFields("SendMessage", call?.["input"])).toEqual({
+    kind: "subagent",
+    title: "ask child-e for DONE-2",
+  })
+  expect(results.get(RESUME_E)).toMatchObject({
+    status: "completed",
+    view: { children: [CHILD_E], kind: "subagent" },
+  })
+}
+
+test("from a fixture of user, assistant and queue-operation rows, a background subagent a SendMessage call resumed after it finished runs again as that call's work, and ends again with the notification that names that call", async () => {
+  const { childRows, configDir, launch, live, notify, replay, rows } = await recordedSession(
+    RESUMED,
+    RESUMED_SESSION,
+    CHILD_E,
+  )
+  const childFile = childFileOf(configDir, RESUMED_SESSION, CHILD_E, ".jsonl")
+  const resumedRow = rows.findIndex((row) =>
+    blocks(row).some((block) => block["tool_use_id"] === RESUME_E),
+  )
+  const firstNotice = rows.findIndex(
+    (row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
+  )
+  const secondNotice = rows.findIndex(
+    (row, index) =>
+      index > firstNotice && (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
+  )
+  const secondRun = childRows.findIndex((row) => row["isMeta"] === true)
+  const child = () => subagentsOf(live.frames(RESUMED_SESSION))[0]
+  try {
+    await writeFile(
+      childFileOf(configDir, RESUMED_SESSION, CHILD_E, ".meta.json"),
+      await readFile(childFileOf(RESUMED, RESUMED_SESSION, CHILD_E, ".meta.json")),
+    )
+    await writeFile(childFile, jsonl(childRows.slice(0, secondRun)))
+    await launch()
+    const launched = rows.findIndex((row) =>
+      blocks(row).some((block) => block["tool_use_id"] === STARTED_E),
+    )
+    await notify(...rows.slice(launched + 1, firstNotice + 1))
+    await waitFor(async () => child()?.state === "completed", "the first notification")
+    let shown = await replay()
+    expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
+
+    // Claude Code writes the resumed run's first row before the result of the call that resumed it.
+    await appendFile(childFile, jsonl([childRows[secondRun] ?? {}]))
+    const resumed = rows[resumedRow]
+    live.mod.push({
+      at: Date.parse(String(resumed?.["timestamp"])),
+      door: "tool-result",
+      kind: "append",
+      message: {
+        content: (resumed?.["message"] as Row | undefined)?.["content"] as ModContentBlock[],
+        role: "user",
+        type: "user",
+      },
+      origin: { kind: "tool", tool: "SendMessage" },
+      uuid: String(resumed?.["uuid"]),
+    })
+    await appendFile(
+      join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`),
+      jsonl(rows.slice(firstNotice + 1, resumedRow + 1)),
+    )
+    await appendFile(childFile, jsonl(childRows.slice(secondRun + 1)))
+    await waitFor(async () => child()?.activity === "DONE-2", "the resumed run's reply")
+    shown = await replay()
+    expect(subagentsOf(shown.frames)).toMatchObject([
+      { id: CHILD_E, state: "running", toolCallId: RESUME_E },
+    ])
+    expect(toolResults(shown.frames).get(RESUME_E)?.status).toBe("in_progress")
+    expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
+
+    await notify(...rows.slice(resumedRow + 1, secondNotice + 1))
+    await waitFor(async () => child()?.state === "completed", "the second notification")
+    shown = await replay()
+    expectResumedEnd(shown.frames, rows)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+/** The view of case e's files, read whole by a runner started after they were written, with the
+ *  resume's record changed by `change`. */
+async function resumedTakenUp(change: (row: Row) => Row = (row) => row) {
+  const configDir = temp()
+  await cp(RESUMED, configDir, { recursive: true })
+  const transcript = join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`)
+  await writeFile(transcript, jsonl((await recordedRows(transcript)).map(change)))
+  const live = running(undefined, RESUMED_SESSION, {
+    transcript: { configDir, sessionId: RESUMED_SESSION },
+  })
+  await live.control(RESUMED_SESSION, watchRequest)
+  let replies = 0
+  const replay = () => replayNaming(live, `_INBOX.resumed-${replies++}`, RESUMED_SESSION)
+  return { live, replay }
+}
+
+test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its two runs ended, each under its own call", async () => {
+  const { live, replay } = await resumedTakenUp()
+  try {
+    await waitFor(
+      async () => subagentsOf((await replay()).frames)[0]?.outcome === "DONE-2",
+      "the subagent's second run read",
+    )
+    expect(subagentsOf((await replay()).frames)).toMatchObject([
+      { id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("from a fixture of user, assistant and queue-operation rows, a SendMessage whose record names an agent this session did not start resumes nothing", async () => {
+  const other = "a0000000000000000"
+  const { live, replay } = await resumedTakenUp((row) => {
+    const record = row["toolUseResult"] as Row | undefined
+    return record?.["resumedAgentId"] === undefined
+      ? row
+      : { ...row, toolUseResult: { ...record, resumedAgentId: other, revivedAgentId: other } }
+  })
+  try {
+    await waitFor(
+      async () => subagentsOf((await replay()).frames)[0]?.activity === "DONE-2",
+      "the subagent's rows read",
+    )
+    expect(subagentsOf((await replay()).frames)).toMatchObject([
+      { id: CHILD_E, toolCallId: STARTED_E },
+    ])
   } finally {
     live.runner.stop()
     live.mod.close()
