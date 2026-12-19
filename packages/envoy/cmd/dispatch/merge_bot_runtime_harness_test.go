@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -452,9 +453,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		_, _ = w.Write(answer)
 	}})
 	h.workerURL = proxy.URL
-	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	flags = append(flags, h.overlayFlags("server")...)
-	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", h.origin.Git(t, h.root, "rev-parse", "HEAD"), serverTag)
+	command.Flags = append(command.Flags, h.overlayFlags("server")...)
+	h.binary = cmdtest.BuildCommand(t, command)
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
 	// is written: the cases run beside other tests, and a start that then waited for a slot could
 	// let the claim come due before the server's startup step, whose empty window snapshot would
@@ -634,11 +635,8 @@ func (h *mergeBotRuntime) listings() int {
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
-	// Match the JSON-decoded webhook objects the listener's normalizer receives.
-	var decoded map[string]any
-	if err := json.Unmarshal(runtimeJSON(h.t, body), &decoded); err != nil {
-		h.t.Fatal(err)
-	}
+	// Decode the body's bytes as the listener's webhook route decodes a delivery.
+	decoded := contractstest.Github(h.t, event, runtimeJSON(h.t, body))
 	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: decoded}, "@legion")
 	if len(envelopes) == 0 {
 		h.t.Fatalf("no envelopes for %s", event)

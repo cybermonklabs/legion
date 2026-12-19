@@ -40,6 +40,11 @@ Change the source and regenerate; never edit these by hand.
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
+- `scripts/gen-go.ts` also renders `schemas/github-payload.schema.json` into
+  `src/github-payload.generated.ts` and Envoy's `internal/contracts/payload_author_generated.go`.
+  The generated `GithubTextAuthor` supplies the `author` and `author_association` members of
+  normalized comment, review, issue and pull-request payloads, including their fan-out copies.
+
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 
@@ -67,6 +72,29 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Webhook fixtures
+
+Envoy's `scripts/fixtures/github/recorded/` holds scrubbed upstream examples and real App captures.
+`SOURCES.md` beside them records the provenance of every payload in one entry each; no sidecar
+note stays in that directory.
+The coverage check requires each payload's own provenance and the scrub command it records.
+Envoy's `scripts/fixtures/github/actions/<event>.json` files retain the known actions from the
+pinned upstream schema directories,
+so deleting a payload and its golden cannot remove an action from the coverage inventory.
+Runtime wildcard mappers still accept actions GitHub adds later.
+
+From `packages/envoy`, run
+`go test -run '^(TestGithubEnvelopeGoldens|TestSlackEnvelopeGoldens)$' ./internal/contracts/ -update`
+to regenerate normalized outputs.
+GitHub goldens under `fixtures/github-envelopes/recorded/` preserve every envelope in publish order
+and the actual CI observation output.
+The top-level goldens retain the daemon's single-envelope replay contract, with deterministic
+consumer scenarios built from the recorded examples.
+Slack goldens under `fixtures/slack-envelopes/` replay the authoritative Events API examples in
+Envoy's `scripts/fixtures/slack/`.
+`SOURCES.md` records `event_callback.json`; `url_verification.json.source.md` records
+`url_verification.json`.
 
 ## Native envelope and refusal readers
 
