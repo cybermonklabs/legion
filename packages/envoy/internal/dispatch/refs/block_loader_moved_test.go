@@ -117,9 +117,9 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 // links come from the blocks of a document that moved and of one that did not, resolve to the
 // same nodes, compared as JSON, through nodeRegistry and through nodeRegistry with main's block
 // loader in place of this build's (main2847aebbBlocks, which sends main's frozen block statements,
-// refstest.Main2847aebbClosure). The references read
-// (Closure) resolves no block, since it names a link at a block, or from one, by the block's
-// document or item, so this read is where a change of the block loader shows.
+// refstest.Main2847aebbClosure). In the issue-references read (Closure), the block_refs arm names
+// a link from a document block by its document, so a moved-document block is not itself resolved
+// through that arm. This edge read resolves the block itself.
 //
 // It is not vacuous: the rows name a block of the moved document, which main's loader drops,
 // since the list names the document's old ref_key alone, and a block of the other, which it

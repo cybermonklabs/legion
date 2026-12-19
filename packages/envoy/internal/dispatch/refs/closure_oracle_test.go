@@ -61,10 +61,10 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // the issue, the ask or the message loader taken out, the comparison fails. Its control: main's in
 // statement with its test that a link read by a range ends at a current block of the issue's
 // content taken out, which then answers the links into the blocks no row holds, fails the
-// comparison with main on the shapes. The read resolves no block node - it names a link at a
-// block, or from one, by the block's document or item - so main's block loader, which
-// main2847aebbRegistry holds, is never called here; TestTheEdgeReadResolvesBlocksAsMain2847aebb
-// holds the block loader to main's on the read that calls it.
+// comparison with main on the shapes. The issue-references read's block_refs arm names a link
+// from a document block by its document, so a moved-document block is not itself resolved through
+// that arm. TestTheEdgeReadResolvesBlocksAsMain2847aebb holds the block loader to main's on an
+// edge read that resolves the block itself.
 func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
