@@ -16,7 +16,9 @@ import (
 // spentAfter is a caller budget that holds every call once spent is set.
 type spentAfter struct{ spent *atomic.Bool }
 
-func (b spentAfter) Take(context.Context, string) (bool, error) { return !b.spent.Load(), nil }
+func (b spentAfter) Take(_ context.Context, _ string, write bool) (bool, error) {
+	return write || !b.spent.Load(), nil
+}
 
 // A cancelled job's annotation read that the bot's GitHub budget held is no evidence: the run's
 // jobs are unread, and the job is not read as an outside cancellation.

@@ -128,7 +128,7 @@ func (c *Client) buildREST() error {
 					return nil, held
 				}
 			}
-			if err := c.spendCallerBudget(call.caller, call.scope); err != nil {
+			if err := c.spendCallerBudget(call.caller, call.scope, req.Method); err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}

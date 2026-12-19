@@ -24,7 +24,7 @@ func takes(t *testing.T, budget *CallerBudget, scope string, n int) int {
 	t.Helper()
 	took := 0
 	for range n {
-		ok, err := budget.Take(t.Context(), scope)
+		ok, err := budget.Take(t.Context(), scope, false)
 		if err != nil {
 			t.Fatalf("take a call of %s: %v", scope, err)
 		}
@@ -63,5 +63,18 @@ func TestACallerBudgetHoldsAnyHourToItsCalls(t *testing.T) {
 	ageBudget(t, pool, "merge_bot", scope, time.Hour)
 	if got := takes(t, bot, scope, 5); got != 2 {
 		t.Fatalf("after a quiet hour the budget let %d of 5 through, want its burst of 2", got)
+	}
+	// A write goes past the empty budget and leaves it a call below zero, so the next read waits
+	// for two calls of refill, 400 seconds at 18 an hour, not one.
+	if ok, err := bot.Take(t.Context(), scope, true); err != nil || !ok {
+		t.Fatalf("a write on the empty budget answered %t, %v; want it taken", ok, err)
+	}
+	ageBudget(t, pool, "merge_bot", scope, 200*time.Second)
+	if got := takes(t, bot, scope, 1); got != 0 {
+		t.Fatal("a read 200 seconds after a write past the empty budget went through; want it held until the write is refilled")
+	}
+	ageBudget(t, pool, "merge_bot", scope, 200*time.Second)
+	if got := takes(t, bot, scope, 1); got != 1 {
+		t.Fatal("a read 400 seconds after a write past the empty budget was held; want it through")
 	}
 }

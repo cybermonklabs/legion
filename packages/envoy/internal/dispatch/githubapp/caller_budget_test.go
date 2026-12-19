@@ -57,12 +57,21 @@ func TestTwoProcessesShareOneCallersBudgetAndHoldNoOtherCall(t *testing.T) {
 	if _, err := b.ListInstallations(bot); err != nil {
 		t.Fatalf("the App's own call on the merge bot's context: %v; want GitHub's answer", err)
 	}
+	// A write of the bot past its spent budget is sent: one held part way through a sequence would
+	// leave GitHub as no step means it.
+	if _, status, _, err := a.readREST(bot, http.MethodPost, a.base+"/repos/acme/web/issues/1/comments", tokenA,
+		restOptions{scope: a.TokenScope(tokenA)}); err != nil || status != http.StatusOK {
+		t.Fatalf("the bot's write past its spent budget: status %d, %v; want GitHub's answer", status, err)
+	}
+	if got := fake.count("POST /repos/acme/web/issues/1/comments"); got != 1 {
+		t.Fatalf("GitHub got the bot's write past its spent budget %d times, want once", got)
+	}
 }
 
-// spentBudget is a caller budget with no call left.
+// spentBudget is a caller budget with no call left for a read.
 type spentBudget struct{}
 
-func (spentBudget) Take(context.Context, string) (bool, error) { return false, nil }
+func (spentBudget) Take(_ context.Context, _ string, write bool) (bool, error) { return write, nil }
 
 // A cached lookup serves every caller waiting on it, so it spends no caller's budget: one the
 // merge bot starts under an installation's token, with the bot's budget spent, still asks GitHub

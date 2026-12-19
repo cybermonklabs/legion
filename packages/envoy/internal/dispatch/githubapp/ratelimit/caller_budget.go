@@ -30,23 +30,26 @@ func NewCallerBudget(pool *store.Pool, caller string, perHour int) *CallerBudget
 }
 
 // takeCall refills scope's bucket for the seconds since its last write, up to the burst, and
-// spends one call where the refilled bucket holds one. A row it writes for the first time starts
-// full. It answers no row where the bucket holds less than one call. The time since the last write
-// is never less than zero: a statement that started before another's write, and waited on its row
-// lock, refills nothing.
+// spends one call where the refilled bucket holds one, or always where $5 says the call is a
+// write, which may leave the bucket below zero. A row it writes for the first time starts full. It
+// answers no row where a read finds less than one call. The time since the last write is never
+// less than zero: a statement that started before another's write, and waited on its row lock,
+// refills nothing.
 const takeCall = `
 	insert into github_caller_budgets as b (caller, scope, calls, at)
 	values ($1, $2, $3::float8 - 1, statement_timestamp())
 	on conflict (caller, scope) do update
 	set calls = least($3::float8, b.calls + $4::float8 * greatest(0, extract(epoch from statement_timestamp() - b.at)::float8)) - 1,
 		at = greatest(b.at, statement_timestamp())
-	where least($3::float8, b.calls + $4::float8 * greatest(0, extract(epoch from statement_timestamp() - b.at)::float8)) >= 1
+	where $5::boolean
+		or least($3::float8, b.calls + $4::float8 * greatest(0, extract(epoch from statement_timestamp() - b.at)::float8)) >= 1
 	returning calls`
 
-// Take spends one call of the budget on scope, and answers false when the budget holds none.
-func (b *CallerBudget) Take(ctx context.Context, scope string) (bool, error) {
+// Take spends one call of the budget on scope. A read answers false when the budget holds none; a
+// write always spends one, past an empty budget too, and answers true.
+func (b *CallerBudget) Take(ctx context.Context, scope string, write bool) (bool, error) {
 	var left float64
-	err := b.pool.QueryRow(ctx, takeCall, b.caller, scope, b.burst, b.refill).Scan(&left)
+	err := b.pool.QueryRow(ctx, takeCall, b.caller, scope, b.burst, b.refill, false && write).Scan(&left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
