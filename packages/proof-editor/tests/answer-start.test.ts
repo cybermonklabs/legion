@@ -16,6 +16,7 @@ import {
   DOCUMENT_ANSWER_START_MESSAGE,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
+import { until } from "@legion/test-fixtures/wait";
 import {
   createEncoder,
   type Encoder,
@@ -27,7 +28,11 @@ import {
 import { messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
-import { createDocumentConnection, readAnswerFrame } from "../src/transport";
+import {
+  createDocumentConnection,
+  type DocumentConnection,
+  readAnswerFrame,
+} from "../src/transport";
 
 const NAME = "the document";
 const PROVIDER = { name: "the provider" };
@@ -144,15 +149,20 @@ describe("the answer-start marker", () => {
 
 describe("the page's connection", () => {
   test("tells its series of the socket it opens, as that socket opens, before the server reads a frame from it (`AnswerSeries.socketOpened`)", async () => {
-    const told: [unknown, unknown][] = [];
-    const original = AnswerSeries.prototype.socketOpened;
-    const opened = spyOn(AnswerSeries.prototype, "socketOpened").mockImplementation(function (
-      this: AnswerSeries,
-      socket: unknown
-    ) {
-      told.push([this, socket]);
-      original.call(this, socket);
-    });
+    const told: [string, unknown, unknown][] = [];
+    const original = {
+      socketOpened: AnswerSeries.prototype.socketOpened,
+      syncStep1Written: AnswerSeries.prototype.syncStep1Written,
+    };
+    const spies = (["socketOpened", "syncStep1Written"] as const).map((name) =>
+      spyOn(AnswerSeries.prototype, name).mockImplementation(function (
+        this: AnswerSeries,
+        socket: unknown
+      ) {
+        told.push([name, this, socket]);
+        original[name].call(this, socket);
+      })
+    );
     const firstFrame = Promise.withResolvers<void>();
     const server = Bun.serve({
       fetch: (request, at) =>
@@ -161,35 +171,42 @@ describe("the page's connection", () => {
       port: 0,
       websocket: { message: () => firstFrame.resolve() },
     });
-    const connection = createDocumentConnection({
-      artifactId: "the socket's open",
-      callbacks: {
-        deleteCount: undefined,
-        onAdmission: () => {},
-        onDeletedSinceOpened: () => {},
-        onOutsideSchema: () => {},
-        onPending: () => {},
-        onStatus: () => {},
-        onSynced: () => {},
-        onUpdateRefused: () => {},
-        schemaCreatable: 0,
-        schemaVersion: 1,
-        writer: { document: undefined, login: undefined },
-      },
-      reconnectDelayMs: () => 0,
-      url: `ws://127.0.0.1:${server.port}`,
-    });
+    let connection: DocumentConnection | undefined;
     try {
+      connection = createDocumentConnection({
+        artifactId: "the socket's open",
+        callbacks: {
+          deleteCount: undefined,
+          onAdmission: () => {},
+          onDeletedSinceOpened: () => {},
+          onOutsideSchema: () => {},
+          onPending: () => {},
+          onStatus: () => {},
+          onSynced: () => {},
+          onUpdateRefused: () => {},
+          schemaCreatable: 0,
+          schemaVersion: 1,
+          writer: { document: undefined, login: undefined },
+        },
+        reconnectDelayMs: () => 0,
+        url: `ws://127.0.0.1:${server.port}`,
+      });
       await firstFrame.promise;
-      expect(told).toHaveLength(1);
-      const [[series, socket]] = told;
+      const opened = told.filter(([name]) => name === "socketOpened");
+      expect(opened).toHaveLength(1);
+      const [[, series, socket]] = opened;
       expect(series).toBe(answerSeriesOf(connection.doc));
       expect(socket).toBeInstanceOf(WebSocket);
       expect((socket as WebSocket).readyState).toBe(WebSocket.OPEN);
+      await until("the page's SyncStep1", () => told.some(([name]) => name === "syncStep1Written"));
+      expect(told.map(([name, each, on]) => [name, each === series, on === socket])).toEqual([
+        ["socketOpened", true, true],
+        ["syncStep1Written", true, true],
+      ]);
     } finally {
-      connection.destroy();
+      connection?.destroy();
       await server.stop(true);
-      opened.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });

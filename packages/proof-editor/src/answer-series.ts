@@ -226,15 +226,13 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * `origin` is the origin of the transactions that apply the connection's messages, and
-   * `syncMayCollect` the pending sync's answer to whether Yjs may collect what the transaction it
-   * is cleaning up deleted (`PendingSync.mayCollect`). The series reads it as a format cleanup it
-   * records ends: the transport makes the series before the sync, so the series' listener of that
-   * end runs before the sync's own clears the answer.
+   * `keptBySync` the pending sync's answer to whether it keeps what a transaction deleted until the
+   * server answers it (`PendingSync.keeps`).
    */
   constructor(
     private readonly doc: Y.Doc,
     private readonly origin: unknown,
-    private readonly syncMayCollect: () => boolean = () => true
+    private readonly keptBySync: (transaction: Y.Transaction) => boolean = () => false
   ) {
     seriesOfDoc.set(doc, this);
     doc.on("beforeTransaction", this.began);
@@ -467,7 +465,7 @@ export class AnswerSeries implements AnswerSeriesReader {
    */
   private readonly cleaned = (transaction: Y.Transaction): void => {
     if (transaction === this.cleaning) this.cleaning = undefined;
-    else if (this.recordsFormatCleanup(transaction) && !this.syncMayCollect()) {
+    else if (this.recordsFormatCleanup(transaction) && this.keptBySync(transaction)) {
       this.running?.recorded.syncKeeps.add(transaction.deleteSet);
     }
   };

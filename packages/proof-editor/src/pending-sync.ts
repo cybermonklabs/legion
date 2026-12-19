@@ -107,6 +107,12 @@ export interface PendingSync {
    */
   mayCollect(): boolean;
   /**
+   * Whether this sync keeps what `transaction` deleted until the server answers it, as
+   * `mayCollect` keeps it from Yjs while Yjs cleans `transaction` up: read from `transaction`
+   * itself, so it answers alike after that cleanup, whichever listener of its end runs first.
+   */
+  keeps(transaction: Y.Transaction): boolean;
+  /**
    * Takes the current socket's refusal message: for each Yjs client it names, the smallest clock
    * of the update the server refused.
    */
@@ -810,7 +816,7 @@ export function startPendingSync({
   // asking the document's `gcFilter` (`mayCollect`).
   const onAfterTransaction = (transaction: Y.Transaction) => {
     const handling = handlingOf(transaction.origin, transaction);
-    keeping = handling === "held" || handling === "recorded" || handling === "repair";
+    keeping = handling !== "ignored";
     repairing = handling === "repair";
   };
   const onAfterCleanup = () => {
@@ -1270,6 +1276,9 @@ export function startPendingSync({
     },
     mayCollect() {
       return !keeping && !restoring;
+    },
+    keeps(transaction) {
+      return restoring || handlingOf(transaction.origin, transaction) !== "ignored";
     },
     refusalSeen(next) {
       if (!destroyed) {

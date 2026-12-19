@@ -164,8 +164,8 @@ export function blockIdBefore(transaction: Y.Transaction, type: Y.XmlElement): s
 
 /**
  * Whether `transaction` gave `element` its block id, `blockId`: it wrote the element's live
- * `blockId` entry, and the element held another block id before it, or none, as a header-row
- * promotion gives the block id of an element it replaces to one that stood before.
+ * `blockId` entry over another block id the element held before it, as a header-row promotion
+ * gives the block id of an element it replaces to one that stood before.
  */
 export function gaveBlockId(
   transaction: Y.Transaction,
@@ -173,12 +173,9 @@ export function gaveBlockId(
   blockId: string
 ): boolean {
   const entry = element._map.get(BLOCK_ID_ATTR);
-  return (
-    entry !== undefined &&
-    !entry.deleted &&
-    addedBy(transaction, entry) &&
-    blockIdBefore(transaction, element) !== blockId
-  );
+  if (entry === undefined || entry.deleted || !addedBy(transaction, entry)) return false;
+  const before = blockIdBefore(transaction, element);
+  return before !== undefined && before !== blockId;
 }
 
 /**

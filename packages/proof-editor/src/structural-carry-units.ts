@@ -149,8 +149,8 @@ export class ReplacedUnits {
    * element or `blockId` entry an earlier message of an answer the page cannot read in one frame
    * added, and this reading did not: it names no replacer of that element, so the plan carries
    * nothing for it, as at `main`, rather than read every character of the page's as one the copy's
-   * writer never had. A twin this transaction gave the block id is a copy of its own, though its
-   * element stood before (a header-row promotion), so only its entry counts then.
+   * writer never had. A twin whose block id this reading wrote anew, over another it held before,
+   * is no earlier copy: a header-row promotion gives the block id to an element that stood before.
    */
   private copiedEarlier(type: Y.XmlElement): boolean {
     const copied = this.earlierCopy;
@@ -163,12 +163,14 @@ export class ReplacedUnits {
       if (item === null || !item.deleted || !shownBefore(this.reading, item)) break;
       const blockId = this.blockIdBefore(current);
       const twin = blockId === undefined ? undefined : this.twin(blockId, current);
-      if (blockId !== undefined && twin !== undefined) {
-        const entry = twin._map.get(BLOCK_ID_ATTR);
-        const copies = gaveBlockId(this.reading.transaction, twin, blockId)
-          ? [entry]
-          : [entry, twin._item];
-        found = copies.some((copy) => copy != null && !this.fresh(copy) && copied(copy.id));
+      if (
+        blockId !== undefined &&
+        twin !== undefined &&
+        !gaveBlockId(this.reading.transaction, twin, blockId)
+      ) {
+        found = [twin._map.get(BLOCK_ID_ATTR), twin._item].some(
+          (copy) => copy != null && !this.fresh(copy) && copied(copy.id)
+        );
       }
       current = item.parent;
     }

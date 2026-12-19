@@ -12,18 +12,17 @@ const SOCKET = { name: "a socket" };
 const NEXT_SOCKET = { name: "the next socket" };
 
 /**
- * A page's document with its series, which decides what Yjs may collect as the transport has it
- * decide, with `syncMayCollect` the pending sync's answer where given, and another writer whose
- * typing the page receives.
+ * A page's document with its series, which decides what Yjs may collect, asking `keptBySync`, a
+ * pending sync's answer, where given, and another writer whose typing the page receives.
  */
-function connection(syncMayCollect?: () => boolean) {
+function connection(keptBySync?: (transaction: Y.Transaction) => boolean) {
   let mayCollect = () => true;
   const page = new Y.Doc({ gcFilter: () => mayCollect() });
   page.clientID = PAGE;
   const writer = new Y.Doc();
   writer.clientID = WRITER;
-  const series = new AnswerSeries(page, PROVIDER, syncMayCollect);
-  mayCollect = () => (syncMayCollect?.() ?? true) && series.mayCollect();
+  const series = new AnswerSeries(page, PROVIDER, keptBySync);
+  mayCollect = () => series.mayCollect();
   /** What `writer` types, as the update that brings it to the page. */
   const typed = (text: string): Uint8Array => {
     const from = Y.encodeStateVector(page);
@@ -362,10 +361,10 @@ describe("a reconnect's answer series", () => {
    * A page that made the writer's a of ay bold on its own, as format items `PAGE:0` before it and
    * `PAGE:1` after it, then a series whose first message deletes that a: Yjs's format cleanup after
    * that message deletes `PAGE:0`, which sets nothing any more, as a local transaction of no origin.
-   * `syncMayCollect` is the pending sync's answer, where given.
+   * `keptBySync` is the pending sync's answer, where given.
    */
-  const formatted = (syncMayCollect?: () => boolean) => {
-    const parts = connection(syncMayCollect);
+  const formatted = (keptBySync?: (transaction: Y.Transaction) => boolean) => {
+    const parts = connection(keptBySync);
     parts.live(parts.typed("ay"));
     parts.page.getText("t").format(0, 1, { bold: true });
     parts.series.opened(SOCKET);
@@ -381,24 +380,17 @@ describe("a reconnect's answer series", () => {
     expect(holds(0, PAGE)).toBe(false);
   });
 
-  test("leaves what the format cleanup it recorded deleted to a pending sync that keeps that cleanup as an edit of the page's until the server answers it; the series' end collects it where the sync lets it go (a control)", () => {
-    const held: boolean[] = [];
-    for (const keeps of [true, false]) {
-      // As the pending sync keeps a local transaction of no origin, from its afterTransaction to
-      // its afterTransactionCleanup, through listeners registered after the series' own.
-      let keeping = false;
-      const { deleted, holds, message, page, typed } = formatted(() => !keeping);
-      page.on("afterTransaction", (transaction: Y.Transaction) => {
-        keeping = keeps && transaction.local && transaction.origin === null;
-      });
-      page.on("afterTransactionCleanup", () => {
-        keeping = false;
-      });
+  test("leaves what the format cleanup it recorded deleted to a pending sync that keeps that cleanup as an edit of the page's until the server answers it; the series' end collects it where the sync lets it go (a contrast), and where the series asks no sync (a control)", () => {
+    // The pending sync keeps a local transaction of no origin, as it keeps the page's edits.
+    const keepsTheCleanup = (transaction: Y.Transaction) =>
+      transaction.local && transaction.origin === null;
+    const held = [keepsTheCleanup, () => false, undefined].map((keptBySync) => {
+      const { deleted, holds, message, typed } = formatted(keptBySync);
       message(deleted(1));
       message(typed("b"), true);
-      held.push(holds(0, PAGE));
-    }
-    expect(held).toEqual([true, false]);
+      return holds(0, PAGE);
+    });
+    expect(held).toEqual([true, false, false]);
   });
 
   test("records no other transaction that begins between that message's afterTransaction and its afterTransactionCleanup (a control): one a listener of that afterTransaction writes, with its own origin or with none, stays apart from the series, and Yjs collects what it deletes", () => {
@@ -514,7 +506,7 @@ describe("a reconnect's answer series", () => {
     expect([copied(earlier, 0), copied(earlier, answered)]).toEqual([false, true]);
   });
 
-  test("drops at the marker what the next socket's messages added before it, which read as live frames, from the record that goes on from an answer with no marker whose socket closed before its SyncStep2: the series answers for that answer's items alone, as the marker drops them where no answer was dropped (a control)", () => {
+  test("drops at the marker what the next socket's messages added before it, which read as live frames, from the record that goes on from an answer with no marker whose socket closed before its SyncStep2: the series answers for that answer's items alone, as the marker drops them where no answer was dropped (a contrast)", () => {
     const read: boolean[][] = [];
     for (const drops of [true, false]) {
       const { clock, copied, message, series, typed } = connection();

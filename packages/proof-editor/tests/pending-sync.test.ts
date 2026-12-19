@@ -7,6 +7,12 @@
  */
 
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import {
+  DOCUMENT_ANSWER_START_MESSAGE,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+} from "@legion/contracts/dispatch-api-limits";
 import { until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import { createDecoder, readVarUint } from "lib0/decoding";
@@ -30,10 +36,12 @@ import {
   startPendingSync,
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
+import * as transport from "../src/transport";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
   appendParagraph,
   artifactId,
+  authenticatedFrame,
   browserDoc,
   carries,
   changeOf,
@@ -53,6 +61,7 @@ import {
   serverWithHeading,
   sortedKeys,
   stampHeadingId,
+  statelessFrame,
   storedRow,
   storeFor,
   syncStatusFrame,
@@ -60,6 +69,7 @@ import {
   typeInto,
   typeParagraph,
   updateFrame,
+  varBytes,
 } from "./pending-fixture";
 import { deleteStoredRowsOf, storedRowsOf, v36Reach } from "./pending-raw";
 
@@ -1161,9 +1171,8 @@ async function retainingPage(
 
 /**
  * `retainingPage` with the answer series of a reconnect's state answer, as the transport builds
- * them: the series first, then the sync, which together decide what Yjs may collect. The series
- * asks the sync whether it keeps a format cleanup the series records unless `asks` is false, as
- * before it did.
+ * them: the sync, then the series, which together decide what Yjs may collect. The series asks the
+ * sync whether it keeps a format cleanup the series records unless `asks` is false (a control).
  */
 async function seriesPage(
   artifact: string,
@@ -1176,8 +1185,6 @@ async function seriesPage(
     gcFilter: () => (sync?.mayCollect() ?? true) && (series?.mayCollect() ?? true),
   });
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
-  const made = new AnswerSeries(doc, SERVER, asks ? () => sync?.mayCollect() ?? true : undefined);
-  series = made;
   const started = startPendingSync({
     artifactId: artifact,
     doc,
@@ -1187,6 +1194,8 @@ async function seriesPage(
     store: storeFor(artifact, doc.clientID),
   });
   sync = started;
+  const made = new AnswerSeries(doc, SERVER, asks ? started.keeps : undefined);
+  series = made;
   cleanups.push(() => {
     started.destroy();
     made.destroy();
@@ -1989,6 +1998,162 @@ test("the page lets go what that cleanup deleted once the server answers the cle
     held.push(boldItem(page.doc, client).held);
   }
   expect(held).toEqual([true, true, true, false]);
+});
+
+/** A socket of `servedConnection`: open once made, and answered by the row as the server. */
+interface ServedSocket {
+  /** Each frame the page wrote to it, in order. */
+  readonly sent: Uint8Array[];
+  /** Hands the page `data`, as the server writes a frame. */
+  receive(data: Uint8Array): void;
+  /** The server closes the socket with `code` and `reason`. */
+  closeWith(code: number, reason?: string): void;
+}
+
+/**
+ * Opens `artifact`'s connection through the real transport (`createDocumentConnection`), over
+ * sockets the row answers as the server, and answers its document, whether the host was told the
+ * first admission's restore finished, what the host was handed for each refused update, and the
+ * `index`th socket once the page has written its SyncStep1 on it. The row's end destroys the
+ * connection and puts the runtime's WebSocket back.
+ */
+function servedConnection(artifact: string) {
+  const sockets: ServedSocket[] = [];
+  class Socket extends EventTarget implements ServedSocket {
+    binaryType = "blob";
+    readonly readyState: number = 1;
+    readonly sent: Uint8Array[] = [];
+    constructor(readonly url: string) {
+      super();
+      sockets.push(this);
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    close(): void {}
+    send(data: Uint8Array): void {
+      this.sent.push(new Uint8Array(data));
+    }
+    receive(data: Uint8Array): void {
+      this.dispatchEvent(new MessageEvent("message", { data: data.slice().buffer }));
+    }
+    closeWith(code: number, reason = ""): void {
+      this.dispatchEvent(new CloseEvent("close", { code, reason }));
+    }
+  }
+  let synced = false;
+  const refusals: Promise<RefusalOutcome>[] = [];
+  // The transport's socket class extends the WebSocket it finds as it connects, so the runtime's
+  // comes back as soon as the connection is made.
+  const runtimeSocket = globalThis.WebSocket;
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  let connection: transport.DocumentConnection;
+  try {
+    connection = transport.createDocumentConnection({
+      artifactId: artifact,
+      callbacks: {
+        deleteCount: undefined,
+        onAdmission() {},
+        onDeletedSinceOpened() {},
+        onOutsideSchema() {},
+        onPending() {},
+        onStatus() {},
+        onSynced() {
+          synced = true;
+        },
+        onUpdateRefused(outcome) {
+          refusals.push(outcome);
+        },
+        schemaCreatable: 0,
+        schemaVersion: 1,
+        writer: { document: undefined, login: undefined },
+      },
+      reconnectDelayMs: () => 0,
+      url: "ws://the-server.invalid",
+    });
+  } finally {
+    globalThis.WebSocket = runtimeSocket;
+  }
+  cleanups.push(() => connection.destroy());
+  const syncStep1 = frame(artifact, [0, 0]);
+  return {
+    doc: connection.doc,
+    refusals,
+    synced: () => synced,
+    async socket(index: number): Promise<ServedSocket> {
+      await eventually(`the page's SyncStep1 on socket ${index}`, () =>
+        expect(
+          sockets[index]?.sent.some((written) =>
+            syncStep1.every((byte, at) => written[at] === byte)
+          )
+        ).toBe(true)
+      );
+      return sockets[index];
+    },
+  };
+}
+
+/**
+ * `cleanedAfterAPart` on the page's own connection to a server the row plays: the page, admitted
+ * writable, makes the s of shared bold and then italic, and its socket drops before the server
+ * answers either. The next socket's state answer comes after its marker, in two parts: another
+ * writer's delete of the s, after which Yjs's format cleanup deletes the italic item and the bold
+ * one before the s, and the SyncStep2 that ends the series. The server then refuses the italic
+ * and closes the socket. Answers the page's bold item after the answer, and in the refusal's
+ * recovery row.
+ */
+async function refusedBesideACleanup() {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const page = servedConnection(artifact);
+  const first = await page.socket(0);
+  first.receive(authenticatedFrame("read-write", artifact));
+  first.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+  await eventually("the first admission's restore", () => expect(page.synced()).toBe(true));
+  const client = page.doc.clientID;
+  changeOf(page.doc, (doc) => paragraphText(doc).format(0, 1, { bold: true }));
+  const italicAt = Y.getState(page.doc.store, client);
+  changeOf(page.doc, (doc) => paragraphText(doc).format(0, 1, { italic: true }));
+  first.closeWith(1006);
+  const next = await page.socket(1);
+  next.receive(authenticatedFrame("read-write", artifact));
+  next.receive(statelessFrame(DOCUMENT_ANSWER_START_MESSAGE, artifact));
+  const removed = changeOf(browserDoc(101, server), (other) => paragraphText(other).delete(0, 1));
+  next.receive(frame(artifact, [0, 2], varBytes(removed)));
+  next.receive(syncStep2Frame(Y.encodeStateAsUpdate(new Y.Doc()), artifact));
+  const afterTheAnswer = boldItem(page.doc, client);
+  const seed = JSON.stringify([[client, italicAt]]);
+  next.receive(statelessFrame(`${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}${seed}`, artifact));
+  next.receive(syncStatusFrame(false, artifact));
+  next.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+  expect(page.refusals).toHaveLength(1);
+  await page.refusals[0];
+  const recovered = new Y.Doc();
+  Y.applyUpdate(recovered, await recoveryUpdate(artifact));
+  return [afterTheAnswer, boldItem(recovered, client)];
+}
+
+test("on the page's own connection (`createDocumentConnection`), a format cleanup Yjs ran after a part of a reconnect's answer, which the page records as its own edit, keeps what it deleted past the answer's end; a refusal of the struct beside the item it cleaned, the page's italic, takes the cleanup back with that item, the page's bold, which the recovery row holds live; with the sync answering that it keeps nothing (a control), the series collects the cleanup at its end, and the recovery row holds the bold deleted", async () => {
+  const kept = await refusedBesideACleanup();
+  const realStart = transport.startPendingSync;
+  const keepsNothing = spyOn(transport, "startPendingSync").mockImplementation((options) => ({
+    ...realStart(options),
+    keeps: () => false,
+  }));
+  let collected: unknown;
+  try {
+    collected = await refusedBesideACleanup();
+  } finally {
+    keepsNothing.mockRestore();
+  }
+  expect([kept, collected]).toEqual([
+    [
+      { held: true, live: false },
+      { held: true, live: true },
+    ],
+    [
+      { held: false, live: false },
+      { held: false, live: false },
+    ],
+  ]);
 });
 
 test("a reload before the park's transaction commits restores the refused row once, which is refused again and then parks", async () => {

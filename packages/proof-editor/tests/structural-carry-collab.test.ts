@@ -3698,15 +3698,15 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
        * another list. Bob reconnects, and his socket drops after the answer's first message, which
        * brings both copies; Alice types z in last, which the room gets; he reconnects, and the
        * room's broadcast of her z comes after his SyncStep1 and before the answer's marker; the
-       * answer's SyncStep2 deletes both items. Every page's carry is off where `carry` is false, as
-       * at main. Answers what every page and the server read of the unit.
+       * answer's SyncStep2 deletes both items. Every page's carry is off where `carry` is false
+       * (`MarkerAndCarry`), as at main. Answers what every page and the server read of the unit.
        */
-      const withASecondReplacement = async (carry = true) => {
+      const withASecondReplacement = async ({ carry = true }: MarkerAndCarry = {}) => {
         let read: string[][] = [];
         const markdown = `${listSeed(unitText, { last: true })}\nbetween\n\n- other\n- X\n`;
         await withRoom(markdown, { ...OPTIONS, carol: true }, async (room) => {
           setSystemTime(new Date("2026-12-01T00:00:00Z"));
-          if (!carry) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+          if (!carry) carryOff(room);
           const { bob, carol } = room;
           if (carol === undefined) throw new Error("the room has no Carol");
           const unitId = textblockId(bob.view.state.doc, unitText);
@@ -3735,7 +3735,7 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         const looksOf = (looks: readonly string[]) => Array.from({ length: 4 }, () => [...looks]);
         const read = await withASecondReplacement();
         expect(read).toEqual(looksOf(atMain[1]));
-        expect(await withASecondReplacement(false)).toEqual(read);
+        expect(await withASecondReplacement({ carry: false })).toEqual(read);
         expect(await onlyWhereNotWhole(withASecondReplacement)).toEqual(looksOf(alone[1]));
       });
       /**
@@ -4816,6 +4816,108 @@ describe("regressions: an answer cut by size whose first message holds a whole r
       });
     });
   }
+});
+
+describe("an answer from a server process that writes no marker, cut by size, whose first message brings the elements of a Tab's copy and a later one the copy's block id with the delete of the item it replaces: the copy's element came in an earlier message, so the later one, read alone, plans no carry for the item, as at main", () => {
+  const PASTE = "p".repeat(70_000);
+  const OPTIONS = {
+    carol: true,
+    clients: { alice: 4, bob: 3, carol: 2 },
+    marker: false,
+    relay: "room" as const,
+  };
+  /**
+   * Carol writes the item xmy, then 70,000 letters, which every page gets; Bob types k after its
+   * x, which every page gets; while he is offline, Alice deletes his k and Tabs the item, and
+   * Carol types Q in last. Bob reconnects, and the answer comes as ygo cuts it: Alice's client,
+   * the highest, goes first, and Yjs writes an element's attributes after its children, so her
+   * copy's elements come in the first message, its text fills the second, and the third brings
+   * the rest of that text, the copy's block id, then Carol's Q with her deletes of the item she
+   * wrote; the SyncStep2 brings Alice's delete of Bob's k. Every page's carry is off where `carry`
+   * is false (`MarkerAndCarry`), as at main. Answers how many messages the answer comes in, which
+   * of them brings the copy's paragraph, which its block id and which the delete of the paragraph
+   * it replaces, and what every page and the server read of the unit, the 70,000 letters left out.
+   */
+  const partedCopy = async ({ carry = true }: MarkerAndCarry = {}) => {
+    const read = { blockId: -1, copy: -1, deletes: -1, messages: 0, texts: [] as string[] };
+    await withRoom("- first\n- last\n", OPTIONS, async (room) => {
+      setSystemTime(new Date("2026-12-01T00:00:00Z"));
+      if (!carry) carryOff(room);
+      const { alice, bob, carol } = room;
+      if (carol === undefined) throw new Error("the room has no Carol");
+      const { state } = carol.view;
+      const [item] = parse(`- xmy${PASTE}\n`).child(0).toJSON().content;
+      item.attrs.blockId = "carols-item";
+      item.content[0].attrs.blockId = "carols-text";
+      carol.view.dispatch(
+        state.tr.insert(1 + state.doc.child(0).child(0).nodeSize, state.schema.nodeFromJSON(item))
+      );
+      room.sync();
+      await room.settle();
+      const unitId = "carols-text";
+      typesAs(bob.view, unitId, 1, "k", "human:bob");
+      room.sync();
+      await room.settle();
+      room.disconnect(bob);
+      deletesAt(alice.view, unitId, 1);
+      alicePresses("Tab")(room, unitId);
+      typesAs(carol.view, textblockId(carol.view.state.doc, "last"), 4, "Q", "human:carol");
+      room.sync();
+      await room.settle();
+      const original = elementById(bob.doc, unitId)._item;
+      const copy = elementById(room.server, unitId);
+      const entry = copy._map.get("blockId");
+      if (original === null || copy._item === null || entry === undefined) {
+        throw new Error("the unit and its copy are items, and the copy holds its block id");
+      }
+      const messages = cutAsYgo(
+        room.server,
+        Y.encodeStateAsUpdate(room.server, Y.encodeStateVector(bob.doc)),
+        bob.doc
+      );
+      const brings = ({ client, clock }: Y.ID) =>
+        messages.findIndex((message) =>
+          Y.decodeUpdate(message).structs.some(
+            ({ id, length }) =>
+              id.client === client && id.clock <= clock && clock < id.clock + length
+          )
+        );
+      read.messages = messages.length;
+      read.copy = brings(copy._item.id);
+      read.blockId = brings(entry.id);
+      read.deletes = messages.findIndex((message) =>
+        Y.isDeleted(Y.decodeUpdate(message).ds, original.id)
+      );
+      room.reconnect(bob);
+      await room.settle();
+      read.texts = [...room.pages.map((page) => page.doc), room.server].map((doc) =>
+        textOf(elementById(doc, unitId)).replace(PASTE, "")
+      );
+    });
+    return read;
+  };
+  test("Carol writes the item xmy, then 70,000 letters, which every page gets; Bob types k after its x, which every page gets; while he is offline, Alice deletes his k and Tabs the item, and Carol types Q in last; Bob reconnects, and the answer comes in four messages as ygo cuts it, the first bringing Alice's copy's elements and the third its block id with the delete of the item: every page and the server read xmy, as at main; with a copy whose block id the reading wrote read as the reading's own where the element held no block id before (a control), Bob's page carries his k, which Alice saw and deleted, and every surface reads xkmy", async () => {
+    const cut = { blockId: 2, copy: 0, deletes: 2, messages: 4 };
+    const reads = (text: string) => ({ ...cut, texts: Array.from({ length: 4 }, () => text) });
+    expect(await partedCopy()).toEqual(reads("xmy"));
+    expect(await partedCopy({ carry: false })).toEqual(reads("xmy"));
+    const orNone = spyOn(carryRead, "gaveBlockId").mockImplementation(
+      (transaction, element, blockId) => {
+        const written = element._map.get("blockId");
+        return (
+          written !== undefined &&
+          !written.deleted &&
+          carryRead.addedBy(transaction, written) &&
+          carryRead.blockIdBefore(transaction, element) !== blockId
+        );
+      }
+    );
+    try {
+      expect(await partedCopy()).toEqual(reads("xkmy"));
+    } finally {
+      orNone.mockRestore();
+    }
+  });
 });
 
 describe("a letter Bob deleted, where Alice typed an equal letter before it unseen, is placed by her copy's order, not its looks", () => {
@@ -12891,9 +12993,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and every surface reads as at main`, async () => {
       const looks = (played: Played) =>
         [...played.reads].map(([surface, read]) => [surface, read.map(({ look }) => look)]);
-      const unmarked = { before: "nothing", marker: false } as const;
-      const main = await play(run, "main", undefined, unmarked);
-      expect(looks(await play(run, "the carry", undefined, unmarked))).toEqual(looks(main));
+      const main = await play(run, "main", undefined, NO_MARKER);
+      expect(looks(await play(run, "the carry", undefined, NO_MARKER))).toEqual(looks(main));
     });
   }
 
@@ -12903,6 +13004,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       surface,
       read.map(({ look }) => describeLook(look)).join("|"),
     ]);
+  /** Each surface's items of the unit in `played`, one string of ids per surface. */
+  const itemsOf = (played: Played) =>
+    [...played.reads].map(([surface, read]) => [surface, read.map(({ id }) => id).join(" ")]);
   const onEvery = (played: Played, looks: string) =>
     [...played.reads.keys()].map((surface) => [surface, looks]);
   const BREAK = '<hardbreak[["isInline",false]]>';
@@ -12968,17 +13072,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict).toBe("pass");
   });
   // y-prosemirror's diff sets a typed letter's marks by place, on an equal neighbour, and a delete of
-  // that neighbour takes them with or without a structural edit, which no carry can tell apart.
+  // that neighbour takes them with or without a structural edit.
   test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface, Alice's strong look lost where main keeps it, and the generated check judges it as at main: y-prosemirror's diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, and the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
-    const unmarked = { before: "nothing", marker: false } as const;
-    const head = await judgeSeed(278, undefined, unmarked);
-    const main = await play(278, "main", undefined, unmarked);
+    const head = await judgeSeed(278, undefined, NO_MARKER);
+    const main = await play(278, "main", undefined, NO_MARKER);
     const seed = (letter: string) => `${letter} (by human:seed)`;
     const alice = (letter: string) => `${letter} (by human:alice)`;
     const carol = (letter: string) => `${letter} (emphasis, by human:carol)`;
     const strong = "b (by human:alice, strong)";
-    const itemsOf = (played: Played) =>
-      [...played.reads].map(([surface, read]) => [surface, read.map(({ id }) => id).join(" ")]);
     expect(looksOf(head.head)).toEqual(
       onEvery(
         head.head,
@@ -13053,8 +13154,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect([beforeTheAnswerOf(72), dropsFirstOf(72)]).toEqual(["nothing", false]);
     const seed = "a (by human:seed)";
     const alice = "a (by human:alice)";
-    const itemsOf = (played: Played) =>
-      [...played.reads].map(([surface, read]) => [surface, read.map(({ id }) => id).join(" ")]);
     const one = await play(72, "the carry", undefined, { answer: "in one frame" });
     const head = await judgeSeed(72);
     expect(looksOf(head.head)).toEqual(
