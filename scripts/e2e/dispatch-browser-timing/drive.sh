@@ -58,6 +58,23 @@ jq -e '
   ((.build_job // {}) | type == "object") and ((.browser_job // {}) | type == "object")
 ' "$site" > /dev/null ||
   refuse "$site needs namespace, bucket, input_prefix and output_prefix of letters, digits, '.', '_', '-' and '/' ending in /, name_prefix, and objects build_job and browser_job if given (scripts/e2e/docs/dispatch-browser-timing.md)"
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+declare -A job_labels=()
+for key in build_job browser_job; do
+  job_labels[$key]=$(jq -c --arg key "$key" --arg fallback "${LEGION_PROJECT:-}" '
+    .[$key].metadata.labels
+    | {owner, project: (if has("project") then .project else $fallback end)}
+  ' "$site") || refuse "$site: $key.metadata.labels must provide owner and project (or LEGION_PROJECT if project is absent)"
+  for label in owner project; do
+    input="$key.metadata.labels.$label"
+    if [ "$label" = project ]; then input="$input (or LEGION_PROJECT if absent)"; fi
+    jq -e --arg label "$label" '
+      .[$label]
+      | if type == "string" then test("^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\\z") else false end
+    ' <<< "${job_labels[$key]}" > /dev/null ||
+      refuse "$site: $input=$(jq -c --arg label "$label" '.[$label]' <<< "${job_labels[$key]}") is required and must follow the rule of a label value: $label_rule"
+  done
+done
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then refuse "$out is not empty"; fi
 namespace=$(jq -r .namespace "$site")
 name_prefix=$(jq -r .name_prefix "$site")
@@ -102,11 +119,14 @@ manifest() {
   local template=$1 key=$2 name=$3 tools=$4 prefix=$5
   shift 5
   jq --slurpfile site "$site" --arg key "$key" --arg ns "$namespace" --arg name "$name" \
+    --argjson labels "${job_labels[$key]}" \
     --arg image "$image" --arg script "$(cat "$here/gcs.sh" "$here/common.sh" "$@")" \
     --arg bucket "$BUCKET" --arg tools "$tools" --arg out "$prefix" '
     . * ($site[0][$key] // {})
     | .metadata.namespace = $ns | .metadata.generateName = $name
+    | .metadata.labels += $labels
     | .spec.template.spec.containers[0].image = $image
+    | .spec.template.metadata.labels += $labels
     | .spec.template.spec.containers[0].args = [$script]
     | .spec.template.spec.containers[0].env += [
       {name: "BUCKET", value: $bucket}, {name: "TOOLS", value: $tools},

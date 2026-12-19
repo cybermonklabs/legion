@@ -250,6 +250,8 @@ filegroup(
     srcs = [
         # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
         ".omp-pin",
+        # job-recipe-label-values.test.ts runs the Postgres Job recipe of this guide.
+        "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

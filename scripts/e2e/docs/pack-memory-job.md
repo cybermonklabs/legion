@@ -19,3 +19,6 @@
   `--repo` and `--walk-file` name another public repository and file than firefox's;
   `--dry-run` renders the manifest, validates it with `kubectl` (the namespace's admission where this pod may create a Job, else `kubectl`'s own schema), creates nothing, and exits.
   Legion pod only
+
+  - Two labels are the run's own and required of every run: `--label owner=<login>`, the login of the person who answers for the run, with no default, and `--label project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no `--label` gives it and `LEGION_PROJECT` is set.
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.

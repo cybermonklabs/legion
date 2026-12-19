@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
@@ -121,8 +122,8 @@ function validSettings(dir: string): string {
       labelDomain: "example.org",
       managerKubeconfig: "/example",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
-      owner: "owner",
-      project: "infra",
+      owner: "alice",
+      project: "acme",
     })
   );
   return path;
@@ -198,11 +199,11 @@ test("the client refuses a settings file missing a required key", () => {
   writeFileSync(
     settings,
     JSON.stringify({
-      bucket: "example",
       labelDomain: "example.org",
       managerKubeconfig: "/example",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
-      owner: "owner",
+      owner: "alice",
+      project: "acme",
     })
   );
   const result = client(
@@ -222,6 +223,68 @@ test("the client refuses a settings file missing a required key", () => {
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toContain("settings need");
 });
+
+for (const key of ["owner", "project"]) {
+  test(`the client refuses missing or invalid settings ${key} labels before uploads or cluster calls`, () => {
+    requireHostTools("git", "jq");
+    const dir = scratch();
+    const repo = checkout(dir);
+    const settings = validSettings(dir);
+    const original = JSON.parse(readFileSync(settings, "utf8"));
+    const bin = join(dir, "bin");
+    const marker = join(dir, "external-call");
+    mkdirSync(bin);
+    for (const command of ["gcloud", "kubectl"]) {
+      writeFileSync(join(bin, command), '#!/bin/sh\nprintf called >> "$EXTERNAL_CALL"\nexit 1\n', {
+        mode: 0o755,
+      });
+    }
+    for (const value of [
+      undefined,
+      null,
+      "",
+      "Alice.B",
+      "bob-",
+      "alice_",
+      "1alice",
+      "alice\n",
+      "a".repeat(64),
+      7,
+      true,
+      ["alice"],
+    ]) {
+      writeFileSync(settings, JSON.stringify({ ...original, [key]: value }));
+      const result = client(
+        repo,
+        [
+          "--ref",
+          "HEAD",
+          "--step",
+          "packages/daemon:./internal/intake:TestExample",
+          "--session",
+          "abc",
+          "--session-title",
+          "fixture",
+          "--out",
+          join(dir, "out"),
+        ],
+        {
+          LEGION_BUILD_JOB_SETTINGS: settings,
+          LEGION_PROJECT: "globex",
+          OWNER: "alice",
+          PROJECT: "globex",
+          EXTERNAL_CALL: marker,
+          PATH: `${bin}:${process.env.PATH}`,
+        }
+      );
+      expect({ value, exitCode: result.exitCode }).toEqual({ value, exitCode: 2 });
+      expect(result.stderr.toString()).toContain(`settings ${key}`);
+      expect(result.stderr.toString()).toContain("63 characters");
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(dir, "out"))).toBe(false);
+    }
+  });
+}
 
 test("the client refuses an unrelated environment variable", () => {
   for (const name of ["HOME", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"]) {
@@ -1076,6 +1139,7 @@ test("the Job template is valid YAML before substitution", () => {
 });
 
 test("dry-run carries steps, environment and race into its Job", () => {
+  requireHostTools("git", "jq", "python3");
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
@@ -1116,18 +1180,23 @@ test("dry-run carries steps, environment and race into its Job", () => {
       "--out",
       out,
     ],
-    { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
+    {
+      LEGION_BUILD_JOB_SETTINGS: settings,
+      LEGION_PROJECT: "globex",
+      PATH: `${bin}:${process.env.PATH}`,
+    }
   );
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
   const manifest = readFileSync(join(out, "job.yaml"), "utf8");
   expect(() => Bun.YAML.parse(manifest)).not.toThrow();
   const parsed = Bun.YAML.parse(manifest) as {
-    metadata: { annotations: Record<string, string> };
+    metadata: { labels: Record<string, string>; annotations: Record<string, string> };
     spec: {
       backoffLimit: number;
       podFailurePolicy: { rules: unknown[] };
       template: {
+        metadata: { labels: Record<string, string> };
         spec: {
           securityContext: unknown;
           containers: { securityContext: unknown; env: { name: string; value?: string }[] }[];
@@ -1135,6 +1204,18 @@ test("dry-run carries steps, environment and race into its Job", () => {
       };
     };
   };
+  expect(parsed.metadata.labels).toMatchObject({
+    owner: "alice",
+    project: "acme",
+    "example.org/omp-session": "abc",
+  });
+  expect(parsed.spec.template.metadata.labels).toEqual({
+    owner: "alice",
+    project: "acme",
+    "example.org/kind": "legion-daemon-go",
+    "example.org/omp-session": "abc",
+    "example.org/cpu-qos": "guaranteed",
+  });
   expect(parsed.spec.backoffLimit).toBe(3);
   expect(parsed.spec.podFailurePolicy.rules).toEqual([
     { action: "Count", onPodConditions: [{ type: "DisruptionTarget" }] },
@@ -1172,6 +1253,15 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
   ]);
   const secondOut = join(dir, "out2");
+  const maximumLabel = `a-${"b".repeat(60)}9`;
+  writeFileSync(
+    settings,
+    JSON.stringify({
+      ...JSON.parse(readFileSync(settings, "utf8")),
+      owner: "a",
+      project: maximumLabel,
+    })
+  );
   const second = client(
     repo,
     [
@@ -1190,6 +1280,13 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
   );
   expect(second.exitCode).toBe(0);
+  const secondManifest = readFileSync(join(secondOut, "job.yaml"), "utf8");
+  const secondParsed = Bun.YAML.parse(secondManifest) as typeof parsed;
+  expect(secondParsed.metadata.labels).toMatchObject({ owner: "a", project: maximumLabel });
+  expect(secondParsed.spec.template.metadata.labels).toMatchObject({
+    owner: "a",
+    project: maximumLabel,
+  });
   const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
 });
