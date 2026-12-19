@@ -84,7 +84,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // copy: pending, its claim lapsed, opened more than a lease and less than the duplicate window
 // ago, with no later attempt standing in its place) - and it has no delivery_intents row of its
 // own. An attempt that sweep would settle rather than send is left to the settle passes that
-// stayed with it (resumeOwedDeliveries in internal/dispatch/api): a mention its comment no
+// stayed with it (settleOwedDeliveries in internal/dispatch/api): a mention its comment no
 // longer holds, one whose document is gone, and one a later attempt superseded, which is no
 // longer the attempt that stands.
 //

@@ -281,17 +281,14 @@ func (c *listenerCalls) heldUnderLocked(at time.Time) bool {
 //     moment as a held one has the same window, which the step fires with it; no row here has a
 //     held call and a call it would answer in flight from one moment, since its senders try one
 //     call at a time.
-//   - with no call in flight, it fires only a deadline no further off than takeoverMaxBackoff,
-//     which is the take-over's backoff before the next try. A listener call's window (five
-//     seconds) is further off, so a call already on its way to the stand-in, whose window is
-//     armed before the request is written, is never cut short by this.
+//   - with no call in flight, it fires only a deadline no further off than takeOverWaitBound. A
+//     listener call's window (five seconds) is further off, so a call already on its way to the
+//     stand-in, whose window is armed before the request is written, is never cut short by this.
 //
-// Either rule can also fire the bound of a comment's own mention lookup while that lookup's
-// request is still on its way to the stand-in: the request makes the lookup before its
-// transaction (resolveCommentDeliveries), bounded by mentionLookupTimeout - as near as the first
-// backoff - and arms that bound before the stand-in has taken the call. A caller whose stand-in
-// would answer that lookup moves the clock only once the request's lookups are done, which is
-// once the comment's attempts are committed.
+// The request makes no lookup of its own (R1, dispatch://INFRA-7343): the relay makes each one
+// once the write's attempts are committed. A caller whose stand-in answers those lookups moves
+// the clock only once the attempts stand, so no move fires the window of a lookup still on its
+// way to the stand-in.
 //
 // The decision and the move are one SetWhen, so no deadline is armed between the reading that
 // decided the move and the move itself. calls must be on fake (listenerCalls.on).
@@ -305,7 +302,7 @@ func stepListenerWaits(fake *clocktest.Fake, calls *listenerCalls) {
 		switch {
 		case len(calls.held) > 0 && calls.open == len(calls.held) && calls.heldUnderLocked(armed[0]):
 			return armed[0], true
-		case calls.open == 0 && !armed[0].After(now.Add(takeoverMaxBackoff)):
+		case calls.open == 0 && !armed[0].After(now.Add(takeOverWaitBound)):
 			return armed[0], true
 		}
 		return time.Time{}, false
@@ -569,14 +566,9 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			// The clock stays where it is until the attempt the tries hold is committed. A
-			// comment's request looks its mention up before its transaction
-			// (resolveCommentDeliveries), bounded by mentionLookupTimeout on the server's clock -
-			// a deadline as near as a backoff, which stepListenerWaits fires whenever the stand-in
-			// is serving nothing, as it is while that lookup's request is still on its way to it.
-			// A lookup cut so reaches the stand-in later all the same, and its read of the claim is
-			// one no try of the sender's made. The attempt is written after every lookup the
-			// request makes, so a move made once it stands cuts none of them.
+			// The clock stays where it is until the attempt the relay's tries hold is committed:
+			// the request makes no lookup of its own (R1), and the relay's first try, which
+			// stepListenerWaits takes through the take-over, starts once that attempt stands.
 			testwait.Until(t, "the attempt the sender's tries hold to be committed", func() (bool, bool) {
 				var committed bool
 				if err := database.Pool.QueryRow(context.Background(),
@@ -605,7 +597,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			); err != nil {
 				t.Fatalf("age the attempt: %v", err)
 			}
-			if err := directServer(deps).resumeOwedDeliveries(context.Background()); err != nil {
+			if err := directServer(deps).settleOwedDeliveries(context.Background()); err != nil {
 				t.Fatalf("delivery sweep pass during the wait: %v", err)
 			}
 			var id string

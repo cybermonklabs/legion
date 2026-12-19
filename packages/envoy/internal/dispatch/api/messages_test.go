@@ -588,8 +588,8 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		// the send waits out before it settles. The server runs on a fake clock the test moves
 		// through each backoff of that take-over while the create runs (answerWhileCallsAreHeld).
 		// No stand-in serves a call here to count, so calls stays empty, and each move fires only
-		// a deadline no further off than takeoverMaxBackoff: a backoff, never the window of a call
-		// on its way to the port, which is armed CallWindow ahead of the fake.
+		// a deadline no further off than takeOverWaitBound, never the window of a call on its way
+		// to the port, which is armed CallWindow ahead of the fake.
 		clock := clocktest.New(time.Now())
 		var calls listenerCalls
 		calls.on(clock)

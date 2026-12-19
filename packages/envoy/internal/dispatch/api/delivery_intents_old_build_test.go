@@ -29,7 +29,7 @@ import (
 //     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
 //     relay settled it, which is a reading its fallback pass publishes no copy beside;
 //
-// and this build's resumeOwedDeliveries sends nothing. The stand-in takes one send of each
+// and this build's settleOwedDeliveries sends nothing. The stand-in takes one send of each
 // delivery, under the intent's dedupe id. The older binary itself is W7's two-build case.
 func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	t.Parallel()
@@ -247,7 +247,7 @@ func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string)
 	return "failed"
 }
 
-// requireSweepSendsNothing runs one pass of this build's delivery sweep (resumeOwedDeliveries)
+// requireSweepSendsNothing runs one pass of this build's delivery sweep (settleOwedDeliveries)
 // and fails t if a delivery of deliveries reaches the stand-in a second time, when: the sends
 // are read while the pass runs and once more after it ended, so a send it made just before it
 // returned is read too.
@@ -261,7 +261,7 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- rig.served.resumeOwedDeliveries(context.Background()) }()
+	go func() { done <- rig.served.settleOwedDeliveries(context.Background()) }()
 	testwait.Until(t, "this build's delivery sweep to end "+when, func() (string, bool) {
 		requireSentOnce()
 		select {

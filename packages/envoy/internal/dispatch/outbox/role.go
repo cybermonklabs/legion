@@ -372,10 +372,10 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 // inside its own run-to-run spread, so what the hold's narrowing rests on is the 2 s re-read
 // each held copy takes by construction rather than the difference either drive printed.
 //
-// This resolution is a guess at the session the mention's sender is about to pin, and the two
-// are made by different readers a round trip apart: the outbox reads the role bucket itself as
-// it publishes the comment (resolveRole, roles.Buckets.RoleClaim), while the sender asks the
-// listener, which resolves the role through its own registry, when it sends. So a role this
+// This resolution is a guess at the session the relay is about to pin on the mention's attempt,
+// and the two are made by different readers a round trip apart: the outbox reads the role bucket
+// itself as it publishes the comment (resolveRole, roles.Buckets.RoleClaim), while the relay asks
+// the listener, which resolves the role through its own registry, when it sends. So a role this
 // read names no holder for is not a role nobody holds - a claim made, or become visible to the
 // listener, between the two is pinned on the attempt row all the same - and a reading that
 // published that session's copies meanwhile has shown its host the comment twice

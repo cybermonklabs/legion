@@ -23,14 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// senderTestSessions are the live sessions the mention sender's stand-in listener knows, each
+// senderTestSessions are the live sessions the relay's stand-in listener knows in these tests, each
 // able to receive a steer, and s1 a BTW too, so a Retry of its mention in another mode resolves
 // (TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy).
 const senderTestSessions = `[{"session_id":"s1","title":"planner","capabilities":["steer","btw"]},` +
 	`{"session_id":"s2","title":"reviewer","capabilities":["steer"]},` +
 	`{"session_id":"s3","title":"tester","capabilities":["steer"]}]`
 
-// mentionListener is a stand-in Envoy listener for the mention sender's tests. It answers for
+// mentionListener is a stand-in Envoy listener for the relay's mention tests. It answers for
 // senderTestSessions, resolves role:reviewer to s1, records every send in the order the sends
 // arrive, holds a send to a held session until the test releases it, and holds a lookup of a held
 // path the same way.
@@ -347,7 +347,7 @@ func (l *mentionListener) bodiesTo(session string) []string {
 }
 
 // unclaimedPending reports whether the comment's attempt for target is pending with no sender's
-// claim on it: the shape of an attempt whose send the mention sender refused, and of one whose
+// claim on it: the shape of an attempt an older build's sender refused, and of one whose
 // claim lapsed.
 func unclaimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
 	t.Helper()
@@ -362,8 +362,8 @@ func unclaimedPending(t *testing.T, database *store.Store, commentID, target str
 }
 
 // claimedPending reports whether the comment's attempt for target is pending under a live claim:
-// committed and claimed, which is how the mention sender holds a send waiting on its lane, and how
-// a sender holds the attempt its send is in flight for.
+// committed and claimed, which is how a write commits an attempt beside its delivery intent, and
+// how the relay holds the attempt its send is in flight for.
 func claimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
 	t.Helper()
 	var claimed bool

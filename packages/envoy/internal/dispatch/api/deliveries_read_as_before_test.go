@@ -818,11 +818,10 @@ type readAsBeforeRig struct {
 }
 
 // newReadAsBeforeRig builds a server pointed at listener, and on fake where it is set, and files
-// the issue of project its posts go on. A comment's lookup of a target whose path the listener
-// holds (holdLookups) runs on production's bound (mentionLookupTimeout), which is what ends it,
-// and every other one, and the listener client's window, on a bound no run reaches, so whether a
-// lookup is answered is never the machine's speed. On a fake clock the client's window is
-// production's, which the wait for the attempts moves the clock to.
+// the issue of project its posts go on. No request makes a lookup: the relay looks each target up
+// when it sends it (R1, dispatch://INFRA-7343). With no fake, the listener client's window runs on
+// a bound no run reaches, so whether a lookup is answered is never the machine's speed; on a fake
+// clock the client's window is production's, which the wait for the attempts moves the clock to.
 func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
 	t.Helper()
 	// No outbox beside the server: this rig runs the relay itself once a row's writes are done
@@ -861,8 +860,8 @@ func (rig *readAsBeforeRig) mention(t *testing.T, body, target string) (string, 
 }
 
 // unansweredMention is mention with target's lookup held at the listener until the create has
-// answered, so the create's lookup goes unanswered and the mention's sender resolves the target
-// when it sends.
+// answered, so no lookup of the target is answered before the create answers, and the relay
+// resolves the target when it sends.
 func (rig *readAsBeforeRig) unansweredMention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
 	release := rig.listener.holdLookups(t, listenerLookupPath(target))

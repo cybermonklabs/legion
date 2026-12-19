@@ -55,7 +55,7 @@ func partyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 // The body names the party, and the comment is delivered to it in the mode the request asks for:
 // nothing but the text said who it was for. A word typed straight after a mention's `)` is the
 // link's next word, as every renderer draws it, so that mention names s1 all the same: text reads
-// a link's address to the link's own `)`. The send is the mention sender's, behind the create's
+// a link's address to the link's own `)`. The send is the relay's, behind the create's
 // own answer, so the attempt is read once it has settled (settledCommentDeliveries) rather than
 // off the 201, which carries it pending.
 func TestCommentBodyMentionDelivers(t *testing.T) {

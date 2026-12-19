@@ -259,7 +259,7 @@ func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by
 	return id, event
 }
 
-// settleMention settles a comment's first attempt at a role sent, as the mention sender's settle
+// settleMention settles a comment's first attempt at a role sent, as the relay's settle
 // does: the row, naming the session it reached where the attempt named none yet, the
 // comment.delivery receipt, and the session the attempt reached under that receipt, queued right
 // after it (graphstore.QueueReached).

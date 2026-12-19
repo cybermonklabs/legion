@@ -892,7 +892,7 @@ func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
 		ArmExit:                   s.natsExit.arm,
-		ResumeDeliveries:          s.resumeOwedDeliveries,
+		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
@@ -914,10 +914,10 @@ type Background struct {
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
-	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
-	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
-	// runs it (RunMaintenanceSweep).
-	ResumeDeliveries func(context.Context) error
+	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
+	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
+	// delivery (dispatch://INFRA-7343). The maintenance loop runs it (RunMaintenanceSweep).
+	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)

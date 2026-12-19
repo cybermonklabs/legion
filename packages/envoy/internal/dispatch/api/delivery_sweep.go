@@ -140,7 +140,7 @@ var (
 	)`
 )
 
-// resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing
+// settleOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing
 // can send, every attempt a later attempt of its mention superseded and every owed side question
 // nothing sends any more (settleLapsedSideQuestions), and sends no delivery attempt. The attempts
 // that can be sent are the outbox relay's: the intent its write committed, or, for one an older
@@ -152,7 +152,7 @@ var (
 // short lets the sends it started finish. Only a read, or the update that settles side questions,
 // fails the pass; a send the listener refuses clears its side question, and an attempt it could not
 // settle is logged and left to the next pass.
-func (s *server) resumeOwedDeliveries(ctx context.Context) error {
+func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
 	}
@@ -203,7 +203,7 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 
 // owedSideQuestions reads the side questions owed still with no answer that are older than their
 // send's window and still in their wait, oldest first, deliverySweepBatch at most: what the sweep
-// sends (resumeOwedDeliveries), each by its definition's id. A Define sends its side question right
+// sends (settleOwedDeliveries), each by its definition's id. A Define sends its side question right
 // after its commit, within the listener client's window (dispatchenvoy.CallWindow), so a younger
 // one may still be its own process's to send.
 func (s *server) owedSideQuestions(ctx context.Context) ([]string, error) {

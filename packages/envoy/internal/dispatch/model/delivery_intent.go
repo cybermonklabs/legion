@@ -75,14 +75,16 @@ type DeliveryIntent struct {
 }
 
 // GivesUpUntried is whether the relay settles intent failed at once, with no send: it is past its
-// bound (PastBound) and the relay never tried it (AttemptCount 0) - one whose event the outbox did
-// not publish, or one held behind such an intent of its lane. An intent past its bound that the
-// relay did try is tried once more instead, and that try's answer settles it as any try's does: a
+// bound (PastBound) and the relay never tried it (FirstTriedAt null) - one whose event the outbox
+// did not publish, or one held behind such an intent of its lane. A try's claim stamps
+// FirstTriedAt before its send, so a try that sent and then died before its settle, which leaves
+// AttemptCount at 0, counts as tried. An intent past its bound that the relay did try is tried
+// once more instead, under the same key, and that try's answer settles it as any try's does: a
 // transport failure is not tried again past the bound (intentShouldRetry in
 // internal/dispatch/api), so it settles failed with the listener's answer and the receipt that
 // answer's resolution names, as the relay's give-up always did.
 func (intent DeliveryIntent) GivesUpUntried() bool {
-	return intent.PastBound && intent.AttemptCount == 0
+	return intent.PastBound && intent.FirstTriedAt == nil
 }
 
 // IntentMaxRetryAge is the relay's bound on one delivery intent, counted from the intent's commit

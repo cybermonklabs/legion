@@ -60,8 +60,8 @@ func decodeMentionedComment(t *testing.T, response *httptest.ResponseRecorder) m
 	return decodeBody[mentionedCommentRead](t, response)
 }
 
-// settledCommentDeliveries waits until no attempt of the comment is pending - the mention sender
-// settles each after the create has answered - and returns its attempts by target and attempt.
+// settledCommentDeliveries waits until no attempt of the comment is pending - the relay settles
+// each after the create has answered - and returns its attempts by target and attempt.
 func settledCommentDeliveries(t *testing.T, database *store.Store, commentID string) []model.CommentDelivery {
 	t.Helper()
 	return waitForCommentDeliveries(t, database, commentID, "no attempt pending", attemptsSettled)
@@ -92,7 +92,7 @@ func attemptsSettled(attempts []model.CommentDelivery) bool {
 }
 
 // waitForCommentDeliveries reads the comment's attempts, by target and attempt, until done accepts
-// them; want says what done waits for. A send on the mention sender's lanes may wait a take-over
+// them; want says what done waits for. A send the relay makes may wait a take-over
 // window out after the comment's response - a mention of an ended session does, under a server
 // running the production window (listenerTakeoverWindow) - before its attempt settles, so the wait
 // has no bound of its own: it ends on the attempts, and its one bound is the test binary's deadline
@@ -120,7 +120,7 @@ func waitForCommentDeliveries(
 
 // A mention of a session the listener holds no record of fails its attempt, and the comment's
 // event log records that receipt. "no live session" is what a listener take-over answers too, so
-// the mention's sender tries the session again through the take-over window before it settles:
+// the relay tries the session again through the take-over window before it settles:
 // the server runs on a fake clock that the wait for the attempt moves through each backoff of
 // that window (settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no
 // move cuts one short.
@@ -608,11 +608,10 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
-	// listener answers it, no holder, and is never left unanswered by its bound
-	// (mentionLookupTimeout) or the listener client's window, after which the sender would look the
-	// role up a second time. "no holder" is no take-over's failure, so no timer of the server's has
-	// to fire.
+	// A clock whose timers never fire: the relay's lookup of the role is answered as the listener
+	// answers it, no holder, and is never cut short by the listener client's window, after which
+	// the relay would look the role up again. "no holder" is no take-over's failure, so no timer of
+	// the server's has to fire.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Missing role holder", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
@@ -745,11 +744,10 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// A clock whose timers never fire: each route lookup is answered as the listener answers it,
-	// however slow the machine, and is never cut short by its bound (mentionLookupTimeout), which
-	// failed a lookup the listener answered late. The comments are posted through
-	// oneConnectionHandler, a server of its own built from deps, which carries that clock too. It
-	// freezes the take-over's backoff and the related-item check's allowance as well, so a
+	// A clock whose timers never fire: each route lookup the relay makes is answered as the listener
+	// answers it, however slow the machine, and is never cut short by the listener client's window.
+	// The comments are posted through oneConnectionHandler, a server of its own built from deps,
+	// which carries that clock too. It freezes the related-item check's allowance as well, so a
 	// retryable failure here would wait to the binary's deadline, where testwait ends it by name.
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Route moves mid-resolution", "before")

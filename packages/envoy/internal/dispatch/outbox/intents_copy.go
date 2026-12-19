@@ -168,9 +168,22 @@ func copyWaitsForIntentAttempt(
 // decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
 // delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
 // the decision settles the copy itself and no call is made, and unsent where the copy goes out,
-// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A copy bound for
-// no session at all - a role route with no holder, a topic - is sent under the event's own key.
+// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy
+// that the batch keeps for the role's next holder is decided by decideKeptIntentCopy. Any other
+// copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
+	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
+		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, forward.keptFor, send.dest.postIntentTargets)
+		switch {
+		case err != nil:
+			return unsent, err
+		case skip:
+			return skipped, nil
+		}
+		forward.settledKeys = keys
+		send.intentDecided = true
+		return unsent, nil
+	}
 	sessionID := ""
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
@@ -193,4 +206,66 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	send.intentKey = key
 	send.intentDecided = true
 	return unsent, nil
+}
+
+// decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no
+// session holds now, on behalf of an event whose comment has delivery intents. It reads the
+// attempts of targets, the event's own intents' targets, once the intents ahead of the copy on its
+// chain have settled:
+//   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
+//     keep for that role) delivered the comment to the role's next holder already, so the copy is
+//     skipped, as the base's writer marks with suppress_route and the base's batch reads
+//     (suppressesCurrentRoute);
+//   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
+//     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
+//     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
+//     target wins (settledMention.beats), as the base's batch builds the map
+//     (loadMentionDeliveries). The session that claims the role next drops the copy when its host
+//     already holds that mention.
+func decideKeptIntentCopy(
+	ctx context.Context, deps Deps, commentID, role string, targets []string,
+) (skip bool, settledKeys map[string]string, err error) {
+	type keptCopyAttempt struct {
+		target, mode, state string
+		sessionID           *string
+	}
+	var attempts []keptCopyAttempt
+	if err := deps.lanes.statement(func() error {
+		rows, qErr := deps.Store.Pool.Query(ctx, `
+			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id
+			from comment_deliveries d
+			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			where d.comment_id = $1 and d.target = any($2)
+			order by d.target, d.attempt desc
+		`, commentID, targets)
+		if qErr != nil {
+			return qErr
+		}
+		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
+			var read keptCopyAttempt
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID)
+		})
+		return qErr
+	}); err != nil {
+		return false, nil, err
+	}
+	settledKeys = map[string]string{}
+	chosen := map[string]settledMention{}
+	for _, read := range attempts {
+		taken := model.DeliveryTaken(read.state)
+		if taken && read.target == "role:"+role {
+			return true, nil, nil
+		}
+		if read.sessionID == nil || (!taken && read.state != model.DeliveryStateFailed) {
+			continue
+		}
+		settled := settledMention{target: read.target, delivered: taken}
+		if current, ok := chosen[*read.sessionID]; ok && !settled.beats(current) {
+			continue
+		}
+		chosen[*read.sessionID] = settled
+		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(
+			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
+	}
+	return false, settledKeys, nil
 }

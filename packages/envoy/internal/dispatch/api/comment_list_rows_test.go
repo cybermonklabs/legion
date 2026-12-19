@@ -138,8 +138,9 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 	}
 }
 
-// claimCommentDelivery opens a delivery attempt of comment on issue, as the mention sender does
-// for a comment just posted: a write of the comment's side table, which moves its mark.
+// claimCommentDelivery opens a delivery attempt of comment on issue through
+// openCommentDeliveryAttempt, as a comment's write opens one: a write of the comment's side table,
+// which moves its mark.
 func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()

@@ -44,7 +44,7 @@ import (
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
-// a mention sender on the shared pool queues behind the same owner lock, and counting the
+// the relay's settle on its own pool queues behind the same owner lock, and counting the
 // backends behind it would pass a writer that never waited.
 //
 // A row may also hand the holder a write of its own to make before it lets the lock go

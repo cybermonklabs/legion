@@ -3576,10 +3576,11 @@ func MessageIdempotencyKey(messageID, mode string) string {
 // DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
-// records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
-// as DeliveryClaimLapseInterval. Go-side reads of the lease - the mention sender's claim refresh
-// period, the outbox's unnamedForwardBound - read this constant itself.
+// records its outcome. The API's writers and claim transactions, its relay, and the outbox's
+// mention rule read it through the delivery predicates below, so they agree on it: each predicate
+// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
+// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
+// read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
 // DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
@@ -3823,10 +3824,11 @@ func MentionAbandonedSQL(row string) string {
 // waits on: neither past the lease a send is waited out for (MentionResumedSQL) nor abandoned
 // (MentionAbandonedSQL), which is to say created within DeliveryClaimLapse and claimed, or
 // unclaimed and the mention's still. That is the mention's own attempt in the DeliveryClaimLapse
-// after its comment committed - claimed, which the mention sender does when the attempt is
-// committed and keeps doing while the send waits on its recipient's lane, or unclaimed, the shape
-// of an attempt whose send the sender refused - and, within that same lease, an attempt a later
-// one overtook while a sender holds it. The outbox holds a mentioned session's copy back while
+// after its comment committed - claimed, which the comment's write does as it commits the attempt
+// beside its delivery intent and the outbox's claim renewal keeps doing while the intent is
+// pending, or unclaimed, the shape of an attempt whose send an older build's sender refused - and,
+// within that same lease, an attempt a later one overtook while a sender holds it. The outbox holds
+// a mentioned session's copy back while
 // its attempt is live, so that wait is bounded by the lease, whoever holds the attempt.
 func MentionLiveSQL(row string) string {
 	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`

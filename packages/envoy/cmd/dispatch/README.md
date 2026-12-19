@@ -2430,7 +2430,7 @@ What the two processes share, and what each keeps to itself:
   No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
   So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
   An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
-  The delivery sweep (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute) sends no delivery attempt:
+  The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`, a pass of the maintenance loop below, once a minute) sends no delivery attempt:
   it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
   An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
   an older one is left for a person's Retry.
@@ -4878,6 +4878,7 @@ A statement trigger after insert sends `pg_notify('dispatch_delivery_intents', '
 The migration also adds `comment_mentions.added_at`, nullable with no default, which dates a mention an edit added and is null for a mention written with its comment, so a read at a past time keeps the mentions that existed at the cut.
 It also adds `comment_deliveries.requested_by`, nullable with no default, which records whose Retry opened or resumed the attempt, as `message_deliveries.requested_by` does for a message (`0054`): the relay names it as the actor of the attempt's `comment.delivery` receipt and of its graph write, and names the comment's author where it is null, for an attempt the comment's create or edit opened.
 Expand only: a new table with its indexes and trigger, and two nullable columns with no default.
+The two `ALTER`s take `ACCESS EXCLUSIVE` on `comment_mentions` and then on `comment_deliveries` in one transaction, so it runs under `set local lock_timeout = '500ms'`, as `0066` does: shorter than `deadlock_timeout`, it gives up first with 55P03, applying nothing, and the next boot applies it.
 The release before this one reads and writes none of the three, so the two builds run against the widened schema at once.
 Its census answers `0`: it refuses and rewrites no row.
 

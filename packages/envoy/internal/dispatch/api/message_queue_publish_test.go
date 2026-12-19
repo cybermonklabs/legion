@@ -260,7 +260,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	t.Parallel()
 	listener := stoppedAndLive(t)
 	handler, database, deps, exiting := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2, noRelay: true,
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow, noRelay: true,
 	})
 	exiting.natsExit.arm(time.Now().Add(-time.Second))
 
@@ -322,7 +322,7 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			listener := stoppedAndLive(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow,
 				agentPublisher: failingAgentPublisher{err: fmt.Errorf("queue publish: %w", row.cutoff)},
 				noRelay:        true,
 			})
@@ -351,7 +351,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	released, releasePublish := heldUntilReleased(t)
 	defer releasePublish()
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow,
 		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			publishing <- envelope
 			<-released

@@ -1248,8 +1248,9 @@ type fallbackRecord struct {
 // the attempt and the other finds it taken.
 //
 // A mention attempt past that lease (model.MentionResumedSQL) is a send the outbox waits no
-// longer on: the delivery sweep resends it (resumeOwedDeliveries in internal/dispatch/api) under
-// the attempt's own idempotency key once no sender holds it - the process that queued it died
+// longer on: the relay sends it again (the intent its write committed, or the one
+// adoptOldBuildAttempts writes for an older build's attempt) under the attempt's own idempotency
+// key once no sender holds it - the process that queued it died
 // with the send in flight, or never started it, perhaps after the listener took it, and the
 // listener drops the resend as a repeat when it did - or a live sender holds it, queued behind a
 // lane its recipient has held longer than a lease, and sends it when that lane reaches it, or

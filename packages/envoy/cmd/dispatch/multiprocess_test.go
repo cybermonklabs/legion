@@ -7803,22 +7803,24 @@ func (p *dispatchProcess) sendInBackground(method, path, body string) {
 	go func() { _, _ = p.trySend(method, path, body, asUser(dispatchTestLogin)) }()
 }
 
-// sweepWait is the hang guard on the surviving process's delivery sweep sending what a killed
-// process left owed. The sweep is a pass of the maintenance loop (api.RunMaintenanceSweep), which
-// the processes of these rows run at quickMaintenanceSweep: attempts back-dated just after a tick
-// wait that tick out, and when the killed process had already served that tick's period - one
-// pass per period across the processes, duty.Exclusive - the survivor's next tick serves instead,
-// so two ticks is the longest wait the row has. The rest is the pass itself: its request-key and
-// DPoP sweeps, and the sends, each bounded by the listener client's five-second window. A row
-// that reaches this bound waited for a sweep that never ran.
-const sweepWait = 30 * time.Second
+// relayWait is the hang guard on the surviving process's relay sending what a killed process left
+// pending. A kill releases no publisher hold, so the survivor takes it once the killed process's
+// hold lapses, within six seconds of that process's last renewal (publisherHoldOptions in
+// internal/dispatch/outbox), and its relay then takes each pending intent at once: an attempt that
+// carries the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
+// internal/dispatch/api), so no claim lease is waited out and no delivery sweep is involved
+// (dispatch://INFRA-7343). The rest is the sends, each bounded by the listener client's
+// five-second window. A row that reaches this bound waited for a relay that never sent.
+const relayWait = 30 * time.Second
 
-// A process killed while it delivers leaves its attempts pending: a direct message and a comment
-// mention whose own request was sending them, and a broadcast recipient a background worker was
-// sending. The other process's delivery sweep sends each one once its claim has lapsed, under the
-// attempt and the idempotency key the killed process used, so the session gets each once. The
-// subtest kills the process earlier, after the message is stored and before anything is resolved
-// or claimed: the attempt the storing transaction wrote is what the survivor sends.
+// A process killed while it relays leaves its attempts pending, each with its delivery intent
+// pending under the claim the write wrote: a direct message, a comment mention and a broadcast
+// recipient, which the relay of the process that holds the publisher hold sends whichever process
+// served the write (dispatch://INFRA-7343). The other process takes the hold once the killed one's
+// lapses and relays each one under the attempt and the idempotency key the killed process used,
+// so the session gets each once. The second subtest kills the holder earlier, while its relay
+// resolves the message's session and before any send: the attempt and intent the storing
+// transaction wrote are what the survivor sends.
 func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7826,6 +7828,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
@@ -7841,25 +7844,27 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 			resumeSession.SessionID), http.StatusCreated)
 		broadcast := sends.next(t, "the broadcast recipient's send")
 
-		pair.a.kill(t)
+		// The holder's relay made the three sends the listener holds, so its kill abandons them.
+		holder.kill(t)
 		requireAbandoned(t, direct, mention, broadcast)
 		sends.Release()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
 			messageDelivery("the broadcast recipient's message", broadcast.subject),
 		)
 	})
 
-	t.Run("killed before the claim", func(t *testing.T) {
+	t.Run("killed before the send", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
+		// The holder's relay resolves the message's session: its registry read is the one held.
 		lookup := lookups.next(t, "the direct message's registry read")
-		pair.a.kill(t)
+		holder.kill(t)
 		requireAbandoned(t, lookup)
 		lookups.Release()
 		var messageID string
@@ -7868,8 +7873,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		).Scan(&messageID); err != nil {
 			t.Fatalf("read the stored message: %v", err)
 		}
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the message stored before the kill", messageID+":steer"))
 	})
 }
@@ -7975,10 +7979,10 @@ func sendDuringTakeOver(t *testing.T, p *dispatchProcess, database *store.Store,
 	return takeOverDeliveries(t, database, messageBody, commentBody)
 }
 
-// requireWaitingOutTheTakeOver waits up to ten seconds for both deliveries' senders to be waiting
-// out the take-over: each attempt is still pending under a claim, and the session has been read
-// at least five times during the take-over - the two first resolutions and at least three tries
-// after them.
+// requireWaitingOutTheTakeOver waits up to ten seconds for the relay to be waiting out the
+// take-over for both deliveries: each attempt is still pending under a claim, and the session has
+// been read at least five times during the take-over - the two first tries and at least three
+// tries after them.
 func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener *fakeListener, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	claimed := func(delivery deliveryUnderTest) bool {
@@ -8005,17 +8009,18 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 			for _, delivery := range deliveries {
 				t.Errorf("%s reads %v", delivery.what, delivery.attempts(t, database))
 			}
-			t.Fatalf("the senders were not waiting out the take-over within 10s: %d reads of the session during it, "+
+			t.Fatalf("the relay was not waiting out the take-over within 10s: %d reads of the session during it, "+
 				"want at least 5 with every attempt pending under its claim", listener.readsDuringTakeOver(resumeSession.SessionID))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// quickTakeoverWindow is how long a sender keeps trying a listener being replaced in the subtest
-// that only waits that window out (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW), in place of the
-// twelve seconds a deployment runs (api's listenerTakeoverWindow). The subtests that drive a
-// take-over keep the twelve seconds: their senders' tries are paced against it.
+// quickTakeoverWindow is how long the relay keeps trying a send a listener being replaced answers
+// "no live session" in the subtest that only waits that window out
+// (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW), in place of the twelve seconds a deployment runs (api's
+// listenerTakeoverWindow, counted from the relay's first try of the intent). The subtests that
+// drive a take-over keep the twelve seconds: the relay's tries are paced against it.
 const quickTakeoverWindow = time.Second
 
 // While the active listener is replaced, its successor refuses connections, then answers 503
@@ -8028,25 +8033,26 @@ const quickTakeoverWindow = time.Second
 // subject, so a released Legion role that comes back under the id reads it from its consumer.
 // Its create answers the relay's outcome where the relay has one within a second and `pending`
 // otherwise (dispatch://INFRA-7343, R5), so the queued state is read off the attempt row.
-// And a process killed while it waits leaves its attempts pending under the claim it renewed
-// last, which the other process's relay sends once it has taken the publisher hold.
+// And the publisher hold's holder killed while its relay waits leaves its attempts pending under
+// the claim it renewed last, which the other process's relay sends once it has taken the hold.
 func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	t.Run("sent during the take-over", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
-		// No attempt here is back-dated, so the delivery sweep owes none and only each request's
-		// own sender can deliver.
+		// No attempt here is back-dated and no process is killed, so the relay of the process that
+		// holds the publisher hold is the one sender (dispatch://INFRA-7343).
 		pair := startPair(t, listener.processEnv())
 		project := uniqueProjectKey(t, "TKO")
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
-		// A sender tries at once, then 0.25, 0.75, 1.75, 3.75, 5.75 and 7.75 s after its first try
-		// (takeoverRetry): from 1.75 s on its tries are two seconds apart plus each try's own time.
-		// The send-only 503 lasts 2.5 s, longer than that spacing, so at least one try of each
-		// sender meets it however late a loaded machine starts the tries; the take-over ends at
-		// 6 s, so the try that lands comes before the row's 10 s bound.
+		// The relay tries at once, then 1, 3 and 7 s after its first try: a transport failure
+		// backs the intent off by retry.Delay (1 s, doubling) from each failed try
+		// (recordIntentRetry). The take-over refuses connections for 1 s, answers 503 on every
+		// route for the next 1 s and on the send alone for the 2.5 s after, and holds no session
+		// for 1.5 s more, so the try near 3 s meets the starting gate and the try near 7 s, after
+		// the take-over ended at 6 s, lands before the row's 10 s bound.
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
 		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
@@ -8137,6 +8143,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("killed during the wait", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "TKK")
 		pair.a.createProject(t, project, "Killed during a take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then killed", "spec")
@@ -8144,10 +8151,9 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		listener.takeOver(time.Hour, 0, 0, 0)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "killed during a take-over")
 		requireWaitingOutTheTakeOver(t, pair.database, listener, direct, mention)
-		pair.a.kill(t)
+		holder.kill(t)
 		listener.endTakeOver()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait, direct, mention)
+		requireDeliveredOnce(t, pair, listener, relayWait, direct, mention)
 	})
 }
 

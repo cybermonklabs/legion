@@ -138,7 +138,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 		answered.Deliveries[0].Attempt != 1 {
 		t.Fatalf("the repeat answered %#v, want comment %s with its one mention on attempt 1", answered, comment.ID)
 	}
-	// The repeat queues the owed attempt on the mention sender's lanes, behind its answer.
+	// The relay sends the owed attempt after the repeat's answer.
 	if settled := settledCommentDeliveries(t, database, comment.ID); !allSent(settled) {
 		t.Fatalf("the attempt after the repeat = %#v, want it sent", settled)
 	}

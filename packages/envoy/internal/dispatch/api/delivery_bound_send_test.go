@@ -123,9 +123,9 @@ func attemptStates(t *testing.T, database *store.Store, table, column, id string
 // from there. The relay therefore carries no urgency of its own - it is handed the intent and
 // the attempt's number and nothing else - and a stranded urgent message it takes still reaches
 // the listener as urgent, not as a plain steer. The delivery sweep sends nothing at all now
-// (resumeOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
+// (settleOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
 // W6), so what this row drives is that relay.
-func TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded(t *testing.T) {
+func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
 	// No relay beside the server: this test strands the attempt and relays it itself, so the one

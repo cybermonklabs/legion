@@ -36,6 +36,14 @@
 -- default, on comment_mentions and comment_deliveries. The release before this one neither reads
 -- nor writes delivery_intents, comment_mentions.added_at or comment_deliveries.requested_by
 -- (cmd/dispatch/README.md, "Database migrations").
+--
+-- The two alters take ACCESS EXCLUSIVE on comment_mentions and then on comment_deliveries in one
+-- transaction, so the second waits while the first is held, and every read of comment_mentions
+-- waits behind it. Half a second, shorter than deadlock_timeout, makes this migration give up
+-- first, as 0066 does: it fails the boot with 55P03, applying nothing, the writes it waited behind
+-- finish, and the next boot applies it.
+set local lock_timeout = '500ms';
+
 create table delivery_intents (
     id uuid primary key default gen_random_uuid(),
     post_kind text not null check (post_kind in ('comment', 'message', 'broadcast')),

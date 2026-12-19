@@ -155,7 +155,7 @@ type sweepRoute struct {
 	path func(issue, document string) string
 	body map[string]any
 	// atCommit is a write answered as soon as it commits, its delivery behind the answer: the
-	// broadcast and a comment's mentions, which the mention sender delivers after the response.
+	// broadcast and a comment's mentions, which the relay delivers after the response.
 	// Every other route answers once its own attempt has settled.
 	atCommit bool
 	// comment says the attempt is a comment mention's, keyed <comment id>:<target>:<the mention's
@@ -206,7 +206,7 @@ var sweepRoutes = map[string]sweepRoute{
 // claim. A repeat under the write's key inside that claim answers the write the key made and
 // sends nothing: the claim's holder may still be sending. Then, with no repeat at all, the
 // delivery of this build is finished by the relay and by nothing else: the sweep of this build
-// sends nothing however long the claim has lapsed (resumeOwedDeliveries,
+// sends nothing however long the claim has lapsed (settleOwedDeliveries,
 // dispatch://INFRA-7343), and the relay's own next try, once the held send has run out of the
 // window the listener client gives it, sends the attempt again under the one dedupe id of that
 // delivery (D2), which the listener drops if the first frame did land. One attempt, sent, with
@@ -330,14 +330,14 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 
 			// The claim lapses with nobody asking again. This build's sweep sends nothing at all:
 			// it settles what nothing can send and leaves every attempt a relay can finish to the
-			// relay (resumeOwedDeliveries), so neither pass sends anything here.
+			// relay (settleOwedDeliveries), so neither pass sends anything here.
 			if _, err := database.Pool.Exec(context.Background(), `update `+table+`
 				set claimed_at = now() - interval '2 minutes', created_at = now() - interval '2 minutes'
 				where `+column+` = $1`, owner); err != nil {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+				if err := served.settleOwedDeliveries(context.Background()); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 0 {
@@ -438,11 +438,11 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				gaveUp <- err
 			}()
 			// The comment is answered as soon as it commits, with its attempt pending; the send
-			// that reaches the listener is the mention sender's, behind that answer.
+			// that reaches the listener is the relay's, behind that answer.
 			if err := testwait.Receive(t, "the comment's answer to its client", gaveUp); err != nil {
 				t.Fatalf("the comment was not answered before its mention's send: %v", err)
 			}
-			testwait.Receive(t, "the mention sender's send to reach the listener", sending)
+			testwait.Receive(t, "the relay's send of the mention to reach the listener", sending)
 			abort()
 			letProceed()
 			state := testwait.Until(t, "the mention's attempt to settle sent (its state)", func() (string, bool) {
@@ -528,7 +528,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.settleOwedDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	wakeTheRelay(t, database)
@@ -579,7 +579,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
@@ -833,7 +833,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":          unsendable,
 	}
 	for pass := range 2 {
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.settleOwedDeliveries(context.Background()); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		reading := testwait.Until(t, "the relay to send the attempts the dead process owed on the closed issue",
@@ -926,7 +926,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
 // failed with mentionSupersededError, gives its claim back and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
-// (server.go, ResumeDeliveries).
+// (server.go, SettleDeliveries).
 //
 // The overtaken attempt is left as the build before the delivery intents left it
 // (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
@@ -962,7 +962,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the attempt the Retry overtook = %#v, want it still pending: the Retry settled nothing of it", sent[0])
 	}
 
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.settleOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, comment, "both attempts settled",

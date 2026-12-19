@@ -446,25 +446,23 @@ type testServerOptions struct {
 	graphExcerptLogs *slog.Logger
 }
 
-// testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
-// a session that is gone, or a listener that refuses, waits the window out before it settles, and
-// the production twelve seconds made every such test sleep that long. 750 ms leaves exactly one
-// retry: the first, after takeoverFirstBackoff (250 ms), still starts inside it whenever the first
-// try took under half a second, which a test whose take-over answers on the second try relies on,
-// and the second, 500 ms later, never does, so a window run out costs about a quarter second.
+// testTakeoverWindow is the listener take-over window of a test server that sets none. The relay
+// tries a send that finds no live session again only while its next try still starts inside the
+// window (intentShouldRetry), and the production twelve seconds made every such test wait that
+// long. The relay's first retry comes retry.Delay(1), one second, after its first try, past 750
+// ms, so such a send settles on its first try.
 const testTakeoverWindow = 750 * time.Millisecond
 
-// takeoverFirstBackoff and takeoverMaxBackoff are the shortest and the longest wait the take-over
-// tests allow between two tries of a send at a listener being replaced.
-const (
-	takeoverFirstBackoff = 250 * time.Millisecond
-	takeoverMaxBackoff   = 2 * time.Second
-)
+// takeOverWaitBound is the furthest off a deadline on a server's fake clock may be for the
+// take-over rows to move the clock to it while no listener call is in flight
+// (takeOverTries.answer, stepListenerWaits). The listener client's window of a call
+// (dispatchenvoy.CallWindow, five seconds) is further off, so a move never cuts short a call
+// already on its way to the stand-in.
+const takeOverWaitBound = 2 * time.Second
 
-// mentionLookupTimeout is the bound the tests put on a listener lookup of a mention's target that
-// they cut short on a fake clock (resolveMentionTarget's timeout). The relay passes none: its
-// lookup is bounded by the listener client's own window.
-const mentionLookupTimeout = 250 * time.Millisecond
+// shortTakeoverWindow is a listener take-over window shorter than the relay's first retry
+// (retry.BaseDelay, one second), for a row whose send must be tried once and settled.
+const shortTakeoverWindow = 125 * time.Millisecond
 
 // testReferencesClosureBound is the bound an issue's references read runs under on a test server
 // that sets none. Production's referencesClosureBound measures the machine as much as the read: on

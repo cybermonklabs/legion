@@ -21,13 +21,12 @@ import (
 )
 
 // Each session a comment mentions replies to its own delivery the moment the comment has
-// answered, because the comment's creation pinned each attempt to the session its target resolved
-// to: only a lookup that answers inside mentionLookupTimeout on the server's clock pins one
-// (resolveMentionTarget), and an attempt left unpinned names nobody's delivery until the mention's
-// sender resolves it after the commit, so a reply before that is refused. Each case runs on a held
-// clock, on which that bound never runs out and every lookup counts as answered when the stand-in
-// answers it, and checks that the comment answered with each attempt pinned before any session
-// replies (requirePinnedAtCreation).
+// answered, because the comment's creation pinned each attempt of a session target to the session
+// that target names, with no lookup (R1, dispatch://INFRA-7343). An attempt left unpinned - a
+// role's - names nobody's delivery until the relay resolves it after the commit, so a reply before
+// that is refused. Each case runs on a held clock, on which no timer of the server's fires, and
+// checks that the comment answered with each attempt pinned before any session replies
+// (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
@@ -397,7 +396,7 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 }
 
 // awaitCommentDeliveryReceipts waits until the attempt carries a comment.delivery receipt - the
-// mention sender appends it in its settle transaction, after the comment's create has answered -
+// relay's settle transaction appends it, after the comment's create has answered -
 // and returns the receipts as commentDeliveryReceipts renders them. Its one bound is the test
 // binary's deadline (testwait.Until).
 func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
