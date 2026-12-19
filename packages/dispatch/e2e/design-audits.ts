@@ -153,8 +153,9 @@ export async function designFindings(
       const inline = (element: Element) =>
         element.matches("a") && getComputedStyle(element).display === "inline";
       // A field inside a design control's label, or inside the bar's search wrapper that paints
-      // it (`bar-control`, `components/SearchBox.tsx`), where the field is the wrapper's press
-      // target and taller than the box drawn: the label or the wrapper is the control.
+      // it (`bar-control`, `components/SearchBox.tsx`), is the wrapper's press target and taller
+      // than the box drawn: the label or the wrapper is the control, and its height is read in
+      // the field's place, each box once.
       const labelled = (element: Element) =>
         element.matches("input, select, textarea") &&
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
@@ -162,11 +163,12 @@ export async function designFindings(
         element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type);
 
       if (audit === "controls") {
-        const measured = [...elements].filter(
-          (element) =>
-            element.matches(controls) && drawn(element) && !inline(element) && !labelled(element)
+        const measured = new Set(
+          [...elements]
+            .filter((element) => element.matches(controls) && drawn(element) && !inline(element))
+            .map((element) => (labelled(element) ? (element.parentElement as Element) : element))
         );
-        if (measured.length === 0) return [`${nothing} no drawn control under ${roots}`];
+        if (measured.size === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of measured) {
           const box = element.getBoundingClientRect();
           if (markInput(element)) {

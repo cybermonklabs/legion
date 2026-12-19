@@ -211,24 +211,31 @@ test("an inline link's padding above and below is not read by the spacing audit,
   expect((box.spacing ?? []).join("\n")).toContain("paddingTop 1.6px");
 });
 
-/** The bar's search box as `styles.css` draws it: a 36 px wrapper paints the field, and the field
- *  inside is its 44 px press target (`.bar-control > input.bar-search-input`). */
-const BAR_SEARCH = (wrapper: string) =>
-  `<span class="${wrapper}" style="display: block; position: relative; height: 36px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
+/** The bar's search box as `styles.css` draws it: a wrapper `height` px tall (36 px, the finger's
+ *  control height) paints the field, and the field inside is its 44 px press target
+ *  (`.bar-control > input.bar-search-input`). */
+const BAR_SEARCH = (wrapper: string, height = 36) =>
+  `<span class="${wrapper}" data-search-wrapper="" style="display: block; position: relative; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
 
-test("with a finger at 390 px, the bar's search field reads as the 36 px wrapper that paints it, and the same field outside it fails the controls audit alone @phone @phone-only @pr", async ({
+test("with a finger at 390 px, the bar's search field reads as the 36 px wrapper that paints it, a 40 px wrapper and the same field outside it each fail the controls audit alone @phone @phone-only @pr", async ({
   page,
 }) => {
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
   const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
-  const bar = (wrapper: string) =>
+  const bar = (wrapper: string, height?: number) =>
     narrow(
       `${PRESS_SQUARE_STYLE}${pageOf({
         button: "height: 36px",
-        extra: BAR_SEARCH(wrapper),
+        extra: BAR_SEARCH(wrapper, height),
       }).replace("<button ", '<button class="ds-control" ')}`
     );
   expect(fired(await read(page, bar("bar-control"), audits))).toEqual([]);
+  // The wrapper is the control: its own height is read, so one that draws 40 px fails.
+  const tall = await read(page, bar("bar-control", 40), audits);
+  expect(fired(tall)).toEqual(["controls"]);
+  expect((tall.controls ?? []).join("\n")).toContain(
+    "<span[data-search-wrapper]>: 40 px, not 36 px"
+  );
   const outside = await read(page, bar("search-wrapper"), audits);
   expect(fired(outside)).toEqual(["controls"]);
   expect((outside.controls ?? []).join("\n")).toContain(

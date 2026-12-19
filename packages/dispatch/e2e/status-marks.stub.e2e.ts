@@ -716,7 +716,7 @@ const AUDITED: readonly AuditedSurface[] = [
     },
   },
   {
-    name: "an ask card's edge and a record's urgency notch",
+    name: "a record's urgency notch",
     nothingToRead: [...NO_CONTROL, "icons"],
     open: async (page, scene) => {
       await page.goto(`/issues/${scene.settled}/conversation`);

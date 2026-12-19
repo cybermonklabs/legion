@@ -179,6 +179,19 @@ async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
   await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
 }
 
+/** A Blocking question on the child issue, answered, so the child's conversation draws the
+ *  answered record with its urgency notch, which only a High or Blocking record draws. Written
+ *  once, before the first of the notch shots, on an issue no other shot reads. */
+async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
+  const { answerAsk, createAsk } = await dispatchApi();
+  const ask = await createAsk(seeded.issues.child, {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Ship the child's fix before the freeze?",
+    urgency: "blocking",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+}
+
 /** The Issues list's Status column filter, which opens the compact popover. */
 function statusFilter(page: Page): Locator {
   return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
@@ -244,6 +257,41 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         await reference.scrollIntoViewIfNeeded();
       },
       route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
+    },
+    {
+      alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
+      // The child issue has nothing to review, and its margin says so.
+      allowEmpty: ["Margin review empty state"],
+      id: id("urgency-notch"),
+      ...(desktop ? { prepare: seedBlockingRecord } : {}),
+      ready: async (page) => {
+        const notch = page.locator("[data-ask-record] [data-ask-urgency-notch]").first();
+        await expect(notch).toBeVisible();
+        await notch.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+    },
+    {
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      id: id("add-priority"),
+      ready: async (page) => {
+        await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+      steps: async (page, seeded) => {
+        // Imported late, as the set's other e2e modules are: `harness.ts` loads this file before
+        // the harness it starts has set what those modules read when first evaluated.
+        const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
+        await withIssuePage(page.context(), "alice");
+        await page.reload();
+        await expect(page.getByTestId("issue-column")).toBeVisible();
+        await page.keyboard.press("Shift+M");
+        const add = page
+          .getByTestId("desktop-margin-shell")
+          .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });
+        await expect(add).toBeVisible();
+        await add.scrollIntoViewIfNeeded();
+      },
     },
   ];
   if (!desktop) {

@@ -86,8 +86,8 @@ export function PriorityControl({
 }
 
 /**
- * The single priority editor: shows the issue's priority as the `P0`–`P3` badge (a muted
- * "Priority" tag when unset), and the badge is the trigger of the shared list's single pick
+ * The single priority editor: shows the issue's priority as the `P0`–`P3` badge ("No priority"
+ * in the muted grey, on no fill, when unset), and the badge is the trigger of the shared list's single pick
  * (`MultiSelect`) of Unset and P0–P3, whose text box narrows them as the reader types. It is the
  * same list on desktop and iPhone. The trigger fills the wrapper's tap target, 44 px (32 px from
  * `md`), while the badge keeps its size, and the wrapper draws the keyboard focus ring. The
@@ -163,13 +163,23 @@ export function PriorityEditor({
   // quiet words on the same ground, as the header variant says it in the quiet grey: each colour
   // there is one of that page's. The prototype's `.prio` draws how urgent a priority is by its
   // bars and its word, never by a colour, so P0 and P3 wear the same chip.
+  // An unset priority outside it says "No priority" in the muted grey on no fill, so only a level
+  // wears the grey tag and no row reads its absence as a value.
   const badgeTone =
     page === null
-      ? `${tone.bg} ${tone.text}`
+      ? priority === null
+        ? textMutedOnSurface
+        : `${tone.bg} ${tone.text}`
       : priority === null
         ? `${pagePaneBg} ${pageQuietText}`
         : pageLabelChip;
-  const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
+  // The header variant says the word Priority in the quiet grey while it has none (below).
+  const label =
+    priority === null
+      ? variant === "badge" && page === null
+        ? "No priority"
+        : (page?.PROPERTY_LABELS.priority ?? "Priority")
+      : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   // The list's value is the issue's own priority, so an inherited one needs words of its own.
   // An own priority or none draws no hidden line, and its trigger keeps no description.

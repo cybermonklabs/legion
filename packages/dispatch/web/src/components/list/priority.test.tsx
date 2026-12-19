@@ -27,6 +27,7 @@ import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
 import { badgeLow } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import {
   PriorityBadge,
   PriorityControl,
@@ -277,11 +278,14 @@ test.each(["badge", "header"] as const)(
       seed: { ...details, priority: null, resolved_priority: null },
     });
     try {
+      const unsetWords = variant === "header" ? "Priority" : "No priority";
       expect(
-        screen.getByText("Priority", { selector: "span" }),
+        screen.getByText(unsetWords, { selector: "span" }),
         `${variant} unset priority`
       ).toBeVisible();
-      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(`${PRIORITY} Priority`);
+      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(
+        `${PRIORITY} ${unsetWords}`
+      );
       expect(screen.queryByRole("link"), `${variant} unset priority has no source`).toBeNull();
       expect(trigger(), `${variant} unset priority has no description`).not.toHaveAttribute(
         "aria-describedby"
@@ -502,8 +506,8 @@ test("PriorityControl sends null for Unset and shows the muted tag", async () =>
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: null }, keyedAttempt)
     );
-    expect(trigger()).toHaveAccessibleName(`${PRIORITY} Priority`);
-    expect(screen.getByText("Priority", { selector: "span" })).toBeTruthy();
+    expect(trigger()).toHaveAccessibleName(`${PRIORITY} No priority`);
+    expect(screen.getByText("No priority", { selector: "span" })).toBeTruthy();
     expect(screen.queryByText("P1", { selector: "span" })).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -842,4 +846,19 @@ test("every priority level's tag and badge are drawn in the one grey", () => {
   }
   const grey = [badgeLow.bg, badgeLow.text].join(" ").split(" ").sort().join(" ");
   expect({ badge: [...drawn.badge], tag: [...drawn.tag] }).toEqual({ badge: [grey], tag: [grey] });
+});
+
+// With every level grey, an unset priority drawn as a grey tag that says "Priority" read as a
+// value beside P1 (the fresh readings of #10136's shots). It says "No priority" in the muted
+// grey, on no fill, so only a level wears the tag.
+test("an unset priority's badge says No priority in the muted grey on no fill, unlike a level's tag", () => {
+  const none = renderControl({ seed: { ...details, priority: null, resolved_priority: null } });
+  try {
+    const words = screen.getByText("No priority", { selector: "span" });
+    const classes = Array.from(words.classList);
+    expect(classes.some((name) => name.startsWith("bg-"))).toBe(false);
+    expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));
+  } finally {
+    none.unmount();
+  }
 });
