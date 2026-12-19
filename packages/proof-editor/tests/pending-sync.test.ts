@@ -1922,6 +1922,49 @@ test("a recovery row built on a history a rebuild replaced parks once the server
   await eventually("the report of the kept row", () => expect(page.states.at(-1)?.kept).toBe(1));
 });
 
+// A store that refuses the park of the row a rebuild's close names, as one whose connection the
+// browser closed does, leaves that row as it was, unparked: the page keeps it in this tab's memory
+// as a row that parks, as a refusal keeps the rows its store did not park, so the next admission in
+// this tab parks the stored row and does not send it.
+test("a recovery row built on a history a rebuild replaced, whose park fails, is kept in this tab and not sent by the next admission", async () => {
+  const artifact = artifactId();
+  const lost = serverWith("shared", 100);
+  const recovered = browserDoc(8211, lost);
+  typeInto(recovered, " recovered");
+  const recoveryKey = await storedRecovery(artifact, 8211, Y.encodeStateAsUpdate(recovered));
+  const server = serverWith("shared", 200);
+  const logged = quietConsoleError();
+  try {
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+      ...store,
+      park: () => Promise.reject(new Error("park refused")),
+    }));
+    const provided = sentByProvider(page.doc);
+    await admit(page.sync, false);
+    page.sync.socketOpened();
+    page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+    await page.sync.frameReceived(syncStatusFrame(false));
+
+    await page.sync.rebuilt();
+
+    expect(await sendableKeys(artifact)).toEqual([recoveryKey]);
+    expect(
+      (await readKeptRows(artifact, undefined)).rows.map((row) => [row.key, row.parked])
+    ).toEqual([[recoveryKey, true]]);
+    page.sync.destroy();
+
+    const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    const providedNext = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    expect([...providedNext, ...next.sent].some((update) => carries(update, 8211))).toBe(false);
+    expect(shown(next.doc)).not.toContain("recovered");
+    expect(await sendableKeys(artifact)).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);

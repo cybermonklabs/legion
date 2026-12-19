@@ -125,7 +125,8 @@ export interface PendingSync {
   /**
    * Handles the server's close of the current socket for history a rebuild replaced: keeps the
    * restored row that the last SyncStatus(0) answered, saved before that rebuild, marked as one
-   * that parks, so no page sends it again.
+   * that parks, so no page sends it again. Where the store refuses that park, it keeps the row in
+   * this tab's memory as one that parks, so no admission of this tab sends it.
    */
   rebuilt(): Promise<void>;
   destroy(): void;
@@ -155,6 +156,8 @@ interface RestoredRow {
   ordinal: number;
   recovery: boolean;
   sent: Uint8Array;
+  /** The bytes the row was stored as, which a copy this tab keeps of it in memory holds. */
+  stored: Uint8Array;
 }
 
 /**
@@ -1048,6 +1051,7 @@ export function startPendingSync({
             ordinal: nextOrdinal,
             recovery: true,
             sent: row.update,
+            stored: row.update,
           };
           restoredRows.push(restoredRow);
           let diff: Uint8Array | undefined;
@@ -1090,6 +1094,7 @@ export function startPendingSync({
             ordinal: nextOrdinal,
             recovery: false,
             sent: row.update,
+            stored: row.update,
           });
           Y.applyUpdate(doc, row.update, remoteOrigin);
           send(row.update);
@@ -1474,6 +1479,22 @@ export function startPendingSync({
         await edits.park([row.key]);
       } catch (error) {
         console.error("Could not keep a pending document edit saved before a rebuild", error);
+        // The store parked nothing, so the row is kept in this tab's memory as one that parks, as
+        // a refusal keeps the rows its store did not park: the next admission in this tab parks
+        // the stored row and does not send it (`admit`).
+        await keepInMemory(
+          artifactId,
+          [
+            {
+              key: row.key,
+              mayBeStored: true,
+              update: row.stored,
+              ...(row.recovery ? { kind: "recovery" as const } : {}),
+            },
+          ],
+          deleteCount,
+          writer
+        );
       }
       await report();
     },
