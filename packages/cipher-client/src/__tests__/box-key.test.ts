@@ -121,7 +121,10 @@ describe("an agent box's machine trade", () => {
         Bun.sleep(300).then(() => "waiting"),
       ]);
       expect(early).toBe("waiting");
-      await writeFile(join(keyDir, ENROLLMENT_FILE), "enrollment-of-the-box\n", { mode: 0o600 });
+      // The client reads only that the file is there; its id is random, as every fixture value is.
+      await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enrollment")}\n`, {
+        mode: 0o600,
+      });
       const made = await making;
       if (made === undefined) throw new Error("the factory made no client for a box");
       await made.client.token();
