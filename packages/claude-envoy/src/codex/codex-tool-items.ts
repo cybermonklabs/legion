@@ -111,7 +111,8 @@ export function commandLine(argv: unknown): string | undefined {
   return argv.join(" ")
 }
 
-/** A directory as a command record names it: a `file://` URL in 0.171.0, a path before. */
+/** A path as a record names it, a command's directory or a viewed picture's file: a `file://` URL
+ *  in 0.171.0, read as the path it names, and any other text as the path it is. */
 function localPath(value: unknown): string | undefined {
   const written = text(value)
   if (written === undefined || !written.startsWith("file://")) return written
@@ -214,7 +215,7 @@ export function toolItem(
         ...(status !== undefined && { status }),
       }
     case "ImageView": {
-      const path = text(item["path"])
+      const path = localPath(item["path"])
       return path === undefined ? undefined : { ...times, path, type: "image-view" }
     }
     case "CollabAgentToolCall": {

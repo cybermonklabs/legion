@@ -19,6 +19,7 @@ import {
   codexCursorBody,
   codexItemFailed,
   codexItemTool,
+  codexTaskTitle,
   codexTaskTool,
   isCodexCallItem,
   isHostedItem,
@@ -493,7 +494,7 @@ export class CodexSubagents {
         startedAt: undefined,
         state: "pending",
         stateAt: undefined,
-        title: capAgentStreamText(agentStreamFirstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars),
+        title: codexTaskTitle(task),
         toolCallId,
         toolCount: 0,
       }

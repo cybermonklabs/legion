@@ -19,7 +19,12 @@ body: |-
   and the call that started it reads in progress, until a record ends it (an activity, a `wait`,
   `close_agent` or `wait_agent` report, or the end of its own turn), where the pinned bar counted
   it as ended and its call read completed. One an earlier process ran is left out as ended, and
-  its call reads incomplete.
+  its call reads incomplete. A command whose output says its process exited before Codex wrote its
+  record now takes that record's status and exit code once it comes, where it read completed with
+  no exit code. A tool result that lists a picture now holds the `[image]` line in the picture's
+  place for viewers older than the list, as the other publishers write it, so a line `[image]` of
+  the tool's own stays shown. A code-mode script's nested picture view is titled by the picture's
+  path, not the `file:` URI Codex 0.171.0 records.
 time: 2026-12-18T23:35:00Z
 custom:
   Issue: LINUX-2501

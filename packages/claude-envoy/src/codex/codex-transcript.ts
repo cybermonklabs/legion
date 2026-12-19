@@ -187,12 +187,16 @@ export interface CodexAttachmentNote {
   readonly closing: string
 }
 
-/** A tool call's output as text: Codex writes a string, or a list of content parts. */
-function outputText(output: unknown): string {
+/** A tool call's output as text: Codex writes a string, or a list of content parts. A result
+ *  reads each picture it lists (`images`) as the line every publisher writes in a picture's place,
+ *  so that a viewer that drops one such line for each picture it lists shows as many of them as
+ *  the tool wrote itself. */
+function outputText(output: unknown, images?: readonly CodexImage[]): string {
   if (typeof output === "string") return output
+  const pictures = images === undefined ? undefined : new Set(images.map((image) => image.part))
   const asRecord = record(output)
-  if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
-  return contentText(output)
+  if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"], pictures)
+  return contentText(output, pictures)
 }
 
 /** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
@@ -1223,6 +1227,7 @@ function lineEvents(
           const origin = payload["name"] === "goal_objective" ? "Codex goal" : "Codex tool output"
           return event(origin, outputText(payload["output"]))
         }
+        const images = kind === "tool_search_output" ? undefined : outputImages(payload["output"])
         const output =
           kind === "tool_search_output"
             ? JSON.stringify({
@@ -1230,8 +1235,7 @@ function lineEvents(
                 execution: payload["execution"],
                 tools: payload["tools"],
               })
-            : outputText(payload["output"])
-        const images = kind === "tool_search_output" ? undefined : outputImages(payload["output"])
+            : outputText(payload["output"], images)
         return [
           {
             at,

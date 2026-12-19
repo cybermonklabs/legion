@@ -281,12 +281,13 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   custom: [
     { role: "assistant", tool: "apply_patch", call: "custom-call", fields: { kind: "edit" } },
   ],
-  // The picture an output holds goes out as its type and size and a cursor for its bytes.
+  // The picture an output holds goes out as its type and size and a cursor for its bytes, and as
+  // the placeholder line in its place for a viewer that reads no list of pictures.
   "custom-output": [
     {
       tool: "apply_patch",
       call: "custom-call",
-      output: "No files changed.",
+      output: `No files changed.\n${PICTURE_PLACEHOLDER}`,
       result: {
         images: [{ bytes: 13, cursor: expect.any(String), mimeType: "image/png" }],
         status: "completed",
@@ -579,7 +580,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     {
       tool: "view_image",
       call: "call_pinned_view",
-      output: "",
+      output: PICTURE_PLACEHOLDER,
       result: {
         status: "completed",
         endedAt: 1_794_614_365_410,
@@ -1343,16 +1344,22 @@ const RUNNING_OUTPUT =
  *  rust-v0.171.0): no record, and no header. */
 const REFUSED_OUTPUT = "TTY execution is disabled by config; omit `tty` or set it to false."
 
-/** A command `make test` whose output says it still runs, and, with `record`, the record Codex
- *  completed for it once it exited, after that output. */
-const runningCommand = (record: boolean): object[] => [
+/** The output Codex gives `exec_command` whose process exited while the call waited on it: its
+ *  header, with the exit code above `Output:` (core/src/tools/context.rs:555-577 at
+ *  rust-v0.171.0), and what the process wrote. */
+const EXITED_OUTPUT =
+  "Chunk ID: 3b9d41\nWall time: 1.2034 seconds\nProcess exited with code 2\nOriginal token count: 2\nOutput:\n1 failed\n"
+
+/** A command `make test` whose output is `output`, and, with `record`, the record Codex completed
+ *  for it once it exited with code 2, after that output. */
+const commandBeforeRecord = (output: string, record: boolean): object[] => [
   functionCall("late", "exec_command", { cmd: "make test" }),
   {
     type: "response_item",
     payload: {
       call_id: "call_late",
       id: "fco_late",
-      output: RUNNING_OUTPUT,
+      output,
       type: "function_call_output",
     },
   },
@@ -1379,6 +1386,9 @@ const runningCommand = (record: boolean): object[] => [
     : []),
 ]
 
+/** A command `make test` whose output says it still runs (`commandBeforeRecord`). */
+const runningCommand = (record: boolean): object[] => commandBeforeRecord(RUNNING_OUTPUT, record)
+
 const resultsOf = (frames: readonly RowFrame[]) =>
   frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
 
@@ -1394,6 +1404,26 @@ test("draws a command's result as running until the record Codex completed after
     status: "in_progress",
   })
   expect(results[0]?.endedAt).toBeUndefined()
+  expect(results[1]).toMatchObject({
+    at: results[0]?.at,
+    endedAt: 1_794_614_405_000,
+    isError: true,
+    output: "1 failed\n",
+    status: "failed",
+    view: { exitCode: 2, kind: "execute" },
+  })
+})
+
+// A process that exits while its call waits on it gives its exit code in the output, and Codex
+// writes its record from a watcher of its own, which may come after that output
+// (core/src/unified_exec/process_manager.rs:758-797, async_watcher.rs:155-243 at rust-v0.171.0).
+test("draws a command whose output says its process exited before Codex completed its record as final, then again with the record's output, exit code and failure", async () => {
+  const results = resultsOf(
+    await rowsFor([paginatedRollout, ...commandBeforeRecord(EXITED_OUTPUT, true)]),
+  )
+  expect(results).toHaveLength(2)
+  expect(results[0]).toMatchObject({ output: EXITED_OUTPUT, status: "completed" })
+  expect(results[0]?.view).toBeUndefined()
   expect(results[1]).toMatchObject({
     at: results[0]?.at,
     endedAt: 1_794_614_405_000,
@@ -4128,6 +4158,65 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
   })
 })
 
+// A code-mode script's nested call runs through the model's own tool handlers under a call id
+// `exec-<uuid>` (core/src/tools/code_mode/delegate.rs:323, mod.rs:352-436 at rust-v0.171.0). So a
+// nested `apply_patch` completes a `FileChange` record (core/src/tools/events.rs:599-619; its
+// fields, protocol/src/items.rs:441-457 and protocol/src/protocol.rs:4199-4204, :4663-4677), and
+// a nested `view_image` an `ImageView` record whose path is the picture's `file:` URI
+// (core/src/tools/handlers/view_image.rs:147-153, :214-219; protocol/src/items.rs:418-426;
+// utils/path-uri/src/lib.rs:687-694). No recorded session ran them, so each line is built from
+// that source.
+test("shows a code-mode script's nested file change and picture view at their records' places, titled by the files it changed and by the picture's path", async () => {
+  const change = "exec-3f0c7a52-9d1e-4b8a-a6f2-51c0de4b7e11"
+  const view = "exec-8a41d0b6-2c57-4e3f-9b18-7d6e2f0a9c34"
+  const frames = await rowsFor([
+    functionCall("before", "exec_command", { cmd: "ls" }),
+    nestedRecord({
+      type: "FileChange",
+      id: change,
+      changes: {
+        "/work/new-project/a.txt": {
+          type: "update",
+          unified_diff: "@@ -1 +1 @@\n-alpha\n+beta\n",
+          move_path: null,
+        },
+      },
+      status: "completed",
+      stdout: "Success. Updated the following files:\nM a.txt\n",
+      stderr: "",
+    }),
+    nestedRecord({ type: "ImageView", id: view, path: `file://${PICTURE}` }),
+    functionCall("after", "exec_command", { cmd: "ls" }),
+  ])
+  const rows = frames.map((frame) =>
+    frame.kind === "message"
+      ? { call: frame.message.parts[0], id: frame.message.id }
+      : { id: `result of ${frame.result.toolCallId}` },
+  )
+  expect(rows.map((row) => row.id)).toEqual([
+    "fc_before",
+    change,
+    `result of ${change}`,
+    view,
+    `result of ${view}`,
+    "fc_after",
+  ])
+  expect(rows[1]?.call).toMatchObject({
+    kind: "edit",
+    status: "completed",
+    title: "/work/new-project/a.txt",
+    toolName: "apply_patch",
+    view: { kind: "edit", path: "/work/new-project/a.txt" },
+  })
+  expect(rows[3]?.call).toMatchObject({
+    kind: "read",
+    status: "completed",
+    title: PICTURE,
+    toolName: "view_image",
+    view: { kind: "read", path: PICTURE },
+  })
+})
+
 /** A picture's bytes as Codex records them for a hosted picture: a one-pixel PNG, in base64. */
 const GENERATED_PICTURE =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -4209,6 +4298,36 @@ test.each(hostedCalls)(
     expect(JSON.stringify(frames)).not.toContain(GENERATED_PICTURE)
   },
 )
+
+// Every publisher writes a picture's placeholder line in the picture's place for a viewer that
+// reads no list of a result's pictures, and a viewer that reads the list drops one such line for
+// each picture it lists, the first ones first, so a line of the tool's own that reads the same
+// stays.
+test("writes the placeholder line of each picture a result lists in the picture's place, beside a line of the tool's own that reads the same", async () => {
+  const results = resultsOf(
+    await rowsFor([
+      functionCall("chart", "render_chart", { data: "sales.csv" }),
+      {
+        type: "response_item",
+        payload: {
+          call_id: "call_chart",
+          id: "fco_chart",
+          output: [
+            { type: "input_text", text: "Chart:" },
+            { type: "input_image", image_url: `data:image/png;base64,${GENERATED_PICTURE}` },
+            { type: "input_text", text: PICTURE_PLACEHOLDER },
+          ],
+          type: "function_call_output",
+        },
+      },
+    ]),
+  )
+  expect(results).toHaveLength(1)
+  expect(results[0]?.images).toEqual([
+    { bytes: 70, cursor: expect.any(String), mimeType: "image/png" },
+  ])
+  expect(results[0]?.output).toBe(["Chart:", PICTURE_PLACEHOLDER, PICTURE_PLACEHOLDER].join("\n"))
+})
 
 // Codex's terminal names an MCP call by its server and its tool (tui/src/history_cell/
 // mcp_preview.rs:30 at rust-v0.171.0); Codex names the server's tools `mcp__<server>`.

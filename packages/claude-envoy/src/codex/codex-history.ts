@@ -8,8 +8,9 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import { processStarted } from "../session-identity"
+import type { CodexAgentStream } from "./codex-agent-stream"
+import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
 import {
-  type CodexAgentStream,
   type CodexCallItemEvent,
   type CodexRow,
   type CodexRowContext,
@@ -18,8 +19,7 @@ import {
   type CodexRowMessage,
   type CodexToolItemEvent,
   codexRow,
-} from "./codex-agent-stream"
-import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
+} from "./codex-rows"
 import { CodexSubagents } from "./codex-subagents"
 import { threadIdShape } from "./codex-thread-id"
 import { isCodexCallItem } from "./codex-tool-kinds"

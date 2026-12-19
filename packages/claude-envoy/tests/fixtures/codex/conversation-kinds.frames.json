@@ -1535,7 +1535,7 @@
     "result": {
       "at": 1794614358860,
       "isError": false,
-      "output": "No files changed.",
+      "output": "No files changed.\n[image]",
       "toolCallId": "custom-call",
       "toolName": "apply_patch",
       "status": "completed",
@@ -2683,7 +2683,7 @@
     "result": {
       "at": 1794614365420,
       "isError": false,
-      "output": "",
+      "output": "[image]",
       "toolCallId": "call_pinned_view",
       "toolName": "view_image",
       "status": "completed",

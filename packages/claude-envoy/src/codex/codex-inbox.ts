@@ -10,6 +10,7 @@ import {
   readQueuedTakes,
   type TakenMessage,
 } from "../taken-messages"
+import { record } from "./codex-json"
 import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./codex-spill"
 
 /**
@@ -475,12 +476,6 @@ export function recordFollowing(
   const span = { from: at, pid: process.pid, started }
   writeRecord(file, span)
   return () => writeRecord(file, { ...span, until: Date.now() })
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
 }
 
 function takenMessage(value: unknown): TakenMessage | undefined {

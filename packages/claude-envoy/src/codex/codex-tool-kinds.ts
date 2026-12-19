@@ -25,6 +25,7 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import { type Json, record } from "./codex-json"
 import type { CodexImage } from "./codex-pictures"
 import { type CodexFileChange, type CodexToolItem, commandLine } from "./codex-tool-items"
 
@@ -165,18 +166,21 @@ export interface CodexResultFacts {
   readonly status?: AgentStreamToolStatus
 }
 
-/** The line of an `exec_command` output's header, above its line `Output:`, while the command's
- *  process runs on (core/src/tools/context.rs:555-577 at rust-v0.171.0). */
+/** The lines of an `exec_command` output's header, above its line `Output:`, that name the
+ *  command's process: exited with its code, or running on (core/src/tools/context.rs:555-577 at
+ *  rust-v0.171.0). */
+const PROCESS_EXITED = "Process exited with code "
 const PROCESS_RUNNING = "Process running with session ID "
 
-/** Whether the header of `output`, an `exec_command` call's output, says its process runs on. */
-function processRuns(output: string): boolean {
-  let running = false
+/** What the header of `output`, an `exec_command` call's output, says of the command's process. */
+function processState(output: string): "running" | "exited" | undefined {
+  let state: "running" | "exited" | undefined
   for (const line of output.split("\n", 8)) {
-    if (line === "Output:") return running
-    if (line.startsWith(PROCESS_RUNNING)) running = true
+    if (line === "Output:") return state
+    if (line.startsWith(PROCESS_RUNNING)) state = "running"
+    else if (line.startsWith(PROCESS_EXITED)) state ??= "exited"
   }
-  return false
+  return undefined
 }
 
 /**
@@ -193,10 +197,31 @@ export function codexCommandStatus(
   call: { readonly toolName: string | undefined; readonly output: string; readonly at: number },
   rollout: { readonly paginated: boolean; readonly since: number },
 ): "in_progress" | "incomplete" | undefined {
-  if (call.toolName !== "exec_command" || !rollout.paginated || !processRuns(call.output)) {
+  if (
+    call.toolName !== "exec_command" ||
+    !rollout.paginated ||
+    processState(call.output) !== "running"
+  ) {
     return undefined
   }
   return call.at >= rollout.since ? "in_progress" : "incomplete"
+}
+
+/**
+ * Whether the record of the command whose result was drawn before it is still to come, and draws
+ * that result again: an `exec_command` whose output's header names its process, in a rollout that
+ * keeps every command's record (`paginated`). A process that exits while the call waits on it
+ * gives its exit code in the output, while its record comes from a watcher of its own, which may
+ * write it after that output (core/src/unified_exec/process_manager.rs:758-797,
+ * async_watcher.rs:155-243 at rust-v0.171.0).
+ */
+export function codexCommandRecordComes(
+  call: { readonly toolName: string | undefined; readonly output: string },
+  rollout: { readonly paginated: boolean },
+): boolean {
+  return (
+    call.toolName === "exec_command" && rollout.paginated && processState(call.output) !== undefined
+  )
 }
 
 /** A cursor this session mints for a page it answers itself: a page of a subagent's own rows, the
@@ -252,14 +277,6 @@ export function readCodexImageLocator(
   return typeof key === "string" && isCount(part) ? { key, part } : undefined
 }
 
-type Json = Record<string, unknown>
-
-function fields(value: unknown): Json | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Json)
-    : undefined
-}
-
 function words(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined
 }
@@ -301,9 +318,14 @@ function execute(command: string, cwd: string | undefined): Described {
   }
 }
 
+/** The title a subagent's task takes, on its call's view and on the subagent's own entry. */
+export function codexTaskTitle(task: string): string {
+  return capAgentStreamText(agentStreamFirstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
+}
+
 /** A call that hands a subagent the task `task`, titled by `title` where the call names one. */
 function subagentTask(task: string, title?: string): Described {
-  const entry = capAgentStreamText(agentStreamFirstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
+  const entry = codexTaskTitle(task)
   return {
     title: title === undefined ? entry : agentStreamFirstLine(title),
     view: { kind: "subagent", tasks: [{ title: entry }] },
@@ -418,11 +440,11 @@ function patchDescribed(patch: string): Described {
 function questionForm(asked: unknown): Described {
   const view = agentStreamQuestionView(
     (Array.isArray(asked) ? asked : []).flatMap((entry) => {
-      const question = words(fields(entry)?.["question"])
+      const question = words(record(entry)?.["question"])
       if (question === undefined) return []
-      const options = fields(entry)?.["options"]
+      const options = record(entry)?.["options"]
       const choices = (Array.isArray(options) ? options : []).flatMap(
-        (option) => words(fields(option)?.["label"]) ?? [],
+        (option) => words(record(option)?.["label"]) ?? [],
       )
       return [agentStreamQuestion({ choices, question })]
     }),
@@ -435,11 +457,11 @@ const PLAN_STATUSES: readonly AgentStreamPlanStatus[] = ["pending", "in_progress
 /** `update_plan`'s whole list, from its `plan`, each `{step, status}`
  *  (protocol/src/plan_tool.rs:6-29 at rust-v0.171.0), or undefined where it holds none. */
 export function codexPlan(args: unknown): AgentStreamPlan | undefined {
-  const steps = fields(args)?.["plan"]
+  const steps = record(args)?.["plan"]
   if (!Array.isArray(steps)) return undefined
   return capAgentStreamPlan(
     steps.flatMap((raw) => {
-      const step = fields(raw)
+      const step = record(raw)
       const content = words(step?.["step"])
       const status = PLAN_STATUSES.find((name) => name === step?.["status"])
       return content === undefined || status === undefined ? [] : [{ content, status }]
@@ -468,7 +490,7 @@ function namedTitle(name: string, namespace: string | undefined): Described {
 /** A call's title and view from its arguments, as Codex holds them for the tool `name` in
  *  `namespace`. */
 function fromArguments(name: string, namespace: string | undefined, raw: unknown): Described {
-  const args = fields(raw)
+  const args = record(raw)
   const task = codexTaskTool(name, namespace)
   if (task !== undefined && args !== undefined) {
     const described = taskDescribed(task, args)
@@ -506,7 +528,7 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
       }
     }
     case "tool_search": {
-      const query = words(fields(args["arguments"])?.["query"])
+      const query = words(record(args["arguments"])?.["query"])
       return query === undefined
         ? {}
         : {
@@ -584,7 +606,7 @@ function fromItem(item: CodexToolItem): Described {
     }
     case "mcp":
     case "dynamic": {
-      const args = fields(item.arguments)
+      const args = record(item.arguments)
       const task = codexTaskTool(item.tool, item.server)
       if (task !== undefined && args !== undefined) {
         const described = taskDescribed(task, args)
@@ -653,7 +675,7 @@ export function codexItemFailed(item: CodexToolItem): boolean {
 function taskAnswer(item: CodexToolItem): Json | undefined {
   if ((item.type !== "mcp" && item.type !== "dynamic") || item.failed) return undefined
   try {
-    return fields(JSON.parse(item.output))
+    return record(JSON.parse(item.output))
   } catch {
     return undefined
   }
@@ -677,7 +699,7 @@ export function codexCreatedTask(item: CodexToolItem): string | undefined {
 function linkedTasks(item: CodexToolItem): string[] {
   if (item.type !== "mcp" && item.type !== "dynamic") return []
   const task = codexTaskTool(item.tool, item.server)
-  const args = fields(item.arguments)
+  const args = record(item.arguments)
   const answer = taskAnswer(item)
   if (args === undefined || answer === undefined) return []
   if (task === "message") {
@@ -686,14 +708,14 @@ function linkedTasks(item: CodexToolItem): string[] {
   }
   if (task !== "wait") return []
   const read = new Set<string>()
-  const woke = words(fields(answer["wake"])?.["threadId"])
+  const woke = words(record(answer["wake"])?.["threadId"])
   if (woke !== undefined) read.add(woke)
   for (const poll of Array.isArray(answer["polls"]) ? answer["polls"] : []) {
-    const polled = words(fields(fields(poll)?.["thread"])?.["id"])
+    const polled = words(record(record(poll)?.["thread"])?.["id"])
     if (polled !== undefined) read.add(polled)
   }
   const targets = Array.isArray(args["targets"]) ? args["targets"] : []
-  const waited = targets.flatMap((target) => words(fields(target)?.["threadId"]) ?? [])
+  const waited = targets.flatMap((target) => words(record(target)?.["threadId"]) ?? [])
   return [...new Set(waited)].filter((thread) => read.has(thread))
 }
 
@@ -806,13 +828,13 @@ function listedImages(images: unknown, message: unknown): AgentStreamHostImage[]
  */
 export const codexToolDescriber: AgentStreamToolDescriber = {
   call: (call, message) =>
-    codexCallFields(call.name, call.arguments, fields(message)?.["tool"] as CodexCallFacts),
+    codexCallFields(call.name, call.arguments, record(message)?.["tool"] as CodexCallFacts),
   images: (message) =>
-    fields(message)?.["role"] === "user"
-      ? listedImages(fields(message)?.["images"], message)
+    record(message)?.["role"] === "user"
+      ? listedImages(record(message)?.["images"], message)
       : undefined,
   result: (message) => {
-    const facts = fields(message)?.["tool"] as CodexResultFacts | undefined
+    const facts = record(message)?.["tool"] as CodexResultFacts | undefined
     const images = listedImages(facts?.images, message)
     return { ...codexResultFields(facts), ...(images && { images }) }
   },

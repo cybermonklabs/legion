@@ -8,7 +8,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
@@ -20,6 +19,7 @@ import {
   startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import { fitArgument, spilledEnding } from "../src/codex/codex-spill"
 import {
   type CodexTranscriptEvent,
