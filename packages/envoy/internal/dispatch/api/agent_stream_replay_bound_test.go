@@ -33,8 +33,10 @@ func (w withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame
 //
 // The server's clock is a fake that only the test moves, so the bound is read where the replay
 // arms it, and the replay ends at the move to that deadline, however long a loaded machine takes.
-// A replay bounded by anything else arms no such deadline: replayAgentStream with its
-// context.WithTimeout replaced by context.WithCancel fails at the deadline's check.
+// Until that move the replay must still be waiting, so it ends neither early nor at a deadline of
+// another clock: replayAgentStream with its s.clock().WithTimeout replaced by context.WithCancel
+// arms nothing and fails at the bound's check, and one that also sets a shorter deadline, or
+// ends its wait before the bound, fails before the move.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -46,6 +48,21 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		done <- replay.state
 	}()
 	replaying := testwait.Receive(t, "the replay to ask the session", asked)
+	// These come before the bound's check: a replay that ended early disarms its bound as it
+	// returns, and would then read as one that armed none.
+	if err := replaying.Err(); err != nil {
+		t.Fatalf("the replay's wait for the session ended with %v before its bound %s", err, agentStreamReplayTimeout)
+	}
+	// The fake's deadline context reports its parent's Deadline, and the parent here has none, so
+	// a deadline here is one of another clock that can end the wait before the bound.
+	if deadline, set := replaying.Deadline(); set {
+		t.Fatalf("the replay's wait for the session carries a deadline at %s, which can end it before its bound %s", deadline, agentStreamReplayTimeout)
+	}
+	select {
+	case state := <-done:
+		t.Fatalf("the replay answered state %d before its bound %s", state, agentStreamReplayTimeout)
+	default:
+	}
 	bound := began.Add(agentStreamReplayTimeout)
 	if armed := fake.Armed(); !slices.Equal(armed, []time.Time{bound}) {
 		t.Fatalf("the replay that asked the session armed %v on the server's clock, want its bound %s at %s", armed, agentStreamReplayTimeout, bound)

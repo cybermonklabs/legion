@@ -256,40 +256,10 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL from its lock_timeout: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
-	// One reading of the trace, which holds every statement of the test's pool: the removal's
-	// statements are its backend's, the one whose statement ended with 55P03, from that backend's
-	// begin before the failure to its first rollback after it.
 	recorded := trace.recorded()
-	failed := -1
-	for at, event := range recorded {
-		var failure *pgconn.PgError
-		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
-			failed = at
-		}
-	}
-	if failed < 0 {
+	timeoutPID, bounded, rolledBack, found := lockTimeoutRefusal(recorded)
+	if !found {
 		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (55P03) at its lock_timeout", recorded)
-	}
-	timeoutPID := recorded[failed].pid
-	bounded, rolledBack := false, false
-	for at := failed - 1; at >= 0; at-- {
-		event := recorded[at]
-		if event.pid != timeoutPID {
-			continue
-		}
-		statement := strings.ToLower(strings.TrimSpace(event.sql))
-		if strings.HasPrefix(statement, "begin") {
-			break
-		}
-		if event.ended && event.err == nil && statement == "set local lock_timeout = '5s'" {
-			bounded = true
-		}
-	}
-	for _, event := range recorded[failed+1:] {
-		if event.pid == timeoutPID && event.ended && strings.EqualFold(strings.TrimSpace(event.sql), "rollback") {
-			rolledBack = event.err == nil
-			break
-		}
 	}
 	if !bounded || !rolledBack {
 		t.Fatalf("the removal's backend %d set its five-second lock_timeout in its transaction: %t, rolled it back: %t; statements: %v",
@@ -316,4 +286,42 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("read whether the document's row stands: %v", err)
 	}
 	return stands
+}
+
+// lockTimeoutRefusal reads, from every statement of a traced pool (statementTrace.recorded), the
+// transaction whose statement ended with lock_not_available (55P03), the last such statement: the
+// backend it ran on, whether that transaction set a five-second lock_timeout after its begin and
+// before the failure, and whether that backend's first rollback after the failure succeeded.
+// found is false where no statement ended with 55P03.
+func lockTimeoutRefusal(events []statementTraceEvent) (pid uint32, bounded, rolledBack, found bool) {
+	failed := -1
+	for at, event := range events {
+		var failure *pgconn.PgError
+		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
+			failed = at
+		}
+	}
+	if failed < 0 {
+		return 0, false, false, false
+	}
+	pid = events[failed].pid
+	for at := failed - 1; at >= 0; at-- {
+		event := events[at]
+		if event.pid != pid {
+			continue
+		}
+		if searchTransactionBegins(event.sql) {
+			break
+		}
+		if event.ended && event.err == nil && strings.EqualFold(strings.TrimSpace(event.sql), "set local lock_timeout = '5s'") {
+			bounded = true
+		}
+	}
+	for _, event := range events[failed+1:] {
+		if event.pid == pid && event.ended && strings.EqualFold(strings.TrimSpace(event.sql), "rollback") {
+			rolledBack = event.err == nil
+			break
+		}
+	}
+	return pid, bounded, rolledBack, true
 }

@@ -451,16 +451,12 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", stage.reason)
 	default:
 	}
-	// The send is tried only on this goroutine and never blocks, so a wait that gives up leaves no
-	// sender behind for releaseAll to close the channel under.
-	testwait.Until(t, "a held search to take the release of one embedding", func() (string, bool) {
-		select {
-		case e.release <- struct{}{}:
-			return "one embedding released", true
-		default:
-			return "no held search took the release", false
-		}
-	})
+	// The send stays on this goroutine, so nothing sends after releaseAll closes the channel.
+	select {
+	case e.release <- struct{}{}:
+	case <-testwait.Context(t).Done():
+		t.Fatal("no held search took the release of one embedding before the test binary's deadline")
+	}
 	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); stage.reason != "" {
 		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", stage.reason)
 	}
@@ -507,7 +503,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
 			})
 	}()
-	// t.Context() ends before these run, which ends a check still waiting; releaseAll runs first.
 	testcleanup.Add(t, func() { <-finished })
 	testcleanup.Add(t, releaseAll)
 	for range 3 {
@@ -517,20 +512,17 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	}
 	searched := make(chan *httptest.ResponseRecorder, 1)
 	go func() { searched <- searchRequest(t, handler, "q=sextant") }()
-	testwait.Until(t, "an interactive search to reach the embedder while three of one edit's questions are in it", func() (string, bool) {
-		select {
-		case text := <-e.entered:
-			if text != "sextant" {
-				t.Fatalf("a fourth question's meaning stage (%q) took the slot an interactive search needs", text)
-			}
-			return text, true
-		case response := <-searched:
-			t.Fatalf("with three of one edit's questions in the embedder, an interactive search answered %d %s instead of running",
-				response.Code, response.Body)
-		default:
+	select {
+	case text := <-e.entered:
+		if text != "sextant" {
+			t.Fatalf("a fourth question's meaning stage (%q) took the slot an interactive search needs", text)
 		}
-		return "no embedding of sextant started", false
-	})
+	case response := <-searched:
+		t.Fatalf("with three of one edit's questions in the embedder, an interactive search answered %d %s instead of running",
+			response.Code, response.Body)
+	case <-testwait.Context(t).Done():
+		t.Fatal("with three of one edit's questions in the embedder, an interactive search did not reach the embedder before the test binary's deadline")
+	}
 	releaseAll()
 	if response := testwait.Receive(t, "the interactive search to answer once released", searched); response.Code != http.StatusOK {
 		t.Fatalf("the interactive search answered %d %s once released, want 200", response.Code, response.Body)

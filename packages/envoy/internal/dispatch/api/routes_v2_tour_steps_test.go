@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -253,14 +252,27 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
-// answeredWhileHeld serves the equal write sending on a backend of its own (oneConnectionHandler)
-// and waits for its answer while holding holds its record's row. An equal write takes no lock of
-// that row, so its backend queued behind holding is a write that took it: the wait then fails at
-// once with waited, where the shared wait would fail only at its bound. It watches that one
-// backend, since another session queued on the same row would say nothing of this write.
-func answeredWhileHeld(t *testing.T, tour *routeTour, holding pgx.Tx, sending *http.Request, waited string) *httptest.ResponseRecorder {
+// answeredWhileTheRowIsHeld serves the equal write sending on a backend of its own
+// (oneConnectionHandler) while another transaction holds the workflow row of kind and id, and
+// answers the write's answer. An equal write takes no lock of that row, so its backend queued
+// behind the hold is a write that took it: the wait then fails at once with waited, where the
+// shared wait would fail only at its bound. It watches that one backend, since another session
+// queued on the same row would say nothing of this write. The hold ends before it returns.
+func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, waited string) *httptest.ResponseRecorder {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, tour.served.deps)
+	holding, err := tour.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the %s row %s: %v", kind, id, err)
+	}
+	defer func() {
+		if err := holding.Rollback(t.Context()); err != nil {
+			t.Errorf("release the %s row %s: %v", kind, id, err)
+		}
+	}()
+	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`, kind, id); err != nil {
+		t.Fatalf("lock the %s row %s: %v", kind, id, err)
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -290,17 +302,8 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	run := uuid.NewString()
 	started := tour.writeStep(t, issue, run, tourStepStart())
 
-	holding, err := tour.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the run: %v", err)
-	}
-	defer holding.Rollback(t.Context())
-	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-		workflowstore.KindStep, run); err != nil {
-		t.Fatalf("lock the run's row: %v", err)
-	}
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
-	response := answeredWhileHeld(t, tour, holding, again,
+	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again,
 		"the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
 	if response.Code != http.StatusOK {
 		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
@@ -308,9 +311,6 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
 		answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
 		t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
-	}
-	if err := holding.Rollback(t.Context()); err != nil {
-		t.Fatalf("release the run's row: %v", err)
 	}
 
 	ended := tour.writeStep(t, issue, run, tourStepEnd())
@@ -386,17 +386,8 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			holding, err := tour.database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatalf("begin the transaction that holds %s's row: %v", again.name, err)
-			}
-			defer holding.Rollback(t.Context())
-			if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-				again.kind, again.id); err != nil {
-				t.Fatalf("lock %s's row: %v", again.name, err)
-			}
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
-			response := answeredWhileHeld(t, tour, holding, sending,
+			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending,
 				again.name+" waited on the lock of the record's row: it wrote, where an equal write writes nothing")
 			if response.Code != http.StatusOK || !again.stands(t, response) {
 				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
