@@ -69,7 +69,14 @@ for step in "${steps[@]}"; do
 done
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
-jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0) and (.owner | type == "string" and length > 0) and (.project | type == "string" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig, nodeSelector, owner and project'
+jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig and nodeSelector'
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+for key in owner project; do
+  jq -e --arg key "$key" '
+    .[$key] | if type == "string" then test("^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\\z") else false end
+  ' "$settings" >/dev/null ||
+    refuse "settings $key is required and must follow the rule of a label value: $label_rule. Received: $(jq -c --arg key "$key" '.[$key]' "$settings")"
+done
 [ -n "$session" ] || refuse '--session or OMP_SESSION_ID is required'
 if [ -e "$out" ] || [ -L "$out" ]; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"

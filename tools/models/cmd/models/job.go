@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +16,9 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
+const jobLabelRule = `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`
+
+var jobLabel = regexp.MustCompile(jobLabelRule)
 var fullCommit = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
 
 func newJob(dir string, stdout io.Writer) *cobra.Command {
@@ -21,7 +26,7 @@ func newJob(dir string, stdout io.Writer) *cobra.Command {
 	var stage string
 	var selectors, labels []string
 	cmd := &cobra.Command{Use: "job MODEL", Short: "Print an exhaustive-stage Kubernetes Job",
-		Long: "Print an exhaustive-stage Kubernetes Job. Example --image: " + buildjob.Image,
+		Long: "Print an exhaustive-stage Kubernetes Job. Set --label owner=LOGIN and --label project=KEY (or LEGION_PROJECT). Both values must match " + jobLabelRule + ". Example --image: " + buildjob.Image,
 		Args: usageArgs(cobra.ExactArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
 			return writeJob(cmd, dir, stdout, args[0], opts, stage, selectors, labels)
 		}}
@@ -32,7 +37,7 @@ func newJob(dir string, stdout io.Writer) *cobra.Command {
 	flags.StringVar(&opts.Commit, "commit", "", "full commit SHA (defaults to HEAD)")
 	flags.StringArrayVar(&selectors, "node-selector", nil, "pod node selector KEY=VALUE (repeatable)")
 	flags.StringVar(&opts.RuntimeClass, "runtime-class", "", "pod runtime class")
-	flags.StringArrayVar(&labels, "label", nil, "pod template label KEY=VALUE (repeatable)")
+	flags.StringArrayVar(&labels, "label", nil, "Job and pod template label KEY=VALUE (repeatable; owner required; project defaults to LEGION_PROJECT)")
 	return cmd
 }
 
@@ -57,6 +62,19 @@ func writeJob(cmd *cobra.Command, dir string, stdout io.Writer, id string, opts 
 	}
 	if opts.Labels, err = buildjob.ParsePlacement(labels); err != nil {
 		return refuse("--label: " + err.Error())
+	}
+	projectInput := "--label project"
+	if _, explicit := opts.Labels["project"]; !explicit {
+		opts.Labels["project"] = os.Getenv("LEGION_PROJECT")
+		projectInput = "LEGION_PROJECT (or --label project)"
+	}
+	for _, label := range []struct{ input, value string }{
+		{"--label owner", opts.Labels["owner"]},
+		{projectInput, opts.Labels["project"]},
+	} {
+		if !jobLabel.MatchString(label.value) {
+			return refuse(fmt.Sprintf("%s=%q is required and must match %s", label.input, label.value, jobLabelRule))
+		}
 	}
 	explicitCommit := cmd.Flags().Changed("commit")
 	if explicitCommit && !fullCommit.MatchString(opts.Commit) {

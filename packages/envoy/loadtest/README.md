@@ -2236,6 +2236,8 @@ runs, the drive's container is sampled every 5 s as the role `drive` into the st
 `drive-cgroup.jsonl`, never into the run's `cgroup.jsonl`, whose every role `cgroup-merge` judges.
 The drive's report and log come back into the step directory whatever its end, and only then is
 the Job deleted; a command that exits while its drive runs sends the drive SIGTERM first.
+The Job's metadata and pod template carry `owner` and `project` from the run's `state.json`, the
+same values as the runner pod, even when a later command has a different `LEGION_PROJECT`.
 
 `open-docs` runs the drive alone, into `steps/NAME`: the reset, a container snapshot, the drive at
 M × the reading's documents in `LGD` (the seed's smallest project), a second snapshot and the crash
@@ -2298,7 +2300,8 @@ does on the copy. Dispatch's access lines on a machine are its container's stand
 
   ```bash
   packages/envoy/loadtest/cluster/cluster.sh up --namespace <ns> --storage-class <sc> \
-    --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> --dispatch-memory 21Gi
+    --dispatch-commit <sha> --pg-major 18 --production-repo <owner/repo> \
+    --owner <login> --project <key> --dispatch-memory 21Gi
   packages/envoy/loadtest/cluster/cluster.sh seed --namespace <ns>
   packages/envoy/loadtest/cluster/cluster.sh open-docs --namespace <ns> ten --multiple 10 --duration 1h
   ```
@@ -3964,6 +3967,22 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
+The bare runner pod and the drive Job (both its metadata and pod template) carry the labels
+`owner=<login>`, the login of the person who answers for the run (`up --owner`, required, with no
+default), and `project=<key>`, the key of the project
+the run is for (`up --project`, else `LEGION_PROJECT` where it is set and not empty; no other
+default), each written in double quotes. Each value follows the rule of a label value: a
+lower-case letter first, a lower-case letter or a digit last, and only lower-case letters,
+digits, `_` and `-` between, at most 63 characters (`^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`);
+an email address is not one. `up` rewrites no value: it refuses, with exit status 2 and before
+it reads or writes anything of the cluster, a missing value or one that
+breaks the rule, naming the input that gives it. `up` records both in `state.json` (`owner`,
+`project`), and every render of a manifest takes them from there. A run whose `state.json` records
+no owner or no project, one that a `cluster.sh` from before these labels started, is refused by
+every command that drives it before it changes anything; `status`, `collect` and `down` still
+work on it. Take it `down` and start it `up --owner <login>` again.
+A stored owner or project that breaks the rule is also refused before a command changes the copy.
+
 #2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
 `dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
 build with that change, each step's `samples.json` and tables carry the per-pool and admission
@@ -4121,11 +4140,13 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh all --namespace loadtest --storage-class premium-rwo \
   --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> \
-  --profile full
+  --owner <login> --project <key> --profile full
 ```
 
-`<owner/repo>` is the deployment repository. `all` runs `up`, `seed`, the series (1x, 2x, 3x, 5x,
-7x, 10x, then the control `10x-reads`), the refinement (profile `full` only), the hour
+`<owner/repo>` is the deployment repository; `<login>` and `<key>` give the `owner` and `project`
+labels on the runner pod and both levels of the drive Job (Running on a cluster copy, above).
+`all` runs `up`, `seed`, the series (1x, 2x,
+3x, 5x, 7x, 10x, then the control `10x-reads`), the refinement (profile `full` only), the hour
 `10x-hour`, `replay-prepare` and the replay `r16`, `db-size 4 15Gi`, the step `1x-db4`, the replay
 `r4`, `collect` and `down`. It packs each phase when the phase ends (the phase `replay` after each
 replay). A manifest whose seed is null, or whose seed check failed, skips the replay phases:
@@ -4144,8 +4165,10 @@ hold `cluster.sh hold --namespace <ns> --for <duration>` extends while you type 
 | `--namespace` | The namespace of the copy. Required. |
 | `--storage-class` | The storage class of the Postgres and NATS claims. Required. For GKE: `premium-rwo`. |
 | `--dispatch-commit` | The full 40-hex commit whose envoy image Dispatch runs. Required. |
-| `--pg-major` | `16` or `18`. Required. It must equal production's major (`databaseVersion` in the deployment repository), else `up` refuses and names both. |
+| `--pg-major` | `18`. Required. It must equal production's major (`databaseVersion` in the deployment repository), else `up` refuses and names both. |
 | `--production-repo` | The deployment repository, `owner/repo`. Required. |
+| `--owner` | The login of the person who answers for the run, the `owner` label of the runner pod and both levels of the drive Job. Required, with no default; it must follow the rule of a label value (Running on a cluster copy, above), else `up` refuses with exit status 2. |
+| `--project` | The key of the project the run is for, the `project` label beside `owner`. An explicit value takes precedence over `LEGION_PROJECT`. With neither (or an empty `--project`), or with a value that breaks the rule of a label value, `up` refuses with exit status 2. |
 | `--pg-volume` | The size of the Postgres data volume, a whole number of Gi (`100Gi`). Default `100Gi`. `up` refuses more than `240Gi`, which is what the namespace's quota leaves beside NATS's three 20Gi claims. `db-size` keeps the claim, so one run has one volume size. |
 | `--dispatch-memory` | Dispatch's memory request and limit, a whole number of Gi from 1 to 96 (`21Gi`). Default `32Gi`. `up` refuses any other value. `state.json` keeps it as `dispatch_memory`, and `redeploy` renders Dispatch with it. |
 | `--listener-image` | The listener's image. Default: production's `listenerImage` from the deployment repository. |
@@ -4194,7 +4217,7 @@ job name never share a directory. Browser typing is given none.
 
 | Subcommand | What it does |
 | --- | --- |
-| `up <up's flags>` | Refuses, before it creates anything, a commit with no image, a `--pg-major` other than production's, a `--pg-volume` that is not a whole number of Gi or is above 240Gi, a `--dispatch-memory` that is not a whole number of Gi from 1 to 96, a session id that is not a Kubernetes label value (Running on a cluster copy, above), an image tag that does not resolve to a digest, stored-order flags it cannot build the checker from (The stored-order check, below: a `--dispatch-commit` the git store does not hold; a tree without `cmd/dispatch/storedorder.go` and no `--stored-order-source`, or one with it and a `--stored-order-source`; a source or checker commit the git store does not hold or whose tree lacks INFRA-707's files or registration), an overlay whose subcommand table lacks the registration's anchor, a checker that does not compile (naming the dispatch commit, the source commit and the compiler's first error), and a `--browsertype-commit` that the git store does not hold, whose tree has no `loadtest/browsertype` or whose `browsertype` has no `-protect` or no `-person` flag (Browser typing, below). Refuses with exit status 2 while the lock exists. Then takes the lock, installs the copy (Dispatch with the memory request and limit of `--dispatch-memory`, which `state.json` keeps as `dispatch_memory`), builds `loadgen` and (with `--browsertype-commit`) `browsertype`, starts the heartbeat and the sampler, and prints each container's requests and limits and the size of the Postgres data volume. |
+| `up <up's flags>` | Refuses with exit status 2, before it reads or writes anything of the cluster, a missing `--owner`, a missing project (no `--project`, and `LEGION_PROJECT` unset or empty) and an owner or project that breaks the rule of a label value (Running on a cluster copy, above). Refuses, before it creates anything, a commit with no image, a `--pg-major` other than production's, a `--pg-volume` that is not a whole number of Gi or is above 240Gi, a `--dispatch-memory` that is not a whole number of Gi from 1 to 96, a session id that is not a Kubernetes label value (Running on a cluster copy, above), an image tag that does not resolve to a digest, stored-order flags it cannot build the checker from (The stored-order check, below: a `--dispatch-commit` the git store does not hold; a tree without `cmd/dispatch/storedorder.go` and no `--stored-order-source`, or one with it and a `--stored-order-source`; a source or checker commit the git store does not hold or whose tree lacks INFRA-707's files or registration), an overlay whose subcommand table lacks the registration's anchor, a checker that does not compile (naming the dispatch commit, the source commit and the compiler's first error), and a `--browsertype-commit` that the git store does not hold, whose tree has no `loadtest/browsertype` or whose `browsertype` has no `-protect` or no `-person` flag (Browser typing, below). Refuses with exit status 2 while the lock exists. Then takes the lock, installs the copy (Dispatch with the memory request and limit of `--dispatch-memory`, which `state.json` keeps as `dispatch_memory`), builds `loadgen` and (with `--browsertype-commit`) `browsertype`, starts the heartbeat and the sampler, and prints each container's requests and limits and the size of the Postgres data volume. |
 | `seed` | `loadgen seed` from the runner through Dispatch's Service, then `loadgen seed-finish`. Then it stops Dispatch and the listener and renames the database to the template `dispatch_seed`. |
 | `step NAME FACTOR [--duration 10m \| --schedule F1x:D1,F2x:D2,...] [--reads-only] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]] [--open-docs M]` | The reset, the Postgres data volume read (The Postgres data volume, below), then one `loadgen run` at FACTOR × (4 events/s, 60 requests/s) with the `series-sessions` count, then the crash check, the stored-order check, `cgroup-merge` and `tables`. The run is given `-heap-samples`, so its samples carry the heap the curves and the trend show (Resources, above); a `replay` step is not. FACTOR can be fractional (`8.5`). `--schedule` hands `loadgen run` its `-schedule` (Recovery, above): each segment's factor multiplies FACTOR's rates, the window is the segments' total, so it is refused beside `--duration`, and `summary.json` carries the recovery after the last drop (`step recovery 1 --schedule 0.5x:60s,10x:60s,0.5x:120s`). `--reads-only` sends 0 events, and is refused with `--typing`. Postgres's write-out counters go into `pg-stats-before.json` and `pg-stats-after.json`. `--typing` adds browser typing (below), into the documents `loadgen plan-docs` says the step's own writes plan the most versions for. `--open-docs M` runs the open-documents drive at multiple M beside the load, and judges it (Open documents, above). |
 | `series [--duration 10m]` | 1x, 2x, 3x, 5x, 7x, 10x and `10x-reads`, then the refinement (below). |

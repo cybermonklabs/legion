@@ -39,10 +39,20 @@
 #     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none TURN_PATCH_ARMS='base head' RANK_PATCH_ARMS='base head' \
 #     DELAY_MS=1 LIVE_ISSUES_SLEEP=0s PASS_READ_SLEEP=0s SCALE=0.05 ARMS='base head' WINDOW=mode BASE_REPORTS=none MIX_GENERATION=none MIX_SHA256=none \
 #     HOT_TREE_STOP=none ACK_RECORD=on \
-#     OWNER=<person> PROJECT=<project> OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "MIX_GENERATION", "MIX_SHA256", "HOT_TREE_STOP", "ACK_RECORD", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
-#     < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
-#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
+#     OWNER=<login> PROJECT=<project or empty to take LEGION_PROJECT> OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
+#   python3 -c '
+#   import os, re, sys
+#   names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "MIX_GENERATION", "MIX_SHA256", "HOT_TREE_STOP", "ACK_RECORD", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET")
+#   values = dict(os.environ)
+#   values["PROJECT"] = values.get("PROJECT") or values.get("LEGION_PROJECT", "")
+#   missing = [n for n in names if not values.get(n)]
+#   if missing: sys.exit("admission-pass-load.yaml: set " + ", ".join(missing))
+#   for name in ("OWNER", "PROJECT"):
+#       if not re.fullmatch(r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?", values[name]):
+#           sys.exit("admission-pass-load.yaml: " + name + " breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters")
+#   sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: values[m[1]], sys.stdin.read()))
+#   ' < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml" &&
+#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml" &&
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
 # The build runs in the one container, not in an init container, so the pod is Ready at its start
 # and the Job needs no wait-for-pods-ready annotation of its own. The class is the pool's Spot class:

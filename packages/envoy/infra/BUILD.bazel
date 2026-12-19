@@ -28,6 +28,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/bus/kvrecords:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
