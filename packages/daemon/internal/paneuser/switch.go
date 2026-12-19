@@ -453,6 +453,17 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
+	// A helper whose request was written and whose every line was taken (answerErr == nil) exits
+	// on its own time, which a loaded machine can make longer than the stop's delay: this call
+	// waits for that exit until its context ends — the op's bound, or the caller's own end where
+	// that comes first — and finish then gives it the wait below. Any other helper gets that wait
+	// alone.
+	if answerErr == nil {
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		}
+	}
 	// The wait for the helper's exit is the delay a child holding a pipe gets, and where the
 	// context's end told the helper to stop, no longer than what is left of the orderly stop's
 	// span from then: a read the helper held to its deadline has spent that span already.

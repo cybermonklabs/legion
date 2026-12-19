@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // wakeAt is when every fact of these tests reaches the daemon, and wakeIssueGeneration the run the
@@ -311,6 +313,266 @@ func TestAnAgentMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	}
 	if marked := messageMarked(t, rig.pool); len(marked) != 0 {
 		t.Fatalf("claims marked for a message = %v, want none for another daemon's session", marked)
+	}
+}
+
+// sessionWakeStartOf is the one start row a wake of LEGION-208's architect whose session ended
+// queued, failing the test unless the outbox holds exactly that start: of the architect, of kind,
+// naming detail and no phase, no retro's wake, its task the one that says the session ended and
+// names what the message was sent to (SessionWakeTask), and no word of a release.
+func sessionWakeStartOf(t *testing.T, pool *pgxpool.Pool, kind, detail string) record.SuperviseRequest {
+	t.Helper()
+	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
+	if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].WakeKind != kind || starts[0].WakeDetail != detail ||
+		starts[0].Phase != "" || starts[0].RetroWake || starts[0].Task != SessionWakeTask(kind, detail) || strings.Contains(starts[0].Task, "released") {
+		t.Fatalf("start rows = %+v, want the one %s wake of the architect naming %s, its task SessionWakeTask's", starts, kind, detail)
+	}
+	return starts[0]
+}
+
+// openWakePause opens a pause of the project a minute before at, as the operator's pause writes
+// its row, and answers its id.
+func openWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', $1, 'operator', 'test pause') returning id`, at.Add(-time.Minute)).Scan(&id); err != nil {
+		t.Fatalf("pause the project: %v", err)
+	}
+	return id
+}
+
+// requirePauseHolds fails t unless the open pause of the project holds the outbox row id
+// (record.Store.PauseHeldRows).
+func requirePauseHolds(t *testing.T, pool *pgxpool.Pool, id int64) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the rows the pause holds: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	held, err := record.NewStore().PauseHeldRows(ctx, tx, "LEGION", time.Now())
+	if err != nil {
+		t.Fatalf("read the rows the pause holds: %v", err)
+	}
+	if !slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.ID == id }) {
+		t.Fatalf("the rows the pause holds = %+v, want row %d among them", held, id)
+	}
+}
+
+// Each listener report kind that marks a claim for a message starts again a tree root's architect
+// whose own exit ended its session, which leaves its claim queued with its session kept (supervise's
+// exit): a role message, a message to its session and a message on a topic it follows each queue
+// one start of the architect, of the report's kind, whose task says its session ended and names
+// what the message was sent to (SessionWakeTask). Over every claim state supervise has
+// (supervise.States), a role message starts the architect only where its claim is queued with its
+// session kept: a live claim hears the message itself, a failed one comes back only through a new
+// start, and a state with no row fails the test. A root whose issue left the workflow, or whose
+// tree lingers, starts nothing; a start already queued for the architect takes the wake; and a wake
+// while a pause holds the project queues its start, which the pause holds in the outbox
+// (record.Store.PauseHeldRows).
+//
+// A role message to the root architect of a closed tree, while a retro after that close is open,
+// is the wake of a retro's finding (retroWake), over every claim state too: one start of a retro's
+// wake, with the retro's task, where the claim is queued, and none in any other state. While a
+// pause holds the project, that start is queued and the pause holds it in the outbox.
+//
+// The control: with sessionWake taken away from listenerWake, the message marks the queued claim
+// and queues no start, and every row that wants the architect's start fails.
+func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T) {
+	t.Parallel()
+	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }
+	roleMessage := func(t *testing.T) intake.ListenerWake {
+		return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architect(t), At: wakeAt, Report: "report-exit"}
+	}
+	// setArchitectState moves the rig's architect claim, which its exit left queued with its
+	// session kept, to state.
+	setArchitectState := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `update claims set state = $1 where token = $2`, string(state), architect(t)); err != nil {
+			t.Fatalf("move the architect's claim to %s: %v", state, err)
+		}
+	}
+
+	t.Run("every claim state", func(t *testing.T) {
+		wakes := map[supervise.ClaimState]bool{
+			supervise.StateQueued:        true,
+			supervise.StateLaunching:     false,
+			supervise.StateShimConnected: false,
+			supervise.StateRegistered:    false,
+			supervise.StateReady:         false,
+			supervise.StateWorking:       false,
+			supervise.StateIdle:          false,
+			supervise.StateFailed:        false,
+		}
+		for _, state := range supervise.States() {
+			want, ok := wakes[state]
+			if !ok {
+				t.Fatalf("claim state %q has no row: say whether a role message starts a root architect in it", state)
+			}
+			t.Run(string(state), func(t *testing.T) {
+				rig := newWakeRig(t)
+				setArchitectState(t, rig.pool, state)
+				rig.apply("role-message", roleMessage(t))
+				if want {
+					sessionWakeStartOf(t, rig.pool, pods.WakeRoleMessage, architect(t))
+					return
+				}
+				if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+					t.Fatalf("supervise start rows after a role message to an architect %s = %+v, want none", state, starts)
+				}
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		report       intake.ListenerWake
+		kind, detail string
+	}{
+		{"a message to its session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-architect", At: wakeAt, Report: "report-agent"},
+			pods.WakeAgentMessage, "session-architect"},
+		{"a message on a topic it follows", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-architect", Topic: "notifications.team.review", At: wakeAt, Report: "report-followed"},
+			pods.WakeFollowedTopic, "notifications.team.review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			rig.apply("report", tc.report)
+			sessionWakeStartOf(t, rig.pool, tc.kind, tc.detail)
+		})
+	}
+
+	lingerUntil := wakeAt.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		issue record.Issue
+	}{
+		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
+		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			issue := tc.issue
+			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
+			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
+			issue.Generation, issue.Rank, issue.LastDispatchSeq = wakeIssueGeneration, "U", 2
+			seedIssue(t, rig.pool, issue)
+			rig.apply("role-message", roleMessage(t))
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("supervise start rows when %s = %+v, want none", tc.name, starts)
+			}
+		})
+	}
+
+	t.Run("a start already queued takes the wake", func(t *testing.T) {
+		rig := newWakeRig(t)
+		queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+			Role: claim.RoleArchitect, Generation: wakeIssueGeneration, Task: "Your admission start."}, wakeAt)
+		if err != nil {
+			t.Fatalf("encode the queued start: %v", err)
+		}
+		if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(queued.Kind), string(queued.Payload)); err != nil {
+			t.Fatalf("queue the start: %v", err)
+		}
+		rig.apply("role-message", roleMessage(t))
+		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Task != "Your admission start." {
+			t.Fatalf("supervise start rows = %+v, want the one start already queued: the wake queues no second one", starts)
+		}
+	})
+
+	t.Run("a pause holds the project", func(t *testing.T) {
+		rig := newWakeRig(t)
+		openWakePause(t, rig.pool, wakeAt)
+		rig.apply("role-message", roleMessage(t))
+		sessionWakeStartOf(t, rig.pool, pods.WakeRoleMessage, architect(t))
+		rows := rowsSince(t, rig.pool, "LEGION-208", string(record.OutboxKindSupervise), 0)
+		if len(rows) != 1 {
+			t.Fatalf("supervise rows = %d, want the one start of the wake", len(rows))
+		}
+		requirePauseHolds(t, rig.pool, rows[0].id)
+	})
+
+	architectToken := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
+	// closedTree is the root LEGION-208 closed with its tree lingering and its own retro after the
+	// close open, its architect's claim in state with its session kept.
+	closedTree := func(t *testing.T, state supervise.ClaimState) *retroRig {
+		t.Helper()
+		r := newRetroRig(t)
+		r.engine.cfg.Pods = wakePods(t, r.pool)
+		r.root(t, phase.Admitted)
+		r.runTo(t, "LEGION-208", phase.Implementing)
+		r.person(t, "LEGION-208", "done")
+		lingering(t, r.pool, "LEGION-208")
+		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, string(state), "session-architect")
+		return r
+	}
+	// architectStarts applies a role message to the root architect and answers the starts of the
+	// architect it queued.
+	architectStarts := func(t *testing.T, r *retroRig) []outboxRow {
+		t.Helper()
+		mark := lastOutboxID(t, r.pool)
+		r.apply("finding", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken, At: r.clock.now, Report: "report-finding"})
+		var starts []outboxRow
+		for _, row := range rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindSupervise), mark) {
+			if request := decodeSupervise(t, row); request.Op == "start" && request.Role == claim.RoleArchitect {
+				starts = append(starts, row)
+			}
+		}
+		return starts
+	}
+	// oneRetroWake fails unless starts is one start of a retro's wake of the architect, with the
+	// retro's task.
+	oneRetroWake := func(t *testing.T, starts []outboxRow, state supervise.ClaimState) {
+		t.Helper()
+		if len(starts) != 1 {
+			t.Fatalf("starts of the root architect %s after a role message = %d, want one retro's wake", state, len(starts))
+		}
+		if request := decodeSupervise(t, starts[0]); !request.RetroWake || request.Task != retroArchitectWakeTask(architectToken) {
+			t.Fatalf("the start of the root architect %s = %+v, want a retro's wake with the retro's task", state, request)
+		}
+	}
+
+	t.Run("a retro after the tree's close, every claim state", func(t *testing.T) {
+		for _, state := range supervise.States() {
+			t.Run(string(state), func(t *testing.T) {
+				t.Parallel()
+				starts := architectStarts(t, closedTree(t, state))
+				if state != supervise.StateQueued {
+					if len(starts) != 0 {
+						t.Fatalf("starts of the root architect %s after a role message = %d, want none", state, len(starts))
+					}
+					return
+				}
+				oneRetroWake(t, starts, state)
+			})
+		}
+	})
+
+	t.Run("a retro after the tree's close while a pause holds the project", func(t *testing.T) {
+		t.Parallel()
+		r := closedTree(t, supervise.StateQueued)
+		openWakePause(t, r.pool, r.clock.now)
+		starts := architectStarts(t, r)
+		oneRetroWake(t, starts, supervise.StateQueued)
+		requirePauseHolds(t, r.pool, starts[0].id)
+	})
+}
+
+// The task of a root architect a message starts again, whose session ended, says its session ended
+// and names what the message was sent to, for each message kind, and says nothing of a pod a
+// release took.
+func TestTheWakeTaskOfARootArchitectWhoseSessionEndedSaysItEnded(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic} {
+		task := SessionWakeTask(kind, "detail-"+strconv.Quote(kind))
+		if !strings.HasPrefix(task, "Your session ended") || !strings.Contains(task, "detail-"+strconv.Quote(kind)) {
+			t.Errorf("the %s wake task of a root architect whose session ended = %q, want it to say the session ended and name what the message was sent to", kind, task)
+		}
+		if strings.Contains(task, "released") || strings.Contains(task, "pod") {
+			t.Errorf("the %s wake task of a root architect whose session ended = %q, want no word of a release or a pod", kind, task)
+		}
 	}
 }
 

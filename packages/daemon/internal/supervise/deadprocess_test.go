@@ -388,6 +388,36 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 	}
 }
 
+// The row of TestBootBudgetASessionConflictAsksNoHoldAndSendsNoStop (sessiongone_test.go) over a
+// process a read found gone: the boot's failure of a claim stored working whose process the last
+// report found gone takes the dead turn's task back and lets the process go (failSessionConflict,
+// fail), and sends that process's session no clean stop, asking the store no hold for one. A
+// restart forgets the gone report, so the row restarts first and reads the process after the
+// restart.
+//
+// The control: a failure whose process stop carries the claim's session asks the store once and
+// sends one clean stop.
+func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	h, stopped := sessionStops(t)
+	h.reach(StateWorking)
+	asks := restartCountingHolds(h, stopped)
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
+	}
+
+	if err := h.handle(SessionConflict{Claim: h.token, Reason: conflictReason}); err != nil {
+		t.Fatalf("the boot's failure over the process the read found gone returned %v, want it landed", err)
+	}
+
+	h.wantState(StateFailed)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted", p)
+	}
+	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
+}
+
 // The take-back is written before the stop is sent (endOverADeadProcess), and the stop waits for
 // the end's record after it: a take-back the store will not write ends the decision with nothing
 // stopped, so the clean stop of the dead process's Envoy session is not sent either, and the task

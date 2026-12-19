@@ -18,7 +18,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
      where it wrote that pattern), and //... on every other route: group (a merge group, the
-     train or the merge bot's dispatch) requests every required test, and Bazel's test cache
+     train or the merge bot's push) requests every required test, and Bazel's test cache
      answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
@@ -679,7 +679,7 @@ def select(args):
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
     else:
-        # group (a merge group, the train or the merge bot's dispatch) requests every required
+        # group (a merge group, the train or the merge bot's push) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)

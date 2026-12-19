@@ -1225,17 +1225,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		}
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
-		// Permanent where the listener answers the same message the same way however often it is
-		// sent: its own NATS grant denies the subject (notify.ErrPublishDenied), which ends a
-		// notice too, or it refuses the message itself, a field, the topic or a size NATS does not
-		// take (notify.ErrMessageRefused). The state lane publishes in sequence order
-		// (record.LaneState), so such a row would hold every later state event of the project
-		// behind it for ever. Every other failure — the listener, NATS or the stream down or full,
-		// a bearer the listener does not take — ends with an outage or an operator's repair, and
-		// the row retries on its backoff, keeping its sequence.
-		var denied notify.ErrPublishDenied
-		var refused notify.ErrMessageRefused
-		return errors.As(err, &denied) || errors.As(err, &refused)
+		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -2323,7 +2313,7 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 	for i, gate := range payload.Gates {
 		gates[i] = dispatch.DesignGateDocument{Step: string(gate.Step), ArtifactID: gate.ArtifactID, Holds: gate.Holds}
 	}
-	if err := r.dispatch.PutDesignGates(ctx, payload.Issue, gates); err != nil {
+	if err := r.dispatch.PutDesignGates(ctx, payload.Issue, gates, payload.Open); err != nil {
 		return fmt.Errorf("publish the design gates of %s: %w", payload.Issue, err)
 	}
 	return nil
@@ -2690,10 +2680,11 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // work is queued, and goes to the architect above; a catch-up and an owner-step stay with the
 // architect of their own issue. A role topic with no live holder refuses the publish
 // (notify.ErrNoHolder): while the architect's claim can hold its role again — relaunching, a root
-// whose session ended, a child's architect whose session ended while a start that brings it work
-// is queued, or the architect of a catch-up's own issue whose session ended while that issue is in
-// the workflow, which its next start starts again — the row is held for it; once nobody will hold
-// that role for this notice — the claim has failed, or its tree lingers or has closed — the row
+// whose session ended, which the row's own attempt starts again (wakeRootForNotice), a child's
+// architect whose session ended while a start that brings it work is queued, or the architect of a
+// catch-up's own issue whose session ended while that issue is in the workflow, which its next start
+// starts again — the row is held for it; once nobody will hold that role for this notice — the claim
+// has failed, or its tree lingers or has closed — the row
 // finishes undelivered with one log line. So does a row whose architect cannot be resolved from the record
 // (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
 // changes request the person's approval followed while it waited (changesSuperseded), a row whose

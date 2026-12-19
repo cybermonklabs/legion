@@ -142,8 +142,9 @@ func (p *holderPublisher) keptCopies() []outboxPublish {
 	return append([]outboxPublish(nil), p.kept...)
 }
 
-// noticeTree records a root, its child and the child's child, all of tree LEGION-1.
-func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) {
+// noticeTree records a root, its child and the child's child, all of tree LEGION-1, and returns
+// the root's record as it wrote it.
+func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
 	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
@@ -154,6 +155,7 @@ func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bo
 	putOutboxIssue(t, pool, records, rootIssue)
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &root, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &child, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
+	return rootIssue
 }
 
 func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState) claim.Token {
@@ -888,6 +890,146 @@ func architectStartsOf(t *testing.T, pool *store.Pool, issue string) []record.Su
 		starts = append(starts, start)
 	}
 	return starts
+}
+
+// exitedRootArchitect creates LEGION-1's architect claim, launches it, has its agent register as
+// the session ses-root and say it is ready, and then report its own exit, as pi-legion reports it:
+// a tree root's architect's exit ends its session and leaves its claim queued with that session
+// kept (supervise's exit). It fails the test unless the claim stands so, and answers its token.
+func exitedRootArchitect(t *testing.T, sup *supervisor) claim.Token {
+	t.Helper()
+	ctx := context.Background()
+	token := architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
+	machine, found := sup.Machine(token)
+	if !found {
+		t.Fatalf("no machine supervises %s", token)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn the root architect: %v", err)
+	}
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-root", SessionFile: "/tmp/root.jsonl"},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-root"},
+		supervise.RequestExit{Claim: token, Generation: generation, Session: "ses-root", Reason: "the agent ended its session"},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	machine.Wait()
+	if held := machine.View(); held.State != supervise.StateQueued || held.Session != "ses-root" || held.Locator != nil {
+		t.Fatalf("premise: the root architect after its exit is %s on session %q with process %+v; want it queued on its session ses-root with no process",
+			held.State, held.Session, held.Locator)
+	}
+	return token
+}
+
+// A notice for a tree root's architect whose own exit ended its session starts it again, as a
+// message to it does (workflow's sessionWake): the exit leaves the claim queued with its session
+// kept (supervise's exit), the notice's attempt queues one start of the architect in that session
+// (wakeRootForNotice, workflow.SessionWakeRow) and waits, and once the woken session holds its role
+// the notice is delivered once. While a project's pause stands, nothing starts the architect: the
+// pause holds the notice's row (and would hold the start's), so no attempt queues a start and
+// nothing is delivered. A root whose tree lingers starts nothing, and its notice ends undelivered;
+// one whose issue has left the workflow starts nothing either, and its notice is held for it, since
+// its next start brings it back. While a start of the architect is already queued, the attempt
+// queues no second one and the notice waits for that start.
+//
+// The control: with wakeRootForNotice taken away from the notice's attempt, the notice of a root
+// whose own exit ended its session is held, no start is queued, and the rows that want the start
+// fail.
+func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		paused, lingers bool
+		// leftWorkflow is whether the root has left the workflow by its status while its tree does
+		// not linger.
+		leftWorkflow bool
+		// startQueued is whether a start of the architect is queued before the notice's attempt.
+		startQueued bool
+		// starts is whether the notice's attempt queues the architect's start, and rows how many
+		// rows the outbox holds after it.
+		starts bool
+		rows   int
+	}{
+		{name: "its own exit", starts: true, rows: 2},
+		{name: "its own exit while the project is paused", paused: true, rows: 1},
+		{name: "its own exit in a lingering tree", lingers: true},
+		{name: "its own exit after the issue left the workflow", leftWorkflow: true, rows: 1},
+		{name: "its own exit while a start of the architect is queued", startQueued: true, rows: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := noticeTree(t, pool, records, tc.lingers)
+			if tc.leftWorkflow {
+				root.Status = "backlog"
+				putOutboxIssue(t, pool, records, root)
+			}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := exitedRootArchitect(t, sup)
+			if tc.paused {
+				if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
+					values ('LEGION', now() - interval '1 minute', 'operator', 'test pause')`); err != nil {
+					t.Fatalf("pause the project: %v", err)
+				}
+			}
+			if tc.startQueued {
+				// The admission start of the architect, due an hour on: no attempt here runs it.
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.SuperviseRequest{Op: "start", Tree: "LEGION-1",
+					Role: claim.RoleArchitect, Generation: 1, Task: "Your admission start."}, time.Now().Add(time.Hour)))
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+			clock := time.Now()
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				project: "legion", now: func() time.Time { return clock }}
+
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the notice: %v", err)
+			}
+			starts := architectStartsOf(t, pool, "LEGION-1")
+			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != tc.rows {
+				t.Fatalf("after the notice's attempt: delivered %+v, %d rows, starts %+v; want none delivered and %d rows",
+					delivered, outboxRows(t, pool), starts, tc.rows)
+			}
+			switch {
+			case tc.startQueued:
+				if len(starts) != 1 || starts[0].Task != "Your admission start." {
+					t.Fatalf("starts of the root architect = %+v, want the one start already queued: the notice queues no second one", starts)
+				}
+				return
+			case !tc.starts:
+				if len(starts) != 0 {
+					t.Fatalf("starts of the root architect = %+v, want none", starts)
+				}
+				return
+			}
+			want := workflow.SessionWakeRow(*readIssue(t, pool, "LEGION-1"), pods.WakeRoleMessage, string(token))
+			if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
+				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
+			}
+			// The start runs, its lane deletes the row it finished, and the woken session holds its
+			// role.
+			if _, err := pool.Exec(context.Background(), "delete from outbox where kind = $1", string(record.OutboxKindSupervise)); err != nil {
+				t.Fatalf("finish the start: %v", err)
+			}
+			publisher.setAbsent()
+			clock = clock.Add(2 * time.Minute)
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run after the woken root holds its role: %v", err)
+			}
+			if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pr-blocked to LEGION-1]" || outboxRows(t, pool) != 0 {
+				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
+			}
+		})
+	}
 }
 
 // An earlier notice's architect is found as its own kind routes it: a child's close starts at the
