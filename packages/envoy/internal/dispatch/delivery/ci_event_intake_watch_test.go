@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +30,9 @@ func recordingRegistry(calls *recordingCI) *cievents.Registry {
 func (r *ciRig) publishOutsideFilters(n int) {
 	r.t.Helper()
 	for i := range n {
-		r.publish(ciEnvelope("merge_group", fmt.Sprintf("outside-%d-%d", time.Now().UnixNano(), i), `{}`))
+		item := ciEnvelope("merge_group", fmt.Sprintf("outside-%d-%d", time.Now().UnixNano(), i), `{}`)
+		item.Topic = contracts.GithubSubject("octo-org", "octo-repo", "ci.merge_group.checks_requested")
+		r.publish(item)
 	}
 }
 

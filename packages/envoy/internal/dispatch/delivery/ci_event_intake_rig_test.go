@@ -100,17 +100,29 @@ func (r *ciRig) makeStream() {
 	if r.options.maxAge > 0 {
 		duplicates = min(duplicates, r.options.maxAge)
 	}
-	if _, err := r.js.AddStream(&natsgo.StreamConfig{
-		Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.FileStorage,
-		Retention: natsgo.InterestPolicy, Replicas: 1, Duplicates: duplicates, MaxAge: r.options.maxAge,
-	}); err != nil {
+	config := bus.StreamConfig()
+	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
+	if _, err := r.js.AddStream(&config); err != nil {
 		r.t.Fatalf("make %s: %v", bus.Stream, err)
 	}
+	var keeperFilters []string
+	for _, subject := range config.Subjects {
+		if subject != contracts.GithubTopicPrefix+">" {
+			keeperFilters = append(keeperFilters, subject)
+			continue
+		}
+		for _, kind := range contracts.GithubTopicKinds {
+			if kind != "ci" {
+				prefix := contracts.GithubTopicPrefix + "*.*." + kind
+				keeperFilters = append(keeperFilters, prefix, prefix+".>")
+			}
+		}
+	}
 	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: "non-ci-keeper", AckPolicy: natsgo.AckExplicitPolicy,
-		FilterSubject: "notifications.github.*.*.ci.merge_group.>",
+		Durable: "keep-to-max-age", AckPolicy: natsgo.AckExplicitPolicy,
+		DeliverPolicy: natsgo.DeliverAllPolicy, MaxDeliver: -1, FilterSubjects: keeperFilters,
 	}); err != nil {
-		r.t.Fatalf("make non-CI keeper: %v", err)
+		r.t.Fatalf("make retention keeper: %v", err)
 	}
 }
 
@@ -178,7 +190,7 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 func ciEnvelope(kind, delivery, body string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
-		Topic: ciCopySubject(kind), DedupeKey: "github." + delivery,
+		Topic: ciCopySubject(kind), DedupeKey: "github-ci." + delivery,
 		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
 	}
 }

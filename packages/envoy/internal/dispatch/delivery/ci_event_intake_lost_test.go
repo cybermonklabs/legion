@@ -144,18 +144,35 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 { t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter()) }
 }
 
-// Non-CI messages are kept and acknowledged independently of dispatch-ci.
+// Copies on a CI subject outside dispatch-ci's filters leave when their own reader acknowledges them.
 // Mutant: comparing the stream first sequence to dispatch-ci's position.
 func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
 	_, stop := r.start(); r.awaitBound(); stop()
-	sub, err := r.js.PullSubscribe("", "non-ci-keeper", natsgo.Bind(bus.Stream, "non-ci-keeper"))
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: "notifications.github.*.*.ci.merge_group.>",
+	}); err != nil { t.Fatal(err) }
+	sub, err := r.js.PullSubscribe("", "other-ci", natsgo.Bind(bus.Stream, "other-ci"))
 	if err != nil { t.Fatal(err) }
 	r.publishOutsideFilters(5)
 	seq := r.publishDelivery(ciTestKind, "pending-ci", `{}`)
 	msgs, err := sub.Fetch(5, natsgo.MaxWait(time.Second))
-	if err != nil || len(msgs) != 5 { t.Fatalf("keeper fetched %d: %v", len(msgs), err) }
-	for _, msg := range msgs { if err := msg.AckSync(); err != nil { t.Fatal(err) } }
+	if err != nil || len(msgs) != 5 { t.Fatalf("other CI reader fetched %d: %v", len(msgs), err) }
+	for _, msg := range msgs {
+		meta, err := msg.Metadata()
+		if err != nil { t.Fatal(err) }
+		if err := msg.AckSync(); err != nil { t.Fatal(err) }
+		if _, err := r.js.GetMsg(bus.Stream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("acknowledged CI message %d is retained: %v", meta.Sequence.Stream, err)
+		}
+	}
+	kept := ciEnvelope("check_run", "kept-non-ci", `{}`)
+	kept.Topic = "notifications.github.octo-org.octo-repo.pr.7.opened"
+	keptSeq := r.publish(kept)
+	if _, err := r.js.GetMsg(bus.Stream, keptSeq); err != nil {
+		t.Fatalf("retention keeper did not retain a non-CI message: %v", err)
+	}
 	r.start(); r.awaitAckFloor(seq); r.awaitFetches(2)
 	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 { t.Errorf("non-CI removals produced gaps %+v", gaps) }
 }
