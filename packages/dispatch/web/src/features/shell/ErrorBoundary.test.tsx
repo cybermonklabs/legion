@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -138,6 +138,43 @@ test("Reload Dispatch holds while the page shows unsaved input, and a second pre
     await user.click(screen.getByRole("button", { name: "Reload Dispatch" }));
     await act(async () => save.answer(refused));
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    view.unmount();
+    reload.mockRestore();
+    logged.mockRestore();
+  }
+});
+
+// The region that failed may be the one that showed that input - the document's page - so while
+// the press holds, the boundary shows each document's input not saved itself, with Copy text:
+// the words ask the person to copy it, and it is there to copy.
+test("while Reload Dispatch holds, the boundary shows the input not saved, with Copy text", async () => {
+  const user = userEvent.setup();
+  const logged = quietConsoleError();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-boundary-lists");
+  const view = render(
+    <ErrorBoundary region="this page">
+      <Throwing />
+    </ErrorBoundary>
+  );
+  try {
+    const boundary = screen.getByTestId("error-boundary");
+    expect(within(boundary).queryByRole("region", { name: "Edits not saved" })).toBeNull();
+
+    await user.click(within(boundary).getByRole("button", { name: "Reload Dispatch" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "typed before the failure", to: 1 }] })
+    );
+
+    await waitFor(() =>
+      expect(within(boundary).getByRole("status")).toHaveTextContent("not saved")
+    );
+    const unsaved = within(boundary).getByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed before the failure")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(reload).not.toHaveBeenCalled();
   } finally {
     save.close();
     view.unmount();
