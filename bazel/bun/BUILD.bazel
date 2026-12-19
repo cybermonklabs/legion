@@ -1,4 +1,4 @@
-load(":defs.bzl", "bun_test")
+load(":defs.bzl", "bun_script_test", "bun_test")
 
 exports_files(
     [
@@ -41,7 +41,7 @@ bun_test(
     srcs = ["service.test.ts"],
     before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
     deadline = 300,
-    git_index = True,
+    git_index = "objects",
     install = False,
     script = None,
     services = [
@@ -52,25 +52,79 @@ bun_test(
 )
 
 # A git_index target with a deadline and no services (git-index-deadline.test.ts): its test is
-# deadline.sh's, so its copy holds deadline.sh, which its tracked list names.
+# deadline.sh's, around with-tools.sh, since a copy that leaves the git index out is made with the
+# declared tar; so its copy holds deadline.sh and with-tools.sh, which its tracked list names.
 bun_test(
     name = "git_index_deadline_test",
     srcs = ["git-index-deadline.test.ts"],
     deadline = 120,
-    git_index = True,
+    git_index = "objects",
+    install = False,
+    script = None,
+)
+
+# A `git_index = "objects"` target whose `before` commits its copy, as pi-legion's lanes do
+# (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
+# git add writes.
+bun_test(
+    name = "git_index_commit_test",
+    srcs = ["git-index-commit.test.ts"],
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    git_index = "objects",
+    install = False,
+    script = None,
+)
+
+# A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
+# their object ids, a work-tree grep reads them, and the repository holds no object.
+bun_test(
+    name = "git_index_ids_test",
+    srcs = ["git-index-ids.test.ts"],
+    git_index = "ids",
     install = False,
     script = None,
 )
 
 # runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
 # file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
-# and one that is a source file, or of no known kind, is refused, link or real file.
+# at the top of the tree or below a directory the copy keeps, and one that is a source file, or of
+# no known kind, is refused, link or real file. The runner it starts makes that copy with tar: the
+# declared one, first on the PATH it passes.
 bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],
     data = ["runner.sh"],
     install = False,
     script = None,
+    tools = ["tar"],
+)
+
+# A git_index target with the install and a deadline: its tracked list (defs.bzl's <name>_tracked)
+# is of every source file the target holds, the files the macro adds itself among them: the pins
+# (.bazelversion through //:bazel_pins), the manifest of the directory it runs in (package.json,
+# defs.bzl's _MANIFESTS; the install's own files are @bun_deps', and its key //:bun_install_key is
+# generated, so neither is a file of the checkout) and the scripts the test runs (the runner;
+# with-tools.sh, which runs it with the declared tar a git_index copy is made with; and under a
+# deadline deadline.sh), which no caller here names. git_index indexes that list in the copy, so
+# `git ls-files` names each.
+bun_script_test(
+    name = "source_list_test",
+    command = [
+        "git",
+        "ls-files",
+        "--error-unmatch",
+        ".bazelversion",
+        ".bun-version",
+        "package.json",
+        "bazel/bun/BUILD.bazel",
+        "bazel/bun/runner.sh",
+        "bazel/sh/deadline.sh",
+        "bazel/tools/with-tools.sh",
+    ],
+    data = ["BUILD.bazel"],
+    deadline = 120,
+    directory = ".",
+    git_index = True,
 )
 
 # The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a

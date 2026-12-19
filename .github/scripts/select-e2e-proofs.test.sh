@@ -541,7 +541,7 @@ for name in $every_hosted_script; do
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
-    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh | stale-plugin-background-controls.sh | stale-plugin-background-limit-controls.sh | stale-plugin-background.sh) omp=true ;;
+    adoption-delivery.sh | claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | long-hold-told.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | relaunch-plugin-contract.sh | role-prompt-rule.sh | shared-review-kind.sh | stale-plugin-background-controls.sh | stale-plugin-background-limit-controls.sh | stale-plugin-background.sh | turn-hold-delivery.sh) omp=true ;;
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
     first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
     first-message-scope.sh | first-message-stopped.sh | first-message-suspension.sh | first-message-unkept.sh) omp=true ;;

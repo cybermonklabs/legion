@@ -1,13 +1,15 @@
 # Live proofs
 
 Each script and shared helper owns one document in [`docs/`](docs/).
-A new script or helper gets a document of its own there rather than a section of this index, and its link here goes next to the entry of the script or helper it is most like.
+A new script or helper gets a document of its own there and adds no entry here, so that two changes which add different proofs touch no common line.
+The entries below are the documents this index named when it stopped growing, kept so that a link to an entry's anchor still lands; [`docs/`](docs/) holds every document, these and the ones added since.
 
 ## The layout command
 
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of this index and of every document, untracked ones among them, and `--write` fixes it.
 The older command that [the overview](docs/overview.md) names, `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`, checks only this index, now that each document is a file of its own.
 `bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document as well.
+`bun test --timeout=60000 scripts/frozen-indexes.test.ts` refuses a new entry here, and checks that every link of the index, and every link of a document that names a file under `scripts/e2e/`, lands.
 
 ## [Overview](docs/overview.md)
 
@@ -28,6 +30,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
+
+## [adopt-large-checkout-job.sh](docs/adopt-large-checkout-job.md)
 
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
@@ -92,6 +96,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
+
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
 
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
@@ -177,6 +185,16 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [provider-error-retry.sh](docs/provider-error-retry.md)
 
+## [adoption-delivery.sh](docs/adoption-delivery.md)
+
+## [turn-hold-delivery.sh](docs/turn-hold-delivery.md)
+
+## [long-hold-told.sh](docs/long-hold-told.md)
+
+## [relaunch-plugin-contract.sh](docs/relaunch-plugin-contract.md)
+
+## [silent-worker-stopped.sh](docs/silent-worker-stopped.md)
+
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
@@ -261,6 +279,8 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
 
+## [left-issue-reads.sh](docs/left-issue-reads.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -272,6 +292,8 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
+
+## [pod-airlock.sh](docs/pod-airlock.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
@@ -339,8 +361,6 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)
@@ -354,6 +374,12 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [lib/port-file.sh](docs/lib/port-file.md)
 
 ## [lib/report-port.sh](docs/lib/report-port.md)
+
+## [lib/github-verified-store.sh](docs/lib/github-verified-store.md)
+
+## [lib/port-range.sh](docs/lib/port-range.md)
+
+## [lib/url-query.ts](docs/lib/url-query.md)
 
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
@@ -392,6 +418,8 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
+
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 

@@ -191,6 +191,16 @@ func useRowOpenSet(raw string) error {
 	return nil
 }
 
+// awaitGateFile waits for gate, a file the row that started this copy makes, with who naming
+// whose gate it is.
+func awaitGateFile(t *testing.T, who, gate string) {
+	t.Helper()
+	testwait.Until(t, who+" gate file "+gate+" to exist", func() (string, bool) {
+		_, err := os.Stat(gate)
+		return fmt.Sprint(err), err == nil
+	})
+}
+
 // migrateRowSet is a row's fake migrate: where gate names a file it waits until the file exists,
 // then creates the one table storetest_row_set in the database databaseURL names, on a connection
 // it closes before it returns.
@@ -236,7 +246,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 		t.Fatalf("read the template's size: %v", err)
 	}
 
-	name := randomName(t, "dispatch_test_")
+	name := newPrivateDatabaseName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
 	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
 		t.Fatalf("clone the template: %v", err)

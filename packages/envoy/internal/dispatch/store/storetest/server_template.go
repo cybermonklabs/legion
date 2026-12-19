@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -168,20 +168,7 @@ func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateCon
 // connectTemplate opens the connection a templateConn holds: to server's postgres database, named
 // templateApplicationName of this process, its connect bounded by end.
 func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
-	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
-	if err != nil {
-		return nil, err
-	}
-	config, err := pgx.ParseConfig(connect)
-	if err != nil {
-		return nil, fmt.Errorf("parse the template connection's URL: %w", err)
-	}
-	config.RuntimeParams["application_name"] = templateApplicationName(os.Getpid())
-	conn, err := pgx.ConnectConfig(context.Background(), config)
-	if err != nil {
-		return nil, fmt.Errorf("open the template connection: %w", err)
-	}
-	return conn, nil
+	return connectPostgres(server, templateApplicationName(os.Getpid()), "template", end, bounded)
 }
 
 // templateApplicationName is the application_name of the template connection of the test binary
@@ -207,9 +194,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 		if err == nil {
 			return nil
 		}
-		closing, cancelClose := context.WithTimeout(context.Background(), time.Second)
-		_ = c.conn.Close(closing) // a connection that failed its ping has nothing left to say
-		cancelClose()
+		closeWithin(c.conn) // a connection that failed its ping has nothing left to say
 	}
 	conn, err := connectTemplate(c.server, end, bounded)
 	if err != nil {
@@ -531,9 +516,8 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
-		var pgError *pgconn.PgError
 		switch {
-		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":
+		case store.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
 			// Another maker's sweep dropped it after this one listed it: nothing was swept here.
 		case dropErr != nil:
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: %v\n", other, dropErr)

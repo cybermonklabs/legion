@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -300,7 +302,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody. stored is the plan of issue's run, which the ready's fact read once (claimReady).
 func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, runs []record.Run) error {
-	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, e.log, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -372,7 +374,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, e.log, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -396,7 +398,9 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // earlier hold reached, and a worker a move starts, which the move's hold (mergeForwardOnEntry) and
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is
 // never held (heldWorker), and a pull request that is not open holds nobody
-// (record.OpenMergeForward). The caller supplies its canonical task scope and stored claim.
+// (record.OpenMergeForward), nor does the merge forward of a task the plan no longer holds, which
+// nobody owes: the claim's run is of a task a later version removed, and a WARN line says so. The
+// caller supplies its canonical task scope and stored claim.
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token, runs []record.Run) error {
 	issue := s.issue
 	if !record.InWorkflow(issue) {
@@ -417,7 +421,9 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 	}
 	held, ok := scopeOrNoPlan(issue, s.plan, task)
 	if !ok {
-		return fmt.Errorf("hold the sent worker of task %s of %s: the plan holds no such task", task, issue.Key)
+		e.warnOnCommit(ctx, "workflow: a worker is not held for a merge forward: the plan no longer holds the task of its claim's run",
+			"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", token, "task", task)
+		return nil
 	}
 	at := held.standsAt()
 	if worker, reaches := e.mergeForwardWorker(issue, runs, task, at, record.MergeForwardHold, held.walk.deployment(e.cfg.Deployment)); !reaches || worker != role {
@@ -447,14 +453,16 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
 // sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon holds
 // none of, is asked at the ready of its next launch. A pull request that is not open and a tree
-// that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
+// that lingers tell nobody, and so does a claim whose run is of a task the plan no longer holds: a
+// later version removed that task, so nobody owes its merge forward, and log takes a WARN line that
+// says so. Its callers are a launch's ready (askAgainAtLaunch) and the move into
 // merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
 // the issue's open runs that claim was read from (runs), which the asked role's worker is read
 // from too, and the end of a row of the ask (MergeForwardAskEnded), with the row's role and the
 // claim the executor's row reached and no runs, which askAgain then reads where it needs them; the
 // executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
 // queuedRow).
-func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+func askAgain(ctx context.Context, store record.Store, log *slog.Logger, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
@@ -465,7 +473,11 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	}
 	s, ok := scopeOrNoPlan(issue, stored, task)
 	if !ok {
-		return nil, fmt.Errorf("ask the merge forward of %s's task %s again: its plan holds no such task", issue.Key, task)
+		pg.OnCommit(ctx, func() {
+			log.Warn("workflow: a merge forward is not asked again: the plan no longer holds the task of the claim's run",
+				"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", token, "task", task, "launch", launch)
+		})
+		return nil, nil
 	}
 	at := s.standsAt()
 	// The pull request is the one the claim's run names, an ended run's included; a claim that runs
@@ -605,8 +617,9 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // and does not end the row as delivered where the listener stored it for another session (the
 // daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
 // launch that came up and took the publish between that read and the publish is told the ask again
-// here. No launch is left untold.
-func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, token claim.Token,
+// here. No launch is left untold. log takes the line askAgain writes where the plan no longer
+// holds the task of the claim's run.
+func MergeForwardAskEnded(ctx context.Context, store record.Store, log *slog.Logger, tx pgx.Tx, key string, ask record.MergeForwardMessage, token claim.Token,
 	delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -619,7 +632,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil)
+	pr, err := askAgain(ctx, store, log, tx, *issue, stored, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 
@@ -669,9 +682,10 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 // owedAskClause is the clause the notice of role's failed claim, token, names the merge owed to
 // role with (claimFailed): the merge of the head, owed to role, which is asked again at the ready
 // of role's next launch (askAgainAtLaunch), and the worker held for it, which stays held, since the
-// head still conflicts and the merge is still owed; "" where no merge is owed to role. So the
-// architect, who can start the role again, is told once, in that notice. The hold it names is the
-// hold decision every start makes (holdOf): an agent making its own merge is not held.
+// head still conflicts and the merge is still owed; "" where no merge is owed to role, and where the
+// claim's run is of a task the plan no longer holds, whose merge nobody owes, which a WARN line
+// says. So the architect, who can start the role again, is told once, in that notice. The hold it
+// names is the hold decision every start makes (holdOf): an agent making its own merge is not held.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token) (string, error) {
 	issue := s.issue
 	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, token)
@@ -680,7 +694,9 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	}
 	target, ok := scopeOrNoPlan(issue, s.plan, task)
 	if !ok {
-		return "", fmt.Errorf("read the merge owed by task %s of %s: the plan holds no such task", task, issue.Key)
+		e.warnOnCommit(ctx, "workflow: a failed claim's notice names no merge forward: the plan no longer holds the task of its claim's run",
+			"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", factClaim(issue, role, token), "task", task)
+		return "", nil
 	}
 	s = target
 	pr, err := e.scopePullRequest(ctx, tx, s)

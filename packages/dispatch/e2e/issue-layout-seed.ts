@@ -91,7 +91,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A decision's words still
  *   name the blocks it shaped and the ask it settles, as a reader would write them.
  * - **Depth below a document.** `document_blocks` holds no parent and no ordinal
- *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:16-27`, read
+ *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:31-42`, read
  *   2026-11-05), and a document is no node of the tree, so a typed block sits directly under the
  *   issue unless its own `serves` places it, and the deepest path a seed reaches is a turn's
  *   replies or a requirement's check and that check's result.
@@ -862,8 +862,12 @@ export interface PlanOrderSeed {
 
 /** The plan c-plan-order reads: tasks written in an order their `needs` refuse, two tasks that
  *  need each other, and a task whose `needs` names a task the plan no longer holds. The second
- *  write is what leaves that pointer dangling, and it changes no pointer of its own. */
-export async function seedPlanOrder(): Promise<PlanOrderSeed> {
+ *  write is what leaves that pointer dangling, and it changes no pointer of its own. With
+ *  `sized`, the tasks the order places each hold a size (`planOrderDocument`), as the Plan view's
+ *  rows of `e2e/issue-page-k.e2e.ts` read it; without it no task holds one. */
+export async function seedPlanOrder(
+  options: { readonly sized?: boolean } = {}
+): Promise<PlanOrderSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const issue = await createIssue({
     force: true,
@@ -872,7 +876,7 @@ export async function seedPlanOrder(): Promise<PlanOrderSeed> {
     title: "The plan is drawn as ordered steps",
   });
   const plan = await createIssueArtifact(issue.key, {
-    content: planOrderDocument(issue.key, true),
+    content: planOrderDocument(issue.key, true, options),
     name: "plan.md",
   });
   // The server matches a quote against the block's text as it renders it, not the directive's

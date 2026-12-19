@@ -33,11 +33,14 @@ const MaxProcessesAtOnce = 8
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
-// package's own pool and the harness's reads. Among those reads, each storetest test binary, a
-// copy of itself that a test starts included, holds one connection for its whole run: its
-// template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
-// that no guard refused first needs more.
+// package's own pool and the harness's reads. Of these, storetest's harness holds at most 7 in each
+// test binary, and 7 more in each copy of the binary that a test starts: 4 in its admin pool
+// (openAdmin's MaxConns); 1 template connection for its whole run, on which it keeps its hold on
+// the server's template (templateConn); 1 owner connection for its whole run, on which it holds its
+// run's lock (claimRun); and 1 sweep connection from its admin pool's opening until its sweep of the
+// databases that ended runs left ends (startSweep). In a binary that starts no such copy, the other
+// 13 are an allowance for the package's own pools and reads, which nothing counts at run time. A
+// lane whose Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
@@ -50,8 +53,8 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. Every CI Postgres service allows it
-// (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
-// checks it.
+// (.github/scripts/postgres-service-settings.sh), which TestEveryCIPostgresServiceAllowsAFullSizeServer
+// checks.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
 
 // MinServerConnections is the fewest connections a test server must allow beyond its superuser
@@ -77,7 +80,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
 		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
-		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"(.github/scripts/postgres-service-settings.sh), "+
 		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
