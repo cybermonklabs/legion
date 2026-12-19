@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -314,6 +315,7 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 		}
 		f.docs = docs.New(docs.Deps{
 			Store:       database,
+			Dedicated:   storetest.Dedicated(t, database.Pool),
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),
 			Settle:      settle,

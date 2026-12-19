@@ -101,7 +101,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 	}
 
 	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: older}
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Settle = loads, time.Hour
 	return olderRead{
 		database: database, writer: writer, reader: newSeamService(t, deps), loads: loads,
@@ -888,7 +888,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	// B's read answers the stored state of D's document holding newer content.
 	answers[b.id] = readAnswer{from: unindexed[0].id}
 	reads := &answeredReads{VersionedStore: testVersioned(t, database), answers: answers, reads: map[string]int{}}
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Settle = reads, time.Hour
 	reader := newSeamService(t, deps)
 

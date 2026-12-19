@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // Every Dispatch process a test starts against one Postgres may open testlimits.ConnectionsPerProcess
@@ -280,22 +279,24 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 	return value
 }
 
-// The server's connection count (connectionsPerProcess) is the sum of the Sizes the Purposes of the
-// pools it holds declare, beside the registry's pool, the HNSW freeze's connection and the
-// listeners' handed-off connections; the listener pool holds none, and only dials what it hands
-// off. Each purpose pool this test lists is counted once among the pools connectionsPerProcess
-// sums (budgetedPools), the health probe's aside, so a listed pool that it leaves out or counts
-// twice fails here, also one of the same size as another. And the counts testlimits states for the
-// test suites and envoy-infra, which this binary may not import, are held to the server's own: the
-// connections one process opens, with the test hooks' listener, and the fewest a connection budget
-// may give it (minBudget).
+// A serving process's connections are the Sizes the Purposes of the pools it opens declare, beside
+// the registry's pool, the HNSW freeze's connection and the connections the listener pool dials and
+// hands off (listenerConnections); the listener pool holds none of its own, so its Size is no term.
+// This test sums the pools it lists from the declarations of the packages that use them and holds
+// that sum, and the server's own (connectionsPerProcess), to the counts testlimits states for the
+// test suites and envoy-infra, which this binary may not import: the connections one process opens
+// (testlimits.ConnectionsPerProcess), with the test hooks' listener
+// (testlimits.ConnectionsPerTestProcess), and the fewest a connection budget may give it
+// (testlimits.MinBudget, minBudget). Each purpose pool it lists is counted once among the pools
+// connectionsPerProcess sums (budgetedPools), the health probe's aside, so a listed pool that it
+// leaves out or counts twice fails here, also one of the same size as another.
 func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	counted := map[string]int{}
 	for _, pool := range budgetedPools {
 		counted[pool.Name]++
 	}
-	declared := int(healthPurpose.Size) + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
+	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size)
 	for _, purpose := range []store.Purpose{
 		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
 		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
@@ -305,13 +306,13 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 		}
 		declared += int(purpose.Size)
 	}
-	if got := connectionsPerProcess(); got != declared {
-		t.Errorf("connectionsPerProcess() = %d, and the pools the server's users declare, with the registry's, the HNSW freeze's and the listeners' connections, sum to %d", got, declared)
+	if declared != testlimits.ConnectionsPerProcess {
+		t.Errorf("the pools the server opens, as their users declare them, with the registry's, the HNSW freeze's and the listeners' connections, sum to %d, and testlimits.ConnectionsPerProcess states %d: raise the one with the other", declared, testlimits.ConnectionsPerProcess)
 	}
 	if got := connectionsPerProcess(); got != testlimits.ConnectionsPerProcess {
-		t.Errorf("the server's pools and listeners sum to %d connections (connectionsPerProcess) and testlimits.ConnectionsPerProcess states %d: raise the one with the other", got, testlimits.ConnectionsPerProcess)
+		t.Errorf("the server's pools and listeners sum to %d connections (connectionsPerProcess) and testlimits.ConnectionsPerProcess states %d", got, testlimits.ConnectionsPerProcess)
 	}
-	if got := connectionsPerProcess() + pglisten.TestHooksListenerConnections; got != testlimits.ConnectionsPerTestProcess {
+	if got := declared + testHooksListenerConnections; got != testlimits.ConnectionsPerTestProcess {
 		t.Errorf("a test process opens %d connections with the test hooks' listener and testlimits.ConnectionsPerTestProcess states %d", got, testlimits.ConnectionsPerTestProcess)
 	}
 	if got := minBudget(); got != testlimits.MinBudget {

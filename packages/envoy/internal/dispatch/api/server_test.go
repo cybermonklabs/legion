@@ -59,7 +59,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -118,15 +117,21 @@ func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
 // withDocumentService is input with a document service of the test's own, for a test that needs
 // none of its own making: one over the input's store, event broker and identity, reading links at
 // the origins NewDeps reads them at (text.ServerOrigins of the input's ServerURL, ServedOrigins and
-// FormerOrigins), shut down once the test ends, after every cleanup registered later (a server's
-// wait among them). An input with no broker gets one, which the API and the service then share.
+// FormerOrigins), dialling from a listener pool of the test's own (storetest.Dedicated) where the
+// input has a store, and shut down once the test ends, after every cleanup registered later (a
+// server's wait among them). An input with no broker gets one, which the API and the service then
+// share.
 func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	t.Helper()
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
+	deps := docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins}
+	if input.Store != nil {
+		deps.Dedicated = storetest.Dedicated(t, input.Store.Pool)
+	}
+	documents := docs.New(deps)
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -799,7 +804,7 @@ func directServer(deps Deps) *server {
 // connection of them on the template.
 func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (listen, horizon *store.PurposePool) {
 	t.Helper()
-	listen = store.NewPurposePool(pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
+	listen = storetest.ListenerPool(t, pool)
 	horizon = store.NewPurposePool(pool, events.HorizonPurpose)
 	atEnd(listen.Close)
 	atEnd(horizon.Close)
@@ -1262,12 +1267,14 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: failingLoadStore{VersionedStore: testVersioned(t, database)},
 		Events:      broker,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
+		Listen:   storetest.ListenerPool(t, database.Pool),
 		Identity: headerIdentity(database),
 		Docs:     documentService,
 		Events:   broker,
@@ -2614,11 +2621,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
 	})
 	if err != nil {

@@ -230,7 +230,7 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(t, database, logger)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)

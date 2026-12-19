@@ -474,7 +474,7 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{
-		Store: database, Persistence: held, Events: events.NewBroker(),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: held, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 	})

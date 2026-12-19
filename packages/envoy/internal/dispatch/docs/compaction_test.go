@@ -476,7 +476,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		serviceLogs, serviceLogger := testLogger(slog.LevelWarn)
 		versioned := testVersioned(t, database)
 		versioned.logger = storeLogger
-		deps := testServiceDeps(database)
+		deps := testServiceDeps(t, database)
 		deps.Persistence, deps.Logger = versioned, serviceLogger
 		service := New(deps)
 		testcleanup.Add(t, func() {

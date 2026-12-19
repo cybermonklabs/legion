@@ -37,8 +37,8 @@ const (
 
 // The purpose pools this file's Fills open beside their store's pool (store.PurposePool), as the
 // server opens its own: the document rooms' (docs.RoomsPurpose) and the listener pool that
-// store.Dedicated dials from (pglisten.DialPoolName), declared here as those packages declare
-// them, since storetest's tests import neither.
+// store.Dedicated dials from (cmd/dispatch's listenPurpose), declared here as their declarers
+// declare them, since storetest's tests import neither.
 var (
 	fillRoomsPurpose    = store.Purpose{Name: "document rooms", Size: 4, ApplicationName: "dispatch-rooms"}
 	fillListenerPurpose = store.Purpose{Name: "listener", Size: 1}

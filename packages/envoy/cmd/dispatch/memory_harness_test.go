@@ -472,7 +472,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items
 	// compaction queue nor a lease of its own outlives this step. Its one origin is the server's,
 	// the origins refs.ReindexOwed hands text.ExtractAt, so the index this writes is the index the
 	// server would have written.
-	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
+	service := docs.New(docs.Deps{Store: h.database, Dedicated: storetest.Dedicated(t, h.database.Pool), Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
 	defer service.Shutdown(context.Background())
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)

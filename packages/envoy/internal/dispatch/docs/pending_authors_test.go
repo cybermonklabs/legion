@@ -1175,6 +1175,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 	persistence := &blockingFirstAppendStore{VersionedStore: testVersioned(t, database), entered: entered, release: release}
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: persistence,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

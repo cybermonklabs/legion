@@ -288,7 +288,8 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // lock watch, and a holder's diagnosis after a timed-out wait, read on a second connection of that
 // pool, which they close and drop the same way (searchIndexWatchConn). So a build holds at most
 // two of the shared pool's connections and none outside it, and adds no connection to
-// ConnectionsPerProcess however long it waits (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool).
+// testlimits.ConnectionsPerProcess however long it waits
+// (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool).
 // On its connection, it first tries SearchIndexLockKey, session-level, and returns
 // ErrSearchIndexBuildHeld, building nothing, where another session holds it; it polls nothing and
 // waits for nothing, so the caller decides when to try again (cmd/dispatch's boot,
@@ -418,8 +419,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // WARNING, so its first write is the build's answer, once the index is valid and committed. The
 // backend then ends, freeing the key. The build is still lost in the cases the package's first
 // comment names. Until the backend ends, the process holds one connection outside the pool, past
-// ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
-// only once ctx has ended, which is the process stopping.
+// testlimits.ConnectionsPerProcess, as LeasePool.detachStoppedPasses lets a stopped lease pass
+// hold one once LeaseCallers.Close passes the exit deadline ArmExit set: only once ctx has ended,
+// which is the process stopping.
 func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
@@ -483,10 +485,10 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 // searchIndexWatchConn is where an index build's lock watch, and a holder's diagnosis after a
 // timed-out wait, take the connection they read on (pgmigrate.Locking.WatchConn): a second
 // connection of the shared pool, beside the one the builds run on. The connection the watch dials
-// otherwise is outside every pool ConnectionsPerProcess counts, opened at the watch's first
-// reading, 12 s into a wait (a 25th of pgmigrate.IndexBuildLockTimeout), and held to the end of
-// the build, so a build that waited that long while every counted connection was held would have
-// the process hold one past ConnectionsPerProcess.
+// otherwise is outside every pool testlimits.ConnectionsPerProcess counts, opened at the watch's
+// first reading, 12 s into a wait (a 25th of pgmigrate.IndexBuildLockTimeout), and held to the end
+// of the build, so a build that waited that long while every counted connection was held would
+// have the process hold one past testlimits.ConnectionsPerProcess.
 // It waits for one at most the store's Timeout (locking), pgmigrate.LockTimeout in every
 // deployment, on the store's clock. A pool that gives none by then is a reading the watch records
 // as failed (pgmigrate.LockTimeoutError's WatchErr) and tries again at its next, and the build goes

@@ -80,10 +80,10 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker,
 		BrokerTokens: rig.verifier, StreamHeartbeat: heartbeat, Clock: fake,
 	})

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -38,9 +37,45 @@ import (
 // declares it, since store imports duty and so duty declares no store.Purpose.
 var leasePurpose = store.Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize, MinSize: duty.LeasePoolMinSize}
 
-// listenPurpose is the listener pool every LISTEN and dedicated connection of the process is
-// dialled from (store.Hijack, store.Dedicated).
-var listenPurpose = store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize}
+// listenPoolSize bounds the listener pool (listenPurpose). Five connections dial through it - the
+// delivery hub's and the event stream relay's listeners, each held only while something subscribes
+// to them, the events outbox's listener, the process's shared listener hub (pglisten.Hub, on which
+// the document rooms' room sync and the woken background loops are registered, one connection for
+// all of their channels) and the document rooms' NOTIFY sender - and a sixth, the test hooks'
+// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never sets. Each
+// connection is hijacked as soon as it is opened, so it leaves with its caller and the pool holds
+// none between dials: what one bounds is dials in flight, not connections held. A caller
+// redialling while another dials waits that dial out, which is what a loop that dials and then
+// waits for notifications for the life of the process can afford, and what the sender's first send
+// after a failure can afford too.
+const listenPoolSize = 1
+
+// listenPurpose is the listener pool, the one pool every LISTEN and dedicated connection of the
+// process is dialled from (store.Hijack, store.Dedicated). The process declares it once, hands it
+// to the API (api.Deps.Listen) and a dial of it to the events outbox, the shared listener hub and
+// the document service's sender (docs.Deps.Dedicated), and closes it with the process.
+var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
+
+// listenerConnections is how many connections the listener pool (listenPurpose) dials and hands off
+// at once in production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
+// (outbox/lease.go) and the document rooms' two (store.Dedicated) - the shared listener hub that
+// room sync and the woken background loops are registered on, and the NOTIFY sender, which opens at
+// the first send and then stays open - each held for the life of the process, and the delivery
+// hub's and the event stream relay's, each held only while something subscribes to them. A process
+// nobody streams from and no Delivery page is open on holds three of the five; the count is what it
+// may hold at once. The outbox's LISTEN is its own rather than a registration on the hub: the
+// process builds the outbox only with NATS, and the LISTEN starts and stops inside
+// outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out holds
+// a sixth (testHooksListenerConnections), which production never sets, so it is not counted here.
+// connectionsPerProcess counts these rather than listenPoolSize, since the pool holds none of them.
+const listenerConnections = 5
+
+// testHooksListenerConnections is the listener connection a process holds beyond
+// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out (api/test_hooks_fanout.go).
+// No deployment sets the hooks, so listenerConnections leaves it out; a connection budget is only
+// ever a test process's, which runs with them, so a budget counts it (budgetFixed,
+// testlimits.ConnectionsPerTestProcess).
+const testHooksListenerConnections = 1
 
 // healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
 // one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
@@ -69,7 +104,7 @@ var budgetedPools = []store.Purpose{
 // (hnswfreeze.Connections) and one connection per listener it may hold at once, the test hooks'
 // included.
 const budgetFixed = healthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections +
-	pglisten.ListenerConnections + pglisten.TestHooksListenerConnections
+	listenerConnections + testHooksListenerConnections
 
 // minBudget is the fewest connections DISPATCH_TEST_POOL_BUDGET may give a test process: every
 // budgeted pool at its floor (store.Purpose.MinSize), beside budgetFixed.
@@ -78,14 +113,14 @@ func minBudget() int { return store.MinBudget(budgetFixed, budgetedPools...) }
 // connectionsPerProcess is the most connections one serving process opens to Postgres at
 // production's sizes, which every deployment runs: every budgeted pool's size, the health probe's
 // and the registry's pools, the HNSW freeze's direct connection, and one connection per listener
-// the process may hold at once in production (pglisten.ListenerConnections), which the listener
+// the process may hold at once in production (listenerConnections), which the listener
 // pool dials and hands off rather than holds. It is the one sum of the server's pools:
 // testlimits.ConnectionsPerProcess, which the test suites and envoy-infra read and which this
 // binary may not import, states it, and TestDeclaredPurposePoolsSumToConnectionsPerProcess holds
 // the two equal. During a roll, every pod that holds connections times this must fit in the
 // database's max_connections less its reserve (store.SharedPoolSize says how to check it).
 func connectionsPerProcess() int {
-	total := healthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
+	total := healthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections
 	for _, pool := range budgetedPools {
 		total += int(pool.Size)
 	}
@@ -103,7 +138,7 @@ func connectionsPerProcess() int {
 // Budget and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
 // else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate) (*store.Store, store.Budget, error) {
-	opts := []store.PoolOption{asof.WithCutDecorator(histories)}
+	opts := []store.OpenOption{asof.WithCutDecorator(histories)}
 	var budget store.Budget
 	if boot.PoolBudget > 0 {
 		var err error
@@ -144,8 +179,8 @@ func (startup *startupState) openDatabase() {
 	}
 	// The purpose pools this process opens beside the shared pool, each at its first use: the
 	// health probe's (healthPurpose; /healthz, the boot's probe and shutdown's probes),
-	// the listener pool every LISTEN and dedicated connection is dialled from (listenPurpose, over
-	// pglisten's name and size), both at their declared sizes, which no budget scales; and, at the
+	// the listener pool every LISTEN and dedicated connection is dialled from (listenPurpose),
+	// both at their declared sizes, which no budget scales; and, at the
 	// sizes the budget gives them, the event horizon's (events.HorizonPurpose), which the API's and
 	// the document service's Horizons both observe through, and the lease pool (leasePurpose, over
 	// duty's name and sizes), which is handed out only as reservations (openLeasePool). The

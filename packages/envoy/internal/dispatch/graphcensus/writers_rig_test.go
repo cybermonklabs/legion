@@ -139,7 +139,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Dedicated: storetest.Dedicated(t, rig.database.Pool), Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -158,6 +158,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 rig.database,
+		Listen:                storetest.ListenerPool(t, rig.database.Pool),
 		Identity:              caller,
 		AgentTokens:           tokens,
 		ServerURL:             writersServerURL,

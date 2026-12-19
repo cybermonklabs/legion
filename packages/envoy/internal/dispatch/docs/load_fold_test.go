@@ -306,7 +306,7 @@ func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	t.Helper()
 	database := storetest.Open(t)
 	versioned := testVersioned(t, database)
-	service := New(Deps{Store: database, Persistence: versioned, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: versioned, Events: events.NewBroker(), Settle: time.Hour})
 	decodes := &roomDecodes{states: make(map[string][][]byte)}
 	service.bootstrapping = decodes.decoded
 	testcleanup.Add(t, func() {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -397,7 +398,9 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
-// is no list of issue keys is reported on out under label, and the service is shut down.
+// is no list of issue keys is reported on out under label, and the service is shut down. The
+// service dials its room sync sender from a listener pool of the command's own (listenPurpose), and
+// stop shuts the service down and then closes that pool.
 //
 // dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
 // or commit through it schedules a compaction, which would commit on a transaction of its own that
@@ -405,16 +408,24 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,
-	label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+	label string, out io.Writer) (service *docs.Service, stop func(), ok bool) {
+	listen := store.NewPurposePool(database.Pool, listenPurpose)
+	service = docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
+	stop = func() {
+		_ = service.Shutdown(context.Background())
+		listen.Close()
+	}
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
-		_ = service.Shutdown(context.Background())
-		return nil, false
+		stop()
+		return nil, nil, false
 	}
-	return service, true
+	return service, stop, true
 }
 
 // backfillBlockIDs runs `envoy-dispatch backfill-block-ids`: it prints one line for each document
@@ -426,14 +437,14 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, stop, ok := gatedDocumentService(database, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
-	defer service.Shutdown(context.Background())
+	defer stop()
 	reports, err := service.BackfillBlockIDs(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
@@ -557,14 +568,14 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+	documents, stop, ok := gatedDocumentService(database, specRootsSetting(env), origins,
 		// kept for one release: decisions-step
 		*dryRun,
 		name, stdout)
 	if !ok {
 		return 1
 	}
-	defer documents.Shutdown(context.Background())
+	defer stop()
 	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, nil)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
@@ -636,14 +647,14 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, stop, ok := gatedDocumentService(database, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}
-	defer service.Shutdown(context.Background())
+	defer stop()
 	reports, err := service.BackfillBlockIDs(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-anchor-blocks: stamp document blocks: %v\n", err)

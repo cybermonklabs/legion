@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -113,6 +114,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 		f.persistence = &heldAppendStore{PgVersioned: testVersioned(t, database)}
 		service := docs.New(docs.Deps{
 			Store:       database,
+			Dedicated:   storetest.Dedicated(t, database.Pool),
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),
 			Settle:      time.Hour,

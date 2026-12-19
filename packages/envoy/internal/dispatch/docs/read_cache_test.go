@@ -282,7 +282,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	if _, err := versioned.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	letTheColdFoldFinish(t)
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
@@ -367,6 +367,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 	t.Helper()
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: persistence,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

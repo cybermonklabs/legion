@@ -75,7 +75,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
 	closer := model.Actor{Kind: "user", ID: "alice"}
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
@@ -125,7 +125,9 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the initial document: %v", err)
 	}
-	if _, err := docs.NewPgVersioned(database).AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
+	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
+	if _, err := versioned.AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
 		t.Fatalf("store the initial document: %v", err)
 	}
 	if err := docs.AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -138,7 +140,7 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the private enum value: %v", err)
 	}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps := api.Deps{Store: database, Docs: documents, Events: broker}
 	if _, err := api.RepairIssueAsks(ctx, deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {

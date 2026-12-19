@@ -157,7 +157,7 @@ func newRig(t *testing.T) *rig {
 
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -180,6 +180,7 @@ func newRig(t *testing.T) *rig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 database,
+		Listen:                storetest.ListenerPool(t, database.Pool),
 		Identity:              identity.HeaderIdentity{People: people},
 		AgentTokens:           tokens,
 		ServerURL:             "https://dispatch.example",

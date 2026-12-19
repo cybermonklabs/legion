@@ -273,9 +273,9 @@ func BenchmarkMarkedLoads(b *testing.B) {
 //     write (publishLiveUpdate) into a resident room of a history like catch-up-row-guarded's.
 //
 // Each reports acquires/op: how many connections the store's shared, document-room and
-// room-append pools (store.Pool.Use) were given back across the timed calls alone, over b.N. A
-// connection the service's own background work gives back during a call is counted too, so a
-// fraction of one is not the call's. Like BenchmarkDurableApplies' resident ops, the resident ops
+// room-append pools (store.ConnectionUseOf) were given back across the timed calls alone, over
+// b.N. A connection the service's own background work gives back during a call is counted too, so
+// a fraction of one is not the call's. Like BenchmarkDurableApplies' resident ops, the resident ops
 // run at -benchtime 100x: one iteration on the framework's first call and 100 on its second, below
 // Server.CompactEvery, so their room compacts nothing under them.
 func BenchmarkCatchUpCostProbe(b *testing.B) {
@@ -347,7 +347,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	tb.Helper()
 	ctx := context.Background()
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+		Store: database, Dedicated: storetest.Dedicated(tb, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 		RoomIdleTimeout: time.Hour, Logger: slog.New(slog.DiscardHandler),
 	})
 	testcleanup.Add(tb, func() {
@@ -359,7 +359,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	service.compactions.pause(ctx)
 	fixture := &durableFixture{
 		service:    service,
-		other:      NewPgVersioned(database),
+		other:      testVersioned(tb, database),
 		artifactID: createIssueDocument(tb, database, 1, "Cost benchmark document.\n"),
 	}
 	for index, row := range history.rows {
@@ -489,18 +489,21 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 // probe runs op b.N times, after prepare each time, with the timer running for op alone, and
 // reports acquires/op (BenchmarkCatchUpCostProbe).
 func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
-	pool := f.service.store.Pool
+	pg := f.service.persistence.(*PgVersioned)
+	use := func() store.ConnectionUse {
+		return store.ConnectionUseOf(f.service.store.Pool, pg.pools.rooms, pg.pools.roomAppends)
+	}
 	var acquires int64
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.StopTimer()
 	for range b.N {
 		prepare()
-		before := pool.Use().Returned
+		before := use().Returned
 		b.StartTimer()
 		op()
 		b.StopTimer()
-		acquires += pool.Use().Returned - before
+		acquires += use().Returned - before
 	}
 	b.ReportMetric(float64(acquires)/float64(b.N), "acquires/op")
 }

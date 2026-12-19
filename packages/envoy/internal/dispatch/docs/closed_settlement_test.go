@@ -107,6 +107,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	}
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

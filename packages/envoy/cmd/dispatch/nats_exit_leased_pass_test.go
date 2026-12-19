@@ -103,7 +103,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: http.NotFoundHandler()}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	type stopped struct {
 		deadline time.Time
 		err      error

@@ -124,12 +124,12 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	// No settlement runs unasked, so no room loads behind a case that reads the stored document and
 	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
-		Store: database, Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documents, ServerURL: testServerURL,
 	})
 	if err != nil {

@@ -83,7 +83,13 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil)
 	broker := events.NewBroker()
-	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
+	// The router and the document service dial from a listener pool of the seed's own, as a serving
+	// process's dial from its own (listenPurpose), closed once their work has ended.
+	listen := store.NewPurposePool(database.Pool, listenPurpose)
+	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		}})
 	lifetime, cancel := context.WithCancel(context.Background())
 	var waitBackground func()
 	defer func() {
@@ -100,10 +106,11 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 			_, waitErr := testwait.ReceiveInHelper("withMemorySeedRouter", "the router's background work to end", done)
 			err = errors.Join(err, waitErr)
 		}
+		listen.Close()
 	}()
 
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
-		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
+		Store: database, Listen: listen, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {

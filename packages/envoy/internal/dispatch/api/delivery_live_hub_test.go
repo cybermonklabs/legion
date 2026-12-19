@@ -2738,10 +2738,10 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 
 	// Another task: its own broker and documents, on the same database.
 	other := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: rig.database, Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: rig.database, Dedicated: storetest.Dedicated(t, rig.database.Pool), Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: rig.database, Listen: storetest.ListenerPool(t, rig.database.Pool), Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
 	})
 	if err != nil {

@@ -3549,7 +3549,7 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads and the spec vector pass's batches, and `search text versions fill hold renewal`.
 
 **One shared listener per process.**
-Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the process's listener pool (`pglisten.DialPoolName`, `store.Dedicated`) and LISTENs on every loop's channel beside the room-sync channels.
+Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the process's listener pool (`listenPurpose`, `store.Dedicated`) and LISTENs on every loop's channel beside the room-sync channels.
 A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.

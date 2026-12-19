@@ -72,7 +72,7 @@ var keyedWriteGuardStops = map[string]string{
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
-	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the

@@ -133,10 +133,11 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
+		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
+		MarkWait:  300 * time.Millisecond,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
@@ -241,10 +242,11 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
+		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
+		MarkWait:  300 * time.Millisecond,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
@@ -713,6 +715,7 @@ func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Dur
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
 		Store:             database,
+		Dedicated:         storetest.Dedicated(t, database.Pool),
 		Events:            events.NewBroker(),
 		Settle:            time.Hour,
 		UnrecordedMarkTTL: markSweepTTL,
@@ -932,6 +935,7 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	const ttl = time.Minute
 	service := New(Deps{
 		Store:             database,
+		Dedicated:         storetest.Dedicated(t, database.Pool),
 		Events:            events.NewBroker(),
 		Settle:            time.Hour,
 		UnrecordedMarkTTL: ttl,

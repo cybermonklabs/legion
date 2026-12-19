@@ -59,7 +59,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -268,12 +267,14 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// Listen is the listener pool (pglisten.DialPoolName) the delivery hub's, the event stream
-	// relay's and the test hooks' LISTEN connections are dialled from (store.Hijack), and Horizon
-	// the event horizon's pool (events.HorizonPurpose) the server's one events.Horizon observes
-	// through (server.horizon): cmd/dispatch passes the process's, which it closes, and hands the
-	// document service the same two (docs.Deps). A server registered with a Store and given
-	// neither declares its own beside the Store's pool, and closes them once lifetime ends.
+	// Listen is the listener pool the delivery hub's, the event stream relay's and the test hooks'
+	// LISTEN connections are dialled from (store.Hijack), and Horizon the event horizon's pool
+	// (events.HorizonPurpose) the server's one events.Horizon observes through (server.horizon):
+	// cmd/dispatch passes the process's, which it closes, and hands the document service the same
+	// two (docs.Deps). Register refuses a Store with no Listen, since a listener pool of the
+	// server's own would dial connections no count of the process's includes; a server given a
+	// Store and no Horizon declares its own beside the Store's pool, and closes it once lifetime
+	// ends.
 	Listen  *store.PurposePool
 	Horizon *store.PurposePool
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
@@ -1156,28 +1157,20 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook. The listener and
-// event horizon pools it declares for a Store given none (Deps.Listen) open nothing until used.
+// since a process has to be listening before another process calls a hook. It refuses a Store
+// given no listener pool (Deps.Listen), and the event horizon pool it declares for a Store given
+// none (Deps.Horizon) opens nothing until used.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
 	if deps.Store != nil {
-		var owned []*store.PurposePool
 		if deps.Listen == nil {
-			deps.Listen = store.NewPurposePool(deps.Store.Pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
-			owned = append(owned, deps.Listen)
+			panic("api.Register: Deps.Listen is required with a Store: it is the process's listener pool, which the delivery hub's, the event stream relay's and the test hooks' LISTEN connections are dialled from (cmd/dispatch passes its own, a test storetest.ListenerPool)")
 		}
 		if deps.Horizon == nil {
 			deps.Horizon = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)
-			owned = append(owned, deps.Horizon)
-		}
-		if len(owned) > 0 {
-			context.AfterFunc(lifetime, func() {
-				for _, pool := range owned {
-					pool.Close()
-				}
-			})
+			context.AfterFunc(lifetime, deps.Horizon.Close)
 		}
 	}
 	memory := memorybudget.Limit()

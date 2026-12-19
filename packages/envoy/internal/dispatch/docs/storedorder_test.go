@@ -452,6 +452,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	held := &blockingFirstAppendStore{VersionedStore: testVersioned(t, database), entered: enteredCh, release: releaseCh}
 	service = New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -871,6 +872,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	watched := &soakStore{VersionedStore: testVersioned(t, database)}
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: watched,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

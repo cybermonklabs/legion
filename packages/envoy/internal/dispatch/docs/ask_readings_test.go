@@ -719,7 +719,7 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			}
 			// The hook appends its tree while no room holds the document, so the seeding
 			// service stops first.
-			seeder := New(testServiceDeps(database))
+			seeder := New(testServiceDeps(t, database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
 			if err := seeder.Shutdown(ctx); err != nil {
@@ -787,7 +787,7 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	}
 	// The check's pointer is written while its requirement stands, and stays once the requirement
 	// goes, since a removal introduces no pointer.
-	seeder := New(testServiceDeps(database))
+	seeder := New(testServiceDeps(t, database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, ":::requirement{#r13}\nThe read succeeds.\n:::\n\n"+
 		":::check{#k9 serves=\"dispatch://DOC-2/spec#b-r13\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::\n\n"+

@@ -949,7 +949,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	artifactID := createDocument(t, database, "before\n")
 	// invalid makes the document's first load unreadable, which is what a rebuild needs to see
 	// before it replaces the history (rebuild_test.go).
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	heard := listenForDocumentChanges(t, database)
 

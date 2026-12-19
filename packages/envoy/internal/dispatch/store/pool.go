@@ -104,14 +104,12 @@ type Conn interface {
 // on to the Conn it wraps, changes it or refuses it.
 type Decorator func(Conn) Conn
 
-// PoolOption is a choice that Open and NewPool make of the Pool they return.
+// PoolOption is a choice that NewPool makes of the Pool it returns, and that Open makes of the Pool
+// it wraps (OpenOption).
 type PoolOption func(*poolOptions)
 
 type poolOptions struct {
-	decorators         []Decorator
-	budget             Budget
-	maxConnIdleTime    time.Duration
-	hasMaxConnIdleTime bool
+	decorators []Decorator
 }
 
 // WithDecorator wraps the Pool's Conn in decorate. Each decorator wraps the Conn the ones given
@@ -139,8 +137,8 @@ type contextChecker interface {
 }
 
 // NewPool wraps an open pgx pool, under the decorators that opts give (WithDecorator). The pool's
-// opener chose its size and its idle time, so NewPool reads no other option (WithBudget,
-// WithMaxConnIdleTime).
+// opener chose its size and its idle time, so NewPool takes none of Open's choices of them
+// (OpenOption).
 func NewPool(pool *pgxpool.Pool, opts ...PoolOption) *Pool {
 	var options poolOptions
 	for _, option := range opts {
@@ -551,7 +549,7 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 }
 
 // Hijack returns one connection of its own for LISTEN, from dial, the process's listener pool
-// (pglisten.DialPoolSize), hijacked as soon as it is opened, so it holds no connection of shared
+// (cmd/dispatch's listenPurpose), hijacked as soon as it is opened, so it holds no connection of shared
 // or of dial. The caller closes it. The events outbox (outbox/lease.go) holds one for the life of
 // the process, as does the test hooks' fan-out (api/test_hooks_fanout.go) under
 // DISPATCH_TEST_HOOKS; the delivery hub (api/delivery_live_hub.go) and the event stream relay

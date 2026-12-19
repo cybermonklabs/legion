@@ -494,7 +494,7 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{
-		Store: database, Persistence: appends, Events: events.NewBroker(),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: appends, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 		Clock:    serviceClock,

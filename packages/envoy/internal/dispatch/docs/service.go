@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -172,8 +171,9 @@ type Deps struct {
 	Logger *slog.Logger
 	// Dedicated dials a connection of its own that pg_stat_activity names applicationName, for the
 	// room sync's NOTIFY sender (roomSyncSender): cmd/dispatch passes a dial of store.Dedicated on
-	// its process's listener pool (pglisten.DialPoolName). Nil dials on a listener pool New
-	// declares beside Store's pool itself, which ClosePools closes.
+	// its process's listener pool, a test storetest.Dedicated. New refuses a Store with no
+	// Dedicated, since a listener pool of the service's own would dial a connection no count of the
+	// process's includes.
 	Dedicated func(ctx context.Context, applicationName string) (*pgx.Conn, error)
 	// Horizon is the event horizon's pool (events.HorizonPurpose) the block-index tick observes the
 	// event log through (blockIndexHorizon): cmd/dispatch passes the one its API server observes
@@ -261,8 +261,8 @@ type Service struct {
 	dedicated   func(ctx context.Context, applicationName string) (*pgx.Conn, error)
 	horizonPool *store.PurposePool
 	// owned is the purpose pools New declared itself, which ClosePools closes: the document pools
-	// of the store it built (Deps.Persistence nil), and the listener and event horizon pools where
-	// Deps gave none. A pool the caller handed it is the caller's to close.
+	// of the store it built (Deps.Persistence nil), and the event horizon pool where Deps gave none.
+	// A pool the caller handed it is the caller's to close.
 	owned    []*store.PurposePool
 	events   *events.Broker
 	identity identity.Identity
@@ -1188,6 +1188,9 @@ var shutdownServiceHook func(*Service)
 // New constructs the ygo server used by Dispatch's document API and websocket
 // endpoint.
 func New(deps Deps) *Service {
+	if deps.Store != nil && deps.Dedicated == nil {
+		panic("docs.New: Deps.Dedicated is required with a Store: it dials the room sync's NOTIFY sender from the process's listener pool (cmd/dispatch passes a dial of store.Dedicated on its own, a test storetest.Dedicated)")
+	}
 	settle := deps.Settle
 	if settle <= 0 {
 		settle = DefaultSettle
@@ -1237,28 +1240,18 @@ func New(deps Deps) *Service {
 		persist = pg
 		owned = append(owned, pg.pools.compaction, pg.pools.roomAppends, pg.pools.rooms)
 	}
-	// The sender's dial and the block-index tick's horizon pool are the caller's where it gives
-	// them; a service over a store that is given neither declares its own beside the store's pool.
-	dedicated, horizonPool := deps.Dedicated, deps.Horizon
-	if deps.Store != nil {
-		shared := deps.Store.Pool
-		if dedicated == nil {
-			listen := store.NewPurposePool(shared, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
-			owned = append(owned, listen)
-			dedicated = func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-				return store.Dedicated(ctx, shared, listen, applicationName)
-			}
-		}
-		if horizonPool == nil {
-			horizonPool = store.NewPurposePool(shared, events.HorizonPurpose)
-			owned = append(owned, horizonPool)
-		}
+	// The block-index tick's horizon pool is the caller's where it gives one; a service over a
+	// store that is given none declares its own beside the store's pool.
+	horizonPool := deps.Horizon
+	if deps.Store != nil && horizonPool == nil {
+		horizonPool = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)
+		owned = append(owned, horizonPool)
 	}
 	service := &Service{
 		store:             deps.Store,
 		persistence:       persist,
 		pools:             persist.pgVersioned().pools,
-		dedicated:         dedicated,
+		dedicated:         deps.Dedicated,
 		horizonPool:       horizonPool,
 		owned:             owned,
 		processID:         processID,
@@ -1558,7 +1551,7 @@ func (s *Service) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 }
 
 // ClosePools closes the purpose pools New declared itself (Service.owned) - the document pools of
-// the store it built, and the listener and event horizon pools where Deps gave none - each once
+// the store it built, and the event horizon pool where Deps gave none - each once
 // every connection of it in use has come back. A pool the caller handed it is the caller's to
 // close. Shutdown calls it once its drain is done; a caller that drains with Drain, so that the
 // requests it still serves keep reading documents, calls it once nothing it serves can use them,

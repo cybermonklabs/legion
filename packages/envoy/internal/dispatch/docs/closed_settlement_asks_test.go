@@ -499,7 +499,7 @@ func newClosedAskServiceOnFake(t *testing.T) (*Service, string, *clocktest.Fake)
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Now())
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Clock, deps.Settle = fake, time.Hour
 	service := New(deps)
 	testcleanup.Add(t, func() {

@@ -58,7 +58,7 @@ func standInEventLog(ctx *AppContext, head int64) {
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
@@ -66,6 +66,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 		People:     people,
 		Identity:   identity.HeaderIdentity{People: people},
 		Store:      database,
+		Listen:     storetest.ListenerPool(t, database.Pool),
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),

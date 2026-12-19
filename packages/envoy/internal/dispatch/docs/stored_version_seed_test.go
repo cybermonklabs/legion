@@ -164,7 +164,7 @@ func TestAnUncountedSeededVersionLeavesTheIssueUncounted(t *testing.T) {
 // after its last stored update, shut down when the test ends.
 func newStoredVersionSeedService(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shut the document service down: %v", err)

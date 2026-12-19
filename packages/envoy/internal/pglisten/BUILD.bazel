@@ -9,13 +9,11 @@ go_library(
     srcs = [
         "hub.go",
         "listener.go",
-        "operating_limits.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pglisten",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
-        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

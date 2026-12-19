@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +46,7 @@ func pooledDocumentHandlerWith(
 		}
 		database.Pool = store.NewPool(pool, store.WithSameDecorators(database.Pool))
 		testcleanup.Add(t, pool.Close)
-		service = docs.New(docs.Deps{Store: database, Settle: settle})
+		service = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: settle})
 		testcleanup.Add(t, func() {
 			shut := make(chan error, 1)
 			go func() { shut <- service.Shutdown(context.Background()) }()

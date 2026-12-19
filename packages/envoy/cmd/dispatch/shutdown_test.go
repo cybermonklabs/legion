@@ -122,7 +122,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
 		}
 	}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, server, listener, testProcessPools(t, database, service),
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -598,7 +598,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	// Its pools close after t ends where the shutdown below has not closed them (closePool).
 	t.Cleanup(documentService.ClosePools)
 	lifetime, stop := context.WithCancel(context.Background())
@@ -713,7 +713,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	database := storetest.Open(t)
 	observer := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	// Its pools close after t ends where the shutdown below has not closed them (closePool).
 	t.Cleanup(documentService.ClosePools)
 	lifetime, stop := context.WithCancel(context.Background())
@@ -808,7 +808,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
 	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	// Its pools close after t ends where the shutdown below has not closed them (closePool).
 	t.Cleanup(documentService.ClosePools)
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -997,7 +997,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	// Its pools close after t ends where the shutdown below has not closed them (closePool).
 	t.Cleanup(documentService.ClosePools)
 	served := make(chan error, 1)
@@ -1305,7 +1305,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
 		t.Fatalf("open a shared connection through the relay: %v", err)
 	}
-	pools.documents = docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	pools.documents = docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Dedicated: storetest.Dedicated(t, pool), Events: events.NewBroker()})
 	relay.freeze()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

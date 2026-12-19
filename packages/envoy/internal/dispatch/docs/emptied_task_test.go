@@ -25,7 +25,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)

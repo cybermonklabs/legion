@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/oplimit"
 )
 
@@ -58,7 +57,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		durations bool
 		names     []string
 	}{
-		{"cmd/dispatch", false, []string{"healthPoolSize", "connectionsPerProcess", "2 * connectionsPerProcess"}},
+		{"cmd/dispatch", false, []string{"healthPoolSize", "listenerConnections", "listenerConnections - 1", "connectionsPerProcess", "2 * connectionsPerProcess"}},
 		{"internal/dispatch/store", false, []string{"SharedPoolSize"}},
 		{"internal/dispatch/docs", false, []string{"RoomsPoolSize", "RoomAppendsPoolSize", "CompactionPoolSize"}},
 		{"internal/dispatch/duty", false, []string{"LeasePoolSize"}},
@@ -67,7 +66,6 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		{"internal/dispatch/events", false, []string{"HorizonPoolSize"}},
 		{"internal/dispatch/processes", false, []string{"RegistryPoolSize"}},
 		{"internal/dispatch/hnswfreeze", false, []string{"Connections"}},
-		{"internal/pglisten", false, []string{"ListenerConnections", "ListenerConnections - 1"}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
 		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
 		{"internal/dispatch/processes", true, []string{"HeartbeatInterval", "LiveWindow", "LiveWindow + HeartbeatInterval"}},
@@ -126,7 +124,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 		{"cmd/dispatch", "healthPoolSize", healthPoolSize},
 		{"internal/dispatch/processes", "RegistryPoolSize", processes.RegistryPoolSize},
 		{"internal/dispatch/hnswfreeze", "Connections", hnswfreeze.Connections},
-		{"internal/pglisten", "ListenerConnections", pglisten.ListenerConnections},
+		{"cmd/dispatch", "listenerConnections", listenerConnections},
 	}
 	sum := 0
 	for _, pool := range pools {
@@ -138,7 +136,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	if got, want := rows[[2]string{"cmd/dispatch", "connectionsPerProcess"}], strconv.Itoa(sum); got != want {
 		t.Errorf("the pool rows sum to %s, and cmd/dispatch's connectionsPerProcess row is %q", want, got)
 	}
-	if got, want := rows[[2]string{"internal/pglisten", "ListenerConnections - 1"}], strconv.Itoa(pglisten.ListenerConnections-1); got != want {
-		t.Errorf("internal/pglisten limit %q = %q, want %q", "ListenerConnections - 1", got, want)
+	if got, want := rows[[2]string{"cmd/dispatch", "listenerConnections - 1"}], strconv.Itoa(listenerConnections-1); got != want {
+		t.Errorf("cmd/dispatch limit %q = %q, want %q", "listenerConnections - 1", got, want)
 	}
 }

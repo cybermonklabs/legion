@@ -72,29 +72,37 @@ func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {
 }
 
 // listenerPurpose is the listener pool a test dials its LISTEN and dedicated connections from
-// (Listener, Dedicated): the server's own, pglisten.DialPoolName and pglisten.DialPoolSize, which
-// this package cannot import, since pglisten's tests import this package.
+// (ListenerPool, Listener, Dedicated), as a serving process dials its own from cmd/dispatch's
+// listenPurpose, which no test package can import: one connection, hijacked as soon as it is
+// opened, so the pool holds none between dials.
 var listenerPurpose = store.Purpose{Name: "test listener", Size: 1}
 
-// Listener opens a listener pool beside pool, as the server opens its own, closed after t ends,
-// and returns the dial a pglisten.Listener or pglisten.Hub takes: each call is a connection of its
-// own, hijacked from that pool (store.Hijack), so it holds none of pool's.
-func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Conn, error) {
+// ListenerPool opens a listener pool beside pool, as the server opens its own, closed after t
+// ends: the pool an API server takes (api.Deps.Listen).
+func ListenerPool(t testing.TB, pool *store.Pool) *store.PurposePool {
 	t.Helper()
 	listen := store.NewPurposePool(pool, listenerPurpose)
 	testcleanup.Add(t, listen.Close)
+	return listen
+}
+
+// Listener opens a listener pool beside pool (ListenerPool) and returns the dial a
+// pglisten.Listener or pglisten.Hub takes: each call is a connection of its own, hijacked from that
+// pool (store.Hijack), so it holds none of pool's.
+func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Conn, error) {
+	t.Helper()
+	listen := ListenerPool(t, pool)
 	return func(ctx context.Context) (*pgx.Conn, error) {
 		return store.Hijack(ctx, pool, listen)
 	}
 }
 
 // Dedicated is Listener for a connection pg_stat_activity names applicationName
-// (store.Dedicated): the dial a document service's room sync sender and the server's listener hub
-// take.
+// (store.Dedicated): the dial a document service's room sync sender (docs.Deps.Dedicated) and the
+// server's listener hub take.
 func Dedicated(t testing.TB, pool *store.Pool) func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	t.Helper()
-	listen := store.NewPurposePool(pool, listenerPurpose)
-	testcleanup.Add(t, listen.Close)
+	listen := ListenerPool(t, pool)
 	return func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 		return store.Dedicated(ctx, pool, listen, applicationName)
 	}

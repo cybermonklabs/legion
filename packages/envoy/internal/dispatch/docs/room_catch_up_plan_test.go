@@ -51,7 +51,7 @@ func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	room := createIssueDocument(t, database, 1, "A paragraph.\n")
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	updates := make([][]byte, 400)
 	for index := range updates {
 		updates[index] = paragraphUpdate()

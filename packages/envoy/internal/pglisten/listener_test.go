@@ -511,7 +511,7 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 
 // A dial that never answers - a connection that went half-open after its connect and before the
 // first statement its Dial runs on it, such as the shared hub's naming of its connection
-// (store.Pool.Dedicated) - is given up once it outlasts DefaultDialTimeout: its context ends there,
+// (store.Dedicated) - is given up once it outlasts DefaultDialTimeout: its context ends there,
 // the listener backs off and dials again, and the LISTEN on the new connection runs OnConnected.
 // Without the bound the dial waits on its connection until the operating system gives the socket
 // up, and a caller that catches up in OnConnected, such as the check states settler, gets no

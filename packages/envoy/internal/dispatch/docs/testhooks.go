@@ -550,7 +550,9 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 // room loads, which every update a settlement wrote into the live document is part of once it
 // commits. Tests in package api read a settlement's repairs of the live tree through it.
 func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
-	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(ctx, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
 	}

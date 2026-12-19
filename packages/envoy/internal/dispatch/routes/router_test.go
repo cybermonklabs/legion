@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -58,14 +59,22 @@ func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 
 // withDocuments is options with a document service of the test's own, which BuildAppContext
 // requires: one over the options' store, event broker, identity and server URL, shut down once
-// the test ends. Options with no broker get one, which the router and the service then share.
+// the test ends. Options with no broker get one, which the router and the service then share, and
+// options with a store and no listener pool get one (storetest.ListenerPool), which the API requires.
 func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	t.Helper()
 	if options.Events == nil {
 		options.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+	deps := docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins}
+	if options.Store != nil {
+		deps.Dedicated = storetest.Dedicated(t, options.Store.Pool)
+		if options.Listen == nil {
+			options.Listen = storetest.ListenerPool(t, options.Store.Pool)
+		}
+	}
+	documents := docs.New(deps)
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)

@@ -176,6 +176,7 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 		t.Fatalf("evict the second document's room: %v", err)
 	}
 	waitForNoLiveDocument(t, service, ordinary)
+	versioned := testVersioned(t, database)
 
 	// behindAnUnloadableHead runs read with an update no load decodes stored at the first
 	// document's head the moment the read has weighed its stored text, and takes that update away
@@ -205,7 +206,7 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 		if !roomBehind(t, service, asked) {
 			t.Fatalf("%s: the room stands at the head, so the read took no stored document", what)
 		}
-		if _, err := NewPgVersioned(database).LoadDocument(ctx, asked); !errors.Is(err, ErrDocumentUnloadable) {
+		if _, err := versioned.LoadDocument(ctx, asked); !errors.Is(err, ErrDocumentUnloadable) {
 			t.Fatalf("%s: load the stored history = %v, want ErrDocumentUnloadable", what, err)
 		}
 	}

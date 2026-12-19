@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -365,7 +366,7 @@ func (f failingBlockPath) BlockPath(context.Context, string, string) (model.Bloc
 func readingServer(t *testing.T, database *store.Store, persist docs.VersionedStore, wrap func(docs.API) docs.API) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Persistence: persist, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	var service docs.API = documents
 	if wrap != nil {
@@ -373,6 +374,7 @@ func readingServer(t *testing.T, database *store.Store, persist docs.VersionedSt
 	}
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
+		Listen:   storetest.ListenerPool(t, database.Pool),
 		Identity: headerIdentity(database),
 		Docs:     service,
 		Events:   broker,
