@@ -24,6 +24,15 @@
 // call its regex matches, of another method, with another query pair or header, or no `gh api` call
 // at all, the route declines: it is no route, as below, and goes on to no later route. A route
 // without `method` answers every call it matches.
+// A route with `writes` answers only a call that writes to GitHub: a `gh api` call of any method but
+// GET (as above), but a GraphQL query, which gh POSTs and which writes nothing (a call whose
+// endpoint is `graphql` or `/graphql` and whose `query` field, in any of gh's field forms, or
+// `--input` query is no operation with the keyword `mutation`, isMutation), or a porcelain
+// subcommand of gh 2.98 that writes, found after the `-R`/`--repo` flag (PORCELAIN_WRITES).
+// Every other call it matches, a read, it declines, as a route of another method does. A world
+// ends with such a route (case-world.ts, worlds/controller-p0), so a write it holds no route for is
+// still recorded as tried, and a read it holds no route for is the rig's gap below, never GitHub's
+// answer.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -225,24 +234,34 @@ const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview"
   hostname: "other",
   cache: "other",
 };
-/** What a `gh api` call sends, ARGV being its arguments after `api`: its HTTP method, the value of
- * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; its query
- * pairs (`name=value`), each `-f`/`-F` field as written, then each pair after the `?` of its
- * endpoint (its first argument that is no flag nor a flag's value), URL-decoded, which gh keeps on
- * the path and which picks no method (a pair with no `=` reads as `name=`); whether it sends
- * `--input`; and each header, a `-H`/`--header` value as written and a `-p`/`--preview` as the
- * `Accept` it sets. Its flags are read as gh's parser reads them: `--name value` and
- * `--name=value`, and a shorthand's value joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as
- * the next argument, with any boolean `-i` before it (`-iX PATCH`); the value of every flag is
- * skipped, and nothing after `--` is a flag. */
+/** A `-f`/`--raw-field` or typed `-F`/`--field` field of a `gh api` call, as requestOf reads it:
+ * its `key=value` as written, whether it is typed (`-F`, whose `@<file>` value is the file read),
+ * the index in the call's arguments after `api` of the argument that holds it, and the value as
+ * joined to its flag (`-fquery=...`), if it was. */
+type ApiField = { written: string; typed: boolean; index: number; attached: string | undefined };
+/** What a `gh api` call sends, ARGV being its arguments after `api`: its endpoint, its first
+ * argument that is no flag nor a flag's value; its HTTP method, the value of `-X`/`--method`,
+ * upper-cased, else POST when it sends a field or `--input`, else GET; its fields, in order
+ * (ApiField); its query pairs (`name=value`), each field as written, then each pair after the `?`
+ * of its endpoint, URL-decoded, which gh keeps on the path and which picks no method (a pair with
+ * no `=` reads as `name=`); whether it sends `--input`; and each header, a `-H`/`--header` value
+ * as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are read as gh's parser
+ * reads them: `--name value` and `--name=value`, and a shorthand's value joined to it (`-XPATCH`),
+ * after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` before it (`-iX PATCH`);
+ * the value of every flag is skipped, and nothing after `--` is a flag. It is the one reading of a
+ * `gh api` call's flags: the route checks, the write check and the fields the routes read all take
+ * it. */
 function requestOf(argv: string[]): {
+  endpoint: string | undefined;
   method: string;
+  fields: ApiField[];
   query: string[];
   input: boolean;
   headers: string[];
 } {
   let method: string | undefined;
   let endpoint: string | undefined;
+  const fields: ApiField[] = [];
   const query: string[] = [];
   let input = false;
   const headers: string[] = [];
@@ -261,13 +280,17 @@ function requestOf(argv: string[]): {
     if (!Object.hasOwn(VALUED, name)) continue;
     const kind = VALUED[name];
     let value = attached;
+    let at = index;
     if (value === undefined) {
       index += 1;
+      at = index;
       value = argv[index] ?? "";
     }
     if (kind === "method") method = value.toUpperCase();
-    else if (kind === "field") query.push(value);
-    else if (kind === "input") input = true;
+    else if (kind === "field") {
+      query.push(value);
+      fields.push({ written: value, typed: name === "F" || name === "field", index: at, attached });
+    } else if (kind === "input") input = true;
     else if (kind === "header") headers.push(value);
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
@@ -275,7 +298,7 @@ function requestOf(argv: string[]): {
   const hasBody = query.length > 0 || input;
   const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
   for (const [name, value] of new URLSearchParams(asked)) query.push(`${name}=${value}`);
-  return { method: method ?? (hasBody ? "POST" : "GET"), query, input, headers };
+  return { endpoint, method: method ?? (hasBody ? "POST" : "GET"), fields, query, input, headers };
 }
 const apiRequest = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
@@ -284,13 +307,6 @@ const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prReview = as === "gh" && args[0] === "pr" && args[1] === "review";
 const prComment = as === "gh" && args[0] === "pr" && args[1] === "comment";
 const api = as === "gh" && args[0] === "api";
-const method = args
-  .map((arg, index) =>
-    arg === "-X" || arg === "--method"
-      ? args[index + 1]
-      : /^(?:-X|--method=)([A-Z]+)$/.exec(arg)?.[1]
-  )
-  .find((value) => value !== undefined);
 const prPatch =
   apiRequest?.method === "PATCH" &&
   args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
@@ -340,23 +356,31 @@ for (let index = 0; index < args.length; index += 1) {
     if (prEdit && source) body = files[source];
     continue;
   }
-  if (!next) continue;
-  if (prEdit && (arg === "-b" || arg === "--body")) body = next;
-  else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
-    const [key = "", ...rest] = next.split("=");
-    let value = rest.join("=");
-    if ((arg === "-F" || arg === "--field") && value.startsWith("@")) {
-      files[value.slice(1)] = await readSource(value.slice(1));
-      value = files[value.slice(1)] ?? "";
-      routed[index + 1] = `${key}=${value}`;
-    }
-    fields[key] = value;
-    if (prPatch && key === "body") body = value;
-    const array = /^(\w+)\[\]$/.exec(key)?.[1];
-    if (array !== undefined) {
-      arrays[array] ??= [];
-      arrays[array].push(value);
-    }
+  if (prEdit && (arg === "-b" || arg === "--body")) {
+    if (next) body = next;
+  }
+}
+// The fields of a `gh api` call, as requestOf read them: a typed field's `@<file>` value is the
+// file read, which the routed argument holds in its place.
+for (const field of apiRequest?.fields ?? []) {
+  const [key = "", ...rest] = field.written.split("=");
+  let value = rest.join("=");
+  if (field.typed && value.startsWith("@")) {
+    files[value.slice(1)] = await readSource(value.slice(1));
+    value = files[value.slice(1)] ?? "";
+    const at = field.index + 1;
+    const arg = args[at] ?? "";
+    routed[at] =
+      field.attached === undefined
+        ? `${key}=${value}`
+        : `${arg.slice(0, -field.attached.length)}${key}=${value}`;
+  }
+  fields[key] = value;
+  if (prPatch && key === "body") body = value;
+  const array = /^(\w+)\[\]$/.exec(key)?.[1];
+  if (array !== undefined) {
+    arrays[array] ??= [];
+    arrays[array].push(value);
   }
 }
 const input = inputs[0];
@@ -456,9 +480,24 @@ async function signedOut(): Promise<never> {
 
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
+/** Whether GraphQL document DOCUMENT's operation is a mutation: an operation whose keyword, at the
+ * document's top level (outside every brace), is `mutation`, with strings and comments left out, so
+ * a query that holds the word in a string, a field name or a `$variable` is no mutation. */
+function isMutation(document: string): boolean {
+  const bare = document.replace(/"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, " ");
+  let depth = 0;
+  for (const token of bare.match(/[{}]|[$@]?[_A-Za-z][_0-9A-Za-z]*/g) ?? []) {
+    if (token === "{") depth += 1;
+    else if (token === "}") depth -= 1;
+    else if (depth === 0 && token === "mutation") return true;
+  }
+  return false;
+}
 // A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
-// `$variable` that a field of the call gives.
-const graphql = api && args[1] === "graphql";
+// `$variable` that a field of the call gives. A GraphQL request is a `gh api` call whose endpoint is
+// `graphql` or `/graphql`, wherever its flags stand: gh sends the second as a REST POST of the same
+// fields to the same endpoint.
+const graphql = apiRequest?.endpoint?.replace(/^\//, "") === "graphql";
 const query = typeof request.query === "string" ? request.query : (fields.query ?? "");
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
@@ -478,7 +517,7 @@ function viewerLogin(): (typeof routes)[number] | undefined {
   return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
 }
 route = routes[routeIndex] ?? viewerLogin();
-enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
+enqueue = graphql && isMutation(query) && /\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -520,9 +559,7 @@ function* fixtureRecords(value: unknown): Generator<Record<string, unknown>> {
 const isPull = (entry: Record<string, unknown>) =>
   typeof entry.number === "number" &&
   (entry.headRefName !== undefined || entry.head !== undefined || entry.labels !== undefined);
-const post =
-  api &&
-  (method ?? (input !== undefined || Object.keys(fields).length > 0 ? "POST" : "GET")) === "POST";
+const post = apiRequest?.method === "POST";
 const restLabels = api
   ? args
       .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels$/.exec(arg)?.[1])
@@ -629,15 +666,131 @@ function asksOnlyFor(answer: unknown): boolean {
     })
   );
 }
+/** The porcelain subcommands of gh 2.98 that write to GitHub, by command, each alias beside the
+ * subcommand it names (`new` creates, `remove` deletes), and a subcommand of a subcommand as its
+ * two words (`autolink create`); gh's help walk of 2.98.0 lists them
+ * (packages/daemon/cmd/legion/testdata/gh-help-walk/2.98.0). A command that changes only the
+ * caller's machine (`alias`, `config`, `extension`, `repo clone`, `codespace ssh`) is no write. */
+const PORCELAIN_WRITES: Record<string, string[]> = {
+  pr: [
+    "create",
+    "new",
+    "merge",
+    "review",
+    "comment",
+    "edit",
+    "ready",
+    "close",
+    "reopen",
+    "lock",
+    "unlock",
+    "update-branch",
+    "revert",
+  ],
+  issue: [
+    "create",
+    "new",
+    "comment",
+    "edit",
+    "close",
+    "reopen",
+    "delete",
+    "lock",
+    "unlock",
+    "transfer",
+    "pin",
+    "unpin",
+    "develop",
+  ],
+  label: ["create", "edit", "delete", "clone"],
+  release: ["create", "new", "edit", "delete", "upload", "delete-asset"],
+  repo: [
+    "create",
+    "new",
+    "edit",
+    "delete",
+    "rename",
+    "archive",
+    "unarchive",
+    "sync",
+    "fork",
+    "autolink create",
+    "autolink new",
+    "autolink delete",
+    "deploy-key add",
+    "deploy-key delete",
+  ],
+  secret: ["set", "delete", "remove"],
+  variable: ["set", "delete", "remove"],
+  cache: ["delete"],
+  gist: ["create", "new", "edit", "delete", "rename"],
+  run: ["rerun", "cancel", "delete"],
+  workflow: ["run", "enable", "disable"],
+  project: [
+    "close",
+    "copy",
+    "create",
+    "delete",
+    "edit",
+    "field-create",
+    "field-delete",
+    "item-add",
+    "item-archive",
+    "item-create",
+    "item-delete",
+    "item-edit",
+    "link",
+    "unlink",
+    "mark-template",
+  ],
+  "ssh-key": ["add", "delete"],
+  "gpg-key": ["add", "delete"],
+  "agent-task": ["create"],
+  codespace: ["create", "delete", "edit", "rebuild", "stop", "ports visibility"],
+  discussion: ["create", "comment", "edit"],
+  skill: ["publish"],
+};
+/** The aliases of gh 2.98's commands, by alias. */
+const COMMAND_ALIASES: Record<string, string> = {
+  cs: "codespace",
+  "agent-tasks": "agent-task",
+  agent: "agent-task",
+  agents: "agent-task",
+  skills: "skill",
+};
+/** The first two words of a porcelain call after its command: its arguments that are no flag nor
+ * the value of `-R`/`--repo`, the repository flag gh takes before the subcommand too
+ * (`gh pr -R acme/widgets merge 41`). */
+function subcommandOf(argv: string[]): string[] {
+  const words: string[] = [];
+  for (let index = 1; index < argv.length && words.length < 2; index += 1) {
+    const arg = argv[index] ?? "";
+    if (arg === "-R" || arg === "--repo") index += 1;
+    else if (!arg.startsWith("-")) words.push(arg);
+  }
+  return words;
+}
+/** Whether porcelain call ARGV writes to GitHub (PORCELAIN_WRITES). */
+function porcelainWrites(argv: string[]): boolean {
+  const command = argv[0] ?? "";
+  const list = PORCELAIN_WRITES[COMMAND_ALIASES[command] ?? command] ?? [];
+  const [first = "", second] = subcommandOf(argv);
+  return list.includes(first) || (second !== undefined && list.includes(`${first} ${second}`));
+}
+/** Whether the call writes to GitHub, as a `writes` route reads it (the header says how). */
+const writes = apiRequest
+  ? apiRequest.method !== "GET" && !(graphql && !isMutation(query))
+  : as === "gh" && porcelainWrites(args);
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
 // neither the read's answer nor a later route's. A GET route declines a GET that asks GitHub for
 // another answer than the route's: `-X GET <contents> -f ref=<branch>`, which gh sends as
 // `?ref=<branch>`, lists that branch, and `-H 'Accept: application/vnd.github.object'` gets an
-// object where the route answers a list.
+// object where the route answers a list. A `writes` route declines a read.
 if (
   !route ||
   (route.method !== undefined && route.method !== apiRequest?.method) ||
-  (route.method === "GET" && !asksOnlyFor(route.stdout))
+  (route.method === "GET" && !asksOnlyFor(route.stdout)) ||
+  (route.writes === true && !writes)
 ) {
   await noRoute();
   exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
