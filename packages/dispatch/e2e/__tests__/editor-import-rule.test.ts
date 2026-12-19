@@ -85,7 +85,7 @@ function lintTree(files: Record<string, string>): string {
 async function run(tree: string, argv: string[]): Promise<{ status: number; output: string }> {
   const { code, stderr, stdout } = await runBounded({
     argv,
-    bound: "short",
+    bound: "toolRun",
     cwd: tree,
     from: import.meta.url,
   });
@@ -136,7 +136,7 @@ test(
       });
     }
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -169,7 +169,7 @@ test(
     }
     expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3]);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -183,7 +183,7 @@ test(
     expect({ output, status }).toMatchObject({ status: 0 });
     expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // Biome 2.5.15's rule reads no import type node and passes a CommonJS `require`, so these forms
@@ -202,7 +202,7 @@ for (const [path, text] of [
       expect(output).toContain(`web/src/${path}:1:`);
       expect(output).toContain('editor-import-rule: forbidden import "yjs"');
     },
-    rowLimit("short")
+    rowLimit("toolRun")
   );
 }
 
@@ -219,7 +219,7 @@ test(
     expect(status).not.toBe(0);
     expect(planted.filter((path) => !output.includes(`web/src/${path}:1:`))).toEqual([]);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 /** Whether `name` is one of the editor stack's packages. */

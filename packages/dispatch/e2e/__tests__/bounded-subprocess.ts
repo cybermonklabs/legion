@@ -61,6 +61,17 @@
  *   probes, and the harness and import children, read 7.39 s or less; so do the driver of
  *   `replace-blocks-guard.test.ts` and its psql and tail, at most 3.59 s (in the check at
  *   dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
+ * - `toolRun`, against 133.4 s: one `playwright test` run of the module-timing fixture config in
+ *   `module-timing-reader.test.ts`, the largest of 896 cost lines of a whole-lane run (run
+ *   20261219T043239Z-e94645bd5455-c70b) under nine busy loops pinned with the lane to three CPUs
+ *   (`taskset -c 0-2`) of a pod of six, on 2026-12-19. In the same run a census group over this
+ *   repository read 129.1 s, and the package's lint (Biome and the editor-import check) over a
+ *   planted tree 14.2 s. Each is a run of a tool over real input, not a command that starts
+ *   nothing: under `short`, two whole-lane runs of main at 08b377c8 under the same load (runs
+ *   20261219T035559Z-08b377c8d86b-66dd and 20261219T040342Z-08b377c8d86b-49fd) stopped fixture
+ *   runs and the census runner at 60 s. That load reads heavier than the one behind `short`: its
+ *   listings read up to 452 s, against the 113.61 s below. Three times 133.4 s, rounded up to the
+ *   minute, is 420 s.
  * - `listing`, against 113.61 s, one of four listings started at once, in a whole-lane run under
  *   nine busy loops, three per CPU, on a pod of 3 CPUs, on 2026-11-16; against 76.20 s, the
  *   largest of the 22 listings of two such runs on 2026-11-15; and against 78.4 s, the spec's
@@ -101,8 +112,8 @@
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
- * 6.5 minutes, and a run of the edge check or a leg of the outside agent's acceptance after
- * 9 minutes.
+ * 6.5 minutes, a tool run after 7 minutes, and a run of the edge check or a leg of the outside
+ * agent's acceptance after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * In CI the lane is //packages/dispatch:bun_test_harness, whose targets :bun_test_harness_cached
@@ -134,6 +145,10 @@ import type { Subprocess } from "bun";
 export const bounds = Object.freeze({
   /** One command that starts nothing: a help, a refusal, a probe, an import. */
   short: 60_000,
+  /** One run of a tool over real input: a `playwright test` run of a fixture config, listing or
+   *  not, which starts a runner and its workers; a census group over a checkout; the package's
+   *  lint over a tree. */
+  toolRun: 420_000,
   /** One `playwright test --list` run. */
   listing: 360_000,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */

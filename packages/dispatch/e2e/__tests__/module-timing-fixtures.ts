@@ -13,13 +13,18 @@ import {
   type ModuleTimingRecord,
   readModuleTimingRecords,
 } from "../tools/module-timing-records";
-import { runBounded } from "./bounded-subprocess";
+import { type BoundName, runBounded } from "./bounded-subprocess";
 
 export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 export const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
 export const preload = fileURLToPath(
   new URL("../tools/module-timing-preload.cjs", import.meta.url)
 );
+/** The bound of one `playwright test` run of a fixture config, listing or not: `toolRun`, whose
+ *  reading the header of `bounded-subprocess.ts` holds. Such a run starts a Playwright runner and,
+ *  unless it lists, its workers, so it is no `short` child, which starts nothing. A row states its
+ *  limit from this name and `run` stops a run at it, so the two cannot differ. */
+export const fixtureRunBound = "toolRun" satisfies BoundName;
 export const fixtureCI = {
   GITHUB_RUN_ID: "module-timing-proof",
   GITHUB_RUN_ATTEMPT: "2",
@@ -79,13 +84,14 @@ interface RunOptions {
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;
-  /** Starts `argv` in the package directory under the short bound with the caller's `env` as
-   *  given, but for the three Playwright report variables of `reportIsolation`, which it clears,
-   *  and retains the child's stdout, stderr and exit code. */
+  /** Starts `argv` in the package directory under `bound` with the caller's `env` as given, but
+   *  for the three Playwright report variables of `reportIsolation`, which it clears, and retains
+   *  the child's stdout, stderr and exit code. */
   probe(
     name: string,
     argv: readonly string[],
-    env: Env
+    env: Env,
+    bound: BoundName
   ): Promise<{ code: number; stdout: string; stderr: string }>;
   retain(name: string, data: string): void;
 }
@@ -108,11 +114,11 @@ export function fixtureRuns(options: { group: string; root: string; from: string
   };
   return {
     retain,
-    async probe(name, argv, env) {
+    async probe(name, argv, env, bound) {
       claim(name);
       const run = await runBounded({
         argv,
-        bound: "short",
+        bound,
         cwd: dispatchPackage,
         env: { ...env, ...reportIsolation },
         from,
@@ -178,7 +184,7 @@ export function fixtureRuns(options: { group: string; root: string; from: string
           config,
           ...args,
         ],
-        bound: "short",
+        bound: fixtureRunBound,
         cwd: dispatchPackage,
         env: childEnv,
         from,

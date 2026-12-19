@@ -35,14 +35,14 @@ test(
     rmSync(join(repo, `${WEB}/features/gone/Gone.tsx`));
     const { code, stdout } = await runBounded({
       argv: [process.execPath, script, "--group", "design"],
-      bound: "short",
+      bound: "toolRun",
       cwd: join(repo, "packages/dispatch"),
       from: import.meta.url,
     });
     expect(stdout).not.toContain("UNKNOWN");
     expect(code).toBe(0);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -51,12 +51,12 @@ test(
     const repo = committed(scratch, tree);
     const { code, stdout } = await runBounded({
       argv: [process.execPath, script, "--group", "design"],
-      bound: "short",
+      bound: "toolRun",
       cwd: join(repo, "packages/dispatch"),
       from: import.meta.url,
     });
     expect(stdout).toContain("files read: 3");
     expect(code).toBe(0);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );

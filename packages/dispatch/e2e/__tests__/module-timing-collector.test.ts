@@ -25,6 +25,7 @@ import {
   eventsOf,
   type FixtureRun,
   fixtureCI,
+  fixtureRunBound,
   fixtureRuns,
   fixtures,
   milliseconds,
@@ -46,7 +47,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
     standard = await runs.run("standard", {
       env: { MODULE_TIMING_SLEEPS: "1", MODULE_TIMING_LIFECYCLE: "1" },
     });
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "records runner collection and every worker with execution and CI identities",
@@ -279,7 +280,7 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
       writeFileSync(entry, `${readFileSync(entry, "utf8")}\n// deliberately corrupted payload\n`);
       corrupt = await runs.run("corrupt", { sourceRoot });
     },
-    rowLimit("short", "short", "short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound, fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -355,7 +356,7 @@ describe("worker replacement and worker reuse", () => {
       replacement = await runs.run("replacement", { env: { MODULE_TIMING_FAIL: "1" } });
       grouped = await runs.run("grouped", { env: { MODULE_TIMING_GROUPS: "1" } });
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -403,7 +404,7 @@ describe("a worker killed while it imports a test file", () => {
   let killed: FixtureRun;
   beforeAll(async () => {
     killed = await runs.run("killed", { env: { MODULE_TIMING_KILL: "1" } });
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "a killed worker's persisted start cannot become complete or empty evidence",
@@ -423,7 +424,7 @@ describe("a worker whose test-file import throws", () => {
   let failedImport: FixtureRun;
   beforeAll(async () => {
     failedImport = await runs.run("failed-import", { env: { MODULE_TIMING_BROKEN: "1" } });
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "a rejected test-file evaluation records a failed complete worker call",
@@ -442,7 +443,7 @@ describe("one module configured for both global setup and global teardown", () =
   let ambiguous: FixtureRun;
   beforeAll(async () => {
     ambiguous = await runs.run("ambiguous-lifecycle", { env: { MODULE_TIMING_AMBIGUOUS: "1" } });
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "an overlapping setup and teardown module executes but its lifecycle cost remains unknown",
@@ -519,7 +520,7 @@ describe("disabled, listing and JSON-reporter runs", () => {
         args: ["--reporter=json"],
       });
     },
-    rowLimit("short", "short", "short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound, fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -607,7 +608,7 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
     } catch (error) {
       slowError = error;
     }
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "a fixture run under GitHub Actions makes no git-commit-info call and keeps its JSON report on stdout",
@@ -631,7 +632,7 @@ describe("activation by GitHub Actions and by the config import alone", () => {
       });
       late = await runs.run("late", { env: { GITHUB_ACTIONS: "true" }, early: false });
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -668,7 +669,7 @@ describe("--list as an option value and after --", () => {
         args: ["--", "first.fixture.ts", "--list"],
       });
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -705,7 +706,8 @@ describe("processes that are no Playwright run", () => {
           TEST_WORKER_INDEX: undefined,
           DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
           TMPDIR: configOnly,
-        }
+        },
+        "short"
       );
       unrelated = await runs.probe(
         "unrelated",
@@ -720,7 +722,8 @@ describe("processes that are no Playwright run", () => {
           DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
           NODE_OPTIONS: `--no-warnings --require ${JSON.stringify(preload)}`,
           TMPDIR: configOnly,
-        }
+        },
+        "short"
       );
     },
     rowLimit("short", "short")
@@ -770,9 +773,10 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
         TMPDIR: workerExitRoot,
         PWTEST_CACHE_DIR: join(workerExitRoot, "cache"),
         WORKER_EXIT_OUTPUT: join(workerExitRoot, "output"),
-      }
+      },
+      fixtureRunBound
     );
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "the worker-exit fixture proves driver and worker loader boundaries",

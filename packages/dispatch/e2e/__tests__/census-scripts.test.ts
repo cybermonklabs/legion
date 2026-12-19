@@ -85,7 +85,7 @@ async function fixtureRepository(
  *  The child takes no git setting of this process and no global or system git configuration. A
  *  lexer that does not move on throws at once, so the child exits non-zero and the row fails with
  *  its stderr, which names where the lexer stopped. The child's bound is the backstop for any
- *  other hang: a loop in this process could not be stopped. It waits for one short child. */
+ *  other hang: a loop in this process could not be stopped. It waits for one `toolRun` child. */
 async function groupRun(
   repo: string,
   env: Record<string, string>
@@ -96,7 +96,7 @@ async function groupRun(
     "console.log(JSON.stringify({ hits: result.hits, counts: result.counts }));";
   const { code, named, stderr, stdout } = await runBounded({
     argv: [bun, "--eval", script],
-    bound: "short",
+    bound: "toolRun",
     cwd: dispatchPackage,
     env,
     from: import.meta.url,
@@ -128,7 +128,7 @@ test.skipIf(withoutGit)(
     expect(result.hits).toEqual([]);
     expect(result.counts).toEqual({ items: 3, placed: 3, unplaced: 0 });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 test.skipIf(withoutGit)(
@@ -157,7 +157,7 @@ test.skipIf(withoutGit)(
     // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 test.skipIf(withoutGit)(
@@ -226,7 +226,7 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
     );
     expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
@@ -269,7 +269,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 // A self-test that was a target's `before` hook is placed by no step: the group reads a target's
@@ -310,7 +310,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 3, placed: 2, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 // A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
@@ -356,7 +356,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 // The group reads a target's command from literals alone, so a target whose command is written
@@ -377,7 +377,7 @@ test.skipIf(withoutGit)(
     );
     const { code, stdout } = await runBounded({
       argv: [bun, runnerFile, "--group", "scripts"],
-      bound: "short",
+      bound: "toolRun",
       cwd: repo,
       env,
       from: import.meta.url,
@@ -390,7 +390,7 @@ test.skipIf(withoutGit)(
       ],
     });
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "toolRun")
 );
 
 // The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
@@ -403,7 +403,7 @@ test.skipIf(withoutGit)(
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";
     const { code, named, stderr, stdout } = await runBounded({
       argv: [bun, runnerFile, "--group", "scripts"],
-      bound: "short",
+      bound: "toolRun",
       cwd: dispatchPackage,
       env: rowEnvironment(),
       from: import.meta.url,
@@ -422,5 +422,5 @@ test.skipIf(withoutGit)(
       });
     expect(unplaced, `${named} exited ${code}:\n${stdout}\n${stderr}`).toEqual([]);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );

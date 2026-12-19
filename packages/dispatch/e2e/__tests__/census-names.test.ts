@@ -63,7 +63,7 @@ const harnessHit = (path: string, line: number, form: string, specifier: string)
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, "--group", "names"],
-    bound: "short",
+    bound: "toolRun",
     cwd: join(repo, "packages/dispatch"),
     from: import.meta.url,
   });
@@ -79,7 +79,7 @@ test(
       lines: ["group names", "files read: 4", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -113,7 +113,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -132,7 +132,7 @@ test(
       lines: ["group names", "files read: 7", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // `dpop` is imported twice, once for a type and once for a value, so a count of the files or of
@@ -166,7 +166,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -190,7 +190,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -208,7 +208,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The test-named file, and the module of `__tests__` that imports its neighbour, are not read.
@@ -234,7 +234,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 /** An MDX page with its frontmatter, then `body`. */
@@ -260,7 +260,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -277,7 +277,7 @@ test(
       lines: ["group names", "files read: 5", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // Each script runs `bun -e` from its package's directory, one above its own, as a script that
@@ -303,7 +303,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The relative script writes its specifier between escaped quotes, as a string inside a string
@@ -329,5 +329,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );

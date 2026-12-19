@@ -52,7 +52,7 @@ async function census(
 ): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, "--group", "design", ...args],
-    bound: "short",
+    bound: "toolRun",
     cwd: join(repo, "packages/dispatch"),
     from: import.meta.url,
   });
@@ -93,7 +93,7 @@ const mixed: Tree = {
 let run: { code: number; lines: string[] } = { code: -1, lines: [] };
 beforeAll(async () => {
   run = await census(committed(scratch, mixed));
-}, rowLimit("short"));
+}, rowLimit("toolRun"));
 
 test("a new off-scale padding in a held path fails naming its file, line and rule, and the fix follows every hit", () => {
   expect(run.code).toBe(1);
@@ -212,7 +212,7 @@ test(
       `pending ${WEB}/features/shell/ViewportAnchor.tsx ${WEB}/features/shell/ViewportAnchor.tsx: line 2: spacing: p-5`
     );
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -234,7 +234,7 @@ test(
     ]);
     expect(pendingLines(lines)).toEqual([]);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -248,7 +248,7 @@ test(
     expect(none.code).toBe(1);
     expect(none.lines).toContain("UNKNOWN: group design read 0 files");
   },
-  rowLimit("short", "short")
+  rowLimit("toolRun", "toolRun")
 );
 
 // An entry outside the roots the group reads covers nothing.

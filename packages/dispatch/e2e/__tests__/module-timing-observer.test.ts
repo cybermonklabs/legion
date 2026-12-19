@@ -7,7 +7,13 @@ import { stripVTControlCharacters } from "node:util";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { readModuleTimingRecords } from "../tools/module-timing-records";
 import { rowLimit } from "./bounded-subprocess";
-import { block, type FixtureRun, fixtureRuns, reportedRows } from "./module-timing-fixtures";
+import {
+  block,
+  type FixtureRun,
+  fixtureRunBound,
+  fixtureRuns,
+  reportedRows,
+} from "./module-timing-fixtures";
 import { framedLines, readWire } from "./module-timing-wire";
 
 const root = temporaryDirectory("module-timing-observer");
@@ -53,7 +59,7 @@ describe("a passing run", () => {
         env: { MODULE_TIMING_OBSERVER_FAULT: "worker-completion" },
       });
     },
-    rowLimit("short", "short", "short", "short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound, fixtureRunBound, fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -115,7 +121,7 @@ describe("a run whose worker cannot import its test file", () => {
         env: { MODULE_TIMING_BROKEN: "1", MODULE_TIMING_OBSERVER_FAULT: "directory" },
       });
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -142,7 +148,7 @@ describe("a run whose global setup throws synchronously", () => {
         env: { MODULE_TIMING_SETUP_THROW: "1", MODULE_TIMING_OBSERVER_FAULT: "ledger-entry" },
       });
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(

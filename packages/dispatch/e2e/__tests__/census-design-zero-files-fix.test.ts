@@ -16,7 +16,7 @@ test(
   async () => {
     const { code, stdout } = await runBounded({
       argv: [process.execPath, script, "--group", "design", "--paths", "packages/daemon/"],
-      bound: "short",
+      bound: "toolRun",
       cwd: join(dispatch),
       from: import.meta.url,
     });
@@ -25,5 +25,5 @@ test(
     expect(stdout).toContain("packages/dispatch/web/src");
     expect(stdout).toContain("packages/proof-editor/src");
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );

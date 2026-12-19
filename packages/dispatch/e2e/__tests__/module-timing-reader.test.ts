@@ -14,7 +14,7 @@ import {
   readModuleTimingRecords,
 } from "../tools/module-timing-records";
 import { rowLimit } from "./bounded-subprocess";
-import { block, type FixtureRun, fixtureRuns } from "./module-timing-fixtures";
+import { block, type FixtureRun, fixtureRunBound, fixtureRuns } from "./module-timing-fixtures";
 import {
   encodeBlock,
   framedLines,
@@ -57,7 +57,7 @@ describe("evidence of one real run", () => {
     run = await standard();
     observed = block(run);
     wire = readWire(run.stderr);
-  }, rowLimit("short"));
+  }, rowLimit(fixtureRunBound));
 
   test(
     "reader rejects unknown frame references",
@@ -535,7 +535,7 @@ describe("a job log of two invocations", () => {
       first = await standard();
       second = await runs.run("second");
     },
-    rowLimit("short", "short")
+    rowLimit(fixtureRunBound, fixtureRunBound)
   );
 
   test(
@@ -550,7 +550,7 @@ describe("a job log of two invocations", () => {
       const timestamped = stamp([first.stderr, second.stderr].join("\n"));
       writeFileSync(log, timestamped);
       runs.retain("job.log", timestamped);
-      const cli = await runs.probe("cli", ["bun", reader, log], process.env);
+      const cli = await runs.probe("cli", ["bun", reader, log], process.env, "short");
       expect(cli.code).toBe(0);
       expect(JSON.parse(cli.stdout)).toEqual([block(first), block(second)]);
       const invalid = join(root, "invalid-job.log");
@@ -558,7 +558,12 @@ describe("a job log of two invocations", () => {
         invalid,
         `${timestamped}\n${stamp(second.stderr.replace('"settled"', '"failed"'))}`
       );
-      const refused = await runs.probe("cli-invalid", ["bun", reader, invalid], process.env);
+      const refused = await runs.probe(
+        "cli-invalid",
+        ["bun", reader, invalid],
+        process.env,
+        "short"
+      );
       expect(refused.code).not.toBe(0);
       expect(refused.stderr).toContain("sha256 mismatch");
     },
