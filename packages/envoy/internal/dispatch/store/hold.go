@@ -1120,15 +1120,11 @@ const (
 // batch runs, and that parse takes the statement's table locks, so a bound sent in the same batch
 // would not be in force there.
 func tryStatement(ctx context.Context, tx BatchSender, answer func(*pgx.QueuedQuery), statement string, args ...any) error {
-	bound := &pgx.Batch{}
-	bound.Queue(rowTrySet)
-	err := tx.SendBatch(ctx, bound).Close()
-	if err == nil {
-		batch := &pgx.Batch{}
-		answer(batch.Queue(statement, args...))
-		batch.Queue(rowTryRestore)
-		err = tx.SendBatch(ctx, batch).Close()
-	}
+	batch := &pgx.Batch{}
+	batch.Queue(rowTrySet)
+	answer(batch.Queue(statement, args...))
+	batch.Queue(rowTryRestore)
+	err := tx.SendBatch(ctx, batch).Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
