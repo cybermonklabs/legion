@@ -142,7 +142,7 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
-	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
+	jobMergeBot:                       {"merge bot", workerRole, nil, nil}, // its landing borrows jobMergeWindow's caller: keep the two rows' roles equal
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},

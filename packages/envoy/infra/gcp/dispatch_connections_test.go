@@ -78,7 +78,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
 		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
-		"(the `leases` pool opens at most `store.LeasePoolSize`);",
+		"while the `leases` pool stays at its entry's lease callers, its floor;",
 	} {
 		require.True(t, strings.Contains(text, sentence), "infra/README.md's connection baseline no longer says: %s", sentence)
 	}

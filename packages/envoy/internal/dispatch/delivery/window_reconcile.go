@@ -615,7 +615,9 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 }
 
 // A stopped refresh must log every affected pull request even when no stored cause changes.
-// Keep updated_at unchanged: this mark is not a read or event for fencing.
+// Keep updated_at unchanged: this mark is not a read or event for fencing. It takes no fence of its
+// own, as markReviewsUnread takes none: a late mark leaves the reviews unread until the next read,
+// which holds the pull request out of the window and never merges it.
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -1395,12 +1397,13 @@ func windowReadStopped(number int, err error) string {
 }
 
 // markReviewsUnread marks the reviews of numbers unread after a read of them failed, for cause,
-// the read's failure, as readQueue's failure write marks the queue: on a context of its own, so
-// a read cut short by its deadline still marks its pull requests, and over whatever an event
-// wrote since the read began, since no other read of the reviews runs while this one holds the
-// lease and no event clears them from unread. A pull request whose reviews are unread already
-// takes cause where its mark holds another. The opinions Dispatch holds stay as they are; the next
-// writers-only read that answers clears the mark.
+// the read's failure: on a context of its own, so a read cut short by its deadline still marks its
+// pull requests, and over whatever an event wrote since the read began, since no event clears them
+// from unread. Unlike the queue's mark (markQueueUnread) it takes no fence against a holder whose
+// lease lapsed: a late mark only leaves the reviews unread until the next read, which holds the
+// pull request out of the window and never merges it. A pull request whose reviews are unread
+// already takes cause where its mark holds another. The opinions Dispatch holds stay as they are;
+// the next writers-only read that answers clears the mark.
 func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, cause string, numbers ...int) error {
 	if len(numbers) == 0 {
 		return nil

@@ -2053,7 +2053,7 @@ connectionBudget:
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` adds 66 to the account, and with both 132; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 66 on top;
-or lowers the app's shared pool with `roles` and an entry's `poolSizes` ([Dispatch role Deployments](#dispatch-role-deployments)), to the peaks a measurement under the deployment's own load reads for each pod's `requests` and `leases` pools (the `leases` pool opens at most `store.LeasePoolSize`);
+or lowers the app's shared pool with `roles` and an entry's `poolSizes` ([Dispatch role Deployments](#dispatch-role-deployments)) to the `requests` pool's peak that a measurement under the deployment's own load reads, while the `leases` pool stays at its entry's lease callers, its floor;
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.

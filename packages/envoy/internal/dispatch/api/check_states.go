@@ -44,9 +44,9 @@ import (
 // what Dispatch stores alone (the check blocks, their results and retractions, the stored pull
 // request heads and former heads) and from the listener's CI record of each head (checkStatesCIAt),
 // with no call to GitHub, compares each state with the one it published last (check_states), and in
-// one transaction under the issue's owner lock appends one event for each difference, stores what it
-// published and deletes the marks it read. Changes that land between two computes count as one change, and the event carries the
-// state the settle computed then.
+// one transaction under the issue's owner lock appends one event for each difference, stores what
+// it published and deletes the marks it read. Changes that land between two computes count as one
+// change, and the event carries the state the settle computed then.
 //
 // A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
 // release that withheld check.state_changed stored it, before this release first ran, beside it
@@ -77,7 +77,8 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 // and never one issue twice at once.
 const checkStatesLeasePrefix = "check-states:"
 
-// errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read.
+// errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read,
+// or, in a round that read no mark, published every state this one was to publish.
 var errCheckStateMarksSettled = errors.New("another settle settled marks this settle read")
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
@@ -1089,11 +1090,11 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // stops first. Only the settler writes check_states and check_state_sets, under the issue's lease,
 // so the rows it reads here are the newest published. A settle whose lease connection died runs on
 // to its end (duty.Exclusive), and a successor can settle the same marks from newer reads
-// meanwhile, so a settle that finds a mark it read already deleted publishes nothing
-// (errCheckStateMarksSettled). The event of a row the backlog holds as it is
-// (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog. It answers the events, which the caller publishes once the transaction
-// has committed.
+// meanwhile, so a settle that finds a mark it read already deleted, or a round that read no mark
+// and finds no state left to publish, publishes nothing (errCheckStateMarksSettled). The event of a
+// row the backlog holds as it is (checkStatesBacklog), whose state the settle still computes, is
+// quiet, and the commit drops the issue from the backlog. It answers the events, which the caller
+// publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1103,6 +1104,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		return nil, err
+	}
+	if len(marks) == 0 {
+		// A round with no mark runs only for a state no event published (settleRound), and has no
+		// mark whose delete a successor's settle would refuse; that settle publishes every such state.
+		unpublished, err := holdsUnpublishedStates(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if !unpublished {
+			return nil, fmt.Errorf("%w: %s holds no state left to publish", errCheckStateMarksSettled, issue)
+		}
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {

@@ -294,6 +294,10 @@ func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time
 	return current, err
 }
 
+// markQueueUnread is a failed queue read's mark, fenced as the read's own write is
+// (lockQueueRead): a lapsed holder's late mark would leave a successor's newer queue places unread
+// and hold refreshes off, so it writes only while no newer read of the queue has committed, and
+// only on rows no write reached since the read began.
 func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
