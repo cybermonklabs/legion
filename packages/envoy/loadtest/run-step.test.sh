@@ -416,34 +416,44 @@ expect_record "a step loadgen run refused before its window for its GOMAXPROCS" 
   "run-step.sh: STEP relay-step IS REFUSED before its window opened, so nothing was measured: Dispatch ran with GOMAXPROCS 32" \
   "loadgen run: refused before the window"
 
+# wait-bin/sleep, which wait_window puts first on wait_for_window's PATH: it appends the poll its
+# arguments ask for to WAIT_POLLS, then sleeps with WAIT_SLEEP, the real sleep (wait_window says
+# how).
+real_sleep=$(type -P sleep)
+readonly wait_bin="${temporary_dir}/wait-bin" real_sleep
+mkdir -p "$wait_bin"
+cat >"${wait_bin}/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ $# != 1 || ! $1 =~ ^[0-9]*[.]?[0-9]+$ ]]; then
+  printf 'bad %s\n' "$*" >>"$WAIT_POLLS"
+  kill -KILL "$PPID"
+  exit 1
+fi
+state=ended
+{ read -r stat <"/proc/$WAIT_STEP_PID/stat"; } 2>/dev/null && [[ ${stat##*) } != Z* ]] && state=ran
+printf '%s %s\n' "$1" "$state" >>"$WAIT_POLLS"
+if [[ $state == ended ]] && (($(grep -c ' ended$' "$WAIT_POLLS") >= 10)); then
+  printf 'stopped\n' >>"$WAIT_POLLS"
+  kill -KILL "$PPID"
+  exit 1
+fi
+exec "$WAIT_SLEEP" "$1"
+EOF
+chmod +x "${wait_bin}/sleep"
+
 # wait_window STEP PID: common.sh's wait_for_window STEP PID on the faked stack's root. Sets rc,
-# window (what it printed) and said (what it said on stderr). Each sleep wait_for_window asks for
-# between its checks of PID is one of its polls, which wait_window appends to wait-polls in the root
-# as "<seconds asked> ran", or "<seconds asked> ended" when PID had ended (gone, or a zombie) as the
-# poll began. A sleep of anything but one plain number of seconds, which a row would misread, is
-# logged as "bad <its arguments>" and stops the wait with status 4; a wait still polling 10 polls
-# after PID ended is stopped there with status 3, and wait-polls then ends with "stopped".
+# window (what it printed) and said (what it said on stderr). Each sleep the wait starts between its
+# checks of PID, by its name, through `command` or through env, is wait-bin's and one of its polls,
+# which wait-polls in the root gets as "<seconds asked> ran", or "<seconds asked> ended" when PID
+# had ended (gone, or a zombie) as the poll began. A sleep of anything but one plain number of
+# seconds, which a row would misread, is logged as "bad <its arguments>", and a wait still polling
+# 10 polls after PID ended is logged as "stopped"; either ends the wait with SIGKILL.
 wait_window() {
   rc=0
-  window=$(LOADTEST_ROOT="$relay_root" bash -c '
-    source "$1"
-    resolve_paths
-    test_step_pid=$3 test_polls_after_end=0
-    sleep() {
-      local stat state=ended
-      if [[ $# != 1 || ! $1 =~ ^[0-9]*[.]?[0-9]+$ ]]; then
-        printf "bad %s\n" "$*" >>"$ROOT/wait-polls"
-        exit 4
-      fi
-      { read -r stat <"/proc/$test_step_pid/stat"; } 2>/dev/null && [[ ${stat##*) } != Z* ]] && state=ran
-      printf "%s %s\n" "$1" "$state" >>"$ROOT/wait-polls"
-      if [[ $state == ended ]] && ((++test_polls_after_end >= 10)); then
-        printf "stopped\n" >>"$ROOT/wait-polls"
-        exit 3
-      fi
-      command sleep "$1"
-    }
-    wait_for_window "$2" "$3"' wait "${relay_dir}/common.sh" "$1" "$2" 2>"${temporary_dir}/wait-said") || rc=$?
+  : >"${relay_root}/wait-polls"
+  window=$(LOADTEST_ROOT="$relay_root" PATH="${wait_bin}:${PATH}" WAIT_POLLS="${relay_root}/wait-polls" \
+    WAIT_STEP_PID="$2" WAIT_SLEEP="$real_sleep" bash -c 'source "$1"; resolve_paths; wait_for_window "$2" "$3"' wait \
+    "${relay_dir}/common.sh" "$1" "$2" 2>"${temporary_dir}/wait-said") || rc=$?
   said=$(<"${temporary_dir}/wait-said")
 }
 
@@ -458,7 +468,7 @@ wait_window() {
 # box's time to run the step's exit and the wait's read of the record: at most one of its polls
 # begins after the end (one does when the step ends between a check and the sleep after it), and
 # from the start of its last poll while the step ran through its return it asks to sleep under a
-# second in all. A delay that is no `sleep` (`command sleep`, a sleep by its path, `read -t`, a slow
+# second in all. A delay that is no sleep on the wait's PATH (a sleep by its path, `read -t`, a slow
 # command) is not a poll this row sees.
 rm -f "${relay_root}/wait-polls" "${relay_root}/wait-returned"
 "${relay_env[@]}" LOADTEST_TEST_SETUP=refuse bash "${relay_dir}/run-step.sh" refused-step --replay \
@@ -470,13 +480,12 @@ wait_window refused-step "$refused_pid"
 wait "$refused_pid" || true
 expect_record "a step its stack.sh setup refused" "${relay_root}/runs/refused-step.not-run.json" 1 \
   "stack.sh: port 10004 (listener, for envoy-listener) is already in use"
-# A wait that never polled wrote no log: read it as one with no poll.
-: >>"${relay_root}/wait-polls"
 # polls: the wait's polls while the step ran; ended: its polls after the last of them; asked: the
-# seconds it asked to sleep from the start of the last poll while the step ran through its return.
-read -r polls ended asked < <(awk '$1 == "stopped" || $1 == "bad" { next }
+# seconds it asked to sleep from the start of the last poll while the step ran through its return;
+# stopped and bad: 1 when wait-bin/sleep ended the wait.
+read -r polls ended asked stopped bad < <(awk '$1 == "stopped" { s = 1; next } $1 == "bad" { b = 1; next }
   $2 == "ran" { n++; last = $1; after = 0; ended = 0; next } { after += $1; ended++ }
-  END { printf "%d %d %.2f\n", n, ended, last + after }' "${relay_root}/wait-polls")
+  END { printf "%d %d %.2f %d %d\n", n, ended, last + after, s, b }' "${relay_root}/wait-polls")
 if ((rc != 1 || polls == 0 || ended > 1)) || [[ -n $window ]] ||
   [[ $said != *"run-step.sh exited 1 at "*"stack.sh: port 10004 (listener, for envoy-listener) is already in use"* ]] ||
   ! awk -v s="$asked" 'BEGIN { exit !(s < 1) }'; then
@@ -486,9 +495,9 @@ if ((rc != 1 || polls == 0 || ended > 1)) || [[ -n $window ]] ||
   cat "${relay_root}/wait-polls" >&2
   printf 'FAIL: wait_for_window on a step its setup refused returned %d after %d polls while the step ran and %d after the end, asking to sleep %s s from the last poll while it ran on, not 1 at its first check after the end and under a second, with the record'"'"'s exit status and reason' \
     "$rc" "$polls" "$ended" "$asked" >&2
-  ((polls > 0)) || printf ' (with no poll while the step ran, this row cannot see how soon it noticed the end)' >&2
-  ((rc != 3)) || printf ' (stopped at its 10th poll after the end)' >&2
-  ((rc != 4)) || printf ' (it asked a sleep this row cannot read as seconds)' >&2
+  ((bad == 1 || polls > 0)) || printf ' (with no poll while the step ran, this row cannot see how soon it noticed the end)' >&2
+  ((stopped == 0)) || printf ' (stopped at its 10th poll after the end)' >&2
+  ((bad == 0)) || printf ' (it asked a sleep this row cannot read as seconds)' >&2
   printf '\n' >&2
   exit 1
 fi
@@ -752,28 +761,30 @@ if ((rc == 0)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOA
 fi
 # start_fake_postgres PIDFILE HOLD DATA: start a fake postgres, the recorded executable (a link to
 # bash) with -D DATA, which writes its pid into PIDFILE as its first act and then blocks on the FIFO
-# HOLD, and wait until it has written it, so its command line is the fake's when stop reads it. Sets
-# fake_pid, a child of this shell, which reaps it as it ends, so /proc no longer holds it when
-# stop_one looks. The fake takes SIGINT, stack.sh's stop signal for postgres, and SIGTERM, this
-# test's own, at their defaults (env --default-signal), as postgres handles them whatever its parent
-# ignored: an asynchronous command ignores SIGINT, and a test started as a background job runs with
-# SIGINT ignored, which its bash cannot reset with trap.
+# HOLD, and wait until it has written it, so its command line is the fake's when stop reads it; a
+# fake that ends first fails the test, and none can block before it writes. Sets fake_pid, a child
+# of this shell, which reaps it as it ends, so /proc no longer holds it when stop_one looks. The
+# fake takes SIGINT, stack.sh's stop signal for postgres, and SIGTERM, this test's own, at their
+# defaults (env --default-signal), as postgres handles them whatever its parent ignored: an
+# asynchronous command ignores SIGINT, and a test started as a background job runs with SIGINT
+# ignored, which its bash cannot reset with trap.
 start_fake_postgres() {
-  local i got
+  local got stat
   # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
   env --default-signal=INT,TERM "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' \
     _ "$1" "$2" -D "$3" &
   fake_pid=$!
-  for ((i = 0; i < 50; i++)); do
+  while :; do
     got=""
     { read -r got <"$1"; } 2>/dev/null || true
     [[ $got != "$fake_pid" ]] || return 0
+    if ! { read -r stat <"/proc/$fake_pid/stat"; } 2>/dev/null || [[ ${stat##*) } == Z* ]]; then
+      wait "$fake_pid" 2>/dev/null || true
+      printf 'FAIL: the fake postgres with -D %s ended before it wrote its pid into %s\n' "$3" "$1" >&2
+      exit 1
+    fi
     sleep 0.1
   done
-  kill -TERM "$fake_pid" 2>/dev/null || true
-  wait "$fake_pid" 2>/dev/null || true
-  printf 'FAIL: the fake postgres with -D %s wrote no pid into %s in 50 looks 0.1 s apart\n' "$3" "$1" >&2
-  exit 1
 }
 
 # (t) A stale pidfile must not make stop signal a different root's process using the same native
