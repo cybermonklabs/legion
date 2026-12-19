@@ -271,6 +271,14 @@ func (p *program) thunkNode(fn *ssa.Function, m *types.Func) *funcNode {
 }
 
 func (p *program) promotedOnto(fn *ssa.Function) *typedPkg {
+	named := promotedType(fn)
+	if named == nil {
+		return nil
+	}
+	return p.repo[named.Obj().Pkg()]
+}
+
+func promotedType(fn *ssa.Function) *types.Named {
 	var recv types.Type
 	switch sig := fn.Signature; {
 	case sig.Recv() != nil:
@@ -284,7 +292,7 @@ func (p *program) promotedOnto(fn *ssa.Function) *typedPkg {
 	if !ok || types.IsInterface(named) {
 		return nil
 	}
-	return p.repo[named.Obj().Pkg()]
+	return named
 }
 
 func (p *program) localVar(pos token.Pos, t types.Type, fn *ssa.Function) *types.Var {

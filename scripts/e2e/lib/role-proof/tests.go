@@ -93,7 +93,7 @@ func receiverName(expr ast.Expr) string {
 }
 
 func isTest(fn *ast.FuncDecl) bool {
-	return fn.Recv == nil && testName(fn.Name.Name, "Test") && fn.Name.Name != "TestMain" && fn.Type.Params != nil && len(fn.Type.Params.List) == 1
+	return fn.Recv == nil && testName(fn.Name.Name, "Test") && !setupMain(fn) && fn.Type.Params != nil && len(fn.Type.Params.List) == 1
 }
 
 type testEntry struct {
@@ -142,6 +142,9 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			if path.Ext(old) == ".go" && !noBuild(r.baseTree, old) {
 				changed(old)
 			}
+		}
+		if c.status[0] == 'M' && path.Ext(c.path) == ".go" && noBuild(r.headTree, c.path) && !noBuild(r.baseTree, c.path) {
+			changed(c.path)
 		}
 		if c.status[0] == 'D' || path.Ext(c.path) != ".go" || noBuild(r.headTree, c.path) {
 			continue

@@ -430,7 +430,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 
 func holderName(fn *funcNode) string {
 	if fn.thunk != nil {
-		return thunkName(fn.thunk)
+		return thunkName(fn)
 	}
 	pkg, _, _ := strings.Cut(fn.pkg.id, " ")
 	if decl := fn.holder(); decl != nil {

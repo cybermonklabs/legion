@@ -127,7 +127,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 				node := p.decls[obj]
 				switch {
 				case node == nil:
-				case fn.Name.Name == "TestMain":
+				case setupMain(fn):
 					b.shared = append(b.shared, node)
 				default:
 					tests = append(tests, node)
@@ -168,6 +168,30 @@ func isRoot(fn *ast.FuncDecl) bool {
 		return params == 0
 	}
 	return false
+}
+
+// setupMain reads a TestMain as cmd/go's isTestFunc does: one whose single parameter is *T, or
+// *<name>.T, since the file's name for testing is not known there, is a test; any other runs the
+// binary's tests.
+func setupMain(fn *ast.FuncDecl) bool {
+	if fn.Name.Name != "TestMain" {
+		return false
+	}
+	params := fn.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) > 1 || fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
+		return true
+	}
+	star, ok := params[0].Type.(*ast.StarExpr)
+	if !ok {
+		return true
+	}
+	switch x := star.X.(type) {
+	case *ast.Ident:
+		return x.Name != "T"
+	case *ast.SelectorExpr:
+		return x.Sel.Name != "T"
+	}
+	return true
 }
 
 func testName(name, prefix string) bool {

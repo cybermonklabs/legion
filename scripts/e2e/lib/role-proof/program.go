@@ -67,7 +67,7 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 	case n.yield != nil:
 		return n.outer.describe(fset)
 	case n.thunk != nil:
-		return "the method expression " + thunkName(n.thunk)
+		return "the method expression " + thunkName(n)
 	}
 	return "the initializer of the package-level " + specKey(n.spec) + " of " + n.pkg.id
 }
@@ -79,12 +79,17 @@ func (n *funcNode) name(fset *token.FileSet) string {
 	case n.yield != nil:
 		return n.outer.name(fset)
 	case n.thunk != nil:
-		return thunkName(n.thunk)
+		return thunkName(n)
 	}
 	return n.describe(fset)
 }
 
-func thunkName(m *types.Func) string {
+func thunkName(n *funcNode) string {
+	m := n.thunk
+	if m.Pkg() == nil {
+		recv := promotedType(n.fn).Obj()
+		return recv.Pkg().Path() + "." + recv.Name() + "." + m.Name() + " as a method expression"
+	}
 	return m.Pkg().Path() + "." + recvTypeName(m) + "." + m.Name() + " as a method expression"
 }
 
