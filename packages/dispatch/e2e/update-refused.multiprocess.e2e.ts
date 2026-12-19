@@ -48,6 +48,7 @@ import {
   seedPendingEdits,
 } from "./kept-edits";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
+import { resetDatabase } from "./reset";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 
 /**
@@ -65,6 +66,87 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
  * It runs in two-process mode alone (`bun run e2e:multiprocess`): it reads Dispatch A's log
  * (`processLogLines`) and its rooms (`yjsStateOn`).
  */
+
+/** Where a page has settled after a refusal and must send nothing it set aside for `QUIET_MS`:
+ *  after its re-admission and after its reload, then, on the page that is refused a second time,
+ *  after the second re-admission, after the reload after it and after the Discard. */
+type Stage = "admitted" | "reloaded" | "admitted again" | "reloaded again" | "discarded";
+
+/** What a row's flow waits on at a stage: the end of that stage's window (`SharedQuiet`). */
+type Quiet = (stage: Stage) => Promise<void>;
+
+/** What a flow attaches through. The shared group's hook keeps each row's attachments until that
+ *  row's own test attaches them (`runRow`, `replay`). */
+type Attach = Pick<TestInfo, "attach">;
+
+/**
+ * The windows the shared group's rows watch their pages in, one for each stage, which every flow
+ * that reaches the stage shares. A stage's window starts once each flow expected there has reached
+ * it, or has failed before it, and lasts `QUIET_MS` of real time. A flow that reached the stage
+ * earlier waits for the others and does nothing meanwhile, so each page is watched for at least
+ * `QUIET_MS` after its own re-admission or reload, and its sends are counted to the window's end
+ * (`sentInWindow`). A flow alone at a stage has a window of its own: the refused row's page alone
+ * goes on to a second refusal and a Discard, each after the window before it.
+ */
+class SharedQuiet {
+  readonly #stages = new Map<
+    Stage,
+    { expected: Set<string>; started: boolean; ended: Promise<void>; end: () => void }
+  >();
+
+  constructor(flows: Readonly<Record<string, readonly Stage[]>>) {
+    for (const [flow, stages] of Object.entries(flows)) {
+      for (const stage of stages) {
+        let window = this.#stages.get(stage);
+        if (window === undefined) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          window = { end: resolve, ended: promise, expected: new Set(), started: false };
+          this.#stages.set(stage, window);
+        }
+        window.expected.add(flow);
+      }
+    }
+  }
+
+  /** `flow` has reached `stage`: answers the end of the stage's window. */
+  wait(flow: string, stage: Stage): Promise<void> {
+    const window = this.#stages.get(stage);
+    if (window === undefined || !window.expected.delete(flow)) {
+      throw new Error(`${flow} has no window to wait for at ${stage}`);
+    }
+    this.#start(stage);
+    return window.ended;
+  }
+
+  /** `flow` failed: no window waits for it any longer. */
+  abandon(flow: string): void {
+    for (const [stage, window] of this.#stages) {
+      if (window.expected.delete(flow)) this.#start(stage);
+    }
+  }
+
+  #start(stage: Stage): void {
+    const window = this.#stages.get(stage);
+    if (window === undefined || window.started || window.expected.size > 0) return;
+    window.started = true;
+    // The stage's window, QUIET_MS of real time in which no page of the stage may send any row
+    // it set aside: a span of the real clock is what the check counts a page's sends over.
+    void sleep(QUIET_MS).then(window.end);
+  }
+}
+
+/** What `transport.clientSendCounts` counts of `range` after the frame numbered `after`, up to
+ *  and with the frame numbered `through`: the last one before the page's window ended. */
+function sentInWindow(
+  transport: DocumentTransport,
+  range: ClientClockRange,
+  after: number,
+  through: number
+): { step2: number; update: number } {
+  const all = transport.clientSendCounts(range, after);
+  const later = transport.clientSendCounts(range, through);
+  return { step2: all.step2 - later.step2, update: all.update - later.update };
+}
 
 const SEED = fixture("editor-frames-requirement").markdown;
 const REQUIREMENT_BODY = "Edit the requirement body.";
@@ -425,14 +507,19 @@ async function listedSetAside(page: Page, artifactId: string, setAside: readonly
 }
 
 /** Checks that what the page holds in memory, in its document's text and in its pending store, and
- *  what it sends, keeps `kept` and sets aside each of `setAside`, for `QUIET_MS` after the frame
- *  numbered `after`; that the server stores the text of each of `kept`; and that the page shows
- *  what Dispatch A's room holds. */
+ *  what it sends, keeps `kept` and sets aside each of `setAside`, from the frame numbered `after`
+ *  to the end of its stage's window (`quiet`); that the server stores the text of each of `kept`;
+ *  and that the page shows what Dispatch A's room holds. */
 async function holdsWhatTheServerKept(
   page: Page,
   transport: DocumentTransport,
   artifactId: string,
-  { after, kept, setAside }: { after: number; kept: readonly Row[]; setAside: readonly Row[] }
+  {
+    after,
+    kept,
+    quiet,
+    setAside,
+  }: { after: number; kept: readonly Row[]; quiet: () => Promise<void>; setAside: readonly Row[] }
 ): Promise<void> {
   // The editor the refusal replaced held the set-aside rows: only the editor of the admission
   // after it can pass this.
@@ -483,10 +570,11 @@ async function holdsWhatTheServerKept(
     .toBe(true);
   // The page has settled on what the server kept; what it must not do now is send any of
   // the set-aside rows, which only a watch of this length shows.
-  await sleep(QUIET_MS);
+  await quiet();
+  const through = lastFrameIndex(transport);
   for (const row of setAside) {
     expect(
-      transport.clientSendCounts(row.range, after),
+      sentInWindow(transport, row.range, after, through),
       `the page sent nothing of ${JSON.stringify(row.range)} in ${QUIET_MS / 1000} s`
     ).toEqual({ step2: 0, update: 0 });
   }
@@ -505,8 +593,9 @@ async function holdsWhatTheServerKept(
  */
 async function refusedRow(
   browser: Browser,
-  testInfo: TestInfo,
-  mode: "update" | "step2"
+  testInfo: Attach,
+  mode: "update" | "step2",
+  quiet: Quiet
 ): Promise<void> {
   const document = await seededDocument(`A refused pending row in ${mode} frames`);
   const x = earlierClient();
@@ -665,6 +754,7 @@ async function refusedRow(
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: afterRefusal,
       kept: [rows.a, rows.d],
+      quiet: () => quiet("admitted"),
       setAside,
     });
     const markdown = await storedMarkdown(document.id);
@@ -697,6 +787,7 @@ async function refusedRow(
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: beforeReload,
       kept: [rows.a, rows.d],
+      quiet: () => quiet("reloaded"),
       setAside,
     });
     await (await listedSetAside(page, document.id, setAside)).tab.close();
@@ -708,7 +799,7 @@ async function refusedRow(
     expect(refusalLogLines("a", document.id), "one refusal line, still").toEqual([line]);
     await testInfo.attach(`${mode}-refusal.log`, { body: line, contentType: "text/plain" });
     if (mode === "update") {
-      await secondRefusalAndDiscard(page, transport, testInfo, document, { line, rows });
+      await secondRefusalAndDiscard(page, transport, testInfo, document, { line, rows }, quiet);
     }
     await attachFrames(testInfo, mode, transport);
   } finally {
@@ -727,9 +818,10 @@ async function refusedRow(
 async function secondRefusalAndDiscard(
   page: Page,
   transport: DocumentTransport,
-  testInfo: TestInfo,
+  testInfo: Attach,
   document: { readonly id: string },
-  first: { readonly line: string; readonly rows: ReturnType<typeof caseOneRows> }
+  first: { readonly line: string; readonly rows: ReturnType<typeof caseOneRows> },
+  quiet: Quiet
 ): Promise<void> {
   const { rows } = first;
   const firstSetAside = [rows.invalid, rows.b, rows.c];
@@ -807,6 +899,7 @@ async function secondRefusalAndDiscard(
   await holdsWhatTheServerKept(page, transport, document.id, {
     after: afterRefusal,
     kept,
+    quiet: () => quiet("admitted again"),
     setAside,
   });
   expect(await storedMarkdown(document.id)).not.toContain(WORDS.second);
@@ -832,6 +925,7 @@ async function secondRefusalAndDiscard(
   await holdsWhatTheServerKept(page, transport, document.id, {
     after: beforeReload,
     kept,
+    quiet: () => quiet("reloaded again"),
     setAside,
   });
   expect(refusalCloses(transport), "no later admission met a refusal").toHaveLength(refusals + 1);
@@ -875,40 +969,20 @@ async function secondRefusalAndDiscard(
   await storedSetAside(page, document.id, [rows.b, second]);
   // What the page must not do after the Discard is send a row it still sets aside, which only a
   // watch of this length shows.
-  await sleep(QUIET_MS);
+  await quiet("discarded");
+  const through = lastFrameIndex(transport);
   for (const row of setAside) {
     expect(
-      transport.clientSendCounts(row.range, beforeDiscard),
+      sentInWindow(transport, row.range, beforeDiscard, through),
       `the page sent nothing of ${JSON.stringify(row.range)} after the Discard`
     ).toEqual({ step2: 0, update: 0 });
   }
 }
 
-test.beforeEach(async () => {
-  await createProject({ key: "REFUSE", name: "Refused updates" });
-});
-
-// SLOW(>=2s): two pages refused, each admitted again and reloaded, one of them refused a second
-// time and reloaded again, each watched for 30 s after each for any send of what it set aside.
-test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(540_000);
-  testInfo.annotations.push({
-    description: JSON.stringify(await servingCommits()),
-    type: "serving commits",
-  });
-  await Promise.all([
-    refusedRow(browser, testInfo, "update"),
-    refusedRow(browser, testInfo, "step2"),
-  ]);
-});
-
-// SLOW(>=2s): two tabs, two refusals and a 30 s watch of both for any send of the refused row.
-test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(180_000);
+/** Two tabs of one context and the refused row the first one stored: the second tab restores it,
+ *  sends it once and sets it aside, then the first tab's own frame goes out and is refused on its
+ *  socket too, and neither tab sends the row a third time through the stage's window. */
+async function secondTabRow(browser: Browser, testInfo: Attach, quiet: Quiet): Promise<void> {
   const document = await seededDocument("A refused row restored by a second tab");
   const context = await contextOn(browser, "a");
   try {
@@ -1050,15 +1124,17 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
     // Both tabs have handled the refusal; only a watch of this length shows that neither
     // tab sends the refused row a third time.
-    await sleep(QUIET_MS);
-    expect(second.transport.clientSendCounts(range, afterSecond), "the second tab, after").toEqual({
-      step2: 0,
-      update: 0,
-    });
-    expect(first.transport.clientSendCounts(range, afterFirst), "the first tab, after").toEqual({
-      step2: 0,
-      update: 0,
-    });
+    await quiet("admitted");
+    const secondThrough = lastFrameIndex(second.transport);
+    const firstThrough = lastFrameIndex(first.transport);
+    expect(
+      sentInWindow(second.transport, range, afterSecond, secondThrough),
+      "the second tab, after"
+    ).toEqual({ step2: 0, update: 0 });
+    expect(
+      sentInWindow(first.transport, range, afterFirst, firstThrough),
+      "the first tab, after"
+    ).toEqual({ step2: 0, update: 0 });
     expect(second.transport.clientSendCounts(range).update, "the second tab sent it once").toBe(1);
     for (const tab of [first, second]) {
       expect(tab.transport.serverFrames().some((frame) => carriesClocks(frame, range))).toBe(false);
@@ -1085,15 +1161,16 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
   } finally {
     await context.close();
   }
-});
+}
 
 /** One depth case refused as one pending row with one dependent row of another client after it:
  *  the refusal message, the close, the log line with its cause, the set-aside of both rows, and no
  *  send of either after the re-admission and after a reload. */
 async function refusedDepthRow(
   browser: Browser,
-  testInfo: TestInfo,
-  kind: "7" | "8" | "9"
+  testInfo: Attach,
+  kind: "7" | "8" | "9",
+  quiet: Quiet
 ): Promise<void> {
   const document = await seededDocument(`Depth case ${kind} as a pending row`);
   const x = earlierClient();
@@ -1143,6 +1220,7 @@ async function refusedDepthRow(
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: afterRefusal,
       kept: [],
+      quiet: () => quiet("admitted"),
       setAside: [row, dependent],
     });
     const beforeReload = lastFrameIndex(transport);
@@ -1152,6 +1230,7 @@ async function refusedDepthRow(
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: beforeReload,
       kept: [],
+      quiet: () => quiet("reloaded"),
       setAside: [row, dependent],
     });
     expect(refusalCloses(transport)).toHaveLength(1);
@@ -1163,15 +1242,118 @@ async function refusedDepthRow(
   }
 }
 
-// SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each watched for
-// 30 s after both.
-test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  await Promise.all(
-    (["7", "8", "9"] as const).map((kind) => refusedDepthRow(browser, testInfo, kind))
+/** What a flow attaches beside a name: `TestInfo.attach`'s options. */
+interface AttachOptions {
+  body?: string | Buffer;
+  contentType?: string;
+  path?: string;
+}
+
+/** One row's flows as the shared group's hook ran them: what they attached, and the first error
+ *  one of them threw, which is the row's. */
+interface Outcome {
+  readonly attachments: readonly (readonly [string, AttachOptions])[];
+  readonly error?: { readonly thrown: unknown };
+}
+
+/** Runs one row's flows at once, each under its own name in `quiet`, and keeps what they attach for
+ *  the row's own test (`replay`). A flow that fails leaves every window it had still to reach, so
+ *  no other flow waits for it. */
+async function runRow(
+  quiet: SharedQuiet,
+  flows: Readonly<Record<string, (testInfo: Attach, quiet: Quiet) => Promise<void>>>
+): Promise<Outcome> {
+  const attachments: (readonly [string, AttachOptions])[] = [];
+  const kept: Attach = {
+    attach: async (name, options = {}) => {
+      attachments.push([name, options]);
+    },
+  };
+  const errors = await Promise.all(
+    Object.entries(flows).map(async ([name, flow]) => {
+      try {
+        await flow(kept, (stage) => quiet.wait(name, stage));
+        return undefined;
+      } catch (thrown) {
+        quiet.abandon(name);
+        return { thrown };
+      }
+    })
   );
+  const error = errors.find((each) => each !== undefined);
+  return error === undefined ? { attachments } : { attachments, error };
+}
+
+/** Attaches to the row's own test what its flows attached, and fails it with their error. */
+async function replay(outcome: Outcome, testInfo: TestInfo): Promise<void> {
+  for (const [name, options] of outcome.attachments) await testInfo.attach(name, options);
+  if (outcome.error !== undefined) throw outcome.error.thrown;
+}
+
+// SLOW(>=2s): the hook runs the three rows' pages at once, each refused, admitted again and
+// reloaded, and watched for 30 s in windows the rows share; the refused row's page goes on alone
+// through a second refusal and a Discard, three windows more, one after another.
+test.describe(() => {
+  // The rows run in order in the worker that ran the hook, each on what the hook kept for it, and a
+  // row that fails fails alone: Playwright runs the rows after it in a new worker, which runs the
+  // hook again.
+  test.describe.configure({ mode: "default" });
+  test.use({
+    // No reset before each row: the hook empties the database once, before every row's flows.
+    // Playwright refuses a first argument that is not a destructuring pattern.
+    // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
+    freshDatabase: async ({}, use) => {
+      await use(undefined);
+    },
+  });
+
+  let refused: Outcome;
+  let secondTab: Outcome;
+  let depth: Outcome;
+
+  test.beforeAll(async ({ browser }) => {
+    // The longest flow's bound: the refused row's page through its second refusal and Discard.
+    test.setTimeout(540_000);
+    await resetDatabase();
+    await createProject({ key: "REFUSE", name: "Refused updates" });
+    const once = ["admitted", "reloaded"] as const;
+    const quiet = new SharedQuiet({
+      "case 7": once,
+      "case 8": once,
+      "case 9": once,
+      "second tab": ["admitted"],
+      step2: once,
+      update: [...once, "admitted again", "reloaded again", "discarded"],
+    });
+    [refused, secondTab, depth] = await Promise.all([
+      runRow(quiet, {
+        step2: (testInfo, own) => refusedRow(browser, testInfo, "step2", own),
+        update: (testInfo, own) => refusedRow(browser, testInfo, "update", own),
+      }),
+      runRow(quiet, { "second tab": (testInfo, own) => secondTabRow(browser, testInfo, own) }),
+      runRow(quiet, {
+        "case 7": (testInfo, own) => refusedDepthRow(browser, testInfo, "7", own),
+        "case 8": (testInfo, own) => refusedDepthRow(browser, testInfo, "8", own),
+        "case 9": (testInfo, own) => refusedDepthRow(browser, testInfo, "9", own),
+      }),
+    ]);
+  });
+
+  test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async () => {
+    test.info().annotations.push({
+      description: JSON.stringify(await servingCommits()),
+      type: "serving commits",
+    });
+    await replay(refused, test.info());
+  });
+
+  test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async () => {
+    await replay(secondTab, test.info());
+  });
+
+  test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async () => {
+    await replay(depth, test.info());
+  });
 });
 
 // SLOW(>=2s): one document's row sent three times: by the restore, by a reconnect's SyncStep2 and
@@ -1180,6 +1362,7 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
+  await createProject({ key: "REFUSE", name: "Refused updates" });
   const document = await seededDocument("An unreadable node attribute as a pending row");
   const x = earlierClient();
   const { row } = depthRows("6", document.state, x);

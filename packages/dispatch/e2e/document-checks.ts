@@ -275,7 +275,7 @@ export async function storedMarkdown(artifactId: string): Promise<string> {
 /** Attaches every frame `transport` saw, one JSON object a line, with its bytes in hex: the
  *  row's record of what the page sent and the server answered. */
 export async function attachFrames(
-  testInfo: TestInfo,
+  testInfo: Pick<TestInfo, "attach">,
   name: string,
   transport: DocumentTransport
 ): Promise<void> {
