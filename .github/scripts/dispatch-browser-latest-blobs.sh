@@ -130,9 +130,11 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   for part in blob-report rows; do
     [ ! -d "$download_dir/$part" ] || held="$held${held:+ and }$part/"
   done
-  cp -R "$download_dir/." "$out_dir/"
+  # cp's and find's own errors quote the artifact's paths, so each runs inside a block; find's
+  # standard output stays the listing.
+  ci_log_guard_stderr cp -R "$download_dir/." "$out_dir/"
   list=
-  if ! (cd "$out_dir" && find blob-report rows -type f -print0) | LC_ALL=C sort -z |
+  if ! (cd "$out_dir" && ci_log_guard_stderr find blob-report rows -type f -print0) | LC_ALL=C sort -z |
     while IFS= read -r -d '' file; do
       list="$list${list:+, }$file"
     done; then
@@ -204,19 +206,21 @@ while IFS= read -r leg; do
   src=${taken_dir[$leg]}
   for part in blob-report rows; do
     if [ -d "$src/$part" ]; then
-      collision=0
-      if ! find "$src/$part" -type f -print0 |
+      # The colliding paths are named after find's block closes, outside it, where the runner acts
+      # on the ::error:: lines; the loop beside find would write them while its block is open.
+      collided=()
+      if ! ci_log_guard_stderr find "$src/$part" -type f -print0 |
         while IFS= read -r -d '' file; do
           relative=${file#"$src/$part/"}
-          if [ -e "$out_dir/$part/$relative" ]; then
-            echo "::error::multiple selected legs supplied $part/$(ci_log_first_line <<<"$relative"); refusing to overwrite it" >&2
-            collision=1
-          fi
+          [ ! -e "$out_dir/$part/$relative" ] || collided+=("$relative")
         done; then
         list_failed "$src/$part"
       fi
-      [ "$collision" -eq 0 ] || exit 1
-      cp -R "$src/$part/." "$out_dir/$part/"
+      for relative in "${collided[@]}"; do
+        echo "::error::multiple selected legs supplied $part/$(ci_log_first_line <<<"$relative"); refusing to overwrite it" >&2
+      done
+      [ "${#collided[@]}" -eq 0 ] || exit 1
+      ci_log_guard_stderr cp -R "$src/$part/." "$out_dir/$part/"
     fi
   done
   if [ -n "${passed_over[$leg]:-}" ]; then

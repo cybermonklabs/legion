@@ -56,7 +56,11 @@ if (import.meta.main) {
     if (summary) appendFileSync(summary, `${line.replace(/^::[^:]*::/, "")}\n\n`);
   };
   if (faults.length > 0) {
-    for (const fault of faults) say(`::error title=dispatch-browser leg rows::${fault}`);
+    // A fault names rows of the downloaded row lists, and a `\r` or `\n` in a row's title would end
+    // this workflow command's line and start one of its own, so each is written as a space.
+    for (const fault of faults) {
+      say(`::error title=dispatch-browser leg rows::${fault.replace(/[\r\n]/g, " ")}`);
+    }
     process.exit(1);
   }
   const rows = new Set(legs.flatMap((leg) => leg.selection)).size;

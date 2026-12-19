@@ -122,6 +122,8 @@ kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 docker exec "$kind_node" crictl inspecti -o json "$image" >"$evidence/worker-image.json"
 image_source=$(jq -r '.info.imageSpec.config.Labels["org.opencontainers.image.revision"]' "$evidence/worker-image.json")
+[[ $image_source =~ ^[0-9a-f]{40}$ ]] ||
+  fail "worker image's org.opencontainers.image.revision label is no 40-hex commit id; read $evidence/worker-image.json"
 [ "$image_source" = "$source" ] || fail "worker image source is $image_source, not checkout $source"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass

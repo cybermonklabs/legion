@@ -221,17 +221,32 @@ check "the entry ahead's payload holds #2846" \
 check "it read the range from main's tip, not from #2846's squash" \
   "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $behind with main $main: ")"
 
+# refused_answer <jq filter> <what>: answers #2847's read with its answer edited by the filter, and
+# checks the script refuses it and names the pull request, writes no payload and prints none of it.
+refused_answer() {
+  jq "$1" "$work/pull-2847.answer" > "$work/pull-2847.held"
+  mv "$work/pull-2847.answer" "$work/pull-2847.good"
+  mv "$work/pull-2847.held" "$work/pull-2847.answer"
+  merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$main" "$alone"
+  find_payload merge_group "$alone"
+  mv "$work/pull-2847.good" "$work/pull-2847.answer"
+  check "$2: it refuses" "$(is "$status" 1)"
+  check "$2: it names the pull request" \
+    "$(contains "$err" "^::error::GitHub's GraphQL API answered #2847, a pull request the merge group of #2847 lands, with another number or with no base and head sha of 40 hex digits\$")"
+  check "$2: it writes no payload" "$(is "$(test -s "$work/temp/pull-request-event-2847.json" && echo yes || echo no)" no)"
+  check "$2: it prints no planted text" "$(is "$(contains "$err" 'planted')" false)"
+}
+
 echo "case: an answer that names no base and head sha is refused and named"
-jq '.data.repository.pullRequest.headRefOid = null' "$work/pull-2847.answer" > "$work/pull-2847.held"
-mv "$work/pull-2847.answer" "$work/pull-2847.good"
-mv "$work/pull-2847.held" "$work/pull-2847.answer"
-merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$main" "$alone"
-find_payload merge_group "$alone"
-mv "$work/pull-2847.good" "$work/pull-2847.answer"
-check "it refuses" "$(is "$status" 1)"
-check "it names the pull request" \
-  "$(contains "$err" "^::error::GitHub's GraphQL API answered no base and head sha for #2847, a pull request the merge group of #2847 lands\$")"
-check "it writes no payload" "$(is "$(test -s "$work/temp/pull-request-event-2847.json" && echo yes || echo no)" no)"
+refused_answer '.data.repository.pullRequest.headRefOid = null' "no head sha"
+
+# check-pr-text.sh and pr-title-check.sh print the head sha and the number in the job's log.
+echo "case: a head or base sha that is not 40 hex digits, or another number, is refused and named"
+refused_answer '.data.repository.pullRequest.headRefOid += "\n::warning::planted"' "a head sha with a line after it"
+refused_answer '.data.repository.pullRequest.baseRefOid += "##[warning]planted"' "a base sha with a command in it"
+refused_answer '.data.repository.pullRequest.headRefOid = {planted: true}' "a head sha that is no string"
+refused_answer '.data.repository.pullRequest.number = 2846' "another pull request's number"
+refused_answer '.data.repository.pullRequest.number = "2847"' "the number as a string"
 
 echo "case: a commit of the range that names no pull request is refused, naming the commit and not its subject"
 merge_group_event "refs/heads/gh-readonly-queue/main/pr-2849-$main" "$unnamed"

@@ -444,6 +444,13 @@ run_pr_text "fix(dispatch): keep the inbox order ($key-7)" "Refs LEGION-7" "fix:
 check "a title naming a deployment issue key fails" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" 'title:1: names the private deployment repository')"
 check "does not print the key" "$(is "$(contains "$out" "$key")" false)"
+# The script's own blocks go to standard error, and the runner keeps no order between the two
+# streams, so the report's annotations go there too.
+out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
+  GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$pr_text_script" 2> "$work/stderr") || true
+check "prints the report's annotations on standard error alone" \
+  "$(is "$(contains "$out" '::error')|$(contains "$(< "$work/stderr")" '^::error file=title,line=1::')" 'false|true')"
 
 run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
@@ -1201,13 +1208,21 @@ done
   "$script_dir/fetch-main-history.sh") > /dev/null
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
-# #6, laid out under $work/pr.6 as #7 is under $work.
+# #6, laid out under $work/pr.6 as #7 is under $work. The stand-in answers find-pr-payload.sh's
+# read with each event's base and head sha, which that script takes only as 40 hex digits.
+# with_shas <head>: the event payload on stdin, with that head and a base of 40 hex digits.
+with_shas() {
+  jq --arg head "$1" '.pull_request.base.sha = "7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c" | .pull_request.head.sha = $head'
+}
 write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 mkdir -p "$work/pr.6" "$work/group-temp"
 for file in compare pr-commits; do mv "$work/$file" "$work/pr.6/$file"; done
-jq '.pull_request.number = 6' "$work/event.json" > "$work/pr.6/event.json"
+jq '.pull_request.number = 6' "$work/event.json" | with_shas 365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a0006 \
+  > "$work/pr.6/event.json"
 jq '.number = 6' "$work/pull" > "$work/pr.6/pull"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+with_shas 365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a0007 < "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
 : > "$work/calls"
 set +e
 out=$(cd "$group_checkout" && env -u PRIVATE_NAME_TERMS GITHUB_EVENT_NAME=merge_group \

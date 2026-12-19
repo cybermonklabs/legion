@@ -391,3 +391,23 @@ test("the reading exits 0 on a complete set, 1 on a fault and 2 on an input it c
     ).toBe(2);
   });
 });
+
+test("each line stands alone: a CR or LF in a downloaded label is written as a space", () => {
+  withEvidence(complete, (dir) => {
+    const expectedFile = join(dir, "browser-expected.json");
+    writeFileSync(expectedFile, JSON.stringify({ targets: expected }));
+    const label = "//packages/x:y\r::warning::planted-cr\n::warning::planted-lf";
+    writeFileSync(
+      join(dir, "bazel-bep-test-browser-2", "ordinary", "test-results.jsonl"),
+      `${JSON.stringify({ id: { label } })}\n`,
+      { flag: "a" }
+    );
+    const read = readTargetRows(["--expected", expectedFile, "--records", dir]);
+    expect(read.status).toBe(1);
+    expect(read.lines).toHaveLength(1);
+    expect(read.lines[0]).toStartWith(
+      "::error title=dispatch-browser target rows:://packages/x:y ::warning::planted-cr " +
+        "::warning::planted-lf left a record ("
+    );
+  });
+});

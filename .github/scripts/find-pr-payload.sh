@@ -19,8 +19,8 @@
 # so is each range merge-group-entries.sh refuses, rather than guessed at, since a group checked
 # against the wrong pull requests would report a `pr-title` about somebody else's text. It reads
 # each pull request once, through GitHub's GraphQL API, whose budget is its own, as
-# check-pr-text.sh reads the rest (that script's header says why); an answer that names no base
-# and head sha is refused.
+# check-pr-text.sh reads the rest (that script's header says why); an answer whose number is not
+# the one asked for, or whose base or head sha is not 40 hex digits, is refused.
 #
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
@@ -37,9 +37,9 @@
 # Every message goes to stderr, so stdout holds the paths and nothing else; a refusal is an
 # ::error:: line there, which the runner annotates from either stream. A commit is named by its
 # sha alone, never its subject. It exits 0 with the paths; 1 for a branch that names no pull
-# request, for each range merge-group-entries.sh refuses or cannot read, and for an answer that
-# names no base and head sha; and with gh_wait_reset's status when GitHub refused a read of a pull
-# request (gh-read.sh's header lists those).
+# request, for each range merge-group-entries.sh refuses or cannot read, and for an answer of
+# another number or with no base and head sha of 40 hex digits; and with gh_wait_reset's status
+# when GitHub refused a read of a pull request (gh-read.sh's header lists those).
 #
 # Run from the checkout: .github/scripts/find-pr-payload.sh
 # Its tests are in find-pr-payload.test.sh, which a test leg of ci.yaml runs.
@@ -80,11 +80,15 @@ while read -r -u 3 _ pull; do
     query: "query QueuedPull($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { number baseRefOid headRefOid } } }",
     variables: {owner: $owner, repo: $repo, number: $number}}' > "$request"
   gh_wait_reset gh api graphql --input "$request" > "$answer"
-  if ! jq -e --argjson number "$pull" '.data.repository.pullRequest
-      | {pull_request: {number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}
-      | select((.pull_request.base.sha | type) == "string" and (.pull_request.head.sha | type) == "string")' \
+  # check-pr-text.sh and pr-title-check.sh print the payload's number and head sha in the job's
+  # log, so the number is the one asked for and the shas are 40 hex digits; test runs on a string
+  # alone, since its error on any other value quotes the value.
+  if ! jq -e --argjson number "$pull" 'def sha: type == "string" and test("^[0-9a-f]{40}$");
+      .data.repository.pullRequest
+      | select(.number == $number and (.baseRefOid | sha) and (.headRefOid | sha))
+      | {pull_request: {number: $number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}' \
     "$answer" > "$payload"; then
-    echo "::error::GitHub's GraphQL API answered no base and head sha for #$pull, a pull request the merge group of #$number lands" >&2
+    echo "::error::GitHub's GraphQL API answered #$pull, a pull request the merge group of #$number lands, with another number or with no base and head sha of 40 hex digits" >&2
     exit 1
   fi
   echo "$payload"

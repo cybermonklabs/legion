@@ -382,7 +382,8 @@ fi
 # each cluster alone, says why and prints one line per fault, naming the rows and groups. A
 # group's two lists may be empty only where its count is 0, a pull-request group with no @pr row;
 # the alone legs write no list. It runs before the counts so both readings print, and the step
-# fails on either: each way out below carries its status.
+# fails on either: each way out below carries its status. Its lines are this step's own workflow
+# commands, so they go to standard error, where they keep their order with the block above.
 lists=0
 for group in "${groups[@]}"; do
   for list in selection ran; do
@@ -395,7 +396,7 @@ for group in "${groups[@]}"; do
   done
 done
 if [ "${#groups[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${groups[@]}" || lists=$?
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${groups[@]}" >&2 || lists=$?
 fi
 # A required count is missing even when the merge produced no report. Refuse it here
 # rather than letting the no-merged-report branch return success first.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The merge job's verdict, which its four readings do not give: they report, and this one fails
-# the job on an upstream job whose result is neither success nor skipped, and on a merged report
-# that holds a failed row.
+# the job on an upstream job whose result is neither success nor skipped, on a merged report that
+# holds a failed row, and on one whose count of failed rows is no whole number.
 #
 # Who runs it, and what it takes:
 #
@@ -31,8 +31,6 @@
 #   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success skipped success
 # CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 usage() {
   echo "::error::dispatch-browser-verdict.sh takes the results of the six jobs it reports on:" \
@@ -55,8 +53,14 @@ done
 report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
-  if ci_log_guard_stderr [ "$unexpected" -gt 0 ]; then
-    echo "::error::the merged report holds $(ci_log_first_line <<<"$unexpected") failed rows;" \
+  # The report is merged from the blob reports the legs uploaded, so the count is held to digits
+  # before bash's test, whose error quotes it, or this job's own ::error:: prints it.
+  if [[ ! $unexpected =~ ^[0-9]+$ ]]; then
+    echo "::error::the merged report's stats.unexpected is no whole number, so its failed rows" \
+      "cannot be counted" >&2
+    failed=1
+  elif [ "$unexpected" -gt 0 ]; then
+    echo "::error::the merged report holds $unexpected failed rows;" \
       "reading three above says which legs they came from" >&2
     failed=1
   fi

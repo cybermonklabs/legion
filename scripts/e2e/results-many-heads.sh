@@ -220,10 +220,11 @@ pass
 begin clients
 mapfile -t released < <(bun "$root/scripts/e2e/results-many-heads.ts" released)
 [ "${#released[@]}" -gt 0 ] || fail "the driver listed no released clients"
-# unpack_client LABEL TARBALL unpacks one client package and checks it carries its command.
+# unpack_client LABEL TARBALL unpacks one client package and checks it carries its command. tar's
+# errors quote the tarball's member names, a released client's from the registry.
 unpack_client() {
   mkdir -p "$work/clients/$1"
-  tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
+  ci_log_guard tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
   [ -x "$work/clients/$1/package/bin/dispatch" ] || fail "the $1 client holds no executable bin/dispatch"
 }
 packed=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||

@@ -168,7 +168,7 @@ read_in_workspace() {
     ci_log_guard printf '%s in %s, as role %s: %s\n' "$*" "$workspace" "$role" "$(cat "$arm_work/stderr")"
     fail "$* in the workspace, as role $role, failed (its words are above)"
   }
-  [ ! -s "$arm_work/stderr" ] || note "$* wrote on stderr: $(tr '\n' ' ' <"$arm_work/stderr")" >&2
+  [ ! -s "$arm_work/stderr" ] || ci_log_guard note "$* wrote on stderr: $(tr '\n' ' ' <"$arm_work/stderr")"
   printf '%s' "$out"
 }
 
@@ -314,12 +314,20 @@ run_arm() {
   sparse=$(read_in_workspace jj sparse list --ignore-working-copy)
   [ "$sparse" = . ] || fail "jj sparse list printed $(printf %q "$sparse"), want ."
   summary_diff=$(read_in_workspace jj diff --summary)
-  [ -z "$summary_diff" ] || fail "jj diff --summary printed $(printf %q "$summary_diff"), want nothing"
+  [ -z "$summary_diff" ] || {
+    ci_log_guard printf '%q\n' "$summary_diff"
+    fail "jj diff --summary printed the paths above, want nothing"
+  }
   stat=$(read_in_workspace jj diff --stat --ignore-working-copy)
-  [ "$stat" = '0 files changed, 0 insertions(+), 0 deletions(-)' ] ||
-    fail "jj diff --stat printed $(printf %q "$stat"), want only 0 files changed, 0 insertions(+), 0 deletions(-)"
+  [ "$stat" = '0 files changed, 0 insertions(+), 0 deletions(-)' ] || {
+    ci_log_guard printf '%q\n' "$stat"
+    fail "jj diff --stat printed the lines above, want only 0 files changed, 0 insertions(+), 0 deletions(-)"
+  }
   status=$(read_in_workspace git status --porcelain --untracked-files=no)
-  [ -z "$status" ] || fail "git status --porcelain --untracked-files=no printed $(printf %q "$status"), want nothing"
+  [ -z "$status" ] || {
+    ci_log_guard printf '%q\n' "$status"
+    fail "git status --porcelain --untracked-files=no printed the paths above, want nothing"
+  }
   files=$(read_in_workspace sh -c 'git ls-files | wc -l' | tr -d ' ')
   tree=$(read_in_workspace sh -c 'git ls-tree -r --name-only HEAD | wc -l' | tr -d ' ')
   found=$(read_in_workspace sh -c 'find . \( -path ./.git -o -path ./.jj \) -prune -o \( -type f -o -type l \) -print | wc -l' | tr -d ' ')

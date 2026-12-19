@@ -2135,9 +2135,9 @@ not a run at all. A retried row contributes each attempt it passed, which is one
 
 ## Verdict
 
-The verdict, which the four readings ("Reading one, the rows", "Reading two, the flake rate", "Reading three, the leg exits with no failed row" and "Reading four, the row durations") do not give: they report, and this fails. Two
-of the job's four failures are here - an upstream job that neither succeeded nor was
-skipped, and a failed row in the merged report - and the
+The verdict, which the four readings ("Reading one, the rows", "Reading two, the flake rate", "Reading three, the leg exits with no failed row" and "Reading four, the row durations") do not give: they report, and this fails. Three
+of the job's five failures are here - an upstream job that neither succeeded nor was
+skipped, a failed row in the merged report, and a merged report whose count of failed rows is no whole number - and the
 other two are in reading one, where they are found: a missing blob, and a row of the
 selection that no shard leg ran or that two ran.
 

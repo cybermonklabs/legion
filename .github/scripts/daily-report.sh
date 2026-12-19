@@ -3,8 +3,14 @@
 # differs from its cached result, over every leg's daily pair.
 # why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 # Exit codes: 0 a pass, 1 a difference, a failure on both sides or an UNKNOWN, 2 a usage error.
+#
+# Both inputs are downloads (ci-job-daily-report.yaml: the ci-targets artifact and each leg's
+# bazel-bep artifact), so jq's own errors over them, which quote their text, run inside a
+# stop-commands block (ci-log-guard.sh), and each value an ::error:: line quotes is put on one line.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 usage="usage: daily-report.sh <selection.json> <directory of the legs' bazel-bep-<job>-<leg> artifacts> <out directory>"
 if [ "$#" -ne 3 ]; then
@@ -41,7 +47,7 @@ leg_record() {
   elif [ ! -f "$dir/daily/set.txt" ]; then
     reasons+=("the daily step left neither daily/empty nor daily/set.txt, so it never ran")
   else
-    if [ "$(jq -r '.daily[]' <<< "$entry")" != "$(< "$dir/daily/set.txt")" ]; then
+    if [ "$(ci_log_guard_stderr jq -r '.daily[]' <<< "$entry")" != "$(< "$dir/daily/set.txt")" ]; then
       reasons+=("daily/set.txt is not the daily set of the selection")
     fi
     if [ ! -f "$dir/fresh/cache-hits.txt" ]; then
@@ -55,13 +61,13 @@ leg_record() {
   fi
   local comparisons='[]' files=()
   if [ -d "$dir/daily/$job-$leg" ]; then
-    mapfile -t files < <(find "$dir/daily/$job-$leg" -type f -name comparison.json | sort)
+    mapfile -t files < <(ci_log_guard_stderr find "$dir/daily/$job-$leg" -type f -name comparison.json | sort)
   fi
   if [ "${#files[@]}" -gt 0 ] && ! comparisons=$(jq -s -c '.' "${files[@]}" 2> /dev/null); then
     comparisons='[]'
     reasons+=("a comparison record under daily/$job-$leg is not JSON")
   fi
-  record "$(jq -c -n --argjson base "$base" --argjson comparisons "$comparisons" '
+  record "$(ci_log_guard_stderr jq -c -n --argjson base "$base" --argjson comparisons "$comparisons" '
     def category:
       if .result == "differs" then "differs"
       elif .result == "same" then
@@ -95,13 +101,20 @@ elif [ -n "${GITHUB_RUN_ID:-}" ] && [ "$(jq -r '.run_id' "$selection")" != "$GIT
   run_unknown "the selection manifest is run $(jq -r '.run_id' "$selection")'s, and this is run $GITHUB_RUN_ID"
 else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
+  # The legs are read whole before the loop: jq in a process substitution would run beside the
+  # loop, a leg's block could open inside the one around jq's words, and that one's close would
+  # leave the rest of the leg's block unstopped.
+  if ! legs_read=$(ci_log_guard_stderr jq -c '.legs | to_entries[] | .key as $job | .value | to_entries[]
+    | {job: $job, leg: .key, entry: (.value | {labels, daily, daily_withheld})}' "$selection"); then
+    run_unknown "the selection manifest's legs could not be read, each job an object of its legs (jq's words above)"
+  fi
   while IFS= read -r line; do
+    [ -n "$line" ] || continue
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"
-  done < <(jq -c '.legs | to_entries[] | .key as $job | .value | to_entries[]
-    | {job: $job, leg: .key, entry: (.value | {labels, daily, daily_withheld})}' "$selection")
+  done <<< "$legs_read"
 fi
 
-jq -s -c --argjson meta "$meta" '
+ci_log_guard_stderr jq -s -c --argjson meta "$meta" '
   . as $legs
   | [$legs[] | .targets[] as $t | $t + {leg: "\(.job) leg \(.leg)"}] as $targets
   | def of($c): [$targets[] | select(.category == $c)];
@@ -143,7 +156,7 @@ jq -s -c --argjson meta "$meta" '
       legs: [$legs[] | del(.targets) + {counts: (.targets | group_by(.category) | map({key: .[0].category, value: length}) | from_entries)}]
     }' "$records" > "$out/report.json"
 
-jq -r '
+ci_log_guard_stderr jq -r '
   "## Daily run with no cache: \(.verdict)",
   "",
   "Run \(.run_id // "unknown") attempt \(.run_attempt // "unknown"), head \(.head_sha // "unknown"), route \(.route // "unknown").",
@@ -185,10 +198,14 @@ jq -r '
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
-jq -r '
-  (.differ[] | "::error::daily comparison: \(.target) (\(.leg)) differs: \(.problems | join("; "))"),
-  (.failed[] | "::error::daily comparison: \(.target) (\(.leg)) failed on both sides: \(.statuses)"),
-  (.unknown[] | "::error::daily comparison: UNKNOWN \(if .target then "\(.target) (\(.leg))" else .leg end): \(.reason)")
-' "$out/report.json" >&2
+# The ::error:: lines are read first and printed after the block closes, outside it, where the
+# runner acts on them; each value they quote has its `\r` and `\n` written as spaces.
+annotations=$(ci_log_guard_stderr jq -r '
+  def one: tostring | gsub("[\r\n]"; " ");
+  (.differ[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) differs: \(.problems | join("; ") | one)"),
+  (.failed[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) failed on both sides: \(.statuses | one)"),
+  (.unknown[] | "::error::daily comparison: UNKNOWN \(if .target then "\(.target | one) (\(.leg | one))" else .leg | one end): \(.reason | one)")
+' "$out/report.json")
+[ -z "$annotations" ] || printf '%s\n' "$annotations" >&2
 jq -r '"daily-report: \(.verdict): \(.counts.selected) selected, \(.counts.compared) compared (\(.counts.same_cached) the same with the cache serving, \(.counts.same_executed) the same with both sides executed, \(.counts.failed) failed on both sides, \(.counts.differ) differ), \(.counts.not_compared) not compared, \(.counts.unknown) UNKNOWN entries, \(.counts.external) tagged external, \(.counts.withheld) withheld"' "$out/report.json"
 [ "$(jq -r .verdict "$out/report.json")" = PASS ]

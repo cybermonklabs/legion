@@ -106,20 +106,23 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than one of the two repository shell scripts
-# NOT_DEPENDENCY_SCRIPTS names (.github/scripts/release-push.sh and
-# .github/scripts/check-private-names.sh) run from the checkout, or is `release-push.sh
-# fold-notes`, at any path or none (`.github/scripts/release-push.sh fold-notes`), which runs
-# changie: release-push.sh's other commands are not dependency code, and fold-notes is. A command
-# runs one of the two from the checkout only when its word is the script's path behind
-# `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
-# path from another directory names whatever file sits there once a working-directory or a `cd`
-# earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
-# code. check-private-names.sh is not dependency code: it sources only ci-log-guard.sh, beside it,
-# whose functions run shell builtins, od, tr and head, and it runs bash builtins and dirname,
-# mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all the runner's
-# own. The names jobs run it through .github/actions/private-names-packed-plugin
-# or .github/actions/private-names-release-notes.
+# `"$GITHUB_WORKSPACE/out/x"`), other than one of the three repository shell scripts
+# NOT_DEPENDENCY_SCRIPTS names (.github/scripts/release-push.sh,
+# .github/scripts/check-private-names.sh and .github/scripts/ci-log-guard.sh) run from the
+# checkout, or is `release-push.sh fold-notes`, at any path or none
+# (`.github/scripts/release-push.sh fold-notes`), which runs changie: release-push.sh's other
+# commands are not dependency code, and fold-notes is. A command runs one of the three from the
+# checkout only when its word is the script's path behind `$GITHUB_WORKSPACE/` (or
+# `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a path from another directory
+# names whatever file sits there once a working-directory or a `cd` earlier in the `run:` has moved
+# the shell, which this check cannot follow, so it is dependency code. ci-log-guard.sh, which a
+# step sources (`. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"`, the `.` looked through to
+# its path), is not dependency code: its functions run shell builtins, od, tr and head.
+# check-private-names.sh is not dependency code: it sources only ci-log-guard.sh, beside it, and it
+# runs bash builtins and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr,
+# cat and wc, all the runner's own. The names jobs run it through
+# .github/actions/private-names-packed-plugin, which sources ci-log-guard.sh too, or
+# .github/actions/private-names-release-notes.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -209,9 +212,10 @@ DEPLOY_KEY_REF = re.compile(
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
 PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
+LOG_GUARD = ".github/scripts/ci-log-guard.sh"
 # The repository shell scripts under a scripts/ directory that are no dependency code, each at
 # this exact path (the header says what each runs).
-NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
+NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK, LOG_GUARD)
 # The workspace-root prefixes a command word must carry to run one of NOT_DEPENDENCY_SCRIPTS from
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")

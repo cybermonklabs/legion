@@ -154,9 +154,10 @@ if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 
   exit 1
 fi
 if [ "$version" != "$RELEASE_VERSION" ]; then
-  # The label is its builder's text: %q prints a newline in it as \n, so no line of it can reach
-  # the runner as a workflow command.
-  printf -v shown '%q' "$version"
-  rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
+  # The label is its builder's text, read from the registry, so it reaches the log only inside a
+  # stop-commands block, where the runner acts on no line of it; %q shows a control character in
+  # it as an escape.
+  ci_log_guard printf 'The version label of %s is %q.\n' "$ref" "$version"
+  rebuild "whose version label (above) is not this release's $RELEASE_VERSION"
 fi
 keep ", which a run of worker-image.yaml on main attested as built from $BUILT_SHA, with this release's version label $RELEASE_VERSION"

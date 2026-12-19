@@ -102,6 +102,15 @@ trap 'rm -rf "$work"' EXIT
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 # count <text> <fixed string>: the lines that hold it.
 count() { grep -cF -- "$2" <<<"$1" || true; }
+# in_block <text> <fixed string>: whether every line of the text that holds the string sits inside
+# a stop-commands block (ci-log-guard.sh), where the runner acts on no line, and at least one does.
+in_block() {
+  awk -v want="$2" '
+    /^::stop-commands::[0-9a-f]+$/ { token = substr($0, 18); next }
+    token != "" && $0 == "::" token "::" { token = ""; next }
+    index($0, want) { found = 1; if (token == "") bare = 1 }
+    END { print (found && !bare) ? "true" : "false" }' <<<"$1"
+}
 
 head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
@@ -576,6 +585,9 @@ refused "no complete" "has complete null, not true"
 new_case "a manifest of another run, another head or a later attempt fails by name"
 select_leg test-arm64 1 '[]' '[]' '.run_id = "4712"'
 refused "another run" "selection manifest of another run: its run_id is 4712, and this leg's is 4711"
+select_leg test-arm64 1 '[]' '[]' '.run_id = "4712\n::warning::planted"'
+refused "another run, whose run_id holds a line feed" "selection manifest of another run: its run_id is 4712, and this leg's is 4711"
+check "the run_id's second line starts no line of the log" "$(is "$(contains "$err" '^::warning::')" false)"
 select_leg test-arm64 1 '[]' '[]' '.head_sha = "ffffffffffffffffffffffffffffffffffffffff"'
 refused "another head" "selection manifest of another head: its head_sha is ffffffffffffffffffffffffffffffffffffffff, and this leg's is $head_sha"
 select_leg test-arm64 1 '[]' '[]' '.run_attempt = "3"'
@@ -596,7 +608,7 @@ new_case "a failed-only re-run: a leg of attempt 2 takes attempt 1's selection o
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.run_attempt = "1"'
 leg validate test-arm64 1
 check "validate exits 0" "$(is "$status" 0)"
-check "validate lists the part" "$(has "$out" "  //:pass_test")"
+check "validate lists the part on stderr, inside a stop-commands block" "$(in_block "$err" "  //:pass_test")"
 check "points origin/main at base.txt's commit" \
   "$(contains "$out" "the checkout holds the change base $base_sha under HEAD $head_sha, and origin/main is that base")"
 leg service test-arm64 1
@@ -965,7 +977,7 @@ new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "validate exits 0" "$(is "$status" 0)"
-check "validate lists the part" "$(has "$out" "  //:pass_test")"
+check "validate lists the part" "$(has "$err" "  //:pass_test")"
 leg service test-arm64 1
 leg ordinary test-arm64 1
 check "the ordinary step still exits 0" "$(is "$status" 0)"

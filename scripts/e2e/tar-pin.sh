@@ -135,7 +135,8 @@ stanzas() {
     note "$pocket main holds no Package: tar stanza"
     return 0
   fi
-  in_ubuntu sh -c "$dpkg_answer" sh "$pin_version" "${versions[@]}" > "$answer" || {
+  # dpkg quotes each version it cannot parse, the archive's text, on its stderr.
+  ci_log_guard_stderr in_ubuntu sh -c "$dpkg_answer" sh "$pin_version" "${versions[@]}" > "$answer" || {
     ci_log_guard printf '%s\n' "${versions[*]}"
     fail "dpkg --compare-versions failed on $pocket's tar versions, which are above"
   }
@@ -197,7 +198,8 @@ in_ubuntu apt-get update --error-on=any -o Acquire::Retries=3 > "$evidence/ubunt
 # shellcheck disable=SC2016 # apt's own format fields, not the shell's
 in_ubuntu apt-get indextargets --format '$(SUITE) $(COMPONENT) $(FILENAME)' 'Identifier: Sources' > "$evidence/indextargets.txt" ||
   fail "apt-get indextargets failed in ubuntu 26.04"
-indent "$evidence/indextargets.txt"
+# apt fills $(SUITE) from the Suite field of the Release file apt-get update downloaded.
+ci_log_guard indent "$evidence/indextargets.txt"
 pass
 
 begin index

@@ -137,9 +137,10 @@ function stopped(step: string, error: unknown): never {
 }
 
 /** Writes `text` to stderr inside a stop-commands block of its own, with the markers
- *  .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: a cell's notes and the
- *  report's table quote each released client's version, which the npm registry served, and the
- *  words that client printed, and no line of them may become a workflow command. */
+ *  .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: a cell's notes and
+ *  problems and the report's table and failures quote each released client's version, which the
+ *  npm registry served, and the words that client printed, and no line of them may become a
+ *  workflow command. */
 function guarded(text: string): void {
   if (text === "") return;
   const token = randomBytes(16).toString("hex");
@@ -1597,10 +1598,18 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   writeJson(join(stack.cell_dir, "cell.json"), stored);
   guarded(stored.notes.map((line) => `   ${line}`).join("\n"));
   for (const row of rows) note(`${row.credential}: ${row.status} ${row.code}`.trim());
-  const shown = stored.problems.slice(0, 6).join("; ");
-  const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
-  if (stored.ok) console.log(`ok ${id}${cell.judge.kind === "recorded" ? " (recorded)" : ""}`);
-  else console.log(`FAIL ${id}: ${shown}${more}`);
+  if (stored.ok) {
+    console.log(`ok ${id}${cell.judge.kind === "recorded" ? " (recorded)" : ""}`);
+  } else {
+    guarded(
+      stored.problems
+        .slice(0, 6)
+        .map((problem) => `   ${problem}`)
+        .join("\n")
+    );
+    const more = stored.problems.length > 6 ? " (the first 6; cell.json holds all)" : "";
+    console.log(`FAIL ${id}: ${stored.problems.length} problem(s), in the block above${more}`);
+  }
 }
 
 // --- report ------------------------------------------------------------------------------------
@@ -1894,8 +1903,9 @@ function report(): number {
   for (const control of controls) {
     console.log(`cell 8: ${control.name}: ${control.rejected ? "rejected" : "NOT REJECTED"}`);
   }
+  guarded(failures.map((failure) => `  ${failure}`).join("\n"));
   console.log(
-    `summary: ${rows.length} cells, ${failures.length} failure(s)${failures.length === 0 ? "" : `:\n  ${failures.join("\n  ")}`}`
+    `summary: ${rows.length} cells, ${failures.length} failure(s)${failures.length === 0 ? "" : ", listed in the block above and in summary.md"}`
   );
   return failures.length === 0 ? 0 : 1;
 }

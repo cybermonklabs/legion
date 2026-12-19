@@ -220,6 +220,15 @@ keep() {
 # unblocked: $out without the lines of the stop-commands blocks that wrap the tools' words (each
 # marker and the blank line before it, ci-log-guard.sh), so a check reads the script's own lines.
 unblocked() { grep -Ev '^(::stop-commands::[0-9a-f]{32}|::[0-9a-f]{32}::|)$' <<<"$out" || true; }
+# in_block <text>: whether every line of $out that holds <text> sits inside a stop-commands block,
+# where the runner acts on no line, and at least one does.
+in_block() {
+  awk -v text="$1" '
+    /^::stop-commands::[0-9a-f]+$/ { token = substr($0, 18); next }
+    token != "" && $0 == "::" token "::" { token = ""; next }
+    index($0, text) { found = 1; if (token == "") bare = 1 }
+    END { print (found && !bare) ? "true" : "false" }' <<<"$out"
+}
 # Each row checks the exit status, every output key and every tool call, in order.
 result() {
   check "$1" "$(is "$rc|$written|$calls" "$2|$3|$4")"
@@ -280,6 +289,10 @@ result "version with newline and CR: exit 0, no output keys, verify then labels 
   0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
 check "version text starts no workflow command" "$(is "$(contains "$(unblocked)" '^::')" false)"
 check "version text contains no literal CR" "$(is "$(contains "$out" $'\r')" false)"
+keep 27.0.0 "out:$dispatched" "$main_attested" 'out:{"org.opencontainers.image.version":"27.0.1\t##[warning]label"}'
+result "version holding a ##[ command: exit 0, no output keys, verify then labels by digest" \
+  0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
+check "version text reaches the log only inside a stop-commands block" "$(in_block '##[warning]label')"
 
 echo "case 7: failed attestation reads and unclassified verify errors"
 for list_fault in "503 Service Unavailable" "403 Forbidden" net; do

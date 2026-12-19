@@ -440,7 +440,10 @@ def pulls_said($sha; $before; $main; $pulls):
   end
 | @tsv
 JQ
-rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$HEAD_TREE" \
+# The checks above hold CI_OK and the tree runs to arrays of objects, not each field's type, and
+# jq's own error quotes a value it fails on, such as a check run's conclusion that is an array or
+# an object, which the joins in checks_said and group_run_miss refuse. So its stderr goes in a block.
+rows=$(ci_log_guard_stderr jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$HEAD_TREE" \
   --arg before "$BASE_SHA" --slurpfile main_file "$HEAD_HISTORY_FILE" \
   --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --slurpfile tree_runs_file "$TREE_RUNS_FILE" \
   --slurpfile pulls_file "$HEAD_PULLS_FILE" "$program")

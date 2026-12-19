@@ -931,8 +931,11 @@ check_hand_over() {
 # number without leading zeros, as `handed` does: it is a build job's output,
 # and the publish job names files and a tag after it.
 handed_version() {
-  is_plain_version "$1" ||
-    fail_error "version $(quote_all "$1") is not X.Y.Z, each field a number without leading zeros; refusing it"
+  if ! is_plain_version "$1"; then
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    fail_error "version $(quote_all "$1" | ci_log_first_line) is not X.Y.Z, each field a number without leading zeros; refusing it"
+  fi
 }
 
 # handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command after

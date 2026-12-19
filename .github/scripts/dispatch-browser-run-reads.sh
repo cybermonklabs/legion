@@ -94,6 +94,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 
 usage() {
   echo "::error::dispatch-browser-run-reads.sh takes a mode and its arguments:" \
@@ -319,7 +321,10 @@ case "$mode" in
     # line, so a project named with a space, a digit or a capital is one leg here rather than
     # two or none. The rest is joined again at ` / ` after the split, so a project holding one is
     # one leg too.
-    jq --arg caller "$caller" '
+    #
+    # jq's own error quotes the pages' text where it fails on it, as on a `jobs` that is no array,
+    # so its standard error goes in a block; its standard output is the file.
+    ci_log_guard_stderr jq --arg caller "$caller" '
       def after_caller: split(" / ") as $segments | (0, 1) as $at
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]

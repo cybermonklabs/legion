@@ -23,9 +23,9 @@ description: >-
   Codex package has no such directory: its skills/ is written from this tree's skills/.
   The checkout is never written, so in the job that packed the tarball the check reads the
   tarball, not the build tree the pack read. It runs with the deployment's term list where its
-  caller holds it and public-only where it does not. It runs that shell script, tar and mkdir and
-  nothing else, so it brings no dependency code into the job that calls it
-  (.github/scripts/check-release-credentials.sh reads these steps).
+  caller holds it and public-only where it does not. It runs that shell script, the log guard
+  .github/scripts/ci-log-guard.sh, tar and mkdir and nothing else, so it brings no dependency code
+  into the job that calls it (.github/scripts/check-release-credentials.sh reads these steps).
   release.yaml's claude_envoy_names calls it with artifact and the list from the release
   Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
   No caller passes directory. The caller keeps its own needs, conditions, permissions and checkout.
@@ -80,7 +80,10 @@ runs:
     # packages scans each tarball alone), never into the checkout, where the job that packed the
     # tarball holds the build tree the pack read: of the Claude plugin the two directories its
     # build writes, less each role's superpowers/skills and compound-engineering/skills (the
-    # description says why), of the Codex plugin the whole package/ tree npm is handed.
+    # description says why), of the Codex plugin the whole package/ tree npm is handed. tar's own
+    # warnings quote the tarball's member names, which another job's artifact holds, so tar runs
+    # inside a stop-commands block (ci-log-guard.sh, sourced by its path behind $GITHUB_WORKSPACE,
+    # the form check-release-credentials.sh classes as no dependency code).
     - name: Lay the packed files out at their repository path
       shell: bash
       env:
@@ -95,19 +98,20 @@ runs:
             left_out=(--wildcards --exclude='package/legion/roles/*/superpowers/skills'
               --exclude='package/legion/roles/*/compound-engineering/skills') ;;
           codex-envoy) members=(package) left_out=() ;;
-          *) echo "::error::give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'"; exit 1 ;;
+          *) echo "::error::give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'" >&2; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
           artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/$PACKAGE/artifact source_name="the $ARTIFACT artifact" ;;
           directory) source_dir=$DIRECTORY source_name=$DIRECTORY ;;
-          artifactdirectory) echo "::error::give the action artifact or directory, exactly one: it was given both"; exit 1 ;;
-          *) echo "::error::give the action artifact or directory, exactly one: it was given neither"; exit 1 ;;
+          artifactdirectory) echo "::error::give the action artifact or directory, exactly one: it was given both" >&2; exit 1 ;;
+          *) echo "::error::give the action artifact or directory, exactly one: it was given neither" >&2; exit 1 ;;
         esac
         tarballs=("$source_dir"/sjawhar-"$PACKAGE"-*.tgz)
         if [ ${#tarballs[@]} -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
-          echo "::error::$source_name holds no single sjawhar-$PACKAGE tarball"; exit 1
+          echo "::error::$source_name holds no single sjawhar-$PACKAGE tarball" >&2; exit 1
         fi
-        mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
+        . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+        mkdir -p "$TREE" && ci_log_guard tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
     # Over packages/claude-envoy, from the tree's root, the scan root, so each path the check
     # reports and matches is the repository path the vendored client's exception names: the tree

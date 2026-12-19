@@ -1430,6 +1430,22 @@ mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step runs the checkout's check-private-names.sh: exits 0" "$(is "$status" 0)"
 
+root=$(fixture terms-action-log-guard)
+# shellcheck disable=SC2016 # the step's own shell expands $GITHUB_WORKSPACE, not this one
+action scan '. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"; ci_log_guard tar -xzf "$RUNNER_TEMP/p.tgz"'
+mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+run_check "$root"
+check "an action whose step sources the checkout's ci-log-guard.sh and guards tar: exits 0" "$(is "$status" 0)"
+
+root=$(fixture terms-action-log-guard-bare)
+# shellcheck disable=SC2016 # the step's own shell expands $RUNNER_TEMP, not this one
+action scan '. .github/scripts/ci-log-guard.sh; ci_log_guard tar -xzf "$RUNNER_TEMP/p.tgz"'
+mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+run_check "$root"
+check "an action whose step sources the bare path of ci-log-guard.sh: exits 1" "$(is "$status" 1)"
+check "names the action's step and the file it sources" \
+  "$(contains "$out" "whose step 'Scan' runs '.github/scripts/ci-log-guard.sh'")"
+
 root=$(fixture terms-action-bun)
 action scan 'bun install --frozen-lockfile'
 mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"

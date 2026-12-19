@@ -2356,7 +2356,7 @@ pub="$work/legion-archives"
 mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
-cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
+cp "$release_push" "$script_dir/ci-log-guard.sh" "$pub/repo/.github/scripts/"
 # archive_step_exec <version>: the step under `bash -e` with VERSION=<version>, from the checkout
 # as it is, over the commit HEAD names, with both archives handed over afresh; sets out, rc and
 # outputs.

@@ -242,7 +242,7 @@ The script fails the job, and so hands no digest on, in these cases:
 
 - On a release build, buildx cannot read the image's labels, or its answer is not valid label JSON.
 
-The version label is its builder's text, so the script prints it with bash's `%q`: a newline in it cannot start a line the runner reads as a workflow command.
+The version label is its builder's text, so the script prints it only inside a stop-commands block (ci-log-guard.sh), where the runner acts on no line of it; `%q` shows a control character in it as an escape.
 
 A call with `publish: false` skips the step, so its build runs whatever the registry holds, and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).
 The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).

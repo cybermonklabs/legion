@@ -424,7 +424,9 @@ fi
 long_defs='def long: .pageInfo.hasNextPage or (.nodes | length) != .totalCount;'
 jq -c "$long_defs"' .threads.nodes[].comments | select(long | not) | .nodes[]' "$reads" \
   > "$work/review-comment-nodes"
-jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
+# is_page holds a cursor to a string only while more follow, so @tsv can refuse a last page's
+# cursor, and jq's error quotes it: that error goes to the log inside a block.
+ci_log_guard_stderr jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
   | select(long)
   | [$i + 1, $id, (.nodes | length), .totalCount, .pageInfo.hasNextPage, (.pageInfo.endCursor // "")]
   | @tsv' "$reads" > "$work/long-threads"
@@ -445,7 +447,7 @@ while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
         exit 1
       fi
       jq -c '.data.node.comments.nodes[]' "$work/answer" >> "$work/thread-nodes"
-      IFS=$'\t' read -r listed total more cursor < <(jq -r --argjson listed "$listed" \
+      IFS=$'\t' read -r listed total more cursor < <(ci_log_guard_stderr jq -r --argjson listed "$listed" \
         '.data.node.comments | [$listed + (.nodes | length), .totalCount, .pageInfo.hasNextPage,
           (.pageInfo.endCursor // "")] | @tsv' "$work/answer")
     done
@@ -477,17 +479,21 @@ status=0
 PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || status=$?
-cat "$work/report"
+# The report holds check-private-names.sh's own ::error annotations, which go to standard error
+# with the blocks above, where the runner keeps them in order.
+cat "$work/report" >&2
 if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
-  echo "  - a comment, review or review comment reported above is public on the pull request's page"
-  echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
-  echo "    edit history, which anyone who can read the repository can open; a submitted review"
-  echo "    cannot be deleted, so edit its body and delete the old revision from that history."
-  echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    ci.yaml's pr-title job, which posts the push's pr-title, and pr-title.yaml's run once for"
-  echo "    each other event that is red (\`gh run rerun <run-id> --failed\`)."
-  echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
-  echo "    its check lands on that head, not the current one."
+  {
+    echo "  - a comment, review or review comment reported above is public on the pull request's page"
+    echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
+    echo "    edit history, which anyone who can read the repository can open; a submitted review"
+    echo "    cannot be deleted, so edit its body and delete the old revision from that history."
+    echo "    Then re-run the newest failed run of each check that reported it on the current head:"
+    echo "    ci.yaml's pr-title job, which posts the push's pr-title, and pr-title.yaml's run once for"
+    echo "    each other event that is red (\`gh run rerun <run-id> --failed\`)."
+    echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
+    echo "    its check lands on that head, not the current one."
+  } >&2
 fi
 
 if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then

@@ -153,4 +153,16 @@ run_exits "$root"
 check "an alone leg with no report is named as having uploaded none" \
   "$(contains "$(said "$root")" 'ended failure and uploaded no blob report, so the merged report holds none of its rows$')"
 
+echo "case: a leg named neither shard-<n> nor alone-<project> reads no report"
+# The leg comes from the jobs API's job name, and mktemp and cp would quote it in their errors.
+root=$(fixture odd-name 'alone-Web ##[error]planted')
+report "$root" 'alone-Web ##[error]planted' 1
+run_exits "$root"
+check "exits 0" "$(is "$status" 0)"
+check "merges nothing" "$(is "$(seen "$root")" "")"
+check "names the leg's job with fixed words" \
+  "$(contains "$(said "$root")" 'ended failure on a leg named neither shard-<n> nor alone-<project>, so no blob report is read as its own$')"
+check "and its notice line says the same" \
+  "$(contains "$out" '^::notice title=dispatch-browser leg exits::job 1 (dispatch-browser / alone-Web ##\[error\]planted) ended failure on a leg named neither')"
+
 summary "dispatch-browser-reading-leg-exits.sh"

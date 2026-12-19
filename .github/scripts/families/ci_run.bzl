@@ -54,6 +54,7 @@ def ci_run_targets():
         name = "daily_report_test",
         src = "daily-report.test.sh",
         data = [
+            "ci-log-guard.sh",
             "daily-report.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",

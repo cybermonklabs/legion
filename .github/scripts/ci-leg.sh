@@ -289,7 +289,7 @@ field() {
 same_run() {
   local value
   value=$(field "$1")
-  [ "$value" = "$2" ] || fail "selection manifest of $3: its $1 is $value, and this leg's is $2"
+  [ "$value" = "$2" ] || fail "selection manifest of $3: its $1 is $(ci_log_first_line <<<"$value"), and this leg's is $2"
 }
 
 # no_later_attempt: fails unless the manifest's run_attempt is this leg's attempt or an earlier
@@ -304,7 +304,7 @@ no_later_attempt() {
   [[ $this =~ ^[1-9][0-9]{0,8}$ ]] || fail "GITHUB_RUN_ATTEMPT is \"$this\", not an attempt number"
   value=$(field run_attempt)
   [[ $value =~ ^[1-9][0-9]{0,8}$ ]] ||
-    fail "malformed selection manifest: $manifest has run_attempt $value, not an attempt number"
+    fail "malformed selection manifest: $manifest has run_attempt $(ci_log_first_line <<<"$value"), not an attempt number"
   ((value <= this)) || fail "selection manifest of a later attempt: its run_attempt is $value, and this leg's is $this"
 }
 
@@ -336,12 +336,12 @@ validate_selection() {
   listed=$(jq -r '.labels[]' <<<"$entry")
   parted=$(< "$part")
   if [ "$listed" != "$parted" ]; then
-    diff <(printf '%s\n' "$listed") <(printf '%s\n' "$parted") >&2 || true
+    ci_log_guard diff <(printf '%s\n' "$listed") <(printf '%s\n' "$parted") || true
     fail "the selection manifest's entry for $job leg $leg differs from its part file $part (above: < the manifest, > the part)"
   fi
   local strays
   strays=$(jq -r '(.daily - .labels) | join(" ")' <<<"$entry")
-  [ -z "$strays" ] || fail "the daily set of $job leg $leg names labels its part does not hold: $strays"
+  [ -z "$strays" ] || fail "the daily set of $job leg $leg names labels its part does not hold: $(ci_log_first_line <<<"$strays")"
   jq -e '(.daily | length) == (.daily | unique | length)' <<<"$entry" > /dev/null ||
     fail "the daily set of $job leg $leg names a label twice"
   mapfile -t labels < <(jq -r '.labels[]' <<<"$entry")
@@ -361,7 +361,7 @@ validate_selection() {
     [ "${GITHUB_ACTIONS:-}" != true ] ||
       fail "$base_file holds the no-base fact CI_COMPARISON_KIND=none, and a run of ci.yaml always has its base: edited-migrations-base.sh writes the fact outside Actions alone"
   else
-    [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+    [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$(ci_log_first_line <<<"$base")\", not one 40-hex commit id"
   fi
   [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
   if [ "$base" = CI_COMPARISON_KIND=none ]; then
@@ -437,8 +437,8 @@ cmd_validate() {
     printf '%s\n' "$manifest_sha" > "$legdir/empty-part"
     echo "ci-leg: $job leg $leg: a validated empty part (selection.json $manifest_sha); the leg runs no test and passes"
   else
-    echo "ci-leg: $job leg $leg runs ${#labels[@]} target(s):"
-    printf '  %s\n' "${labels[@]}"
+    echo "ci-leg: $job leg $leg runs ${#labels[@]} target(s):" >&2 # in order with the block below
+    ci_log_guard printf '  %s\n' "${labels[@]}"
   fi
 }
 
@@ -867,7 +867,7 @@ cmd_ordinary() {
   local step_minutes margin=${CI_LEG_DEADLINE_MARGIN_SECONDS:-60} remaining
   step_minutes=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].step_minutes // "missing"' "$manifest")
   [[ $step_minutes =~ ^[0-9]+$ ]] && [ "$step_minutes" -ge 2 ] ||
-    fail "the selection manifest gives $job leg $leg the test step limit $step_minutes; want whole minutes, at least 2 (targets.py's step_minutes)"
+    fail "the selection manifest gives $job leg $leg the test step limit $(ci_log_first_line <<<"$step_minutes"); want whole minutes, at least 2 (targets.py's step_minutes)"
   [[ $margin =~ ^[0-9]+$ ]] || fail "CI_LEG_DEADLINE_MARGIN_SECONDS is $margin; want whole seconds"
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
@@ -973,7 +973,7 @@ cmd_daily() {
   mkdir -p "$legdir/daily"
   frozen_rc
   if [ "${#daily[@]}" -eq 0 ]; then
-    jq -n --arg leg "$job-$leg" --arg part "$part" \
+    ci_log_guard_stderr jq -n --arg leg "$job-$leg" --arg part "$part" \
       '{leg: $leg, part: $part, labels: $ARGS.positional, comparison: "none owed: the daily set is empty, each label tagged external or withheld (the manifest says why)"}' \
       --args "${labels[@]}" > "$legdir/daily/empty"
     echo "ci-leg: $job leg $leg: the daily set is empty, so no run from nothing and no comparison"
@@ -1019,6 +1019,8 @@ problem() {
 report_ordinary_work() {
   local actual=$1 predicted wall=unknown
   predicted=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].predicted_test_seconds // "unknown"' "$manifest")
+  # The line prints the downloaded manifest's value only where it is a number of seconds.
+  [[ $predicted =~ ^([0-9]+(\.[0-9]+)?|unknown)$ ]] || predicted="(no number of seconds)"
   if [ -f "$legdir/ordinary/wall-seconds" ]; then
     wall=$(< "$legdir/ordinary/wall-seconds")
   fi
@@ -1068,8 +1070,10 @@ judge() {
          elif $t.outcome == "PASS" and $t.complete == true then empty
          else "\($wanted): \($t.outcome), complete \($t.complete): \([$t.reasons[]?, ($t.configurations[]? | .reasons[]?)] | join("; "))" end)
   ' "$verdict")
+  # A requested label is a line of the downloaded part file, and a carriage return in it would end
+  # the ::error:: line, so each reason goes through ci_log_first_line.
   while IFS= read -r reason; do
-    [ -z "$reason" ] || problem "$reason"
+    [ -z "$reason" ] || problem "$(ci_log_first_line <<<"$reason")"
   done <<< "$reasons"
 }
 

@@ -56,8 +56,10 @@ fi
 # `.leg` is the name derived once above, not parsed again here. It is written as `-`
 # when the job is no leg, never as an empty field: a tab is IFS whitespace, so an empty
 # field would be swallowed and `read` would take the next one in its place. `name` stays
-# last, where `read -r` lets it hold the spaces a job name carries.
-jq -r '.[]
+# last, where `read -r` lets it hold the spaces a job name carries. jq's own error quotes the
+# jobs API's text where @tsv refuses a field (a conclusion that is no string), so its standard
+# error goes in a block; its standard output is the file.
+ci_log_guard_stderr jq -r '.[]
   | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
   | [.id, .conclusion, (.leg // "-"), .name] | @tsv' "$jobs" > "$unhappy"
 {
@@ -99,6 +101,11 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     elif [ -n "$absent" ]; then
       text="job $id ($name) ended $conclusion and uploaded no blob report of its groups $absent, so what it ran is unknown"
     fi
+  elif [[ ! $leg =~ ^alone-[a-z][a-z0-9-]*$ ]]; then
+    # An alone leg is alone-<project>, a project name as dispatch-browser-target-rows.ts holds
+    # browser-expected.json's projects to. Any other name came from the jobs API's job name, and
+    # mktemp and cp below would quote it in their own errors, so no report is read for it.
+    text="job $id ($name) ended $conclusion on a leg named neither shard-<n> nor alone-<project>, so no blob report is read as its own"
   elif [ -s "$blobs/report-$leg.zip" ]; then
     reports+=("$blobs/report-$leg.zip")
   else
