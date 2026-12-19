@@ -1,15 +1,26 @@
+import { createHash } from "node:crypto";
+import { connect } from "node:net";
+
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import type * as ApiModule from "./api";
+import { forgetDatabase, forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { restoreRetiredBuildsBlock } from "./build-retirement";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
+import { stackIndex } from "./harness-ports";
+import {
+  dropSnapshots,
+  restoredKeptTables,
+  restoreStatements,
+  snapshotBlock,
+} from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
-import { harnessApplicationName, sql } from "./psql";
+import { harnessApplicationName, sql, sqlHeard } from "./psql";
 import { sqlLiteral } from "./seed";
 
 // The reset accounts for every table of the schema in one of five groups: it empties each table
@@ -377,7 +388,11 @@ const storeDeletes = [
     table: "graph_nodes",
     keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
   },
-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+].map(({ table, keep }) => ({
+  scenario: `NOT (${keep})`,
+  table,
+  rows: `${table} WHERE NOT (${keep})`,
+}));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
 // that value names a place in the event log this reset restarts. The suggestion outcome sweep's
@@ -487,6 +502,32 @@ const kept: Readonly<Record<string, string>> = {
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
 };
+
+/** The tables of `kept`, which e2e/block-state.e2e.ts's first row holds to the classes
+ *  `keptClasses` (e2e/harness-postgres.ts) declares for them. */
+export const keptTables: readonly string[] = Object.keys(kept);
+
+/** The tables a block's snapshot holds (`snapshotBlock`, e2e/harness-postgres.ts), as a query of
+ *  one row each, `rel regclass`, `row_locked boolean` and `scenario text`: every table this reset
+ *  empties, deletes rows from or writes back - its closure (`truncated`), the partitioned tables of
+ *  `rowLocked` (with `row_locked` true, which the restore locks as the reset does), the store's two
+ *  tables and the write-backs (`scopedTables`) - and the tables of `kept` named in `restored`, the
+ *  derived tables whose ordinary triggers do not fire for the restore (`keptClasses`). `scenario`
+ *  is null for a table the snapshot holds whole, and for the store's two tables the rows the reset
+ *  deletes (`storeDeletes`): the rows the migration seeded, which no scenario writes and the reset
+ *  keeps, stay out of the snapshot and the restore, as they stay out of the reset. They were the
+ *  largest table of every restore when the restore wrote them: `graph_tuples`' 925 seeded rows
+ *  took 14 of a 29 ms reload in block-state.e2e.ts (INFRA-8839 B0's run
+ *  bj-20261219t043854-6b48b18f-67d9, each worker's `postgres.log`). */
+export function snapshotSetQuery(restored: readonly string[] = restoredKeptTables): string {
+  return `${truncated()}
+        SELECT rel, false AS row_locked, NULL::text AS scenario FROM truncated
+        UNION SELECT unnest(ARRAY[${rewrites.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[]), false, NULL
+${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::regclass, false, ${sqlLiteral(entry.scenario)}`).join("\n")}
+        UNION SELECT unnest(${recordedTables(rowLocked)}), true, NULL
+        UNION SELECT unnest(${recordedTables(restored)}), false, NULL`;
+}
+
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can
 // close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
@@ -561,24 +602,25 @@ const slowStatementMs = 1000;
 /** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
-// The deletes and inserts share one DO block, so they commit together in one psql request.
-// The vacuum is a separate request after that transaction commits (sql, e2e/psql.ts).
-async function resetDatabaseOnce(): Promise<void> {
-  await sql(
-    `DO $$
+/** A DO block that writes the reset's tables: the reset's own (`resetDatabaseOnce`) and the
+ *  restore of a block's seeded state (`restoreBlock`), which share this start so each part of it
+ *  exists once. It keeps the block's statements out of the server's log after its LOG lines, sets
+ *  `lock_timeout` to 0, discards the session's plans, loads auto_explain where the login may, ends
+ *  each harness backend an earlier row left running, and then takes its locks in the loop the
+ *  comment above `slowStatementMs` tells of: ACCESS EXCLUSIVE with NOWAIT on each table of
+ *  `locked`, ROW EXCLUSIVE on the tables of `rowLocked`, and, when one is held, it lets go of every
+ *  lock, raises a warning that names the table and its holders' pids, and waits for that one table
+ *  alone. `name` begins each line it raises (`reset: …`, `restore: …`). `parts.declare` adds its
+ *  variables; `parts.prelude` runs before the locks and must set `locked`; `parts.body` runs once
+ *  every lock is held, with `phase_start` reset. */
+export function exclusiveBlock(
+  name: "reset" | "restore",
+  parts: { readonly declare: string; readonly prelude: string; readonly body: string }
+): string {
+  return `DO $$
       DECLARE
-        targets regclass[];
         locked regclass[];
         target regclass;
-        logging regclass[];
-        refilled boolean;
-        emptied regclass[] := '{}';
-        passes int := 0;
-        deletes text[];
-        sequence_name text;
-        holds_rows boolean;
-        held bigint;
-        counts text[] := '{}';
         contended regclass;
         contended_mode text;
         lock_mode text;
@@ -587,9 +629,9 @@ async function resetDatabaseOnce(): Promise<void> {
         other int;
         ended int[] := '{}';
         tries int := 0;
-        restarted int := 0;
         reset_start timestamptz := clock_timestamp();
         phase_start timestamptz := clock_timestamp();
+        ${parts.declare}
       BEGIN
         -- No copy of this block after each of its LOG lines (the comment above this function).
         -- set_config's third argument makes the setting this transaction's alone, and the block
@@ -611,7 +653,7 @@ async function resetDatabaseOnce(): Promise<void> {
           PERFORM set_config('auto_explain.log_analyze', 'on', true);
           PERFORM set_config('auto_explain.log_triggers', 'on', true);
         EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
-          RAISE LOG 'reset: no statement plans: %', SQLERRM;
+          RAISE LOG '${name}: no statement plans: %', SQLERRM;
         END;
         -- The backends an earlier row left running (the comment above this function).
         SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
@@ -625,22 +667,13 @@ async function resetDatabaseOnce(): Promise<void> {
             END IF;
           EXCEPTION WHEN insufficient_privilege THEN
             -- Another login's backend under this name: the lock loop names it if it holds a table.
-            RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
+            RAISE WARNING '${name}: may not end the backend %: %', other, SQLERRM;
           END;
         END LOOP;
         IF cardinality(ended) > 0 THEN
-          RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
+          RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The closure the deletes below reach (truncated, above this function).
-        ${truncated()}
-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two, and every
-        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
-        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
-        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
-        -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        ${parts.prelude}
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -674,13 +707,44 @@ async function resetDatabaseOnce(): Promise<void> {
             FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
             WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
-          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
+          RAISE WARNING '${name}: waiting for % to lock it; held by: %', contended,
             coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
-        -- The deletes below empty the tables of rowLocked as they empty the closure's.
-        targets := targets || ${recordedTables(rowLocked)};
-        RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
+        RAISE LOG '${name}: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
+${parts.body}
+      END
+    $$`;
+}
+
+// The deletes and inserts share one DO block, so they commit together in one psql request.
+// The vacuum is a separate request after that transaction commits (sql, e2e/psql.ts).
+async function resetDatabaseOnce(): Promise<void> {
+  await sql(
+    exclusiveBlock("reset", {
+      declare: `targets regclass[];
+        logging regclass[];
+        refilled boolean;
+        emptied regclass[] := '{}';
+        passes int := 0;
+        deletes text[];
+        sequence_name text;
+        holds_rows boolean;
+        held bigint;
+        counts text[] := '{}';
+        restarted int := 0;`,
+      prelude: `-- The closure the deletes below reach (truncated, above this function).
+        ${truncated()}
+        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
+        -- Every table this block empties, which is the closure plus the store's own two, and every
+        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
+        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
+        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
+        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
+        -- (rowLocked, above this function, says why).
+        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];`,
+      body: `        -- The deletes below empty the tables of rowLocked as they empty the closure's.
+        targets := targets || ${recordedTables(rowLocked)};
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
@@ -793,9 +857,8 @@ ${rewrites
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)
         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
-          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
-      END
-    $$`,
+          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
+    }),
     `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
   );
 }
@@ -835,19 +898,283 @@ export async function resetDatabase(): Promise<void> {
   }
   const resets = await Promise.allSettled([
     measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
-    measured("reset-fakes", async () => {
-      const fakes = await Promise.allSettled([
-        resetFakeEnvoy(),
-        resetFakeBroker(),
-        resetFakeGithub(),
-        resetFakeEmbedder(),
-        resetFakeModel(),
-      ]);
-      for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
-    }),
+    measured("reset-fakes", resetFakes),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();
+}
+
+/** Clears every fake service a row can write to: the fake Envoy, the fake broker, the fake
+ *  GitHub, the fake embedder and the fake model (`resetDatabase` says why each). They settle
+ *  together, so one failing still lets the others finish. */
+async function resetFakes(): Promise<void> {
+  const fakes = await Promise.allSettled([
+    resetFakeEnvoy(),
+    resetFakeBroker(),
+    resetFakeGithub(),
+    resetFakeEmbedder(),
+    resetFakeModel(),
+  ]);
+  for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
+}
+
+/** The harness's product API, which a block's seed writes through: e2e/api.ts. */
+export type Api = typeof ApiModule;
+
+/** The ids a block's seed made, which each row of the block reads: a plain object, copied for each
+ *  row, so a row that changes its copy changes no other row's. */
+export type SeededIds = Readonly<Record<string, unknown>>;
+
+/** One state a describe block's rows share. `name` and `params` are its key: two seeds with the
+ *  same name and parameters are one state, and the same name with other parameters another. The
+ *  key is never the source text of `run`, which can change while the state it makes does not and
+ *  stay while that state changes.
+ *
+ *  `run` writes the state through the product API and returns the ids the rows read. What it
+ *  writes to the database is what each row gets a copy of; what it writes to a fake service is
+ *  cleared before each row, as the reset clears it, so `fakes` writes that again, after each
+ *  row's reset of the fake services, from the ids `run` returned. */
+export interface BlockSeed<Ids extends SeededIds = SeededIds> {
+  readonly name: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly run: (api: Api, params: Readonly<Record<string, unknown>>) => Promise<Ids>;
+  fakes?(ids: Ids): Promise<void>;
+}
+
+/** What a block's seeded state needs of the harness: the steps `blockStates` takes, named so a
+ *  test can stand each one up without a stack (e2e/__tests__/block-state.test.ts). */
+export interface BlockStateHarness {
+  /** The states the run seeded once, each a snapshot schema of the stack's database by the ids its
+   *  seed returned (e2e/run-block-states.ts), which the run gives once its stack holds each
+   *  (`runBlockStates`); undefined where the run seeds none. */
+  readonly adopted?: () => Promise<ReadonlyMap<string, SeededIds>>;
+  readonly api: Api;
+  /** Empties the database and the fake services before a seed: `resetDatabase`. */
+  readonly reset: () => Promise<void>;
+  /** Closes every live document and finishes the settlements in flight, so none writes the tables
+   *  while the snapshot is copied or the restore puts them back. */
+  readonly quiesce: () => Promise<unknown>;
+  /** Copies the snapshot set into the schema (`snapshotBlock`, e2e/harness-postgres.ts). */
+  readonly snapshot: (schema: string) => Promise<void>;
+  /** Puts the snapshot set back from the schema, in place (`restoreBlock`). */
+  readonly restore: (schema: string) => Promise<void>;
+  /** Every server process forgets what it kept from the database (`forgetDatabase`, e2e/api.ts). */
+  readonly forget: () => Promise<unknown>;
+  /** Clears the fake services and the logins the harness holds after a restore. */
+  readonly afterRestore: () => Promise<void>;
+  /** Drops the snapshot schemas the worker made (`dropSnapshots`, e2e/harness-postgres.ts). */
+  readonly drop: (schemas: readonly string[]) => Promise<void>;
+  /** Runs `body` as a step of the row's report (Playwright's `test.step`): `lane-cost.ts` counts
+   *  the requests of the step titled `blockState seed …` once, as the block's seed, and those of a
+   *  step titled `blockState restore …` as the block's restore cost. Each part of a restore is a
+   *  step of its own inside that step (`quiesce`, `restore`, `forget`, `fakes`), so the report
+   *  times each; the restore's own parts (locks, delete, reload, sequences) are its LOG lines in
+   *  the stack's `postgres.log` (`restoreStatements`, e2e/harness-postgres.ts). */
+  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
+}
+
+/** The worker's seeded states: `state(seed)` gives a row its block's state, seeding it first in
+ *  the worker's first row of the block; `dispose()` drops every snapshot the worker made. */
+export interface BlockStates {
+  state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids>;
+  dispose(): Promise<void>;
+}
+
+/** A seed's key: the schema of its snapshot, from a hash of the name and the parameters with their
+ *  keys in order, and the words a step's title names it by. */
+export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
+  schema: string;
+  title: string;
+} {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([key, entry]) => [key, ordered(entry)])
+          )
+        : value;
+  const hash = createHash("sha256")
+    .update(JSON.stringify([seed.name, ordered(seed.params)]))
+    .digest("hex")
+    .slice(0, 16);
+  return { schema: `e2e_block_${hash}`, title: `${seed.name} ${hash}` };
+}
+
+/** `ids` as a plain object of its own, refused where it is not one: a row's copy of what its seed
+ *  returned. */
+function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
+  const copy = JSON.parse(JSON.stringify(ids)) as Ids;
+  if (JSON.stringify(copy) !== JSON.stringify(ids) || Array.isArray(copy) || copy === null) {
+    throw new Error(
+      `The seed ${JSON.stringify(seed.name)} returned ids that are not a plain object of ` +
+        "strings, numbers, booleans, arrays and plain objects, so no row can be given a copy."
+    );
+  }
+  return copy;
+}
+
+/**
+ * One seeded state for each describe block, restored in place for each row. For the worker's first
+ * row of a block: the reset, as every row has today; the seed, through the product API; the ids
+ * recorded; then the documents quiesced and the snapshot set copied into the block's schema of the
+ * worker's own database (`snapshotBlock`, e2e/harness-postgres.ts). That row takes the database as
+ * the seed left it, with the fake services as the seed wrote them. For each later row of the block:
+ * the documents quiesced, as the reset quiesces them; the snapshot set put back in place
+ * (`restoreBlock`); every server process told to forget what it kept from the database
+ * (`forgetDatabase`), since the restore puts back the same ids, timestamps and sequence values;
+ * then the fake services and the harness's logins cleared, as the reset clears them, the seed's own
+ * writes to them put back (`BlockSeed.fakes`), and the row given a copy of the recorded ids. No
+ * database is swapped under the server, so it keeps its pools and their connections.
+ *
+ * A state the run seeded (`adopted`, e2e/run-block-states.ts) is already a snapshot schema of the
+ * worker's database, so every row of its block, the first included, restores it, and the worker
+ * drops none of those schemas: a worker that replaces one a failed row ended restores them too.
+ *
+ * Each row still opens its own browser contexts and pages: what the block shares is the seeded
+ * data in the database, never a page.
+ */
+export function blockStates(harness: BlockStateHarness): BlockStates {
+  const seeded = new Map<string, SeededIds>();
+  // The schemas this worker made, which it drops when it ends.
+  const made = new Set<string>();
+  // The states the run seeded, once the worker's first row of a block has waited for them.
+  let run: ReadonlyMap<string, SeededIds> | undefined;
+  return {
+    async state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids> {
+      const { schema, title } = blockKey(seed);
+      // The worker's first row of a block waits here, in its seed phase, for the run to leave its
+      // stack with each state it seeds: the workers start beside the seeds.
+      if (run === undefined && harness.adopted !== undefined) {
+        run = await harness.step("blockState wait for the run's states", harness.adopted);
+      }
+      const adopted = run?.get(schema);
+      if (!seeded.has(schema) && adopted !== undefined) seeded.set(schema, adopted);
+      if (!seeded.has(schema)) {
+        await harness.step(`blockState seed ${title}`, async () => {
+          await harness.reset();
+          const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
+          await harness.step("quiesce", harness.quiesce);
+          await harness.step("snapshot", () => harness.snapshot(schema));
+          made.add(schema);
+          seeded.set(schema, ids);
+          // The fakes as every row of the block reads them, after the snapshot as after a restore.
+          await harness.step("fakes", async () => seed.fakes?.(ids));
+        });
+        return plainCopy(seed, seeded.get(schema) as Ids);
+      }
+      const ids = seeded.get(schema) as Ids;
+      await harness.step(`blockState restore ${title}`, async () => {
+        await harness.step("quiesce", harness.quiesce);
+        await harness.step("restore", () => harness.restore(schema));
+        await harness.step("forget", harness.forget);
+        await harness.step("fakes", async () => {
+          await harness.afterRestore();
+          await seed.fakes?.(ids);
+        });
+      });
+      return plainCopy(seed, ids);
+    },
+    async dispose(): Promise<void> {
+      seeded.clear();
+      const schemas = [...made];
+      made.clear();
+      await harness.drop(schemas);
+    },
+  };
+}
+
+/** Puts the snapshot set back from the snapshot schema `schema` in place (`snapshotBlock`,
+ *  e2e/harness-postgres.ts), in one transaction of this process's psql session: the reset's own
+ *  start (`exclusiveBlock`), which ends the harness backends an earlier row left running, sets
+ *  `lock_timeout` to 0, discards the session's plans and takes the locks of every table it writes,
+ *  waiting for each holder with a warning that names the table and the holder's pid; then the
+ *  restore's own steps (`restoreStatements`). Each server transaction that holds a lock on one of
+ *  those tables, to read or to write, ends before the restore goes on, and none gets one until the
+ *  restore commits, so each is wholly before it or wholly after it. The restore records nothing
+ *  after its commit, so no write that commits after it becomes the next restore's starting point.
+ *  `heard` is given each warning as it is raised (`sqlHeard`, e2e/psql.ts). */
+export async function restoreBlock(schema: string, heard?: (line: string) => void): Promise<void> {
+  const parts = restoreStatements(schema, elapsedMs);
+  await sqlHeard(
+    heard,
+    exclusiveBlock("restore", {
+      ...parts,
+      body: `${parts.body}
+        RAISE LOG 'restore: the block % ms',
+          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
+    })
+  );
+}
+
+/** The worker's real harness for `blockStates`: its stack's database and server, `step` being
+ *  the row's `test.step`. */
+export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
+  return blockStates({
+    adopted: process.env[blockStatesVariable] ? runBlockStates : undefined,
+    afterRestore: async () => {
+      await measured("reset-fakes", resetFakes);
+      forgetSessions();
+    },
+    api,
+    drop: dropSnapshots,
+    forget: forgetDatabase,
+    quiesce: quiesceDocuments,
+    reset: resetDatabase,
+    restore: (schema) => restoreBlock(schema),
+    snapshot: (schema) => snapshotBlock(schema, snapshotSetQuery()),
+    step,
+  });
+}
+
+/** Where `e2e/run-block-states.ts` answers the workers, `<host>:<port>`: it answers a worker that
+ *  writes its stack's index and a line break with one line of JSON, `RunStatesAnswer`, once that
+ *  stack holds a copy of each state the run seeds. Unset, or empty, where the run seeds none, as in
+ *  a run whose stacks' Postgres binaries this side lacks, and in a stack's seeding process. */
+export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
+
+/** The run's answer to a worker (`blockStatesVariable`): each state it seeded, by its template's
+ *  name, with the ids its seed returned; or why the worker's stack holds none of them. */
+export type RunStatesAnswer =
+  | { readonly states: Readonly<Record<string, SeededIds>> }
+  | { readonly error: string };
+
+let runStates: Promise<ReadonlyMap<string, SeededIds>> | undefined;
+
+/** The states the run seeded once (`blockStatesVariable`), asked for once in this worker: it waits
+ *  until the run has left the worker's stack, with a copy of each state, and refuses with the run's
+ *  own failure where the seeding failed. None where the run seeds none. */
+export function runBlockStates(): Promise<ReadonlyMap<string, SeededIds>> {
+  const address = process.env[blockStatesVariable] ?? "";
+  if (address === "") return Promise.resolve(new Map());
+  runStates ??= askRunStates(address, stackIndex());
+  return runStates;
+}
+
+/** Asks the run at `address` (`blockStatesVariable`) for the states of stack `stack`, and waits for
+ *  its answer. */
+export async function askRunStates(
+  address: string,
+  stack: number
+): Promise<ReadonlyMap<string, SeededIds>> {
+  const at = /^(.+):([0-9]+)$/u.exec(address);
+  if (at === null) throw new Error(`${blockStatesVariable} must be <host>:<port>, not ${address}`);
+  const refusal = `The run's block states could not be asked for at ${address} for stack ${stack}`;
+  let text = "";
+  try {
+    const socket = connect({ host: at[1], port: Number(at[2]) });
+    socket.setEncoding("utf8");
+    socket.write(`${stack}\n`);
+    for await (const chunk of socket) text += chunk;
+  } catch (error) {
+    throw new Error(`${refusal}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (text.trim() === "") throw new Error(`${refusal}: the run closed the connection unanswered`);
+  const answer = JSON.parse(text) as RunStatesAnswer;
+  if ("error" in answer) throw new Error(`The run's block states failed: ${answer.error}`);
+  return new Map(Object.entries(answer.states));
 }
 
 /**

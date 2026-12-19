@@ -21,7 +21,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
-import { harnessPorts } from "./harness-ports";
+import { harnessPorts, stackIndex } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -161,7 +161,49 @@ interface CachedSession {
   atGenerationZero: boolean;
 }
 
+/** Whether `cookie` names generation 0. Its value is `2.<base64url email>.<generation>.<expiry>.<mac>`
+ *  (auth.sessionPayload), whose generation strconv.FormatInt writes, so "0" is the only spelling
+ *  of the generation the reset puts back. */
+function namesGenerationZero(cookie: Cookie): boolean {
+  return cookie.value.split(".")[2] === "0";
+}
+
+/** `login`'s session cookie, minted at the dev sign-in route of the server `base` names, with
+ *  `headers` on the request (a pin to one process, `pinnedTo`). */
+export async function mintSessionCookie(
+  login: string,
+  base: string,
+  headers: Readonly<Record<string, string>> = {}
+): Promise<Cookie> {
+  const mint = new URL(devSignInPath(login), base);
+  const response = await fetch(mint, { headers, redirect: "manual" });
+  const cookie = sessionCookieOf(response, mint);
+  if (response.status !== 302 || cookie === undefined) {
+    throw devSignInError(login, response.status, await response.text());
+  }
+  return cookie;
+}
+
+/** What e2e/global-setup.ts writes for the workers: for each stack of the manifest
+ *  (`stacksVariable`, e2e/harness-ports.ts), by its index there, the session cookie of each of
+ *  `resetLogins` that it minted on that stack before the first row. A worker's first row then
+ *  signs in with a kept cookie, as its later rows do, and no row mints one. */
+export const sessionCookiesVariable = "DISPATCH_E2E_SESSION_COOKIES";
+
 const sessionCookies = new Map<string, CachedSession>();
+{
+  const handed = process.env[sessionCookiesVariable] ?? "";
+  const cookies: Readonly<Record<string, Cookie>> =
+    handed === "" ? {} : ((JSON.parse(handed) as Record<string, Cookie>[])[stackIndex()] ?? {});
+  for (const [login, cookie] of Object.entries(cookies)) {
+    // The key `sessionCookie` gives a call pinned to no process.
+    sessionCookies.set(` ${login}`, {
+      atGenerationZero: namesGenerationZero(cookie),
+      cookie: Promise.resolve(cookie),
+      login,
+    });
+  }
+}
 
 /** The session cookie the server issues `login` at its dev sign-in route, minted once per
  *  spelling of a login and process asked, and kept until something revokes it: the generation
@@ -176,23 +218,14 @@ export function sessionCookie(login: string, target?: DispatchProcess): Promise<
   if (cached !== undefined) {
     return cached.cookie;
   }
-  const mint = new URL(devSignInPath(login), baseUrl);
   const session: CachedSession = {
     atGenerationZero: false,
-    cookie: fetch(mint, {
-      headers: target === undefined ? {} : pinnedTo(target),
-      redirect: "manual",
-    }).then(async (response) => {
-      const cookie = sessionCookieOf(response, mint);
-      if (response.status !== 302 || cookie === undefined) {
-        throw devSignInError(login, response.status, await response.text());
+    cookie: mintSessionCookie(login, baseUrl, target === undefined ? {} : pinnedTo(target)).then(
+      (cookie) => {
+        session.atGenerationZero = namesGenerationZero(cookie);
+        return cookie;
       }
-      // The cookie's value is `2.<base64url email>.<generation>.<expiry>.<mac>`
-      // (auth.sessionPayload), whose generation strconv.FormatInt writes, so "0" is the only
-      // spelling of the generation the reset puts back.
-      session.atGenerationZero = cookie.value.split(".")[2] === "0";
-      return cookie;
-    }),
+    ),
     login,
   };
   sessionCookies.set(key, session);
@@ -1490,6 +1523,13 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
  */
 export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+/** Makes every server process forget the answers it kept from the database, keyed by its ids and
+ *  counts, which a block's restore writes back in place (`blockStates`, e2e/reset.ts); each keeps
+ *  its pools and their connections. Test-only, as `quiesceDocuments` is. */
+export function forgetDatabase(options: ApiOptions = {}) {
+  return post("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
 }
 
 /**

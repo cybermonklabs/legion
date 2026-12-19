@@ -8968,6 +8968,65 @@ func TestEveryTestHookActsOnBothProcesses(t *testing.T) {
 		"the live socket A held after the disconnect hook answered with B killed")
 }
 
+// The forget hook (POST /api/v1/database/_test/forget), called on A, makes B read again from the
+// database an answer B kept before it, and leaves every connection of both processes as it was.
+// The browser harness calls it after each restore of a block's seeded rows in place
+// (e2e/reset.ts), which keeps the server's database and its pools. B keeps an issue's activity
+// feed under an ETag of the issue's created_at, its last_seq and the query alone (eventFeedETag),
+// so the events' times rewritten behind the server move none of those: B's next read is still the
+// kept bytes, the control that shows the check after the hook can fail, and its read after the
+// hook shows the rewrite. The connections are read on one connection of the test's own, held for
+// both reads, so the reader is the same backend each time.
+func TestTheForgetHookReadsAgainOnBothProcessesAndKeepsTheirConnections(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startHookPair(t)
+	ctx := context.Background()
+	project := uniqueProjectKey(t, "FGT")
+	pair.a.createProject(t, project, "Forget")
+	key, _ := pair.a.createIssueIn(t, project, "Kept feed", "before")
+	feed := "/api/v1/issues/" + key + "/events"
+	kept := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if again := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); again != kept {
+		t.Fatalf("B's feed of %s changed between two reads before any rewrite, so the kept answer cannot be told apart:\n%s\n%s", key, kept, again)
+	}
+	const rewritten = "2001-02-03T04:05:06"
+	if moved, err := pair.database.Pool.Exec(ctx, `update events set created_at = $2::timestamptz where issue_key = $1`, key, rewritten+"Z"); err != nil || moved.RowsAffected() == 0 {
+		t.Fatalf("rewrite the times of %s's events: %v (%d rows)", key, err, moved.RowsAffected())
+	}
+	if control := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); control != kept {
+		t.Fatalf("before the hook, B answered %s from the database, not from the bytes it kept, so the hook's effect cannot show:\n%s", feed, control)
+	}
+	reader, err := pair.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	backends := func(when string) string {
+		t.Helper()
+		var listed string
+		if err := reader.QueryRow(ctx, `select coalesce(string_agg(pid::text || '@' || backend_start::text, ',' order by pid), '')
+			from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`).Scan(&listed); err != nil {
+			t.Fatalf("list the backends %s: %v", when, err)
+		}
+		if listed == "" {
+			t.Fatalf("no backend of either process is on the database %s, so a count of them shows nothing", when)
+		}
+		return listed
+	}
+	// A first call, so the pools hold what the hook's own fan-out takes before the count.
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	kept = string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if !strings.Contains(kept, rewritten) {
+		t.Fatalf("after the forget hook was called on A, B still answered %s without the rewritten times %s:\n%s", feed, rewritten, kept)
+	}
+	before := backends("before the hook")
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	if after := backends("after the hook"); after != before {
+		t.Fatalf("the forget hook changed the processes' connections:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // ───── two dashboard builds ─────────────────────────────────────────────────
 
 // dashboardBuild is a web dist a test wrote: its directory and every file below its assets

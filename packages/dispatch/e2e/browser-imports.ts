@@ -67,6 +67,12 @@ export function dependencies(source: string, path: string): string[] {
     }
     return false;
   }
+  function insideFunction(node: TypeScript.Node, name: string): boolean {
+    for (let child: TypeScript.Node | undefined = node.parent; child; child = child.parent) {
+      if (ts.isFunctionDeclaration(child) && child.name?.text === name) return true;
+    }
+    return false;
+  }
   function addCall(node: TypeScript.CallExpression): void {
     const argument = node.arguments[0];
     if (
@@ -80,6 +86,15 @@ export function dependencies(source: string, path: string): string[] {
     // its import() loads a module the served page offers, which every group declares as the
     // web build. Nothing in this process reads such a path.
     if (argument && runsInBrowser(node)) return;
+    // e2e/run-block-states.ts's `importRunSeeds` imports the `<name>.seeds.ts` beside a spec the
+    // run's command line names, which that spec imports itself, so the module is in the closure
+    // of every group that holds the spec, and in no other group's run.
+    if (
+      argument &&
+      path.endsWith("/e2e/run-block-states.ts") &&
+      insideFunction(node, "importRunSeeds")
+    )
+      return;
     const where = file.getLineAndCharacterOfPosition(node.getStart(file));
     throw new Error(
       `${path}:${where.line + 1}: unaccounted dynamic module path: ${node.getText(file)}`

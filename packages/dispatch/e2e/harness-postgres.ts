@@ -46,7 +46,7 @@ import { promisify } from "node:util";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { ownSession, sql, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -626,4 +626,438 @@ export function stackPostgres(options: {
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
   if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
   return undefined;
+}
+
+// ───── A block's seeded state, restored in place ─────────────────────────────────────────────
+//
+// One seeded state for each block (`blockStates`, e2e/reset.ts). The worker's first row of a block
+// seeds it through the product API, and then this file copies the tables the state lives in into a
+// schema of the worker's own database (`snapshotBlock`). Each later row of the block puts those
+// tables back in place from that schema (`restoreStatements`), in the stack's own database: no
+// database is swapped under the server, so its pools, its connections with their prepared
+// statements and plans, and the database's buffers stay warm from row to row. A design that copied
+// a database for each row (cybermonklabs/legion#10342 at 6897e630) opened 1,444 request connections
+// for whole-text-input against 119 at its base, each planning its statements cold (INFRA-8839's
+// B0db, worker DbAfterRestore).
+//
+// The restore runs under `session_replication_role = replica`, which the harness may set: it signs
+// in to every stack as the `postgres` superuser (`initdb -U postgres` and `socketUrl("postgres",
+// …)` above, and the image's own `postgres` user). In that role no foreign-key trigger and no
+// ordinary trigger fires for the restore's writes, so the cycle of `comments.ask_id` to `asks` and
+// `asks.handed_back_reply_id` to `comments` needs no table order, and no insert trigger writes a row
+// before its table's snapshot loads. A trigger whose `tgenabled` is `A` (`ENABLE ALWAYS`) or `R`
+// still fires, which `keptTableClasses` accounts for.
+
+/** How the restore of a block's state treats a table of `kept` (e2e/reset.ts):
+ *  - `restored`: an ordinary trigger of a table of the snapshot set writes it, and that trigger
+ *    does not fire for the restore's writes, so the snapshot holds it and the restore puts it back
+ *    with its sources;
+ *  - `fires`: only `ENABLE ALWAYS` or `ENABLE REPLICA` triggers of the set write it, so the
+ *    restore's own writes keep it right; it stays out of the snapshot;
+ *  - `server`: no trigger of the set writes it. The server's processes, its boot or a migration
+ *    write it, and it stays out of the snapshot, as it stays across a reset. */
+export type KeptClass = "restored" | "fires" | "server";
+
+/** The class of each table of `kept` (e2e/reset.ts). e2e/block-state.e2e.ts's first row reads the
+ *  catalog's (`keptTableClasses`) and fails on any difference, and on a kept table with no class
+ *  here. The `restored` six, at `main` 08b377c8: the coverage counts and deltas, which the
+ *  ordinary counting triggers of migration 20261124011834_search_coverage_counts keep (its lines
+ *  58 to 61 and 425 to 507), and which go back together because the coverage route answers the
+ *  counts plus the deltas not yet folded; and the four question-map revisions, which plain row
+ *  triggers of migration 20261203165018_question_map_revisions bump (its lines 55 to 62 and 299 to
+ *  532). The `fires` two: the comment lists' marks, which the five `ENABLE ALWAYS` triggers of
+ *  migration 20261213074229_comment_list_marks write (its lines 126 to 128 and 166 to 167). */
+export const keptClasses: Readonly<Record<string, KeptClass>> = {
+  access_events_scrubbed: "server",
+  block_index_event_cursors: "server",
+  ci_reconcile_passes: "server",
+  comment_list_marks: "fires",
+  comment_watermarks: "fires",
+  dashboard_assets: "server",
+  dashboard_build_assets: "server",
+  dashboard_builds: "server",
+  document_search_backfill: "server",
+  duty_holds: "server",
+  duty_passes: "server",
+  embedder_active: "server",
+  embeddings_project_key_backfill: "server",
+  embeddings_rate_limit: "server",
+  issue_resolved_fill: "server",
+  issue_sessions_fill: "server",
+  meaning_vectors_fill: "server",
+  outbox_kept_expiry_cursor: "server",
+  owner_lock_legacy_mark: "server",
+  parent_status_fix: "server",
+  priority_members_fields_fill: "server",
+  priority_members_fill: "server",
+  priority_members_order_fill: "server",
+  question_document_revisions: "restored",
+  question_owner_revisions: "restored",
+  question_project_revisions: "restored",
+  question_version_revisions: "restored",
+  schema_migrations: "server",
+  search_coverage_counts: "restored",
+  search_coverage_deltas: "restored",
+  search_coverage_filled: "server",
+  search_items_fill: "server",
+  server_build_announcements: "server",
+  server_process_excerpts_owed_by_document: "server",
+  server_process_keyword_spec_vectors: "server",
+  server_process_mergeable_barriers: "server",
+  server_processes: "server",
+  session_projects_filled: "server",
+  session_titles_backfill: "server",
+  text_tree_builds: "server",
+  text_tree_rebuild: "server",
+  text_trees: "server",
+  word_records_cursor: "server",
+};
+
+/** The tables of `kept` the snapshot holds and the restore puts back (`keptClasses`). */
+export const restoredKeptTables = Object.entries(keptClasses)
+  .filter(([, kind]) => kind === "restored")
+  .map(([table]) => table);
+
+/** What `keptTableClasses` read from the catalog. */
+export interface KeptClassReading {
+  /** Each table that a trigger of the snapshot set writes, with the `tgenabled` of each such
+   *  trigger (`O`, `A`, `R` or `D`) and the triggers by `<table>.<trigger>:<tgenabled>`. */
+  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
+  /** The tables of the snapshot set, by name. */
+  readonly members: ReadonlySet<string>;
+}
+
+/** Reads from the catalog which tables the triggers of the snapshot set write: the set is the
+ *  rows `setQuery` answers (`snapshotSetQuery`, e2e/reset.ts), one `rel regclass` each. For each
+ *  trigger of a table of the set that is not internal (`pg_trigger.tgisinternal` false), the tables
+ *  its function writes are the names after `insert into`, `update` and `delete from` in its
+ *  `pg_proc.prosrc`, with or without `public.`, and in the body of each function of `public` that
+ *  the body calls, followed until no new function is found. Postgres records no dependency on what
+ *  a PL/pgSQL body writes, so the function's text is the catalog's only record of it. A word after
+ *  `update` that names no table, such as `set` of `do update set`, matches no table and is left
+ *  out by the caller. */
+export async function keptTableClasses(setQuery: string): Promise<KeptClassReading> {
+  const written = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      triggers AS (
+        SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
+               t.tgenabled::text AS enabled, t.tgfoid AS fn
+          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)),
+      reached(trigger, fn) AS (
+        SELECT trigger, fn FROM triggers
+        UNION
+        SELECT r.trigger, p.oid FROM reached r
+          JOIN pg_proc body ON body.oid = r.fn
+          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace AND p.oid <> body.oid
+            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\(')),
+      writes AS (
+        SELECT DISTINCT r.trigger, lower(m[1]) AS table_name
+          FROM reached r JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc,
+            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m)
+    SELECT w.table_name || '|' || string_agg(DISTINCT t.enabled, '' ORDER BY t.enabled) || '|' ||
+           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || t.enabled, ' ')
+      FROM writes w JOIN triggers t USING (trigger)
+      GROUP BY w.table_name ORDER BY w.table_name`
+  );
+  const members = await sql(
+    `SELECT c.relname FROM (SELECT DISTINCT rel FROM (${setQuery}) member) m
+       JOIN pg_class c ON c.oid = m.rel ORDER BY c.relname`
+  );
+  return {
+    members: new Set(members.split("\n").filter((name) => name !== "")),
+    written: new Map(
+      written
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [table = "", enabled = "", by = ""] = line.split("|");
+          return [table, { by, enabled }];
+        })
+    ),
+  };
+}
+
+/** A block's snapshot schema: `e2e_block_` and the block's hash (`blockKey`, e2e/reset.ts). */
+const snapshotSchemaName = /^e2e_block_[0-9a-f]{16}$/;
+
+/** `schema`, refused unless it is a block's snapshot schema, so no other text is written into SQL. */
+function snapshotSchema(schema: string): string {
+  if (!snapshotSchemaName.test(schema)) {
+    throw new Error(
+      `${JSON.stringify(schema)} is not a block's snapshot schema (e2e_block_<hash>)`
+    );
+  }
+  return schema;
+}
+
+/** Copies the tables of the snapshot set (`setQuery`'s rows, `snapshotSetQuery` of e2e/reset.ts)
+ *  into the schema `schema` of this worker's database, dropping one of that name first, as a
+ *  worker a failed row replaced may have left it. The copy is one `REPEATABLE READ` transaction, so
+ *  every table is copied as of one moment: a background pass that commits during the copy is in it
+ *  whole or not at all, such as the coverage fold, which moves items from `search_coverage_deltas`
+ *  to `search_coverage_counts` in one transaction (`embedqueue/counts.go`, lines 24 to 36). Its
+ *  table `e2e_tables` lists each table of the set: its name, its copy where it holds rows, its
+ *  stored columns (`pg_attribute` with `attnum > 0`, not `attisdropped`, and `attgenerated = ''`),
+ *  whether it has an identity column (`attidentity` `a` or `d`), whether the reset locks it ROW
+ *  EXCLUSIVE (`row_locked`), and how many rows it holds. Its table `e2e_sequences` holds the
+ *  `last_value` and `is_called` of each sequence a table of the set owns, identity sequences
+ *  included. It holds no mark of any table, since the restore writes every table of the set. */
+export async function snapshotBlock(schema: string, setQuery: string): Promise<void> {
+  const at = snapshotSchema(schema);
+  await sql(
+    "BEGIN ISOLATION LEVEL REPEATABLE READ",
+    `DO $$
+      DECLARE
+        -- Not \`entry\`, which names a row source of the set's own SQL (\`restoreStatements\`).
+        snap record;
+        position int := 0;
+        held bigint;
+        sequence_name regclass;
+        last bigint;
+        called boolean;
+      BEGIN
+        EXECUTE 'DROP SCHEMA IF EXISTS ${at} CASCADE';
+        EXECUTE 'CREATE SCHEMA ${at}';
+        CREATE TABLE ${at}.e2e_tables (
+          ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
+          row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
+          rows bigint NOT NULL, scenario text NOT NULL);
+        CREATE TABLE ${at}.e2e_sequences (
+          seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
+        FOR snap IN
+          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
+                 coalesce(max(member.scenario), 'true') AS scenario
+            FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
+            GROUP BY member.rel, c.relname ORDER BY c.relname
+        LOOP
+          position := position + 1;
+          EXECUTE format('SELECT count(*) FROM %s WHERE %s', snap.rel, snap.scenario) INTO held;
+          IF held > 0 THEN
+            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s WHERE %s', '${at}', snap.name,
+              snap.rel, snap.scenario);
+          END IF;
+          INSERT INTO ${at}.e2e_tables
+            SELECT position, snap.rel::text, snap.name,
+                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
+                   snap.row_locked,
+                   string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
+                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
+              FROM pg_attribute a
+              WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
+                AND a.attgenerated = '';
+        END LOOP;
+        -- The sequences the set's own columns own (pg_depend's 'a' for a serial, 'i' for an
+        -- identity column), as the reset restarts them.
+        FOR sequence_name IN
+          SELECT DISTINCT s.oid::regclass
+            FROM pg_class s
+            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+            WHERE s.relkind = 'S'
+              AND d.refobjid IN (SELECT rel::regclass::oid FROM ${at}.e2e_tables)
+        LOOP
+          EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name) INTO last, called;
+          INSERT INTO ${at}.e2e_sequences VALUES (sequence_name::text, last, called);
+        END LOOP;
+      END
+    $$`,
+    "COMMIT"
+  );
+}
+
+/** The parts of the restore of `schema` (`snapshotBlock`) that run inside the reset's own start
+ *  (`exclusiveBlock`, e2e/reset.ts), which ends the backends an earlier row left, takes the locks
+ *  and raises the warnings: `declare`, its variables; `prelude`, what runs before the locks; and
+ *  `body`, what runs once every lock is held. `elapsed` is the block's SQL for the milliseconds
+ *  since `phase_start`, which each part's LOG line reports and then resets.
+ *
+ *  Step 1, the prelude: `session_replication_role = replica` for the transaction (the comment at
+ *  the head of this part of the file), and the tables to lock: every table of the set but those
+ *  the reset locks ROW EXCLUSIVE, which its start locks itself.
+ *  Step 3: `DELETE` every row of every table of the set, whether or not a row changed it, because
+ *  no cheap reading of a table tells whether it changed. A table's row count and the newest
+ *  transaction that wrote one of its rows miss a write: a transaction takes its id when it first
+ *  writes, not when it commits (https://www.postgresql.org/docs/18/transaction-id.html), so one
+ *  that took its id before the last restore and then changes a row in place leaves both as they
+ *  were. The readings that do not miss it cost more than the rewrite: for foot-sweep's state, this
+ *  restore took a median of 57 to 64 ms; one that compared every row of every table with its copy
+ *  and wrote only the rows that differ took 95 ms (cybermonklabs/legion#10342 at c0af8772); and one
+ *  that compared only the tables whose row versions, by `xmin` and count, changed since the last
+ *  restore took 106 ms, 22 ms of it reading the versions and 34 ms recording them (at c97f8df4;
+ *  INFRA-8839 B0's worker I8839B0j, each run's `postgres.log`). It is no `TRUNCATE`: a truncate
+ *  gives the table a new file, which ends the cached plans of every server connection that reads
+ *  the table.
+ *  Step 4: insert each table's snapshot rows, naming only its stored columns, so a generated column
+ *  such as `user_threads.unread` is computed again; a table with an identity column, such as
+ *  `request_key_steps.id`, takes `OVERRIDING SYSTEM VALUE`. A table whose snapshot holds no row
+ *  gets no insert.
+ *  Step 5: `setval` each sequence back to its snapshot value and `is_called`. */
+export function restoreStatements(
+  schema: string,
+  elapsed: string
+): { declare: string; prelude: string; body: string } {
+  const at = snapshotSchema(schema);
+  return {
+    body: `
+        -- One statement deletes from every table, as the reset's delete pass does: run one by one,
+        -- the 260 or so deletes took 20 to 34 ms of each restore, nearly all of it on empty tables
+        -- (INFRA-8839 B0's run bj-20261219t043854-6b48b18f-67d9). Under the replica role no
+        -- foreign key is checked, so no order among them is needed, and every CTE of a
+        -- data-modifying WITH runs whether the main query reads it or not.
+        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
+                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
+          INTO deletes, tables
+          FROM ${at}.e2e_tables;
+        EXECUTE deletes;
+        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
+        phase_start := clock_timestamp();
+        tables := 0;
+        -- The reload's LOG line names the tables that took 2 ms or more of it, the record that says
+        -- which tables a block's restore pays for.
+        FOR snap IN
+          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
+        LOOP
+          table_start := clock_timestamp();
+          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
+            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
+            snap.columns, snap.copy);
+          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
+          tables := tables + 1;
+          reloaded := reloaded + snap.rows;
+          IF table_ms >= 2 THEN
+            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
+          END IF;
+        END LOOP;
+        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
+          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
+        phase_start := clock_timestamp();
+        FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
+          PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
+            snap_sequence.is_called);
+        END LOOP;
+        RAISE LOG 'restore: sequences % ms', ${elapsed};
+        phase_start := clock_timestamp();`,
+    // Not `entry`: the reset's own SQL of its ROW EXCLUSIVE tables names a row source so
+    // (`recordedMigrationRegclassSql`, e2e/migration-tables.ts), and a variable of that name would
+    // take its place.
+    declare: `snap record;
+        snap_sequence record;
+        table_start timestamptz;
+        table_ms int;
+        deletes text;
+        tables int := 0;
+        reloaded bigint := 0;
+        slowest text[] := '{}';`,
+    prelude: `
+        PERFORM set_config('session_replication_role', 'replica', true);
+        SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
+          FROM ${at}.e2e_tables WHERE NOT row_locked;`,
+  };
+}
+
+/** How many rows the snapshot `schema` holds of `table`; refused where the set holds no such
+ *  table. */
+export async function snapshotRowCount(schema: string, table: string): Promise<number> {
+  const rows = await sql(
+    `SELECT rows FROM ${snapshotSchema(schema)}.e2e_tables WHERE name = ${quoted(table)}`
+  );
+  if (rows === "") throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  return Number(rows);
+}
+
+/** The rows of `table` and of its snapshot in `schema` that are not in the other, each as
+ *  `live <row>` or `snapshot <row>` over the table's stored columns; none when the two are equal. */
+export async function snapshotDifference(schema: string, table: string): Promise<string[]> {
+  const at = snapshotSchema(schema);
+  const entry = await sql(
+    `SELECT rel || '|' || columns || '|' || coalesce(copy, '') FROM ${at}.e2e_tables
+       WHERE name = ${quoted(table)}`
+  );
+  const [rel, columns, copy] = entry.split("|");
+  if (rel === undefined || columns === undefined || copy === undefined) {
+    throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  }
+  const scenario = await sql(`SELECT scenario FROM ${at}.e2e_tables WHERE name = ${quoted(table)}`);
+  const snapshot = copy === "" ? `(SELECT ${columns} FROM ${rel} WHERE false)` : copy;
+  const differing = await sql(
+    `SELECT coalesce(string_agg(side || ' ' || line, E'\\n' ORDER BY side, line), '') FROM (
+       SELECT 'live' AS side, row(d.*)::text AS line
+         FROM (SELECT ${columns} FROM ${rel} WHERE ${scenario}
+               EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
+       UNION ALL
+       SELECT 'snapshot', row(d.*)::text
+         FROM (SELECT ${columns} FROM ${snapshot} s
+               EXCEPT ALL SELECT ${columns} FROM ${rel} WHERE ${scenario}) d) x`
+  );
+  return differing === "" ? [] : differing.split("\n");
+}
+
+/** `text` as a SQL string literal. */
+function quoted(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+/** Drops the snapshot schemas `schemas` of this worker's database. */
+export async function dropSnapshots(schemas: readonly string[]): Promise<void> {
+  if (schemas.length === 0) return;
+  await sql(`DROP SCHEMA IF EXISTS ${schemas.map(snapshotSchema).join(", ")} CASCADE`);
+}
+
+/** A writer beside the restore: a psql session of its own, named `applicationName` on the server,
+ *  not `harnessApplicationName`, so the restore's start does not end its backend (`exclusiveBlock`,
+ *  e2e/reset.ts). `run` sends statements on it, and a transaction it begins stays open across calls
+ *  until a later `run` ends it; `pid` is its backend's. e2e/block-state.e2e.ts's two writer rows
+ *  stand it up, as e2e/reset.e2e.ts stands a backend up beside the reset. */
+export async function interleavedWriter(applicationName: string): Promise<{
+  readonly pid: string;
+  readonly run: (...statements: string[]) => Promise<string>;
+  readonly close: () => void;
+}> {
+  const session = ownSession(applicationName);
+  try {
+    return { ...session, pid: await session.run("SELECT pg_backend_pid()") };
+  } catch (error) {
+    session.close();
+    throw error;
+  }
+}
+
+/** The `pg_dump`, `pg_restore` and `psql` of the stacks' Postgres: `DISPATCH_E2E_PG_BIN`'s, of the
+ *  same version as the servers, or undefined where the run names none, which has no binaries of
+ *  the servers' version on this side and seeds each block in each worker instead. */
+export function pgClientDirectory(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const bin = env[pgBinVariable] ?? "";
+  return bin !== "" && existsSync(join(bin, "pg_restore")) ? bin : undefined;
+}
+
+/** Writes the snapshot schema `schema` of the database `url` names to `file`, its tables and their
+ *  rows, uncompressed: compressed, a whole dump took 2.6 s rather than 0.66 s. */
+export async function dumpSnapshot(
+  bin: string,
+  url: string,
+  schema: string,
+  file: string
+): Promise<void> {
+  await execFileAsync(join(bin, "pg_dump"), [
+    "--format=custom",
+    "--compress=0",
+    `--schema=${snapshotSchema(schema)}`,
+    `--file=${file}`,
+    url,
+  ]);
+}
+
+/** Loads a snapshot schema `dumpSnapshot` wrote to `file` into the database `url` names, replacing
+ *  one of that name: another stack's copy of a block's state, which that stack's workers restore
+ *  from as from a snapshot of their own. */
+export async function loadSnapshot(
+  bin: string,
+  url: string,
+  schema: string,
+  file: string
+): Promise<void> {
+  await sqlAt(url, [`DROP SCHEMA IF EXISTS ${snapshotSchema(schema)} CASCADE`]);
+  await execFileAsync(join(bin, "pg_restore"), ["--no-owner", `--dbname=${url}`, file]);
 }

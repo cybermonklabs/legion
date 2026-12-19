@@ -55,8 +55,9 @@ function psqlCommand(
  *  one stack (`e2e/harness-ports.ts`). A leftover deployed URL must not override a local
  *  harness's DATABASE_URL, and nothing falls back to libpq's default database, because
  *  `resetDatabase` empties whatever this names. It is read when the session connects rather than
- *  at import, so a module that only imports `sql` never refuses before the harness has set it. */
-function databaseUrl(): string {
+ *  at import, so a module that only imports `sql` never refuses before the harness has set it.
+ *  A block's seeded state is restored in it (`blockStates`, e2e/reset.ts). */
+export function databaseUrl(): string {
   const deployed = process.env.PLAYWRIGHT_BASE_URL
     ? process.env.PLAYWRIGHT_DATABASE_URL
     : undefined;
@@ -154,17 +155,24 @@ const messageLine = /^(?:WARNING|NOTICE): /;
 
 /** Copies each message line psql writes on `stream` to this process's stderr the moment its line
  *  is whole, beside `markedStream`'s own reading of the same stream, which still hands the line to
- *  the statement's caller, unless `muted` answers true when the line is whole. psql prints a
+ *  the statement's caller, unless `muted` answers true when the line is whole; and gives the line
+ *  to `heard()`'s listener, the one the running call passed (`sqlHeard`), if any. psql prints a
  *  message as it arrives, so a statement that never ends - a reset its row gave up on (the comment
  *  above `resetDatabaseOnce`, e2e/reset.ts) - has said all it said by then, and a Playwright
  *  worker's stderr is the failed row's own output. */
-function forwardMessages(stream: Readable, muted: () => boolean): void {
+function forwardMessages(
+  stream: Readable,
+  muted: () => boolean,
+  heard: () => ((line: string) => void) | undefined
+): void {
   let partial = "";
   stream.on("data", (chunk: string) => {
     const lines = `${partial}${chunk}`.split("\n");
     partial = lines.pop() ?? "";
     for (const line of lines) {
-      if (!muted() && messageLine.test(line)) process.stderr.write(`${line}\n`);
+      if (muted() || !messageLine.test(line)) continue;
+      process.stderr.write(`${line}\n`);
+      heard()?.(line);
     }
   });
 }
@@ -176,6 +184,8 @@ type Session = {
   /** True while the session runs its own ROLLBACK after a failed statement (`runStatements`),
    *  whose warning is no caller's. */
   rollingBack: boolean;
+  /** The running call's listener for each message line (`sqlHeard`). */
+  heard?: (line: string) => void;
 };
 
 /** The one psql of this process, started by the first `sql` call. A process per call cost a spawn,
@@ -187,11 +197,15 @@ let session: Session | null = null;
 // up over a file's reruns.
 process.once("exit", () => session?.child.kill());
 
-function startSession(): Session {
+function startSession(applicationName: string = harnessApplicationName): Session {
   // No ON_ERROR_STOP: it makes psql exit on the first error, which would take the connection with
   // it. A failing statement is recognised by psql's own verdict on it (`send`) instead, and the
   // session stays open for the next caller.
-  const command = psqlCommand(databaseUrl(), ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
+  const command = psqlCommand(
+    databaseUrl(),
+    ["-X", "-v", "VERBOSITY=verbose", "-tA"],
+    applicationName
+  );
   const child = spawn("psql", command.args, { env: command.env });
   const started: Session = {
     child,
@@ -200,7 +214,11 @@ function startSession(): Session {
     rollingBack: false,
   };
   // After `markedStream`, which sets the pipe's encoding, so this reader is handed text as well.
-  forwardMessages(child.stderr, () => started.rollingBack);
+  forwardMessages(
+    child.stderr,
+    () => started.rollingBack,
+    () => started.heard
+  );
   const lose = (error: Error): void => {
     if (session === started) session = null;
     started.out.fail(error);
@@ -273,9 +291,20 @@ async function send(
   return { errors, failed: verdict.trim().split(/\s+/).includes("true"), out };
 }
 
-async function runStatements(statements: readonly string[]): Promise<string> {
-  if (session === null) session = startSession();
-  const open = session;
+async function runStatements(
+  open: Session,
+  statements: readonly string[],
+  heard?: (line: string) => void
+): Promise<string> {
+  open.heard = heard;
+  try {
+    return await runEach(open, statements);
+  } finally {
+    open.heard = undefined;
+  }
+}
+
+async function runEach(open: Session, statements: readonly string[]): Promise<string> {
   const output: string[] = [];
   for (const statement of statements) {
     const { out, errors, failed } = await send(open, statement);
@@ -315,13 +344,47 @@ let busy = false;
  *  on that path is `execFile`'s own `Command failed: psql …` with psql's text under it, rather
  *  than psql's text alone: the two paths spell a failure differently. */
 export async function sql(...statements: string[]): Promise<string> {
-  if (busy) return sqlAt(databaseUrl(), statements);
+  return sqlHeard(undefined, ...statements);
+}
+
+/** `sql`, giving `heard` each WARNING or NOTICE line the statements raise as psql prints it, beside
+ *  its copy to stderr: the restore of a block's state passes one to learn which table it waits for
+ *  (`restoreBlock`, e2e/reset.ts). On the path of a call that arrives while another holds the
+ *  session, `heard` is given each such line once the psql of its own has ended. */
+export async function sqlHeard(
+  heard: ((line: string) => void) | undefined,
+  ...statements: string[]
+): Promise<string> {
+  if (busy) {
+    const answer = await sqlAtHeard(databaseUrl(), statements);
+    if (heard !== undefined) {
+      for (const line of answer.stderr.split("\n")) if (messageLine.test(line)) heard(line);
+    }
+    return answer.stdout;
+  }
+  if (session === null) session = startSession();
   busy = true;
   try {
-    return await runStatements(statements);
+    return await runStatements(session, statements, heard);
   } finally {
     busy = false;
   }
+}
+
+/** A psql session of its own on this run's database, named `applicationName` on the server, which
+ *  runs each call's statements in order as `sql` does and stays open between calls, so a
+ *  transaction it begins stays open until a later call ends it. For a row that stands a writer
+ *  beside the harness's own session (`interleavedWriter`, e2e/harness-postgres.ts). `close` ends
+ *  its psql, and with it any transaction it holds. */
+export function ownSession(applicationName: string): {
+  run: (...statements: string[]) => Promise<string>;
+  close: () => void;
+} {
+  const open = startSession(applicationName);
+  return {
+    close: () => open.child.kill(),
+    run: (...statements) => runStatements(open, statements),
+  };
 }
 
 /** `sql` against the database `url` names rather than this run's, as a psql of its own: `bun run
@@ -334,6 +397,15 @@ export async function sqlAt(
   statements: readonly string[],
   signal?: AbortSignal
 ): Promise<string> {
+  return (await sqlAtHeard(url, statements, signal)).stdout;
+}
+
+/** `sqlAt`, answering what psql printed on each stream. */
+async function sqlAtHeard(
+  url: string,
+  statements: readonly string[],
+  signal?: AbortSignal
+): Promise<{ stdout: string; stderr: string }> {
   const command = psqlCommand(url, [
     "-X",
     "-v",
@@ -343,8 +415,11 @@ export async function sqlAt(
     "-tA",
     ...statements.flatMap((statement) => ["-c", statement]),
   ]);
-  const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
-  return stdout.trim();
+  const { stdout, stderr } = await execFileAsync("psql", command.args, {
+    env: command.env,
+    signal,
+  });
+  return { stderr, stdout: stdout.trim() };
 }
 
 /** Drops the database `name`, one a test made on `server` with `create database`, where the login

@@ -179,6 +179,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/approval.e2e.ts",
             "e2e/ask-card-rewrite.e2e.ts",
             "e2e/bare-references.e2e.ts",
+            "e2e/block-state.e2e.ts",
             "e2e/board.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
             "e2e/control-floor.e2e.ts",

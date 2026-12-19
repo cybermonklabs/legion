@@ -88,6 +88,8 @@ const (
 	hookRotateSockets     = "live.rotate"
 	hookQuiesceDocuments  = "artifacts.quiesce"
 	hookPublishFrame      = "agents.publish"
+	// hookForgetDatabase drops what each process kept from the database (forgetDatabaseReads).
+	hookForgetDatabase = "database.forget"
 )
 
 // testHookCall is one hook and its arguments. The publish hook carries a session, an `as`
@@ -495,6 +497,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
 			memory.ResetAnswers()
 		}
+	case hookForgetDatabase:
+		s.forgetDatabaseReads()
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {

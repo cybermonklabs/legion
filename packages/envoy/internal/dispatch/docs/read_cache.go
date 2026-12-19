@@ -177,6 +177,22 @@ func (r *documentReads) removeLocked(element *list.Element) {
 	r.bytes -= read.weight
 }
 
+// ForgetColdReads drops every rendering the cold reads keep. The browser harness's database
+// release hook calls it once it has put an earlier copy of the database back under the server,
+// where a document's stamp - its version and the row it was read from - can stand again for
+// other content than the rendering kept under it.
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
+}
+
 // Overheads documentRead.weight counts beside the bytes its strings and slices hold: the entry's
 // own struct with its list element and its slot in the cache's map; and a path's slot in the paths
 // map, its key and value and the slot's control byte, at the load a map's table holds just after it

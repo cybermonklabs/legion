@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { judge, markersIn, type Row } from "../tools/check-slow-rows";
+import { judge, markersIn, type Row, unseededSlowRows } from "../tools/check-slow-rows";
 
 /** A row of a report, slow unless the case says otherwise. */
 function row(file: string, line: number, record: Partial<Row> = {}): Row {
@@ -260,4 +260,42 @@ test("the band moves with the threshold", () => {
   const rows = [row("margin.e2e.ts", 5, { ms: 1_600 })];
   expect(judge(rows, markers, 2_000).stale).toEqual([]);
   expect(judge(rows, markers, 4_000).stale).toEqual([...markers]);
+});
+
+/** An attempt of `lane-cost.ts --requests --json`'s `seed.attempts`. */
+function seedAttempt(identity: string, seedPhaseMs: number, blockState?: boolean) {
+  return {
+    blockState,
+    identity,
+    retry: 0,
+    seedPhaseMs,
+    target: "//packages/dispatch:e2e_full_shard_1",
+  };
+}
+
+// A seed phase past the bar fails unless the row's block takes its state from `blockState`; one
+// at the bar does not pass it, and a document from before `blockState` counts as none taken.
+test("--seed fails a row whose seed phase passes the threshold and that took no blockState", () => {
+  const document = {
+    seed: {
+      attempts: [
+        seedAttempt("seeds in the row", 2_001, false),
+        seedAttempt("copies its block's state", 2_500, true),
+        seedAttempt("at the threshold", 2_000, false),
+        seedAttempt("from an older lane-cost", 3_000),
+      ],
+    },
+  };
+  const names = (slowMs: number) =>
+    unseededSlowRows(document, slowMs)?.map((attempt) => attempt.identity);
+  expect(names(2_000)).toEqual(["seeds in the row", "from an older lane-cost"]);
+  expect(names(2_600)).toEqual(["from an older lane-cost"]);
+});
+
+// A lane-cost document with no seed phase - run without --requests, or over no row - judged no
+// row, which is UNKNOWN, never a pass.
+test("--seed over a document that gives no row's seed phase is unknown, not a pass", () => {
+  expect(unseededSlowRows({ seed: null }, 2_000)).toBeUndefined();
+  expect(unseededSlowRows({ seed: { attempts: [] } }, 2_000)).toBeUndefined();
+  expect(unseededSlowRows({}, 2_000)).toBeUndefined();
 });
