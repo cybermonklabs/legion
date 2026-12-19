@@ -2816,6 +2816,26 @@ run_check "$root"
 check "a build with no context fails" "$(is "$status" 1)"
 check "  saying why" "$(contains "$out" '::error:://image:image names --file in its args, and their last word, the build.s context, is no plain repository path')"
 
+echo "case: a test whose every --file names <name>=<path>, the probe runner's file, is no image target"
+# The worker image's container tests run packages/daemon/image/probes/run.sh, whose `--file
+# <name>=<path>` puts a runfile into the probe's container; docker build's --file takes the
+# Dockerfile's path alone. A test whose --file values are all of that form builds no image, so the
+# check reads the other targets as before and passes over it; one --file of another form still
+# makes it an image target this check must read.
+root=$(fixture image-target-probe-runner-file)
+printf '%s\n' '{"type":"RULE","rule":{"name":"//image:probes_test","attribute":[{"name":"args","stringListValue":["--cpus","1","--file","tar/tar-check.sh=$(rootpath //image:tar-check.sh)","--file","committed=image/postinst","$(rootpath //image:probe.sh)"]}]}}' \
+  >> "$root/.standin/rules.jsonl"
+run_check "$root"
+check "the probe runner's --file values make no image target" "$(is "$status" 0)"
+check "  and the image target beside it is still read" "$(contains "$out" '//image:image: its data hold')"
+check "  with no refusal of the probe test" "$(is "$(contains "$out" '//image:probes_test')" false)"
+root=$(fixture image-target-probe-runner-mixed-file)
+printf '%s\n' '{"type":"RULE","rule":{"name":"//image:mixed","attribute":[{"name":"args","stringListValue":["--cpus","1","--file","a=b","--file","$(rootpath //image:Dockerfile)","x.sh"]}]}}' \
+  >> "$root/.standin/rules.jsonl"
+run_check "$root"
+check "a --file of another form beside them is still read, and refused here" "$(is "$status" 1)"
+check "  naming the target" "$(contains "$out" '::error:://image:mixed names --file in its args, and they name no plain repository path after --file')"
+
 echo "case: a missing Dockerfile, a failed query and no image target at all each fail"
 root=$(fixture image-target-no-dockerfile)
 image_rule //image:image image/Gone.Dockerfile image > "$root/.standin/rules.jsonl"

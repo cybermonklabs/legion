@@ -82,8 +82,11 @@
 #   * Every IMAGE TARGET is read directly, whatever workflow publishes its image or none: each
 #     test target whose `args` name a Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of
 #     a `docker buildx build`), found with `bazel query` (BAZEL names the command, default
-#     bazel). Its build is read from its own args: the Dockerfile after `--file` and the context,
-#     the last word, both under the step's `--in` directory. Its `data` must hold, as source files,
+#     bazel). A test whose every `--file` value is `<name>=<path>` is none: that is the worker
+#     image's probe runner (packages/daemon/image/probes/run.sh) putting a runfile into its
+#     container, and docker build's `--file` takes a path alone. An image target's build is read
+#     from its own args: the Dockerfile after `--file` and the context, the last word, both under
+#     the step's `--in` directory. Its `data` must hold, as source files,
 #     each file that build reads (the Dockerfile, the .dockerignore that shapes the context, and
 #     every file each COPY, ADD and RUN bind mount source brings in), and nothing more: each source
 #     file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
@@ -322,6 +325,18 @@ def named_context_refusal(args: list[str]) -> str | None:
     return None
 
 
+def runner_files_only(args: list[str]) -> bool:
+    """Whether every `--file` value of a test's args is `<name>=<path>`, the probe runner's form,
+    which names no Dockerfile. Args step_words cannot read are image_build's refusal, not this."""
+    read = step_words(args)
+    if isinstance(read, str):
+        return False
+    _, words = read
+    values = [words[index + 1] for index, word in enumerate(words) if word == "--file" and index + 1 < len(words)]
+    values += [word.split("=", 1)[1] for word in words if word.startswith("--file=")]
+    return bool(values) and all("=" in value for value in values)
+
+
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
@@ -341,7 +356,9 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         rule = record.get("rule") or {}
         args = next((attribute.get("stringListValue") or [] for attribute in rule.get("attribute") or []
                      if attribute.get("name") == "args"), [])
-        rules.append((str(rule.get("name", "")), [str(arg) for arg in args]))
+        args = [str(arg) for arg in args]
+        if not runner_files_only(args):
+            rules.append((str(rule.get("name", "")), args))
     labels = {label for label, _ in rules}
     found, refusals = [], []
     for label, args in sorted(rules):
