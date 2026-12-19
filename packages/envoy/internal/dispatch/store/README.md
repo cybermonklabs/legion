@@ -299,7 +299,9 @@ Issue creation declares its new spec exclusive before its inline node batch, so 
 It also calls `graphstore.RegisterWrite` with the planned block-index write before the inline batch opens the transaction.
 This registers the author nodes of decisions and readings, which lie outside the spec, without writing them before the ledger's batch.
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms as the one batch of a pool transaction, which they enable first (the outbox as the service `outbox`, the backfills as the census's actor) and send with `SendLast`: the batch opens the graph transaction where its arms register a node and carries its commit tail.
-Messages, broadcasts, session replies, decision Keeps and the orphan sweep enable their transactions too; a broadcast plans every copy's node at its open, and a session reply plans the answered session's node with its message's, since a later batch cannot lock a node of no document.
+Messages, broadcasts, session replies, ask follows and unfollows, decision Keeps and the orphan sweep enable their transactions too; a broadcast plans every copy's node at its open, a session reply plans the answered session's node with its message's, and a follow plans the ask's node beside the session's, since a later batch cannot lock a node of no document.
+The census's block, block-reference, comment, ask, ask-follower, object and scope batches enable theirs as the census's actor; the object pass sends every run of its batch as one last batch, so its open plans every node of the batch.
+The decisions step's catch-up declares every node its events write on a first batch before it applies them.
 The lock-step drivers hold every writer they follow to this: a writer stopped at a node row or a tuple append must hold the lock its open's insert into `graph_transactions` took (`lockstep.RequireStoppedAt`, and `api`'s own step harness).
 
 Prior-lock writers register their complete plan on the batch that takes their first row lock.

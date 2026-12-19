@@ -22,9 +22,10 @@ body: |-
   the seal are refused. Non-enabled transactions retain their existing savepoint writes.
   Foreground document transactions record the resolved person or session writer and credential
   identifiers, never credential secrets. Background passes keep their service identity; the
-  outbox's records write as the service `outbox`. Messages, broadcasts, session replies,
-  decision Keeps, the orphan sweep and the census's role and session batches now write the
-  store in a graph transaction too.
+  outbox's records write as the service `outbox`. Messages, broadcasts, session replies, ask
+  follows and unfollows, decision Keeps, the orphan sweep, the decisions step's catch-up, and the
+  census's role, session, block, block-reference, comment, ask, ask-follower, object and scope
+  batches now write the store in a graph transaction too.
   Other tracked transactions keep their existing non-opening behavior. Rolling back a savepoint of
   a pool transaction now also releases it, so later statements of that transaction run at its own
   level. The advertised graph protocol remains 0, and graph close publishes no position or tuple
