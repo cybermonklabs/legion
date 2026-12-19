@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1341,7 +1341,7 @@
+     decision?.open,
+     decision !== undefined &&
+       !unreadable &&
+-      (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
++      (lateItem === item || fallsBack)
+       ? decision.ask
+       : undefined,
+     item,

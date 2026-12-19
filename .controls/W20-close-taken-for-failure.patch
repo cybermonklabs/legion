@@ -1,0 +1,25 @@
+--- a/packages/proof-editor/src/transport.ts
++++ b/packages/proof-editor/src/transport.ts
+@@ -231,6 +231,9 @@
+       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+         provider.disconnect();
+         callbacks.onDeletedSinceOpened();
++      } else {
++        // A built control: every other close is reported to the host as the connection lost.
++        callbacks.onStatus("offline");
+       }
+     },
+     onMessage: ({ event }) => {
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -1224,6 +1224,10 @@
+               if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                 setSyncGivenUp(true);
+               }
++              // A built control: a lost connection is reported to the pane as its document's failure.
++              if (mounted && currentSync === sync && status === "offline") {
++                onUnavailableRef.current?.("The room closed.");
++              }
+             },
+             onPending: (state) => {
+               if (mounted) {
