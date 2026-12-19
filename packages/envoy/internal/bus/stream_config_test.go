@@ -306,12 +306,11 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	}
 	t.Cleanup(func() { _ = restartedSub.Unsubscribe() })
 
-	// The row's proof of the purge is the empty stream read above, before the durable comes
-	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
-	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
+	// The empty stream read above, before the durable comes back, is the row's proof of the purge:
+	// a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy message
+	// was delivered once and never acknowledged, so the server would send it again only after its ack
+	// wait (30 s by default), and the durable's count of messages left to deliver (NumPending) is 0
+	// whether or not the purge ran, since the message was delivered before it.
 }
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
