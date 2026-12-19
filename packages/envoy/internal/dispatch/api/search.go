@@ -3708,7 +3708,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// read's snapshot, so the wait is held to the search's bound less what the page statement needs
 		// (collect, searchEmbedWaitReserve).
 		var arguments []any
-		vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+		vector, waited, err := embedding.collect(deadline)
 		if err != nil {
 			slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 			statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
