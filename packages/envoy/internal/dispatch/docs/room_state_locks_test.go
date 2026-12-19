@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -132,6 +133,33 @@ func isBeginSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "begin")
 }
 
+func isCommitSQL(sql string) bool {
+	return strings.EqualFold(strings.TrimSpace(sql), "commit")
+}
+
+func isRollbackSQL(sql string) bool {
+	return strings.EqualFold(strings.TrimSpace(sql), "rollback")
+}
+
+// writeSQL matches a statement that writes rows: an insert, an update or a delete, alone or as a
+// data-modifying CTE.
+var writeSQL = regexp.MustCompile(`(?i)\b(insert\s+into|delete\s+from|update\s+\w+(\s+\w+)?\s+set)\b`)
+
+// transactionEnd is the first `commit` or `rollback` in rest, the statements a connection sent
+// after one of its own, or "<none>" where it sent neither.
+func transactionEnd(rest []backendStatement) string {
+	for _, s := range rest {
+		if isCommitSQL(s.sql) || isRollbackSQL(s.sql) {
+			return strings.TrimSpace(s.sql)
+		}
+	}
+	return "<none>"
+}
+
+func oneLine(sql string) string {
+	return strings.Join(strings.Fields(sql), " ")
+}
+
 func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStatement) {
 	t.Helper()
 	for _, s := range stmts {
@@ -142,9 +170,12 @@ func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStateme
 }
 
 // assertSingleTxWriterLock asserts, for one single-transaction room writer:
-// no session advisory lock on any pooled connection, and the writer takes pg_advisory_xact_lock
+// no session advisory lock on any pooled connection; the writer takes pg_advisory_xact_lock
 // (or pg_try_advisory_xact_lock when wantTry is true) as the very first statement after `begin`
-// on a connection of wantPool.
+// on a connection of wantPool; and every write that names the room is sent on that connection
+// after that lock and before the `commit` of the lock's transaction. A transaction that sends
+// statements under the lock and commits writes the room in them; one that commits at once after
+// the lock passes the lock on (passRoomLock) and writes nothing.
 func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry bool) {
 	t.Helper()
 	assertNoPooledSessionLock(t, what, stmts)
@@ -158,23 +189,43 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 	}
 	found := false
 	for _, seq := range byBackend {
+		// lockedAt is the index in seq of the lock whose transaction is open, -1 while none is;
+		// wrote is whether that transaction has written the room yet.
+		lockedAt, wrote := -1, false
 		for i, s := range seq {
-			if !strings.Contains(strings.ToLower(s.sql), wantFn) || !s.names(room) {
-				continue
-			}
-			if s.dedicated || s.pool != wantPool {
-				t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
-					what, wantFn, s.pool, s.dedicated, s.pid, wantPool)
-			}
-			if i == 0 || !isBeginSQL(seq[i-1].sql) {
-				prev := "<none>"
-				if i > 0 {
-					prev = strings.TrimSpace(seq[i-1].sql)
+			switch {
+			case strings.Contains(strings.ToLower(s.sql), wantFn) && s.names(room):
+				if s.dedicated || s.pool != wantPool {
+					t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
+						what, wantFn, s.pool, s.dedicated, s.pid, wantPool)
 				}
-				t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` as the immediately preceding statement",
-					what, wantFn, s.pool, s.pid, prev)
+				if i == 0 || !isBeginSQL(seq[i-1].sql) {
+					prev := "<none>"
+					if i > 0 {
+						prev = strings.TrimSpace(seq[i-1].sql)
+					}
+					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` as the immediately preceding statement",
+						what, wantFn, s.pool, s.pid, prev)
+				}
+				found = true
+				lockedAt, wrote = i, false
+			case isCommitSQL(s.sql) || isRollbackSQL(s.sql):
+				if lockedAt >= 0 && isCommitSQL(s.sql) && i > lockedAt+1 && !wrote {
+					t.Fatalf("%s: the transaction that took %s on pool=%q pid=%d sent %d statements under it and committed no write of room %s",
+						what, wantFn, s.pool, s.pid, i-lockedAt-1, room)
+				}
+				lockedAt = -1
+			case writeSQL.MatchString(s.sql) && s.names(room):
+				if lockedAt < 0 {
+					t.Fatalf("%s: write %q on pool=%q pid=%d was sent outside a transaction that holds %s, want every write of room %s after that lock and before its transaction's commit",
+						what, oneLine(s.sql), s.pool, s.pid, wantFn, room)
+				}
+				if end := transactionEnd(seq[i+1:]); !isCommitSQL(end) {
+					t.Fatalf("%s: write %q on pool=%q pid=%d was followed by %q, want the `commit` of the transaction that took %s",
+						what, oneLine(s.sql), s.pool, s.pid, end, wantFn)
+				}
+				wrote = true
 			}
-			found = true
 		}
 	}
 	if !found {
@@ -263,8 +314,9 @@ func parkedUpdate(client crdt.ClientID) []byte {
 
 // TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
 // every single-transaction room writer takes a transaction advisory lock as the first statement
-// after `begin` on its pool (try form for a compaction that does not wait), no room writer holds a
-// session advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
+// after `begin` on its pool (try form for a compaction that does not wait) and sends its writes of
+// the room after that lock and before that transaction's commit, no room writer holds a session
+// advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
 // `dispatch-prune <processID>` behind a capacity-1 semaphore and closes it when done.
 func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Parallel()

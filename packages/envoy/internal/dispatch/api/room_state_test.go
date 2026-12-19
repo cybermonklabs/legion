@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -71,7 +72,7 @@ func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
 	if err != nil {
 		t.Fatalf("open LISTEN connection: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = conn.Close(closeCtx)
@@ -745,6 +746,9 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		removedDocument(t, handler, docA.ID)
 		notes := listener.collect(t)
 		requireRoomState(t, "removal from no row", readRoomState(t, database, docA.ID), 0, 0, true)
+		if documentRowStands(t, ctx, database, docA.ID) {
+			t.Fatalf("removal from no row: the artifact row of %s stands after the removal answered 204, want it gone", docA.ID)
+		}
 		if got := removedPayloadsFor(notes, docA.ID); len(got) != 1 {
 			t.Fatalf("dispatch_doc_removed payloads for %s = %v, want 1", docA.ID, got)
 		}
@@ -761,6 +765,9 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		removedDocument(t, handler, docB.ID)
 		notes = listener.collect(t)
 		requireRoomState(t, "removal from existing row (3, 5)", readRoomState(t, database, docB.ID), 3, 5, true)
+		if documentRowStands(t, ctx, database, docB.ID) {
+			t.Fatalf("removal from existing row (3, 5): the artifact row of %s stands after the removal answered 204, want it gone", docB.ID)
+		}
 		if got := removedPayloadsFor(notes, docB.ID); len(got) != 1 {
 			t.Fatalf("dispatch_doc_removed payloads for %s = %v, want 1", docB.ID, got)
 		}
@@ -1183,11 +1190,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				if resp.Code == http.StatusNoContent {
 					t.Fatalf("DELETE artifact succeeded (204) with the deferred abort armed, want error")
 				}
-				var stillThere bool
-				if err := database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts where id = $1)`, art.ID).Scan(&stillThere); err != nil {
-					t.Fatalf("check artifact still exists: %v", err)
-				}
-				if !stillThere {
+				if !documentRowStands(t, ctx, database, art.ID) {
 					t.Fatalf("artifact %s was deleted despite the rollback", art.ID)
 				}
 				assertUnchangedAfterRollback(t, "removal", database, listener, art.ID, rowBefore, headBefore, countBefore)

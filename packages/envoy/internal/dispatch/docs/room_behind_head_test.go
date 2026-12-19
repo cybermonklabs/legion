@@ -1564,26 +1564,22 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}
 }
 
-// A read made inside an append's cursor window answers with the room's own text, which the
-// stored document at that head does not hold. The window is the same one a write must not fork
-// the store in (the test above): the batch has committed, so the head has risen, and it holds
-// the room's state and its run in flight until it has recorded what it stored (appendRoomTx).
-// The store at that head holds less than the room - the keystroke the room took while the append
-// was committing has not been appended yet - so a read that took the stored document alone would
-// answer without text the room has already sent the browser that typed it. That is how
-// TestDeleteColumnWithAListedColumnRemovesThatCell (package api) read a document holding only its
-// intro paragraph after a browser peer had added a table the room answered its sync with (CI run
-// 41548117572).
+// A read made inside an append's cursor window waits on the room's state while the batch's commit
+// holds it, and answers once the batch has let it go, with the room's own keystroke. The window is
+// the same one a write must not fork the store in (the test above): the batch has committed, so
+// the head has risen, and it holds the room's state and its run in flight from before its commit
+// until it has recorded what it stored (appendRoomTx). The store at that head holds less than the
+// room - the keystroke the room took while the append was committing has not been appended yet -
+// so a read that took the stored document alone would answer without text the room has already
+// sent the browser that typed it.
 //
-// Each read here starts inside the window and waits there on the room's state, which the batch
-// holds from before its commit until it has recorded its run, and which both reads take before
-// they read the room (awaitRoomRecovery, from heldDocument for the text and from the room's Apply
-// for the tree, allowInjectOf). The window is let go only once each read's own goroutine is
-// blocked on that lock and has not answered; the reads then read the room once its run has landed.
-// A read that answered inside the window would have read a room behind the head, and held the
-// keystroke only through the merge of what only the room holds into the stored document
-// (storedWithUpdates). Once the room's appends have landed the stored document holds both
-// paragraphs by itself.
+// Both reads take the room's state before they read the room (awaitRoomRecovery, from
+// heldDocument for the text and from the room's Apply for the tree, allowInjectOf). The window is
+// let go only once each read's own goroutine is blocked on that lock and has not answered; the
+// reads then read the room once its run has landed. A read that answered inside the window would
+// have read a room behind the head, and held the keystroke only through the merge of what only the
+// room holds into the stored document (storedWithUpdates). Once the room's appends have landed the
+// stored document holds both paragraphs by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
