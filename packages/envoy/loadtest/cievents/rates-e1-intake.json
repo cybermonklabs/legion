@@ -1,0 +1,35 @@
+{
+  "name": "e1-intake",
+  "about": "The four CI kinds at the busiest hour in plan-ci-on-github-lane.md part 2. Rates are deliveries per second; other GitHub deliveries remain at their own rate during the peak.",
+  "concurrency": 512,
+  "corpus": { "mix": "loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json", "seed": 1 },
+  "phases": [
+    {
+      "name": "1x", "duration": "5m", "corpus_rate": 0.8638888888888889,
+      "classes": [
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446 },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67 },
+        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332 }
+      ]
+    },
+    {
+      "name": "10x", "duration": "30m", "corpus_rate": 0.8638888888888889,
+      "classes": [
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 373.31944444444446 },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 336.7 },
+        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 41.325 },
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 16.783333333333335 }
+      ]
+    },
+    {
+      "name": "1x-after", "duration": "10m", "corpus_rate": 0.8638888888888889,
+      "classes": [
+        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446 },
+        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67 },
+        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
+        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332 }
+      ]
+    }
+  ]
+}
