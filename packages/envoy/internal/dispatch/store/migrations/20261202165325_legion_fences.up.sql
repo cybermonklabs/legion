@@ -4,13 +4,13 @@
 --
 -- A write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch refuses an epoch below
 -- the fence of the daemon's project with 409 STALE_EPOCH, before the write has any effect and again
--- before each transaction of it commits (internal/dispatch/legion/fence.go, TransactionStep). A new
--- daemon leader raises the fence to its epoch (legion.RaiseFence).
+-- before each transaction of it that wrote commits (internal/dispatch/legion/fence.go,
+-- TransactionStep). A new daemon leader raises the fence to its epoch (legion.RaiseFence).
 --
 -- legion_fences is one row for each project whose fence a raise set, and legion.RaiseFence is its
 -- only writer: the epoch the fence stands at (from 1), when the raise that set it wrote it (holding
--- the gate, just before its commit), and the session that raised it. No row is a fence of 0. A row goes with nothing: a
--- project keeps its fence as long as it exists.
+-- the gate, just before its commit), and the session that raised it. No row is a fence of 0. A row
+-- goes with nothing: a project keeps its fence as long as it exists.
 --
 -- server_process_fence_protocols holds one row per server process of a build that registers
 -- whether it checks the fence, keyed by its instance (server_processes.instance): fence_protocol, 1
@@ -38,8 +38,9 @@
 -- earlier build's registration (its admit) and for each return of its lapsed or pruned row (its
 -- heartbeat's admit) alike, and this relies on that. A row whose instance has a row in
 -- server_process_fence_protocols at 1, which this build's admit wrote before the insert, it
--- returns at once, taking no lock. Any other row, a process that registered no fence protocol,
--- it refuses, with an errcode of its own in the class LF, which no SQLSTATE of PostgreSQL's takes:
+-- returns at once, taking no lock. Any other row, a process that registered no fence protocol, it
+-- refuses in two cases, each with an errcode of its own in the class LF, which no SQLSTATE of
+-- PostgreSQL's takes, and lets in otherwise:
 --
 --   - LF001, a transaction at an isolation level other than read committed, whatever the fences
 --     are: at repeatable read or serializable its read of legion_fences below would read the
@@ -61,9 +62,10 @@
 -- each of its own lock waits at 5 seconds (lock_timeout), so a registration waits for it about that
 -- long at most, as the owner lock gate's registration (migration 20261115200014) is bounded at 5.
 --
--- Every name in the function is written with its schema, and every function it calls with
+-- Every table in the function is written with its schema, and every function it calls with
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
--- public must not be able to put a name of its own ahead of these.
+-- public must not be able to put a table or function of its own ahead of these. Its one type name
+-- (text) and its operators are not qualified.
 --
 -- The release before this one never reads legion_fences or server_process_fence_protocols, and
 -- while no fence stands, which is until this build raises one, the trigger refuses none of its

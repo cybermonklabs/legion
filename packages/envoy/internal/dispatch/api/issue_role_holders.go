@@ -75,11 +75,14 @@ import (
 // The fold has a revision (issueRoleHolders.Revision), which the /api/v1 and role-holder-set routes
 // answer and which the triggers on issue_role_holders raise by one for each transaction that
 // changes a pair of the fold, the writes of the build before this one included (migration
-// 20261202231036_issue_role_holder_revisions). A write of those two routes may name
+// 20261202231036_issue_role_holder_revisions); that build's /api/v1 route deletes and inserts every
+// pair at each publication, so its publication of the stored pairs raises it too. A write of those two routes may name
 // expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
 // 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
-// set, decides, and writes loses no write made between its read and its write. The daemon names
-// none.
+// set, decides, and writes loses no change of the fold made between its read and its write. A
+// by-session write that keeps every pair of the fold (a second session of a role, a claim, a
+// works_step) leaves the revision, so a later write of those two routes that names it replaces
+// that write's set with no refusal. The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
@@ -138,7 +141,8 @@ type issueRoleHolderRecord struct {
 // Revision is the fold's revision (issue_role_holder_revisions, migration
 // 20261202231036_issue_role_holder_revisions, whose triggers on issue_role_holders keep it): 0 for
 // a fold that no transaction changed since that migration, and one more for each transaction that
-// changed its pairs since, from any build.
+// changed its pairs since, from any build. The release before this one's /api/v1 route deletes and
+// inserts the whole set at each publication, so its publication of the stored pairs raises it too.
 type issueRoleHolders struct {
 	Issue    string                  `json:"issue"`
 	Holders  []issueRoleHolderRecord `json:"holders"`
@@ -524,19 +528,20 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's comment).
 //
 // The write reaches both tables, and does every read before its first write, so the transaction
-// takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
+// takes its transaction id only at that write and holds it across no read of its own (a daemon
+// write's fence step reads the fence after the writes, before the COMMIT): route_xid_window_test.go
 // holds every role-holder write route to a window of its writes and the COMMIT. Under the issue's
 // owner lock it reads the issue, the by-session set it replaces and the clock, then computes
 // in Go the set to store and the fold issue_role_holders keeps (roleHoldersToStore). It then clears
 // the by-session table and each pair of the fold the new fold does not hold in one statement,
 // inserts the new set and upserts its fold in one statement, and appends the
-// issue.role_holders_changed event. The fold's write leaves each pair it keeps in its row, so the
-// revision triggers on issue_role_holders (migration 20261202231036) raise the revision only where
-// a pair of the fold changed. It sets legion.role_holders_by_session
-// for its transaction (set local), which the migration's mirror trigger reads and skips, so its own
-// write of issue_role_holders does not fire the trigger over the set it writes to
-// issue_role_session_holders; the release before writes issue_role_holders alone, with no setting, so
-// the trigger keeps the new table in step for it.
+// issue.role_holders_changed event where the fold changed. The fold's write leaves each pair it
+// keeps in its row, so the revision triggers on issue_role_holders (migration 20261202231036)
+// raise the revision only where a pair of the fold changed. It sets legion.role_holders_by_session
+// for its transaction (set local), which the migration's mirror trigger reads on each row of its
+// own write of issue_role_holders and then mirrors nothing, since the write has written the set to
+// issue_role_session_holders itself; a build before the by-session set writes issue_role_holders
+// alone, with no setting, so the trigger keeps the new table in step for it.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionclaim.IsRole: Legion's six, deployment roles and issue-plan roles); where the shape folds

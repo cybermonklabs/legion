@@ -1460,6 +1460,7 @@ go_test(
         "legion_board_revision_test.go",
         "legion_board_test.go",
         "legion_board_tree_test.go",
+        "legion_fence_context_guard_test.go",
         "legion_fence_guard_test.go",
         "legion_fence_routes_test.go",
         "legion_fence_test.go",

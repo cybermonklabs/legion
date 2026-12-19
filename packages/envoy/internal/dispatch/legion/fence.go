@@ -17,8 +17,8 @@ import (
 
 // The Legion fence (migration 20261202165325_legion_fences): each Legion daemon project has one,
 // the highest epoch a daemon leader of the project raised it to, 0 until a raise sets it. A write
-// of the project's daemon names its epoch (Legion-Epoch), and Dispatch
-// refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
+// of the project's daemon names its epoch (Legion-Epoch), or none while the fence is 0, and
+// Dispatch refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
 // before each transaction of the write that wrote commits (TransactionStep). A new leader raises
 // the fence before its first write (RaiseFence), and the raise returns only once no transaction
 // that passed its check under an older epoch can still commit. This file holds the fence's SQL:
@@ -60,8 +60,8 @@ const (
 	// none of them, nor any lock that conflicts with one, so a raise waits for none of them, and no
 	// wait closes a cycle with a writer; a raise can wait behind a writer that holds the gate while
 	// that writer waits for one of them, held by a fill's batch or another writer's commit, up to
-	// RaiseLockTimeout. Two projects whose keys hash to one value share a gate, and wait only on each
-	// other's raise.
+	// RaiseLockTimeout. Two projects whose keys hash to one value share a gate: their writers never
+	// wait on each other, and a raise of either waits for the writers of both.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
@@ -223,8 +223,9 @@ func RaiseAnswersAtOnce(epoch, fence int64) bool {
 // A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
 // UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
-// is called once for each transaction that wrote, with its outcome and, for OutcomeStaleEpoch
-// alone, the refusal.
+// is called once for each transaction that wrote and whose step read the fence, with its outcome
+// and, for OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its
+// context ended, the database refused it) returns that error and counts nothing.
 func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), testAfterGate func()) store.BeforeCommit {
 	counted := func(outcome string, stale *StaleEpochError) {
 		if count != nil {

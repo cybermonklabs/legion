@@ -4,8 +4,10 @@
 -- The read and the PUT of an issue's role-holder set answer the set's revision, and a PUT may name
 -- expected_revision, the revision of the set it replaces: a stored set at another revision answers
 -- 409 ROLE_HOLDERS_CHANGED and changes nothing (api/issue_role_holders.go). The revision is 0 for a
--- set that no write changed, and it rises by one with each transaction that changes the set's pairs,
--- from any build, and with no other write.
+-- set that no write changed, and it rises by one with each transaction that inserts, deletes or
+-- changes a pair of the set, from any build, and with no other write: a write that deletes and
+-- inserts every pair of the set it publishes, as the release before this one's /api/v1 route does,
+-- raises it also where the pairs end as they were.
 --
 -- issue_role_holder_revisions is one row for each issue whose set a transaction changed since this
 -- migration: the revision, and xid, the transaction that last raised it. No row is revision 0, so

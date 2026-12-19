@@ -17,12 +17,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"changes nothing and answers the fence at once. A higher epoch returns once every transaction of the " +
 			"project that passed its check under an older epoch has committed or rolled back, and answers the fence " +
 			"as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that " +
-			"wait passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
+			"wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
 			"process of a build that does not check the fence may still serve: neither changes the fence, and a " +
 			"repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. " +
 			"Every other write of the daemon, to an issue of its own project or of another one, carries " +
 			"Legion-Epoch: <project>/<epoch>, which Dispatch compares with this fence before the write has any " +
-			"effect and again before each of its transactions commits: 409 STALE_EPOCH below it, or with none once " +
+			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
 			"another project.",
 		Handler:  s.putLegionFence,

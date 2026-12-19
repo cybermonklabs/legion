@@ -1878,12 +1878,19 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
 //     at its step, so the edit answers 409 STALE_EPOCH, the document is as it was and the queue
 //     holds no row of it.
-//   - writeNearCopyCheckApart's and insertRelatedChecks', the records of the near-copy gate and of
-//     the related-item check that an issue create writes once its own transaction has committed,
-//     POST /api/v1/issues by FENCEA's daemon: the create's transaction held at afterFenceGate makes
-//     a raise from 3 to 4 wait on the gate, which it takes the moment the create commits, so each
-//     record's transaction, which asks for the gate after, reads 4 and is refused at its step: the
-//     issue is created, and no near_copy_checks row and no related_checks row records its checks.
+//   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
+//     near-copy gate, of the related-item check and of the issues the check offered, that an issue
+//     create writes once its own transaction has committed, POST /api/v1/issues by FENCEA's daemon:
+//     the create's transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate,
+//     which it takes the moment the create commits, so each record's transaction, which asks for
+//     the gate after, reads 4 and is refused at its step: the issue is created with the related
+//     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
+//     its checks.
+//     Then a create whose records' first attempts wait at the gate behind a raise from 4 to 5 held
+//     once it holds the gate (afterRaiseGate), past their bound, so each is retried in the
+//     background (retryRecord); released, the raise commits 5, and each retry, which takes the
+//     create's fence step over, reads 5 and is refused: no row of either commits after the raise
+//     returned.
 //
 // A control of each at the fence's own epoch, with no raise, stores the edit and the records, so
 // each refusal is the fence's.
@@ -1942,6 +1949,10 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from near_copy_checks where issue_key = $1`, key)
 	}
+	suggested := func(key string) int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from write_suggestions where source_issue_key = $1`, key)
+	}
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
 	control := createdIssue(t, "the daemon's create at the fence", rig.serve(create(t, "A create whose check is recorded", 3)))
@@ -1961,16 +1972,56 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 4))
 	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 4 while the create's transaction holds the gate", raise)
 	release()
-	overtaken := createdIssue(t, "the create a raise overtakes", testwait.Receive(t, "the create", created))
+	answered := testwait.Receive(t, "the create", created)
+	var offered struct {
+		Advice struct {
+			Suggestions struct {
+				Related []json.RawMessage `json:"related"`
+			} `json:"suggestions"`
+		} `json:"advice"`
+	}
+	if err := json.Unmarshal(answered.Body.Bytes(), &offered); err != nil || len(offered.Advice.Suggestions.Related) == 0 {
+		t.Fatalf("the create a raise overtakes answered %s, want the related issues it offered, whose record the raise must refuse", answered.Body.String())
+	}
+	overtaken := createdIssue(t, "the create a raise overtakes", answered)
 	requireFenceAnswer(t, "the raise to 4", testwait.Receive(t, "the raise to 4", raise), fenceTestProject, 4)
 	if rows := recorded(overtaken.Key); rows != 0 {
 		t.Errorf("the record of %s's check committed %d related_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
+	}
+	if rows := suggested(overtaken.Key); rows != 0 {
+		t.Errorf("the record of what %s's create offered committed %d write_suggestions rows after the raise to 4 returned, want none", overtaken.Key, rows)
 	}
 	if rows := gated(overtaken.Key); rows != 0 {
 		t.Errorf("the near-copy gate's record of %s committed %d near_copy_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
 	}
 	awaitBackgroundWrites(t, rig.served)
 	rig.requireChecksCounted(t, "the create a raise overtakes", checks,
+		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 3})
+
+	checks = rig.checkCounts(t)
+	raiseServer, raisePID = rig.oneConnectionServer(t)
+	reached, release = rig.step.arm(t)
+	created = rig.sent(create(t, "A create whose records are retried behind a raise", 4))
+	testwait.Receive(t, "the create's transaction to hold the gate", reached)
+	raiseHolds, commitRaise := rig.raise.arm(t)
+	raise = sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 5))
+	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 5 while the create's transaction holds the gate", raise)
+	release()
+	testwait.Receive(t, "the raise to 5 to hold the gate", raiseHolds)
+	retried := createdIssue(t, "the create whose records are retried", testwait.Receive(t, "the create", created))
+	commitRaise()
+	requireFenceAnswer(t, "the raise to 5", testwait.Receive(t, "the raise to 5", raise), fenceTestProject, 5)
+	awaitBackgroundWrites(t, rig.served)
+	if rows := recorded(retried.Key); rows != 0 {
+		t.Errorf("the retried record of %s's check committed %d related_checks rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	if rows := gated(retried.Key); rows != 0 {
+		t.Errorf("the near-copy gate's retried record of %s committed %d near_copy_checks rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	if rows := suggested(retried.Key); rows != 0 {
+		t.Errorf("the record of what %s's create offered committed %d write_suggestions rows after the raise to 5 returned, want none", retried.Key, rows)
+	}
+	rig.requireChecksCounted(t, "the create whose records are retried", checks,
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 

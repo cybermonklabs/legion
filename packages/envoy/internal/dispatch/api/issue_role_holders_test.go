@@ -998,10 +998,10 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 	}
 }
 
-// publishAsTheReleaseBefore stores holders as issue's set with the statements of the release before
-// this one, the release of the by-session set, which knows no revision: with
-// legion.role_holders_by_session on for its transaction, it clears both tables of the issue in one
-// statement, then inserts the set, unclaimed, into both in another.
+// publishAsTheReleaseBefore stores holders as issue's set with the statements of the /api/v1
+// publication of the release before this one, the release of the by-session set, which knows no
+// revision: with legion.role_holders_by_session on for its transaction, it clears both tables of
+// the issue in one statement, then inserts the set, unclaimed, into both in another.
 func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
 	t.Helper()
 	ctx := context.Background()
@@ -1081,9 +1081,9 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // triggers on issue_role_holders keep). A set that no write changed reads 0, a set stored before
 // the migration among them. Each transaction that inserts or deletes a pair, or changes a pair's
 // role or session, raises it by one, an update in place, which no build writes, included. Each
-// publication of the release before this one, which knows no revision, deletes and inserts the
-// whole set, so it raises the revision by one, also with the stored pairs, and the read answers
-// the pairs it stored. A republication of the stored pairs by this release, a change of
+// /api/v1 publication of the release before this one, which knows no revision, deletes and inserts
+// the whole set, so it raises the revision by one, also with the stored pairs, and the read
+// answers the pairs it stored. A republication of the stored pairs by this release, a change of
 // daemon_proven and an update that writes each pair as it was leave it. A cleared set keeps its
 // row, and an issue's delete takes the row with it and fails nothing. A PUT that names
 // expected_revision stores only at the stored revision: at another it answers 409
@@ -1215,7 +1215,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}
 			})
 
-			t.Run("each publication of the release before this one, which names no revision, moves it by one and is read back", func(t *testing.T) {
+			t.Run("each /api/v1 publication of the release before this one, which names no revision, moves it by one and is read back", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
 				for step, publication := range []struct {

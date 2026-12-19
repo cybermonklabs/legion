@@ -29,7 +29,8 @@ export const STALE_EPOCH_CODE = "STALE_EPOCH";
 export const EPOCH_NOT_RAISED_CODE = "EPOCH_NOT_RAISED";
 
 /** The code of the `503` (with `Retry-After: 1`) for a raise of a project's fence that waited longer
- *  than 5 s for a transaction of an older epoch to end: the fence is as it was, and the daemon
+ *  than 5 s for a lock: a transaction of an older epoch holding the fence's gate, or a server
+ *  process's registration holding its activation lock. The fence is as it was, and the daemon
  *  sends the raise again after `Retry-After`. */
 export const FENCE_BUSY_CODE = "FENCE_BUSY";
 

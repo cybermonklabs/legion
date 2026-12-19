@@ -78,9 +78,6 @@ var keyedWriteGuardStops = map[string]string{
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the
 // request's key needs no mark from it.
 var keyedWriteGuardAllowed = map[string]string{
-	// The suggestions a write offered, recorded after that write's own transaction committed and
-	// marked the key; a failure is only logged, and the write is never undone for it.
-	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
@@ -137,6 +134,10 @@ type keyedWriteGuard struct {
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
+	// followDetached has the walk follow the work a handler hands the server's background tracker
+	// too (detached): the Legion fence's guard does, since a daemon write's later transaction must
+	// check the fence as its first one does, where the keyed layer's mark is spent by then.
+	followDetached bool
 }
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
@@ -325,19 +326,21 @@ func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 // keyedWriteGuardStops, its bare writes left where keyedWriteGuardAllowed names their function.
 func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	t.Helper()
-	return newWriteGuard(t, keyedRouteNames(), keyedWriteGuardStops, keyedWriteGuardAllowed)
+	return newWriteGuard(t, keyedRouteNames(), keyedWriteGuardStops, keyedWriteGuardAllowed, false)
 }
 
 // newWriteGuard walks the handler of every route named in routes ("<method> <pattern>", as the
 // table mounts it) through the copy-lock guard's graph, past stops, and judges the bare writes it
-// reaches but those of the functions allowed names.
-func newWriteGuard(t *testing.T, routes map[string]bool, stops, allowed map[string]string) *keyedWriteGuard {
+// reaches but those of the functions allowed names; with followDetached, into the work a handler
+// hands the server's background tracker too.
+func newWriteGuard(t *testing.T, routes map[string]bool, stops, allowed map[string]string, followDetached bool) *keyedWriteGuard {
 	t.Helper()
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
 		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, interfaceStatements: map[string]int{},
 		carriers: map[*types.Func]int{}, stops: stops, allowed: allowed, stopped: map[string]bool{},
+		followDetached: followDetached,
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -507,7 +510,8 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 	return rows
 }
 
-// walk marks fn and everything it runs while its request's commit step is live reached.
+// walk marks fn and everything it runs while its request's commit step is live reached, and, where
+// the guard follows detached work, what it hands the server's background tracker.
 func (g *keyedWriteGuard) walk(fn *lockFunction) {
 	if fn == nil || g.reached[fn] {
 		return
@@ -518,7 +522,7 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 	}
 	g.reached[fn] = true
 	for _, call := range ownCalls(fn) {
-		if g.detached(call) {
+		if g.detached(call) && !g.followDetached {
 			continue
 		}
 		for _, callee := range g.callees(call) {
