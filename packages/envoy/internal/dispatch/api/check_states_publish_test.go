@@ -1243,6 +1243,37 @@ func TestABacklogRoundWhoseCIReadFailedWaitsForItsRetry(t *testing.T) {
 		stateWant{"k1", heads[1], "no", "no_result"}, stateWant{"k2", heads[1], "no", "no_result"})
 }
 
+// TestALiveIssueOwedByItsRowsWaitsForNoRetry: an issue the backlog does not hold, owed by rows no
+// event carried alone, as a release that withholds the event stores them during a rolling deploy,
+// settles in the next pass though it holds a retry mark still to fall due: only an issue the
+// backlog holds waits for one. ACME-1's states at H1 settle, and a process starts with nothing in
+// its backlog. ACME-1's rows are then written as such a release writes them, naming no event, and
+// a retry mark due in an hour is left beside them. The next pass publishes k1 and k2, not quiet.
+// It fails at a pass that holds back every issue owed by its rows while a retry waits.
+func TestALiveIssueOwedByItsRowsWaitsForNoRetry(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	started := rig.newSettler(t, "a process whose backlog is empty")
+	if err := started.readBacklog(ctx); err != nil {
+		t.Fatalf("read the backlog at the start: %v", err)
+	}
+	if started.backlog.holds("") {
+		t.Fatal("the process started with a backlog, want none")
+	}
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + interval '1 hour', 1)`, rig.issue)
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass", published, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+	wantQuiet(t, "the pass", published, false, false)
+}
+
 // TestARefusedFinalBacklogRoundKeepsItsMarkAndSerial: a round that reaches the backlog's last head
 // and is refused at its commit commits nothing: the issue keeps its mark, its serial and its rows
 // no event carried, and the next round publishes them, quiet, numbered on with no gap. ACME-1 has
