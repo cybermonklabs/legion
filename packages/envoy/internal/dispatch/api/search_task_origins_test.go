@@ -281,7 +281,7 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 			}
 		}
 		if record.SourceUnknown {
-			// The header names each member as asof.AbsentFields writes it, * for every result.
+			// The header names each member as the route's declared list holds it, * for every result.
 			absent := absentPointers(record.AbsentFields)
 			if _, held := hit["snippet"]; held || len(record.SnippetTree) != 0 ||
 				!slices.Contains(absent, "/results/*/snippet") || !slices.Contains(absent, "/results/*/snippet_tree") {

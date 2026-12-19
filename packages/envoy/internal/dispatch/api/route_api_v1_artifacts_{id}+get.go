@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -27,4 +28,7 @@ var _ = declareRoute(routeDecl{
 	ID:    &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
 	Shape: routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	// A document gives the id of an approval request's ask and no wording. A version's markdown,
+	// an ask's block in it too, is a record: the restore's settlement writes a new version.
+	AbsentFields: asof.DocumentFields(""),
 })

@@ -2425,8 +2425,9 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 }
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
-// of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
+// of the table in it, with the mounted route, whose "<method> <pattern>" names it, whose read
+// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row,
+// and whose AbsentFields are the members its past-time answer can leave out (pastAnswer).
 // It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
 // (resolvedCallerKey) and refused a read-only token outside the read class except on
 // caller-introspection routes. It runs outside the row's scopes, the prefix layer, the
@@ -2479,13 +2480,14 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     handler read that result (optionalActor).
 func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
+	absent := route.AbsentFields
 	answers := route.Read.AsOf == asOfAnswers
 	queryDecoded := route.decoded()
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
 	return func(w http.ResponseWriter, r *http.Request) {
 		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
 			if answers {
-				serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
+				serveAtCut(w, r, name, absent, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
 			next(w, r)
@@ -2545,7 +2547,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			r = s.withResolvedCaller(r)
 		}
-		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
+		serveAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
 }
 

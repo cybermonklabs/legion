@@ -2,6 +2,9 @@ package api
 
 import (
 	"net/http"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -20,4 +23,7 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []messageRead{}, Params: issueMessagesQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: messageThreadPage{}}},
 	},
+	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
+	// and the text of the block that a reply names, a part of an ask too, is left out at every cut.
+	AbsentFields: slices.Concat(asof.MessageFields("/*/message"), asof.MessageFields("/*/replies/*")),
 })

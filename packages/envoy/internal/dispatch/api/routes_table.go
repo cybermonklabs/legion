@@ -768,7 +768,7 @@ func (s *server) routes() []apiRoute {
 		routes[index].storesNothing = route.Kind == kindComputation ||
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
-			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+			routes[index].Description += asOfDescription(route.Read, route.AbsentFields)
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

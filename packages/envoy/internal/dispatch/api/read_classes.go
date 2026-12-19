@@ -151,18 +151,19 @@ const docsCompactionNote = "Writes nothing itself. A cold read of a document who
 
 // asOfDescription is the paragraph that routes() adds to the description of each GET row whose
 // query the as_of gate reads (one that is not apiRoute.decoded), from the row's read class
-// (routeDecl.Read): how the row answers as_of and a read-only token that carries a cut. It is
-// written once here for every row of a kind, so the route index, the OpenAPI document and each
-// client generated from it say the same of each such row. The members that the answer of a row
-// can leave out at a cut are read from asof.AbsentFields, the table that the answer's
-// Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name another
-// list. What a row of kind answers answers at a cut is the row's own sentence (readEntry.AtACut).
-// No row of kind asOfMemberReads reaches it: both mounts of the read of several records decode
-// their query, and their row's own description carries asOfMemberReadsDescription.
-func asOfDescription(name string, entry readEntry) string {
+// (routeDecl.Read) and its list of absent fields (routeDecl.AbsentFields): how the row answers
+// as_of and a read-only token that carries a cut. It is written once here for every row of a
+// kind, so the route index, the OpenAPI document and each client generated from it say the same
+// of each such row. The members that the answer of a row can leave out at a cut are read from
+// absent, the list that the answer's Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the
+// description cannot name another list. What a row of kind answers answers at a cut is the row's
+// own sentence (readEntry.AtACut). No row of kind asOfMemberReads reaches it: both mounts of the
+// read of several records decode their query, and their row's own description carries
+// asOfMemberReadsDescription.
+func asOfDescription(entry readEntry, absent []asof.AbsentField) string {
 	switch entry.AsOf {
 	case asOfAnswers:
-		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
+		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
 	case asOfCaller:
 		return " " + asOfCallerDescription
 	case asOfNoHistory:
@@ -191,15 +192,14 @@ const asOfCutErrorDescription = "Dispatch dates each write by the start of its t
 	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
 	"Production's event log held an event 249 s older than an event with a lower id."
 
-// asOfAbsentDescription names the members that the answer of the route named name can leave out
-// at a cut, in the order of asof.AbsentFields.
-func asOfAbsentDescription(name string) string {
-	fields := asof.AbsentFields[name]
-	if len(fields) == 0 {
+// asOfAbsentDescription names the members of absent, the list of the members a route's answer can
+// leave out at a cut, in the list's order.
+func asOfAbsentDescription(absent []asof.AbsentField) string {
+	if len(absent) == 0 {
 		return "At a cut the answer leaves out no member."
 	}
-	pointers := make([]string, len(fields))
-	for index, field := range fields {
+	pointers := make([]string, len(absent))
+	for index, field := range absent {
 		pointers[index] = field.Pointer
 	}
 	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +
@@ -361,7 +361,7 @@ func (s *server) declaredRead(name string) readEntry {
 // as its own route does. Every other kind holds no history at /api/v2 (asOfNoHistory), and says
 // nothing of a cut. /api/v2 stands at the
 // freeze, which answered no read at a past time, and a past-time answer names the
-// members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
+// members it leaves out by the /api/v1 route's own answer (its AbsentFields), which is no
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
 // hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
 // 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
