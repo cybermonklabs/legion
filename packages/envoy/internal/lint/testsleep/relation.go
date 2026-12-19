@@ -1,6 +1,7 @@
 package testsleep
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path"
@@ -181,11 +182,22 @@ type Carry struct {
 	// Lost is each file the rule read at the base that the relation takes to no path the head
 	// holds, in path order: deleted, or moved by nothing the relation records.
 	Lost []string
-	// Untraced is each file of the head that a map added since the base put where it is from a
-	// source that no file of the base traces to, that the head does not read and that holds a
-	// real-clock sleep, with that map's manifest.
+	// Missing is each destination of a map since the base that the relation takes a file of To
+	// to, which the head does not hold and no later map moves on: it reads as a file the rule
+	// read, deleted there.
+	Missing []Missing
+	// Untraced is each file of the head that no file of the base traces to, at a path the base does
+	// not hold or where a map since the base put it, that the head does not read and that holds a
+	// real-clock sleep, with that map's manifest ("" where no map put it). It is filled only where
+	// Lost or Missing holds a file.
 	Untraced map[string]string
 	base     Scope
+}
+
+// Missing is a destination of a map since the base, with the map's manifest and the file of the
+// base the relation takes there.
+type Missing struct {
+	Destination, Manifest, File string
 }
 
 // baseAllows is whether allowed, the base list's allowance by its keys, allows sleeps to the base
@@ -211,10 +223,11 @@ const renamedByGit = "the rename git reports"
 
 // CarryFrom composes the relation from since's base to the head (s): each file of the base, replayed
 // through since's maps, and its git rename. It answers each file the rule read at the base with the
-// paths the head holds that it reaches; the files it read that reach none; and, per file, each head
-// file that no file of the base reaches and that a map since the base put where it is (mapOf),
-// which the head does not read and which holds a sleep, which Untraced holds. A file it cannot
-// parse is an error.
+// paths the head holds that it reaches; the files it read that reach none; for each file it read
+// that reaches some, each destination of a map on its way that the head does not hold and no later
+// map moves on (a path a rename or an extract put it at, or a split's destination directory that
+// holds no entry a file of the head walks back to); and, where it lost a file or a destination,
+// each file Untraced holds. A file it cannot parse is an error.
 func (s Scope) CarryFrom(since Since) (Carry, error) {
 	carry := Carry{To: map[string]map[string]string{}, Untraced: map[string]string{}, base: since.Base}
 	reached := map[string]bool{}
@@ -222,10 +235,30 @@ func (s Scope) CarryFrom(since Since) (Carry, error) {
 		if !strings.HasSuffix(file, ".go") {
 			continue
 		}
+		read := since.Base.Reads(file)
+		var missing []Missing
+		var emptied func(int, map[string]string)
+		if read {
+			emptied = func(index int, at map[string]string) {
+				m := since.Maps[index]
+				if _, ok := at[m.Sources[0]]; m.Kind != "file_split" || !ok {
+					return
+				}
+				pieces := s.splitPieces(m.Destinations, since.Maps[index+1:])
+				for _, destination := range m.Destinations {
+					if !slices.ContainsFunc(pieces, func(p string) bool { return strings.HasPrefix(p, destination+"/") }) {
+						missing = append(missing, Missing{Destination: destination, Manifest: m.manifest, File: file})
+					}
+				}
+			}
+		}
 		to := map[string]string{}
-		for p, via := range s.replay(file, since.Maps, false) {
-			if s.files[p] {
+		for p, via := range s.replayStages(file, since.Maps, false, emptied) {
+			switch {
+			case s.files[p]:
 				to[p] = via
+			case read && via != "":
+				missing = append(missing, Missing{Destination: p, Manifest: via, File: file})
 			}
 		}
 		if renamed, ok := since.Renames[file]; ok && s.files[renamed] {
@@ -236,7 +269,7 @@ func (s Scope) CarryFrom(since Since) (Carry, error) {
 		for p := range to {
 			reached[p] = true
 		}
-		if !since.Base.Reads(file) {
+		if !read {
 			continue
 		}
 		if len(to) == 0 {
@@ -244,13 +277,20 @@ func (s Scope) CarryFrom(since Since) (Carry, error) {
 			continue
 		}
 		carry.To[file] = to
+		carry.Missing = append(carry.Missing, missing...)
+	}
+	slices.SortFunc(carry.Missing, func(a, b Missing) int {
+		return cmp.Or(strings.Compare(a.Destination, b.Destination), strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.File, b.File))
+	})
+	if len(carry.Lost) == 0 && len(carry.Missing) == 0 {
+		return carry, nil
 	}
 	for _, file := range s.sorted {
-		if reached[file] || !strings.HasSuffix(file, ".go") {
+		if reached[file] || !strings.HasSuffix(file, ".go") || s.Reads(file) {
 			continue
 		}
 		via := mapOf(file, since.Maps)
-		if via == "" || s.Reads(file) {
+		if via == "" && since.Base.files[file] {
 			continue
 		}
 		found, err := s.sleepsOf(file)

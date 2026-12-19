@@ -309,11 +309,11 @@ type Base struct {
 // most its count in #6934's list or else in seed, the seed at the head, and the seed is bound by
 // the census of the base's tree: it names only files that hold sleeps there, each at most at its
 // count there, so the proposed seed is no authority of its own. And a change that both loses a
-// file the rule read at the base whose line allowed sleeps and has a map put a sleep, from a source
-// no file of the base traces to, where the rule does not read it, is refused at that sleep's file
-// (unrecorded). A base with no list, a base that holds #6934's list and a seed, a first expansion
-// whose base census the run did not read, and a base list or seed that cannot be read are errors,
-// which say why.
+// file the rule read at the base whose line allowed sleeps, or a destination a map took such a file
+// to, and adds a sleep that no file of the base traces to, where the rule does not read it, is
+// refused at that sleep's file (unrecorded). A base with no list, a base that holds #6934's list
+// and a seed, a first expansion whose base census the run did not read, and a base list or seed
+// that cannot be read are errors, which say why.
 func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error) {
 	if !base.HasList {
 		return nil, fmt.Errorf("the base %s holds no %s: a base holds the list, and the seed alone is judged only by a run with no base (CI_COMPARISON_KIND=none)", base.Commit, ListPath)
@@ -384,12 +384,13 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 	return append(findings, unrecorded(base.Carry, allowedAtBase)...), nil
 }
 
-// unrecorded answers a finding at each file of carry.Untraced, a sleep a map put where the rule
-// does not read it from a source no file of the base traces to, when the change also loses a file
-// the rule read at the base whose line there allowed sleeps (allowed, by the keys of the base's list,
-// followed through the base's maps): the two together can be one move the relation does not record.
-// A sleep-free new file under a moved directory, a new file whose sleep the rule reads, and a lost
-// file with no sleep-holding untraced file beside it pass.
+// unrecorded answers a finding at each file of carry.Untraced, a new sleep where the rule does not
+// read it that no file of the base traces to, when the change also loses a file the rule read at the
+// base whose line there allowed sleeps (allowed, by the keys of the base's list, followed through
+// the base's maps), or a destination of a map that took such a file, which reads as that file
+// deleted there: the two together can be one move the relation does not record. A sleep-free new
+// file under a moved directory, a new file whose sleep the rule reads, a sleep a change converts,
+// and a lost file or destination with no sleep-holding untraced file beside it pass.
 func unrecorded(carry Carry, allowed map[string]int) []string {
 	var lost []string
 	for _, file := range carry.Lost {
@@ -397,12 +398,34 @@ func unrecorded(carry Carry, allowed map[string]int) []string {
 			lost = append(lost, file)
 		}
 	}
-	if len(lost) == 0 {
+	var losses, from []string
+	if len(lost) > 0 {
+		losses = append(losses, fmt.Sprintf("%s, which the rule read at the base and whose line allows sleeps, has no destination", strings.Join(lost, ", ")))
+		from = append(from, lost...)
+	}
+	for index := 0; index < len(carry.Missing); {
+		at := carry.Missing[index]
+		var took []string
+		for ; index < len(carry.Missing) && carry.Missing[index].Destination == at.Destination && carry.Missing[index].Manifest == at.Manifest; index++ {
+			if carry.baseAllows(allowed, carry.Missing[index].File) {
+				took = append(took, carry.Missing[index].File)
+			}
+		}
+		if len(took) > 0 {
+			losses = append(losses, fmt.Sprintf("%s, where the map %s took %s, which the rule read at the base and whose line allows sleeps, is missing at the head", at.Destination, at.Manifest, strings.Join(took, ", ")))
+			from = append(from, at.Destination)
+		}
+	}
+	if len(losses) == 0 {
 		return nil
 	}
 	var findings []string
 	for _, file := range slices.Sorted(maps.Keys(carry.Untraced)) {
-		findings = append(findings, fmt.Sprintf("%s:1: testsleep: the map %s puts %s, which no file of the base traces to and which the rule does not read, and it holds a real-clock sleep, while %s, which the rule read at the base and whose line allows sleeps, has no destination: record the move (a rename git detects, a file_rename from %s, or split the change)", file, carry.Untraced[file], file, strings.Join(lost, ", "), strings.Join(lost, " or ")))
+		put := "the change adds " + file
+		if via := carry.Untraced[file]; via != "" {
+			put = fmt.Sprintf("the map %s puts %s", via, file)
+		}
+		findings = append(findings, fmt.Sprintf("%s:1: testsleep: %s, which no file of the base traces to and which the rule does not read, and it holds a real-clock sleep, while %s: record the move (a rename git detects, a file_rename from %s, or split the change)", file, put, strings.Join(losses, "; "), strings.Join(from, " or ")))
 	}
 	return findings
 }
