@@ -7,15 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ProcessedOf reads the event IDs already marked for source.
-func ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 // RecordStreamPosition records a consumer's greatest applied sequence and time.
 func RecordStreamPosition(ctx context.Context, tx pgx.Tx, consumer string, seq uint64, at time.Time) error {
 	_, err := tx.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)

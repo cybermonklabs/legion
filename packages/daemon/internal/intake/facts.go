@@ -4432,7 +4432,7 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 	var ids []string
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		ids, err = record.ProcessedOf(ctx, tx, storetext.Text(source), stored)
+		ids, err = record.NewStore().ProcessedOf(ctx, tx, storetext.Text(source), stored)
 		return err
 	})
 	if err != nil {

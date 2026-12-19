@@ -17,12 +17,8 @@ import (
 // intakeTables are the tables whose statements intake owns.
 var intakeTables = []string{"consumer_positions", "processed_events"}
 
-// storeLayer is the store layer, by directory under packages/daemon: the only packages that may
-// send a statement on a table intake owns.
 var storeLayer = []string{"internal/record", "internal/store"}
 
-// intakeSQLExempt names the functions outside the store layer that send a statement on a table
-// intake owns, by file and function, each with why.
 var intakeSQLExempt = map[string]string{
 	"internal/daemon/launch_profile.go replayLaunches": "the boot's read of the launch rows with no applied fact is a " +
 		"statement over claims, which the claims inventory (store/testdata/claims-statements.txt) and its plan and " +
@@ -76,14 +72,8 @@ func TestTheIntakeSQLWalkFindsAStatementOutsideTheStoreLayer(t *testing.T) {
 	}
 }
 
-// statementWords open a statement that reads or writes a table.
 var statementWords = regexp.MustCompile(`(?i)\b(select|insert|update|delete|merge|truncate)\b`)
 
-// intakeSQLOutsideTheStore reads every Go file under root but its tests and names, by file:line
-// and function, each string literal outside the store layer that holds a statement on one of
-// tables, leaving out the exempt functions, keyed by their file relative to root and their name; it
-// names each exemption that matched no statement, and each table the store layer sends no statement
-// on. A run of literals joined with + is read as one.
 func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt map[string]string) []string {
 	t.Helper()
 	names := make(map[string]*regexp.Regexp, len(tables))
@@ -91,7 +81,7 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 		names[table] = regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(table) + `\b`)
 	}
 	var problems []string
-	inStore := map[string]int{}
+	inStore := map[string]bool{}
 	used := map[string]bool{}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -106,11 +96,7 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		relative = filepath.ToSlash(relative)
+		relative := relativePath(root, path)
 		store := slices.Contains(storeLayer, filepath.ToSlash(filepath.Dir(relative)))
 		fileSet := token.NewFileSet()
 		file, err := parser.ParseFile(fileSet, path, nil, parser.SkipObjectResolution)
@@ -131,7 +117,7 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 						continue
 					}
 					if store {
-						inStore[table]++
+						inStore[table] = true
 						continue
 					}
 					if key := relative + " " + function; exempt[key] != "" {
@@ -155,16 +141,13 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 	}
 	slices.Sort(problems)
 	for _, table := range tables {
-		if inStore[table] == 0 {
+		if !inStore[table] {
 			problems = append(problems, "the walk saw no statement on "+table+" in the store layer, so it cannot say none is outside it")
 		}
 	}
 	return problems
 }
 
-// eachLiteral gives found the text of each string literal under node, and of each run of literals
-// joined with +, read as one text with a space for each part that is not a literal, at the run's
-// start. Comments are not literals, so prose is not read.
 func eachLiteral(node ast.Node, found func(text string, at token.Pos)) {
 	var visit func(ast.Node) bool
 	visit = func(node ast.Node) bool {
@@ -174,14 +157,14 @@ func eachLiteral(node ast.Node, found func(text string, at token.Pos)) {
 				return true
 			}
 			var parts []string
-			var others []ast.Expr
-			joined(node, &parts, &others)
-			if len(parts) > 0 {
-				found(strings.Join(parts, " "), node.Pos())
+			for _, operand := range joined(node) {
+				if literal, ok := operand.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					parts = append(parts, literalText(literal))
+				} else {
+					ast.Inspect(operand, visit)
+				}
 			}
-			for _, other := range others {
-				ast.Inspect(other, visit)
-			}
+			found(strings.Join(parts, " "), node.Pos())
 			return false
 		case *ast.BasicLit:
 			if node.Kind == token.STRING {
@@ -193,27 +176,16 @@ func eachLiteral(node ast.Node, found func(text string, at token.Pos)) {
 	ast.Inspect(node, visit)
 }
 
-// joined adds to parts the text of each string literal of the + run expr, in order, and to others
-// each operand of the run that is not a literal.
-func joined(expr ast.Expr, parts *[]string, others *[]ast.Expr) {
+func joined(expr ast.Expr) []ast.Expr {
 	switch expr := expr.(type) {
 	case *ast.BinaryExpr:
 		if expr.Op == token.ADD {
-			joined(expr.X, parts, others)
-			joined(expr.Y, parts, others)
-			return
+			return append(joined(expr.X), joined(expr.Y)...)
 		}
 	case *ast.ParenExpr:
-		joined(expr.X, parts, others)
-		return
-	case *ast.BasicLit:
-		if expr.Kind == token.STRING {
-			*parts = append(*parts, literalText(expr))
-			return
-		}
+		return joined(expr.X)
 	}
-	*parts = append(*parts, "")
-	*others = append(*others, expr)
+	return []ast.Expr{expr}
 }
 
 func literalText(literal *ast.BasicLit) string {
