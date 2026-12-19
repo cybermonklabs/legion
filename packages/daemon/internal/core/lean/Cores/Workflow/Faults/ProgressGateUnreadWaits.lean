@@ -106,13 +106,13 @@ local macro "inv_decide" : tactic => `(tactic| (
 /-- A fact's close leaves an issue that wants agents with an open task that has no next move: `FactKeepsProgress`
 fails for the step. -/
 theorem refute_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act} {at_ : Core.Time}
-    {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
-    (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
-    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
-    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
+    {mid post : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid post s [] acts)
+    (hout : (factOf stepFn s acts at_ mid post).outOfWorkflow = false)
+    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid post).tasks) (hf : Finished t = false)
+    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid post) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2 hout t
-    ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid post (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2
+    hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
@@ -147,10 +147,10 @@ def readmitted : State := { before with generation := 1, runs := [] }
 def acts : List Act := [.write readmitted]
 
 /-- The state the fact leaves with the plant, no engine act inside its close. -/
-def planted : State := factOf stepWith before acts 100 []
+def planted : State := factOf stepWith before acts 100 [] []
 
 /-- The state the same fact leaves with the copy's step. -/
-def copied : State := factOf step before acts 100 []
+def copied : State := factOf step before acts 100 [] []
 
 /-- The plan's needs: `a` below `m`. -/
 def rank (id : String) : Nat := if id == "m" then 1 else 0
@@ -172,9 +172,9 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn readmitted (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn readmitted (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
-    FactActs stepFn 100 [] before [] acts := by
+    FactActs stepFn 100 [] [] before [] acts := by
   refine ⟨trivial, [], [], .readmit before readmitted (by inv_decide),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, h2, rfl, trivial⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: it waits for attestation, so it is
 neither idle nor waiting for its agent or a join; no run of it stands in the generation, so no read is due; `a` is done
@@ -198,7 +198,7 @@ theorem refutes : ¬ FactKeepsProgress stepWith := by
 /-- The control: the copy's step meets the same fact's contract, and returns `m` to its implementation step, running
 and waiting for nothing, its count of returns raised and its start owed (M1). -/
 theorem control (reaches : Notice → Prop) :
-    FactActs step 100 [] before [] acts ∧ (copied.tasks.getD 1 default).id = "m" ∧
+    FactActs step 100 [] [] before [] acts ∧ (copied.tasks.getD 1 default).id = "m" ∧
       (copied.tasks.getD 1 default).pass = 1 ∧ NextMove reaches copied (copied.tasks.getD 1 default) :=
   ⟨acts_ok step (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
     by decide +kernel, by decide +kernel, .owed (by decide +kernel) (by decide +kernel)⟩

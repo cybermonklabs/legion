@@ -83,8 +83,8 @@ theorem apart0_inv : Inv apart0 :=
 theorem apart_readmitted : Readmitted apart0 apart1 := by kdecide
 
 /-- Every contract of the fact holds but `OwesApart` after the re-admission. -/
-theorem apart_fact_iff : FactActs step 101 [] apart0 [] apartActs ↔ OwesApart apart1 := by
-  simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, true_and]
+theorem apart_fact_iff : FactActs step 101 [] [] apart0 [] apartActs ↔ OwesApart apart1 := by
+  simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, ActsThen, true_and]
   constructor
   · rintro ⟨Q, R, -, hc, -⟩
     exact hc.2.2.2.2.2.2.1
@@ -104,12 +104,14 @@ theorem apart_not : ¬ OwesApart apart1 := by kdecide
 theorem apart_hand_still : step apart1 hand = (apart1, []) := by kdecide
 
 theorem apart_end :
-    (factOf step apart0 apartActs 101 []).tasks = [idleTask] ∧ (factOf step apart0 apartActs 101 []).owed = [] ∧
-      (factOf step apart0 apartActs 101 []).openRuns = [] ∧ (factOf step apart0 apartActs 101 []).outOfWorkflow = false := by
+    (factOf step apart0 apartActs 101 [] []).tasks = [idleTask] ∧ (factOf step apart0 apartActs 101 [] []).owed = [] ∧
+      (factOf step apart0 apartActs 101 [] []).openRuns = [] ∧
+      (factOf step apart0 apartActs 101 [] []).outOfWorkflow = false := by
   kdecide
 
 /-- After the fact, the task stands idle with nothing owed and no run: it has no next move. -/
-theorem apart_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (factOf step apart0 apartActs 101 []) := by
+theorem apart_no_progress (reaches : Notice → Prop) :
+    ¬ Progressing reaches (factOf step apart0 apartActs 101 [] []) := by
   intro h
   obtain ⟨ht, hw, hr, ho⟩ := apart_end
   have hn := h ho idleTask ⟨by rw [ht]; simp, by kdecide⟩
@@ -144,14 +146,15 @@ theorem apart_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (
 the fact meets `FactActsL`, no hold stands at its first state or after its write, the re-admission leaves an owe beside
 the old generation's open run, and the task has no next move after the fact. -/
 theorem apart_stalls :
-    InvL apart0 ∧ Progress.Kept apart0 ∧ FactActsL step 101 [] apart0 [] apartActs ∧ NoHolds apart0 ∧
-    NoHolds apart1 ∧ ¬ OwesApart apart1 ∧ ∀ reaches, ¬ Progressing reaches (factOf step apart0 apartActs 101 []) := by
+    InvL apart0 ∧ Progress.Kept apart0 ∧ FactActsL step 101 [] [] apart0 [] apartActs ∧ NoHolds apart0 ∧
+    NoHolds apart1 ∧ ¬ OwesApart apart1 ∧
+      ∀ reaches, ¬ Progressing reaches (factOf step apart0 apartActs 101 [] []) := by
   have hok : EventOK apart1 hand := by
     refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
     all_goals intro hk
     all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
   refine ⟨invL_of apart0_inv, Progress.kept_empty rfl, ?_, by kdecide, by kdecide, apart_not, apart_no_progress⟩
-  simp only [apartActs, FactActsL, ActsL, CloseOKL, true_and]
+  simp only [apartActs, FactActsL, ActsL, CloseOKL, ActsThenL, true_and]
   exact ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
     ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide, by kdecide, by kdecide, by kdecide, by kdecide⟩,
     fun _ => by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩
@@ -159,7 +162,7 @@ theorem apart_stalls :
 /-- The `OwesApart` split's control refutes guarantee 1 for the copy's `step`. -/
 theorem apart_refutes : ¬ FactKeepsProgress step := fun h => by
   obtain ⟨hI, hK, hF, -, -, -, hP⟩ := apart_stalls
-  exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
+  exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
 
 /-- info: 'Workflow.ProgressEventsFindings.apart_fact_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms apart_fact_iff
