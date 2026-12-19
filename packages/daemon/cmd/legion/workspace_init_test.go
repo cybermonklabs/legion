@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1364,14 +1365,24 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token.
+// holdsNoToken fails when any file under dir contains the provisioning token. An entry under dir
+// that is gone before the walk reads it is skipped: each check of the cache's history makes and
+// then removes a repository of its own under the volume (repocache's .legion-history-check-*)
+// while the cache serves, and a file that no longer exists holds no token. Every other walk or
+// read error fails, and so does a missing dir.
 func holdsNoToken(t *testing.T, dir, when string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if path != dir && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
 		body, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
