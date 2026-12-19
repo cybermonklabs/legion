@@ -161,7 +161,10 @@ func ReferencedByCount(ctx context.Context, q store.Queryer, who model.Actor, qu
 		return 0, err
 	}
 	var count int
-	args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
+	var mode string
+	if err := q.QueryRow(ctx, `select set_config('plan_cache_mode', 'force_generic_plan', true)`).Scan(&mode); err != nil {
+		return 0, err
+	}
 	if err := q.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
 	}
