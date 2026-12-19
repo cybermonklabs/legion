@@ -66,8 +66,8 @@
 --
 -- The migration only adds tables, a sequence, a function and the triggers on the new table: nothing
 -- existing is read, locked or rewritten, and the release before this one neither reads nor writes
--- them, so it serves beside this one while the release rolls (internal/pgmigrate/doc.go); its
--- settler reads the marks the trigger writes, as every mark. Rolling back past it
+-- them, so it serves beside this one while the release rolls (cmd/dispatch/README.md, "Database
+-- migrations"); its settler reads the marks the trigger writes, as every mark. Rolling back past it
 -- is an image rollback alone: the tables stay, and the release before does not read them.
 create table ci_check_maps (
     id bigint generated always as identity primary key,
