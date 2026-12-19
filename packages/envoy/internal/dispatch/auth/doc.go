@@ -9,6 +9,6 @@
 // environment (LoadAppFromEnv). On a developer's machine they come from
 // ~/.local/share/dispatch/app.json (ReadApp), which a person writes by hand with the client ID and
 // the private key (PEM) of the App. The variables take precedence over the file
-// (packages/envoy/cmd/dispatch/README.md, "Required configuration"). Dispatch only reads that
-// file, and never creates or changes it.
+// (cmd/dispatch's loadAppCredentials). Dispatch only reads that file, and never creates or
+// changes it.
 package auth

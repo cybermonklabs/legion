@@ -7,24 +7,24 @@
 --
 -- The column is nullable with no default, so every edge stored before reads a null kind and the
 -- release before, which inserts three columns (architecture.Importer.project, cmd/dispatch-seed),
--- still writes an edge while it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The importer of this release reads a source whose edges hold a null kind again
--- at its next sync, whatever its head (architecture.Importer.syncOnce), so those rows gain their
+-- still writes an edge while it rolls beside this one (internal/dispatch/store/README.md, "Rolling
+-- releases"). The importer of this release reads a source whose edges hold a null kind again at
+-- its next sync, whatever its head (architecture.Importer.syncOnce), so those rows gain their
 -- kinds, or the source records why its notes give none. The primary key stays (project_key,
--- from_id, to_id): one kind for each edge. The check holds the kind to the two the parser
--- writes; a null passes it.
+-- from_id, to_id): one kind for each edge. The check holds the kind to the two the parser writes;
+-- a null passes it.
 --
 -- graph_edges is restated from 20261218043224_graph_edges_block_ref_probe_by_source.up.sql, the
--- view's newest restatement, with every arm, filter and column as that file states them (the tuple
--- arm's class `store`, its `block_ref` probe by the tuple's source alone and the `lens_block` arm
--- among them) and one column more at the end, dependency_kind: component_depends.kind on the
+-- newest restatement before it, with every arm, filter and column as that file states them (the
+-- tuple arm's class `store`, its `block_ref` probe by the tuple's source alone and the `lens_block`
+-- arm among them) and one column more at the end, dependency_kind: component_depends.kind on the
 -- depends_on arm and null on every other. A restatement written from an older file drops every
 -- change made since it, as 20261126050007's own header says. This version is numbered after
 -- 20261218043224, so a database runs it after that one: from empty in version order, and on a
--- database that already ran 20261218043224, since the runner applies a pending version whatever
--- its number. `create or replace view` may add a column at the end but not take one away, so no
--- later restatement may leave dependency_kind out, and the release before reads the view by its
--- column names, never by position. No migration defines a view or function that reads graph_edges.
+-- database that already ran 20261218043224, since the runner applies a pending version whatever its
+-- number. `create or replace view` may add a column at the end but not take one away, so no later
+-- restatement may leave dependency_kind out, and the release before reads the view by its column
+-- names, never by position. No migration defines a view or function that reads graph_edges.
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
 -- for one release, as 20261218043224 keeps them: the root's own pull request deletes them, and
