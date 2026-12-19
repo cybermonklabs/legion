@@ -204,6 +204,11 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+	where project = $1 and (dispatch_status <> 'done' or key in
+		(select tree from issues where project = $1 and dispatch_status <> 'done'))
+	order by key`
+
 var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 var issuesByKeySQL builtSQL = "select " + issueColumns + " from issues where key = any($1) order by key"

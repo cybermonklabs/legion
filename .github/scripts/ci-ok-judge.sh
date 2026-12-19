@@ -5,9 +5,10 @@
 # A failed test job is admitted only where the untouched step said pass: the group's change
 # reaches none of its failed targets, so the group did not cause the failure (INFRA-6469 R14). The
 # legs stay failed, so the run still counts as failed. Only a merge group lands on that pass: the
-# merge bot still splits a staging group whose run concluded failure (dispatchFailed in
-# mergebot/staging.go). A merge-bot staging dispatch also requires private-names, since the bot
-# reads ci-ok alone.
+# merge bot still splits a staging group whose run concluded failure (mergebot/staging.go). The
+# merge bot's staging push (a push of refs/heads/automation/merge-bot/) also requires private-names
+# to have run and succeeded, since the bot reads ci-ok alone; off it the verdict reads none of the
+# scan's result.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
 # A run that tested nothing never passes a plain ci-ok. It posts one only to fail it, where the gate
@@ -19,9 +20,9 @@
 # run tests it, which the ruleset and the queue read as no pass. A run that tests, and a label run
 # that re-posts the head's standing pass, judge their jobs.
 #
-# Env: NEEDS (toJSON(needs)), MERGE_BOT_STAGING, UNTOUCHED (the untouched step's verdict, empty
-# where it did not run), DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and
-# GITHUB_EVENT_NAME.
+# Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
+# DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
+# GITHUB_REF.
 set -euo pipefail
 
 jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
@@ -51,7 +52,7 @@ case ${DECISION:-} in
 esac
 # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
 staging=false
-if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
+if [ "$GITHUB_EVENT_NAME" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then staging=true; fi
 admitted='[]'
 if [ "${UNTOUCHED:-}" = pass ]; then admitted='["test-arm64", "test-x86_64", "test-browser"]'; fi
 failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[] | select(.key != "private-names")
@@ -64,7 +65,7 @@ if [ -n "$failed" ]; then
 fi
 scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
 [ "$staging" = false ] || [ "$scan" = success ] || {
-  echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
+  echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging push requires its public scan"
   exit 1
 }
 admits=$(jq -r --argjson admitted "$admitted" 'to_entries[] | select(.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | .key' <<< "$NEEDS")

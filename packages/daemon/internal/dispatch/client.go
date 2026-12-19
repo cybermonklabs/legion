@@ -559,12 +559,13 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, s
 // superseded-approval advice until the set is published again, which every daemon boot does
 // (queueRecordedGatesPublish). So deploy Dispatch first, or restart the daemon once Dispatch has
 // the column.
-func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error {
+func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error {
 	if gates == nil {
 		gates = []DesignGateDocument{}
 	}
 	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
 		Gates: gates,
+		Open:  open,
 		Actor: c.actor(key),
 	}, nil)
 }
