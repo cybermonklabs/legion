@@ -10,7 +10,9 @@ package api
 //     layer and the handler: a write whose credential proves the session legion-daemon:<P> is
 //     compared, by its Legion-Epoch, with P's fence before it has any effect, and carries the
 //     fence's transaction step (legion.TransactionStep) to every transaction it opens, the work it
-//     leaves running after its answer included (TestNoDaemonRouteWritesOutsideAFencedTransaction);
+//     leaves running after its answer included, but the bookkeeping, statistics and settlement
+//     that are no change of the write's own (fenceGuardAllowed in
+//     TestNoDaemonRouteWritesOutsideAFencedTransaction names each with its reason);
 //   - the raise and the read of a project's fence, PUT and GET /projects/{key}/legion/fence at both
 //     versions, and the raise's two checks before the keyed layer: its caller (FENCE_WRITER) and
 //     its body (FENCE_INPUT);
