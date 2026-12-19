@@ -1116,7 +1116,11 @@ export function useRenderedMarkdown(
         }
         const pending = owed();
         if (runner !== undefined) wasPending.current = pending;
-        setIsPending(pending);
+        // From a later task (a parse answer, a slice) the flag is committed in that task, with
+        // the paint it settles: a frame between the two would show the paint's moves under a
+        // mutation that came after them, which the Inbox open's watch reads as unsettled.
+        if (inCommit.current) setIsPending(pending);
+        else flushSync(() => setIsPending(pending));
         return pending;
       };
       const notifyRendered = (): void => {
