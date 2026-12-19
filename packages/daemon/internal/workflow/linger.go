@@ -291,36 +291,14 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			}
 		}
 	}
-	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
-	// and the pod only while a check of the issue is open, whatever the recorded merges say, and
-	// that claim is the checking one the kept turns are told of (tellKeptTurns). A child is merged
-	// where a pull request of its set merged, its task's own (pr) or one it links (pullRequestSet),
-	// since each merge of the set opens a check of its own. It reads no path the check takes
-	// (checkPathsAtClose), so it follows no stacked merge. As at a close, only a checking claim
-	// holds the pod: an issue whose key names no claim has no checking worker (checkWorker), so
-	// nothing of it is spared.
-	if status != "done" && e.checkRole() != "" {
-		merged := pr != nil && pr.State == record.PullRequestMerged
-		if !merged {
-			set, err := e.pullRequestSet(ctx, tx, issue.Key)
-			if err != nil {
-				return err
-			}
-			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
+	// A park of a merged child keeps a check that still runs (parkCheckWorker), and that claim is
+	// the checking one the kept turns are told of (tellKeptTurns).
+	if status != "done" {
+		if checking, err = e.parkCheckWorker(ctx, tx, issue, pr); err != nil {
+			return err
 		}
-		if merged {
-			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
-			if err != nil {
-				return err
-			}
-			if open != nil {
-				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
-					return err
-				}
-				if checking != "" {
-					podFree = false
-				}
-			}
+		if checking != "" {
+			podFree = false
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
@@ -563,6 +541,105 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 		return err
 	}
 	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
+}
+
+// LeaveKeeps says whether a move of the issue of token's claim to backlog, icebox or triage, a
+// person's or the controller's set_status, leaves that claim running. It reads what such a move
+// reads in dispatchIssue to choose what it stops, before any of its writes, and through the same
+// functions. An issue at done that closed with no proof in its record that its work merged
+// (closedUnproven) stays closed under every such move but a person's backlog, which confirms that
+// the work never merged and is no move LeaveKeeps answers for, so each of its claims is kept. Every
+// other move reaches the leave (leave). A root whose park lingered its tree leaves no second time,
+// so it keeps every claim, and a root whose tree the operator holds leaves through
+// leaveUnderOperator, which stops none. A root's first leave spares of its own claims what its
+// linger spares (beginLinger): the agent of each retro of no phase open on it (lingerRetroAgents)
+// and the worker of each open check of a root whose work does not run again (lingerCheckWorkers).
+// A child's leave spares the agent of its open retro (keptRetroAgents) and the worker of a check
+// that still runs (parkCheckWorker). A move that is not done starts and runs no retro
+// (retroAtClose), so no retro plan is read. An issue the record does not hold leaves the workflow
+// nowhere, so its claims are kept. A token of no issue's agent, the controller's, is refused.
+func (e *Engine) LeaveKeeps(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	key, ok := token.IssueKey()
+	if !ok {
+		return false, fmt.Errorf("the claim %s is no claim of an issue's agent", token)
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	if issue == nil {
+		return true, nil
+	}
+	if issue.Phase == phase.Done {
+		pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
+		if err != nil {
+			return false, err
+		}
+		if _, unproven, err := e.closedUnproven(ctx, tx, *issue, pending); err != nil || unproven {
+			return unproven, err
+		}
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if issue.Lingers() {
+			return true, nil
+		}
+		held, err := record.OperatorHoldsTree(ctx, e.store, tx, *issue)
+		if err != nil || held {
+			return held, err
+		}
+		retros, err := e.lingerRetroAgents(ctx, tx, *issue, retroClosePlan{})
+		if err != nil {
+			return false, err
+		}
+		spared, err := e.lingerCheckWorkers(ctx, tx, *issue, retros[issue.Key])
+		return slices.Contains(spared, token), err
+	}
+	spared, err := e.keptRetroAgents(ctx, tx, *issue, retroClosePlan{})
+	if err != nil {
+		return false, err
+	}
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	checking, err := e.parkCheckWorker(ctx, tx, *issue, pr)
+	return slices.Contains(spareClaim(spared, checking), token), err
+}
+
+// parkCheckWorker is the claim a park of issue, a leave at a status that is not done, spares for a
+// check that still runs: the worker (checkWorker) of the newest open production check of issue's
+// run, where a pull request of its set merged, its task's own (pr) or one it links
+// (pullRequestSet), since each merge of the set opens a check of its own; none otherwise, and none
+// where the project checks nothing in production. It spares it whatever the recorded merges say: it
+// reads no path the check takes (checkPathsAtClose), so it follows no stacked merge. As at a close,
+// only a checking claim holds the pod: an issue whose key names no claim has no checking worker, so
+// nothing of it is spared. A check of an earlier run (ranAgain) is no check of this run: the leave
+// closes each before it reads this (closeCheckOfARunThatLeft), and LeaveKeeps reads this before any
+// leave, so both pass over it.
+func (e *Engine) parkCheckWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (claim.Token, error) {
+	if e.checkRole() == "" {
+		return "", nil
+	}
+	merged := pr != nil && pr.State == record.PullRequestMerged
+	if !merged {
+		set, err := e.pullRequestSet(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
+	}
+	if !merged {
+		return "", nil
+	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	checks = slices.DeleteFunc(checks, func(check record.ProductionCheck) bool { return ranAgain(issue, check) })
+	if len(checks) == 0 {
+		return "", nil
+	}
+	return checkWorker(ctx, e.store, tx, issue, checks[len(checks)-1])
 }
 
 // checkPathsAtClose finds, for each merge of merges, merged pull requests of the issue's run
@@ -1014,16 +1091,9 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	spared, err := e.lingerRetroAgents(ctx, tx, root, plan)
 	if err != nil {
 		return err
-	}
-	spared := map[string][]claim.Token{}
-	for _, retro := range open {
-		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
-	}
-	if plan.kind != retroCloseNone {
-		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
 	root.LingerUntil = &until
@@ -1032,23 +1102,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		// A check that already outlives this close keeps its worker reachable too. Its idle
-		// release frees the otherwise-unused pod.
-		if !record.RunsAgain(member) {
-			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
-			if err != nil {
-				return err
-			}
-			for _, check := range checks {
-				if ranAgain(member, check) {
-					continue
-				}
-				worker, err := checkWorker(ctx, e.store, tx, member, check)
-				if err != nil {
-					return err
-				}
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
+		if spared[member.Key], err = e.lingerCheckWorkers(ctx, tx, member, spared[member.Key]); err != nil {
+			return err
 		}
 		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
@@ -1078,6 +1133,51 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
 	return nil
+}
+
+// lingerRetroAgents is the agents the linger of root's tree spares for their retros, by issue: the
+// agent of every retro of no phase open in the tree, a retro after a close or beside the merge of a
+// member in merging, and the agent of the retro the root's own close starts or keeps (plan.agent,
+// where plan is of a retro). beginLinger and LeaveKeeps read it.
+func (e *Engine) lingerRetroAgents(ctx context.Context, tx pgx.Tx, root record.Issue, plan retroClosePlan) (map[string][]claim.Token, error) {
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil {
+		return nil, err
+	}
+	spared := map[string][]claim.Token{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
+	}
+	if plan.kind != retroCloseNone {
+		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
+	}
+	return spared, nil
+}
+
+// lingerCheckWorkers is spared with the worker (checkWorker) of each open production check of member
+// that the linger of its tree spares beside: each check of member's run, or of no run, where member's
+// work does not run again (record.RunsAgain). A check that already outlives the close keeps its
+// worker reachable too; its idle release frees the otherwise-unused pod. beginLinger and LeaveKeeps
+// read it.
+func (e *Engine) lingerCheckWorkers(ctx context.Context, tx pgx.Tx, member record.Issue, spared []claim.Token) ([]claim.Token, error) {
+	if record.RunsAgain(member) {
+		return spared, nil
+	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+	if err != nil {
+		return nil, err
+	}
+	for _, check := range checks {
+		if ranAgain(member, check) {
+			continue
+		}
+		worker, err := checkWorker(ctx, e.store, tx, member, check)
+		if err != nil {
+			return nil, err
+		}
+		spared = spareClaim(spared, worker)
+	}
+	return spared, nil
 }
 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of

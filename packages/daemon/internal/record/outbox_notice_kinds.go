@@ -11,6 +11,10 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+// RefreshHeldNotice tells the owner of a held role's issue that the role's stale-plugin refresh has
+// been held past the limit (validNoticeKinds says when it is written).
+const RefreshHeldNotice NoticeKind = "refresh-held"
+
 // ControllerNotice is a Notice for the project's controller alone, published to the controller's
 // role topic once the registered controller session holds that role live (the daemon's outbox,
 // controllerNotice), in an outbox row of its own, so its publish retries apart from the
@@ -145,6 +149,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
+//
+// A refresh-held-alert is the telling of a stale-plugin refresh held past its limit
+// (RefreshHeldNotice) for the people who run the deployment, which the daemon's alert route
+// delivers and no controller reads. The daemon queues one where the telling's owner architect does
+// not take it, beside the Dispatch message on the held role's issue, and one for each telling of a
+// role held on another project's issue, which has no owner the daemon routes to. Its Role is the
+// held role, its Claim the held claim where that is not its role's own, its Reason the telling's
+// words with the operator's commands that end the hold, its HeldSince the hold's start, and its
+// HeldIssue the issue of a role held on another project's issue, whose alert is keyed by the
+// daemon's project. No earlier release decodes it, so the way back of the migration that adds
+// stale_refresh_holds deletes its unsent rows.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -164,6 +179,7 @@ const (
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	MergeUnreadNotice       NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	RefreshHeldAlertNotice  NoticeKind = "refresh-held-alert"
 	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
 	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
 	// architect's words, which say what it needs of the controller.

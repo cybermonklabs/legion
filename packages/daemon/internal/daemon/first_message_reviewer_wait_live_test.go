@@ -68,7 +68,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			}
 		}
 		r.await("the reviewer's claim created and waiting", 3*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer)
+			view, found := r.d.heldClaim(reviewer)
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
@@ -111,7 +111,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.await("the second reviewer's claim waiting", 3*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
+			view, found := r.d.heldClaim(reviewer2)
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
@@ -134,13 +134,13 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
+			view, found := r.d.heldClaim(reviewer2)
 			return found && view.State == string(supervise.StateRetired)
 		})
 		// No process starts after the waiting launch's next try, at most 30 seconds later
 		// (reviewPullRequestRetry).
 		time.Sleep(35 * time.Second)
-		if view, found := r.heldClaim(reviewer2); !found || view.State != string(supervise.StateRetired) {
+		if view, found := r.d.heldClaim(reviewer2); !found || view.State != string(supervise.StateRetired) {
 			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v (found %t), want it still retired", view, found)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {

@@ -466,6 +466,23 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the adoption case Role names the waiting role and Reason names the holding claim. The
 // notice does not release either hold.
 //
+// `refresh-held` (RefreshHeldNotice) is a stale-plugin refresh that the replacement hold
+// (supervise.ReplacementHold) has deferred for longer than `worker_background_hours`, told to the
+// owner of the held role's issue. The daemon queues it on that issue (internal/daemon's
+// refreshHeld) once for each launch of the held claim, once the hold of that launch has stood past
+// the limit, and once more for each waiting task that no telling named, once that task has waited
+// past the limit. HeldSince is when the hold of that launch began, which the store keeps across
+// restarts (store.StartStaleRefreshHold), Claim is the held claim where it is not its role's own,
+// and Reason names the held role and its issue, the hold's class, the last report of the process,
+// the waiting task, the limit and the acts that end the hold. The owner walk starts at the issue
+// (NoticeStartsAtParent), so a held architect is told itself. Where the owner does not take it,
+// because its delivery ends undelivered or waits on an owner whose claim is suspended, the daemon
+// writes its words on the issue as a Dispatch message and queues one refresh-held-alert of them
+// (RefreshHeldAlertNotice), each with the operator's commands that end the hold (internal/daemon's
+// writeUnheardTelling); the controller gets no copy. The telling does not release the hold. No
+// earlier release decodes either kind, so the way back of the migration that adds
+// stale_refresh_holds deletes their unsent rows.
+//
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
 // controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
@@ -654,7 +671,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
+	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, RefreshHeldNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
@@ -706,13 +723,15 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
 // evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// (`next-change-count`, workflow's tellChangeCount). An escalation
+// is an architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
+// architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
-// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice).
+// (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice), and the telling
+// of a held refresh that its owner architect did not take, or of a role held on another project's
+// issue (RefreshHeldAlertNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:              ClassWake,
 	SlotFreeNotice:            ClassWake,
@@ -743,6 +762,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":     ClassAlert,
 	"worker-stalled":          ClassAlert,
 	StallStoppedNotice:        ClassAlert,
+	RefreshHeldAlertNotice:    ClassAlert,
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty

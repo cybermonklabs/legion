@@ -380,16 +380,24 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
-	// A machine takes its deps where it is built, so the clock and the pacing go in before the
-	// claim is created.
+	// A machine takes its deps where it is built, so the clock, the pacing and the read of its
+	// process's activity report go in before the claim is created. That read is of the store the
+	// machine writes its claim to, as the daemon wires the store's own (Deps.ClaimActivity).
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
+	claims := sup.deps.Store.(*outboxClaimStore)
+	sup.deps.ClaimActivity = claims.ClaimActivity
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
+	}
+	// Its process reported that nothing of its own runs, the report an automatic refresh waits for
+	// before it replaces a worker's process (supervise.ReplacementHold).
+	if known, err := claims.PutClaimActivity(ctx, token, live.Generation, claim.SessionActivity{At: time.Now()}); err != nil || !known {
+		t.Fatalf("report that nothing of the %s's process runs: known %v, %v", role, known, err)
 	}
 	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep", Credit: sup.deps.RefreshGate.Admit()}); err != nil {
 		t.Fatalf("raise the stale-plugin relaunch of the %s: %v", role, err)

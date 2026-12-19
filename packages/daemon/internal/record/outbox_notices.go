@@ -221,6 +221,18 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	// HeldSince is when the replacement hold began to defer the stale-plugin refresh that a
+	// refresh-held notice or a refresh-held-alert tells of: the daemon's clock at the first deferral of
+	// that launch's refresh, which the store keeps across restarts
+	// (store.StartStaleRefreshHold). Each of those two kinds carries it, and no other kind does
+	// (validateOutboxPayload), so a rollback that deletes the rows of those two kinds leaves no row
+	// with a field an earlier release refuses.
+	HeldSince *time.Time `json:"heldSince,omitempty"`
+	// HeldIssue is the issue of the held role a refresh-held-alert tells of where that issue is of
+	// another project (the operator's spawn): the alert's row is then keyed by this daemon's project,
+	// as the alert route keys an alert of no issue, so this names the issue the role is held on. Only
+	// a refresh-held-alert carries it (validateOutboxPayload).
+	HeldIssue string `json:"heldIssue,omitempty"`
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the

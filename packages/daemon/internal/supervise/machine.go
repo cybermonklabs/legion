@@ -1358,6 +1358,18 @@ type ClaimView struct {
 	// daemon's delivery wake reads it to hold a row until the turn of a launch that waits over no
 	// process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// RefreshHold is the replacement hold the machine's last decision of it found
+	// (holdsReplacement), and RefreshHoldGeneration the launch that decision held, while the hold
+	// still stands: the claim still records that launch, still speaks another plugin contract than
+	// this daemon's, still holds its capability and, for a turn's hold, is still in a turn
+	// (Machine.refreshHoldStands). Otherwise they are HoldNone and 0. The claim can leave what a
+	// hold was decided over with no decision of the hold, a turn whose end leaves its re-decision
+	// to the prompt's result (afterTurn) or a registration on this daemon's contract, so the view
+	// reads the hold against the claim at each publish. internal/daemon's sweep reads it, to tell
+	// a held refresh's owner whether or not the stale-plugin pass posts the claim. It is memory
+	// only, which is why it is on the view and not on the claim: a claim write carries none of it.
+	RefreshHold           RefreshHold
+	RefreshHoldGeneration uint64
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1668,6 +1680,15 @@ type Deps struct {
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
+	// RefreshHeld is told every decision of the replacement hold that holds the claim's automatic
+	// stale-plugin replacement, a turn's included, with the claim as the machine holds it then, whose
+	// Pending is the task that waits for the replacement, if any, and the decision
+	// (holdsReplacement). It hears each decision, not only a change of hold, because whether a
+	// telling is due is the daemon's to judge, from the start of the hold it keeps (internal/daemon's
+	// refreshHeld). It answers nothing and changes no decision: the hold goes on whatever it does,
+	// and it logs its own failures. It runs inside the decision, under the bound of a store call
+	// (bounded), so it must not wait on this machine. nil tells nothing.
+	RefreshHeld func(ctx context.Context, c Claim, held RefreshHeld)
 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
@@ -1800,6 +1821,13 @@ type Deps struct {
 	// where it is read; nil reads no report, so every let-go of a process that ran a turn
 	// records that the daemon has none.
 	ClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	// PutClaimActivity writes the activity report of launch generation of the claim token (the
+	// store's PutClaimActivity: the four activity columns alone, onto that launch alone, a report
+	// older than the one held dropped), and answers whether the store holds the claim at that
+	// launch. It is what the machine writes the report of a process whose plugin this daemon does
+	// not speak through (RequestActivity, recordActivity), which internal/api hands the machine
+	// rather than the store. nil refuses every such report.
+	PutClaimActivity func(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 	// PluginContract is the daemon's own plugin contract number (api.DaemonAPIVersion; supervise
 	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
 	// registration or a restored claim is stale.
@@ -2562,6 +2590,23 @@ type Machine struct {
 	// observation, so a restart that forgets it finds the claim again, and letGo drops it with the
 	// process it was made for.
 	turnRepoint *runtime.Observation
+	// loggedHold is the replacement hold the machine last named in its line, and the launch it
+	// named it for (holdsReplacement), so the sweep that finds the same held claim every minute
+	// writes that line once for each change of hold or launch. It is memory only, and is cleared
+	// where the rule lets a replacement through (holdsReplacement), so a hold that comes back
+	// names itself again, and with the process it was read for (letGo, build): a restart names the
+	// hold again at its boot pass.
+	loggedHold loggedHold
+	// refreshHold is the replacement hold the machine's last decision of it found, and the launch
+	// it held (holdsReplacement), which publish names on the view while it still stands
+	// (refreshHoldStands, ClaimView.RefreshHold); zero where that decision let the replacement
+	// through. It is memory only, and goes with the process it was read for (letGo, build): the
+	// hold of a later launch, or of the same launch after a restart, is decided again.
+	refreshHold loggedHold
+	// reregistering is whether the decision in hand is relaunching a stale re-registration's
+	// process (staleRegistration), so the wake that relaunch parks reads the replacement hold
+	// again at its turn (wake.readsHold, reserveWake, runWake). It lasts only for that call.
+	reregistering bool
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
 	// busy response or the pre-adoption streaming check. It arms the sweep's question
@@ -3086,6 +3131,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
+	m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
 	m.turnsDelivery, m.cutTurnOf, m.replaced, m.carried = "", "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -4289,7 +4335,21 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
+	if m.refreshHoldStands() {
+		view.RefreshHold, view.RefreshHoldGeneration = m.refreshHold.hold, m.refreshHold.generation
+	}
 	m.view.Store(view)
+}
+
+// refreshHoldStands is whether the hold the machine's last decision of it found (refreshHold)
+// still holds over the claim as it is now: the claim records the launch it held, still speaks
+// another plugin contract than this daemon's, holds its capability and, for a turn's hold, is in
+// a turn. The caller holds mu.
+func (m *Machine) refreshHoldStands() bool {
+	h := m.refreshHold
+	return h.hold != HoldNone && h.generation == m.claim.Generation &&
+		m.claim.PluginContract != m.deps.PluginContract && HoldsCapability(m.claim.State) &&
+		(h.hold != HoldTurn || m.claim.State == StateWorking)
 }
 
 // pacedWake is the wake this machine holds while it waits for the wake pacing, and nil for none.
@@ -4649,6 +4709,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
+	case RequestActivity:
+		// A report is fenced as the agent's ready is, by its launch and then its session, and a
+		// report that fails the fence is no report of this claim's agent (claim.InvalidSecret):
+		// its process holds no secret of the launch this claim records now.
+		if pass, err := m.fenceRequest("activity", ev.Generation, ev.Session); !pass {
+			return false, errors.Join(err, claim.InvalidSecret)
+		}
+		return true, nil
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
@@ -5108,6 +5176,19 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 // a session store's that could not answer (startWaitsForStore), a pod round's
 // (startWaitsForPodRound) — launch a claim that records no process any more, so they pass noEnd.
 //
+// A replacement of a process that still runs and that nothing else asked to stop (stopsFirst: an
+// automatic stale-plugin replacement, a stale address, a reviewer's moved head, the stall
+// backstop and a controller turn past its bound) stops the process it let go before its first try
+// asks its issue pod's gate and the runtime for the process that replaces it (launchTry.stopFirst,
+// launchTries). The runtime's Resume only waits that process out (runtime.Runtime.Resume: the tmux
+// runtime's waits its stop grace and fails over a process still running), so a start over it
+// would be refused and charged a launch failure. A stale-plugin process is a live one: its
+// plugin's ready and activity are served while its refresh waits. What raised its replacement has
+// decided it already: the replacement hold let it through, so the process reports no work of its
+// own running, or it is the project controller's, or its own registration was just refused
+// (staleRegistration); so the stop ends nothing it acknowledged. A launch of any other cause leaves
+// the process it let go to the runtime's Resume to wait out.
+//
 // Each try of a claim of an issue pod asks the pod's start gate right before it asks the runtime
 // for its process, so no role's process starts while another role of the pod starts or loads its
 // session (askPod, PodStarts, dispatch://INFRA-5297). requested is launchAfter's, and is what the
@@ -5154,9 +5235,10 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // gate reads (requested); whether the launch retries a wait for its pod's update round that is
 // logged already, which a charged failure ends (startWaitsForPodRound, waiting); whether the
 // process the launch let go still runs, nothing else having asked it to stop, so the first try
-// that reaches its start stops it there (stopsFirst, stopFirst); and whether a try of it waited
-// for its issue's first recorded pull request, which each retry asks the record before it takes a
-// wake of the pacing (review, reviewPullRequestWaits).
+// stops it before it asks its pod's gate, unless a hold stopped it first (stopsFirst, stopFirst,
+// launchNow, heldTryWake); and whether a try of it waited for its issue's first recorded pull
+// request, which each retry asks the record before it takes a wake of the pacing (review,
+// reviewPullRequestWaits).
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
@@ -5251,20 +5333,31 @@ type podGrant struct {
 // park again. A try the gate parks ends the launch's decision with no error, whatever the stop of
 // the process the launch let go answered there; askPod says why.
 //
+// A try the pause lets through first ends the load this machine still records: that load is its
+// earlier process's, which this launch has let go, so it ends as that process's end
+// (podProcessEnded), and the pod's next start is let in before this try stops anything or asks
+// the gate. A stale registration's relaunch comes within that load's settle.
+//
+// The first try that the pause lets through then stops the process a launch of stopFirst let go,
+// after its write, so a write the store refuses stops nothing (tryUnwritten), and before it asks
+// its issue pod's gate and the runtime resumes the session over it (launchNow says why), so the
+// try holds no pod's start while the stop waits: under the Sandbox runtime that stop can wait out
+// a launcher's reconnect. A try the pause holds instead has the pause's hold stop it (stopLetGo),
+// and the try the hold later runs stops nothing more (heldTryWake). A park at the pod's gate after
+// this stop stops nothing more where the runtime confirmed the stop, and asks it once more where
+// the runtime refused it (askPod). Every try after a failed one stops it too (stopPrevious). A stop
+// the runtime refuses is recorded (stopUnconfirmed) and logged at Warn, and the try goes on to the
+// gate and its start: the runtime's Resume then waits that process out as its contract says, so a
+// process that did stop is resumed over, and one still running fails the start, which is the
+// failed start every launch already has — charged, the process stopped again, and the next try or
+// the failed claim.
+//
 // The pause is checked after the write because the wake gate's check came before it (reserveWake),
 // and a pause can begin between the two: its catch-up reads the claim's published view
 // (internal/daemon's Paused), which shows the claim as it stood before this launch until the write
 // publishes it launching. A try that finds the project paused here starts nothing; the pause's
 // gate holds it (pauseHeldTry). A pause that begins after this check finds the claim published
 // launching, and its catch-up asks the claim's stop.
-//
-// A launch whose let-go left its process running (stopFirst) stops it right before the first
-// start: the start waits out the process it replaces (runtime.Runtime's Resume), and a process
-// nothing asked to stop would hold that start for the runtime's whole stop grace and then fail
-// it, a launch failure charged to a relaunch that charges nothing. The stop comes after the
-// try's write, so a write the store refuses stops nothing (tryUnwritten), and after the gates,
-// whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
-// Warn and the start goes on, waiting the process out as a start of any other launch does.
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
@@ -5295,9 +5388,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if pause, holds := m.pauseHolds(); holds {
 				return m.pauseHeldTry(starting, l, pause)
 			}
-			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
-				return nil
+			if m.podLoad != nil {
+				m.endLoad(podProcessEnded)
 			}
 			if l.stopFirst {
 				l.stopFirst, stopAsked = false, true
@@ -5305,6 +5397,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
 				}
+			}
+			var parked bool
+			if hold, parked = m.askPod(starting, l, token, stopAsked && !m.stopUnconfirmed); parked {
+				return nil
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -5452,12 +5548,18 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 // the launch was admitted on while the try is held (laneLaunchOwed), and a let-out whose
 // lifecycle recheck is refused arms its retry under the same kind (runWake, relaunchRefused). The
 // wake is never published (pacedWake hides a wake with pause or park set), and ran is true, so
-// the kind writes no wake line. It does reach runWake's refreshOverturned branch at a let-out,
-// which cannot fire there: that branch reads the claim's PluginContract against this daemon's or
-// its state against working, PluginContract is written only by a registration and a
+// the kind writes no wake line. It does reach runWake's staleReplacementOverturned branch at a
+// let-out, which cannot fire there: that branch reads the claim's PluginContract against this
+// daemon's or its state against working, PluginContract is written only by a registration and a
 // re-registration and letGo does not clear it, so the stale contract the launch was raised over
-// stands through the hold, and a held try's claim is launching.
+// stands through the hold, a held try's claim is launching, and the claim records no process, so
+// the replacement hold lets it through (its first step, claimHold).
+//
+// Both holds stop the process the launch let go themselves (stopLetGo), so the try a hold later
+// runs has nothing of it left to stop: l's stopFirst is cleared here, where both build their
+// continuation (launchTries).
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
+	l.stopFirst = false
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
@@ -6375,8 +6477,8 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 
 // stopPrevious stops the process letGo moved into previous when a launch fails, when a try of it
 // is held rather than started — parked at its issue pod's gate, or held by the project's pause
-// (stopLetGo) — and before the start of a launch whose let-go left that process running
-// (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
+// (stopLetGo) — and before the first try of a launch whose let-go left that process running asks
+// its pod's gate (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
 // a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
 // stops that one process alone, and does nothing for one already gone or replaced; previous is
@@ -7274,7 +7376,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.staleRelaunch, m.turnRepoint, m.loggedHold, m.refreshHold = nil, nil, loggedHold{}, loggedHold{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -8555,6 +8657,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestRegister:
 		return ev.Claim
 	case RequestReady:
+		return ev.Claim
+	case RequestActivity:
 		return ev.Claim
 	case RequestSuspend:
 		return ev.Claim

@@ -98,6 +98,14 @@ type Options struct {
 	// round, a *PodUpdateRefused for a request it refused, or another error for a read that failed.
 	// Nil refuses every such request: a deployment with no sweep replaces no pod.
 	RequestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	// RaiseStaleRefresh raises the automatic stale-plugin refresh of the claim token, for the pass
+	// or the request trigger names (the daemon's raiseStaleRefresh, which raises it only for a
+	// claim its stale-plugin lane takes by the lane's own rule, and posts it to the claim's
+	// machine, which decides it on its own feed). The
+	// activity route raises it once a stale claim's process reports that nothing of its own runs,
+	// so the refresh is decided outside the reporter's request. ctx is that request's own, under
+	// which the daemon reads the lane's rule. Nil raises nothing.
+	RaiseStaleRefresh func(ctx context.Context, token claim.Token, trigger string)
 	// BootTokens resolves a registration's boot token.
 	BootTokens *BootTokens
 	// Project and DispatchProject are the two names this one project answers to, and the daemon
@@ -338,8 +346,10 @@ type Options struct {
 	// 500 and changes nothing else.
 	ReleaseRecords ReleaseRecordStore
 	// ClaimActivity records what a claim's session reports it is doing (store.Store), which the
-	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
-	// changes nothing else.
+	// claim route `POST /legion/v1/claims/activity` writes for a claim the stale-caller rule does
+	// not mark (supervise.StaleRefusesCalls); the claim's machine writes a marked claim's report
+	// (supervise.RequestActivity). Nil answers an unmarked claim's report 500 and changes nothing
+	// else.
 	ClaimActivity ClaimActivityStore
 	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
 	// is made and before its fact is applied: the issue it registers, on the route's own context
@@ -454,7 +464,9 @@ type server struct {
 	podUpdateRounds func() PodUpdateRounds
 	// requestPodUpdate is Options.RequestPodUpdate.
 	requestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens       *BootTokens
+	// raiseStaleRefresh is Options.RaiseStaleRefresh (activity).
+	raiseStaleRefresh func(ctx context.Context, token claim.Token, trigger string)
+	bootTokens        *BootTokens
 	// project and dispatchProject are Options.Project and Options.DispatchProject.
 	project         string
 	dispatchProject string
@@ -605,6 +617,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
 		requestPodUpdate:         opts.RequestPodUpdate,
+		raiseStaleRefresh:        opts.RaiseStaleRefresh,
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,

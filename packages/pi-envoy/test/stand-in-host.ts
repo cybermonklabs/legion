@@ -1,13 +1,15 @@
 // The stand-in Oh My Pi host `extensions/envoy.ts` is driven against off a real session: the
 // surface the extension sees (`TestPi`) and a recorder of everything it registers, sends and
-// appends. Five callers share it, which is why it is a module of its own: the package's own suite
+// appends. Six callers share it, which is why it is a module of its own: the package's own suite
 // (`extensions/envoy.test.ts` and `extensions/consumer-delivery.test.ts`, through `createPi` in
 // `test/extension-harness.ts`, which adds the clipboard the suite mocks),
 // `scripts/smoke-role-takeover.sh`'s client process (`scripts/role-takeover/omp-client.ts`), one
 // client instance per OS process, `test/session-pod-process.ts`, one session of a session pod in
 // an OS process of its own, `test/relay-session-process.ts`, one session whose inbound is the
-// listener's relay socket in an OS process of its own, and `test/stopping-session.ts`, the
-// instance `extensions/stopping-session.test.ts` sends a SIGTERM to in an OS process of its own.
+// listener's relay socket in an OS process of its own, `test/stopping-session.ts`, the instance
+// `extensions/stopping-session.test.ts` sends a SIGTERM to in an OS process of its own, and
+// `scripts/e2e/stale-plugin-background-host.ts`, the host that runs an older release's packed
+// pi-envoy and pi-legion bundles for `scripts/e2e/stale-plugin-background.sh`.
 // A host method the extension starts to use is added here once, so none of those processes can
 // drift behind the suite; a member the host's own types hold is typed from them
 // (`@legion/pi-shared/pi-types`), so the stand-in cannot drift from the host either.

@@ -37,6 +37,7 @@ go_library(
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",
+        "stale_refresh_holds.go",
         "state_events.go",
         "store.go",
         "task_branch_heads.go",

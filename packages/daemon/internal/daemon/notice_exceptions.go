@@ -186,10 +186,14 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A role no session holds is held for its architect while that architect's claim can hold it
 // again, or while its claim has ended (no claim, failed or retired) and a start that brings it
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. The listener's refusal of the message itself
-// (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
-// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
-// record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
+// undelivered once nobody will. Each of those endings that finishes the row undelivered writes a
+// telling of a held refresh on its issue and alerts it first (writeUnheardTelling), and the ending
+// for an architect that will not hold its role again hands a notice of the issue pod's disk to the
+// controller too (tellControllerOfKeptPod). The listener's
+// refusal of the message itself (notify.ErrMessageRefused) is returned as the run's failure and
+// ends the row at that run, with one ERROR line and no follow-up of the kind (messageRefused,
+// permanentRefusal, finishRefused) but the record below and that write. Any other failure is
+// the row's, retried on its backoff. A notice of a pod that no
 // path can read writes how each ending handled here that finishes its row ended on the store's
 // record of that read (noReaderNoticeEnded), and its refused finish writes that the listener refused
 // it (refusedNoReaderEnd); where the re-hold queues a copy, the copy writes the record when it ends,
@@ -242,11 +246,19 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case errors.As(published, &refused):
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
+			"its architect's session does not take the notice's delivery mode"); err != nil {
+			return err
+		}
 		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			"not delivered: its architect's session does not take the notice's delivery mode")
 	case errors.As(published, &denied):
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
+			"the listener's NATS grant denied the forward to its architect"); err != nil {
+			return err
+		}
 		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
@@ -275,6 +287,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 				errNoticeWaits, architect, row.Issue, published)}
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+			return err
+		}
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
@@ -321,39 +336,30 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
 
 // refusedNoReaderEnd selects the record write for a row whose message the listener refused
-// (messageRefused, finishRefused). Only architect and controller notices are decoded.
-// noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
-// row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
-func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
-	recipient := store.NoReaderArchitect
-	switch row.Kind {
-	case record.OutboxKindNotice:
-	case record.OutboxKindControllerNotice:
-		recipient = store.NoReaderController
-	default:
-		return nil, nil
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-	}
+// (messageRefused, finishRefused), from its payload, which finishRefused decodes for architect and
+// controller notices alone. noReaderNoticeRow selects the original row, and noReaderRecordEndedTx
+// writes the end for that row's recipient, as it does for ordinary endings. The outcome includes
+// the refusal as the row and its ERROR line keep it (kept), with no moment of delivery. endRefused
+// runs the write before the delete in the finish's own transaction, so both commit together or
+// neither does. Other rows return no write.
+func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, payload record.OutboxPayload, kept string) func(context.Context, pgx.Tx) error {
 	var notice record.Notice
+	recipient := store.NoReaderArchitect
 	switch value := payload.(type) {
 	case record.Notice:
 		notice = value
 	case record.ControllerNotice:
-		notice = record.Notice(value)
+		notice, recipient = record.Notice(value), store.NoReaderController
+	default:
+		return nil
 	}
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", refusedNoReaderOutcome+kept)
-	}, nil
+	}
 }
 
 // noReaderNoticeDelivered writes that the listener took the publish of row, the notice of a pod no
@@ -507,7 +513,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
+// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod), and the
+// telling of a held refresh is written on its issue and alerted (writeUnheardTelling), as it is
+// once its copies are spent. Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -539,6 +547,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
+			if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect,
+				"the architect stopped with its finished tree"); err != nil {
+				return err
+			}
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
@@ -548,6 +560,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
+		if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect,
+			"the notice was sent again the most times a notice is"); err != nil {
+			return err
+		}
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than

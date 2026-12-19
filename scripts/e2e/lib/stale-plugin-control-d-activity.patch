@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
+index 86aebcac92..6414587724 100644
+--- a/packages/daemon/internal/api/activity.go
++++ b/packages/daemon/internal/api/activity.go
+@@ -74,6 +74,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		s.refuseReportClaim(w, r, req.ClaimToken)
+ 		return
+ 	}
++	// Control arm d-activity: the stale refusal of before the drain.
++	if s.refuseIfStaleClaim(w, r, m.Claim()) {
++		return
++	}
+ 	stale, err := supervise.StaleRefusesCalls(r.Context(), held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+ 	readFailed := err != nil
+ 	if readFailed {

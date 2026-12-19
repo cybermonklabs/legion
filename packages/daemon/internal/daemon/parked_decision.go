@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -208,6 +209,112 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+// unheardTellingSource is the processed-event source of the message and the alert the outbox
+// writes for a telling of a held refresh that its owning architect does not take
+// (writeUnheardTelling). Its event id is the dedupe key the telling went under
+// (record.Notice.Published: a re-held copy's is its original row's), so one telling writes one
+// message and one alert however often its row runs, however many copies carry it and at however
+// many of its endings it meets. The value is what processed_events holds.
+const unheardTellingSource = "refresh-held-unheard"
+
+// writeUnheardTelling writes notice, the telling of a held stale-plugin refresh
+// (record.RefreshHeldNotice) that its owning architect does not take, for why, for the operator who
+// runs the daemon: on the held role's issue as the outbox's Dispatch message row
+// (record.MessagePost), as the update round writes on an issue (podWentWithoutItsRound), and as one
+// refresh-held-alert, which the alert route delivers (controllerNotice) and no controller reads.
+// Both carry the same words (unheardTellingWords): the telling whole, that the architect did not
+// take it and why, and the operator's commands that end the hold of the held claim
+// (heldOperatorActs); the alert names the hold's start beside them. The two rows and the mark of key
+// are one transaction, so a row whose finish did not commit runs again and writes nothing more, and
+// the copies of one telling write one message and one alert. Neither row waits for the other, and
+// the caller's row waits for neither: it ends, or, for an owner whose claim is suspended, keeps
+// waiting for that owner. A notice of any other kind writes nothing, as parkDecision does nothing
+// for a kind that is no spec decision, so every place where a notice's delivery ends undelivered,
+// or waits on a suspended owner, calls it.
+//
+// The held claim is the one the telling names (record.Notice.Claim), else the role's own on issue;
+// its commands name no stop where it is a tree's root architect (heldIsRoot). Every outcome logs
+// one line once the transaction has committed: written, or, at Debug, written before under the same
+// key, which a row that waits on a suspended owner meets at each attempt.
+func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string) error {
+	if notice.Kind != record.RefreshHeldNotice {
+		return nil
+	}
+	held, _, err := claim.ResolveSlot(r.project, issue, notice.Role, notice.Claim)
+	if err != nil {
+		return fmt.Errorf("the held claim of the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
+		if err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			if !fresh {
+				r.log.Debug("outbox refresh-held telling written on its issue before under this key", args...)
+				return
+			}
+			r.log.Info("outbox refresh-held telling written on its issue and sent to the alert route: its architect did not take it", args...)
+		})
+		if !fresh {
+			return nil
+		}
+		root, err := r.heldIsRoot(ctx, tx, held, notice.Role, issue)
+		if err != nil {
+			return err
+		}
+		words := unheardTellingWords(notice.Reason, architect, why, heldOperatorActs(held, root))
+		now := r.now().UTC()
+		for _, payload := range []record.OutboxPayload{record.MessagePost{Body: words}, record.ControllerNotice{Kind: record.RefreshHeldAlertNotice,
+			Role: notice.Role, Claim: notice.Claim, Reason: words, HeldSince: notice.HeldSince}} {
+			written, err := record.NewOutboxRow(issue, payload, now)
+			if err != nil {
+				return fmt.Errorf("the %s row of the telling is one the outbox refuses: %w", payload.OutboxKind(), err)
+			}
+			if err := r.records.Enqueue(ctx, tx, written); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
+	}
+	return nil
+}
+
+// heldIsRoot is whether held, the claim a telling of a held refresh on issue names for role, is a
+// tree's root architect, whose stop the daemon refuses, so the telling's commands name no stop. It
+// is read from that claim as this daemon supervises it, as the stop's refusal reads it, so a root
+// the operator spawned on an issue no record holds is one too, and only for a claim the daemon does
+// not supervise from the record of issue, read through tx.
+func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {
+	if view := r.supervisedClaim(held); view.State != "" {
+		return claim.IsTreeArchitect(view.Role, view.Issue, view.Tree), nil
+	}
+	recorded, err := r.records.Issue(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return recorded != nil && claim.IsTreeArchitect(role, issue, recorded.Tree), nil
+}
+
+// unheardTellingWords is the message and the alert of a telling of a held refresh that its owning
+// architect, architect ("" where the delivery found none), did not take for why: the telling's
+// reason whole, a sentence that the architect did not take
+// it and why, and the operator's commands that end the hold (acts), since the reader of both runs
+// the daemon. Every part has a bound (heldTelling.reason, and why is one of the endings' own
+// sentences), so the message stays within Dispatch's block and body bounds.
+func unheardTellingWords(reason string, architect claim.Token, why string, acts []string) string {
+	took := "No architect that owns this issue took this notice."
+	if architect != "" {
+		took = "The architect that owns this issue (" + string(architect) + ") did not take this notice."
+	}
+	return reason + "\n\n" + took + " Reason: " + why + ".\n\n" +
+		"The operator of the daemon can end the hold. Do one of these:\n\n- " + strings.Join(acts, "\n- ")
 }
 
 // settleKept settles what an architect start row's task named of what its tree is owed, once the

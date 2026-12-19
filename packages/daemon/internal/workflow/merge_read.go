@@ -531,11 +531,11 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		e.logOnCommit(ctx, "workflow: a move out of todo ends the merge read a request waited for", "issue", issue.Key,
 			"status", fact.Status, "requester", pending.Read.Requester)
 	}
-	if !closedHistory(issue, pending) || fact.Status == record.DoneStatus {
+	if fact.Status == record.DoneStatus {
 		return false, nil
 	}
-	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
-	if err != nil || history.Class == record.MergeHistoryAnswered && !unconfirmedMerge(history, pending) {
+	history, unproven, err := e.closedUnproven(ctx, tx, issue, pending)
+	if err != nil || !unproven {
 		return false, err
 	}
 	if person := fact.DispatchUser(); person != "" && fact.Status == "backlog" {
@@ -561,6 +561,23 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		return true, err
 	}
 	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
+}
+
+// closedUnproven says whether issue, at done, closed (closedHistory) with no proof in its record
+// that its work merged: its merge history is not ANSWERED, or its known merge lacks what a read of
+// its pull request could not confirm (unconfirmedMerge). A move of such an issue out of the
+// workflow that is not done leaves it only where it is a person's backlog, which confirms that the
+// work never merged; every other move keeps it closed and stops no claim of it (closedHistoryMove,
+// LeaveKeeps). pending is the merge read that stands for issue, read before a move ends it, and
+// history the merge history read, the zero row where issue did not close.
+func (e *Engine) closedUnproven(ctx context.Context, tx pgx.Tx, issue record.Issue, pending *record.PendingMergeRead) (history record.MergeHistoryRow, unproven bool, err error) {
+	if !closedHistory(issue, pending) {
+		return record.MergeHistoryRow{}, false, nil
+	}
+	if history, err = e.store.MergeHistoryOf(ctx, tx, issue.Key); err != nil {
+		return record.MergeHistoryRow{}, false, err
+	}
+	return history, history.Class != record.MergeHistoryAnswered || unconfirmedMerge(history, pending), nil
 }
 
 // PersonsMoveDecides says whether a move of issue, out of the workflow, does what it does by who

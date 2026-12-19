@@ -699,10 +699,13 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
 //
 // A row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) whose
-// message the listener refused for the message itself (messageRefused) is read first, and its
-// finish tells nobody: the listener answers the same message the same way however often it is
-// sent, so the daemon built a message that no session of the role will ever be handed, which
-// neither the role nor the issue's architect can repair. No notice is queued and no message goes
+// message the listener refused for the message itself (messageRefused) is read first: the
+// listener answers the same message the same way however often it is sent, so the daemon built a
+// message that no session of the role will ever be handed, which neither the role nor the issue's
+// architect can repair. Its finish tells nobody, but for the owner's notice row of a telling of a
+// held refresh, whose words are written on the issue and alerted before the finish
+// (writeUnheardTelling), since the hold it tells goes on and nothing else tells anyone of it. No
+// other notice is queued and no other message goes
 // on the issue, not the one an undelivered hook prompt writes either. The one write beside the
 // delete is the end of a notice of a pod no path can read on the store's record of that read
 // (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
@@ -748,13 +751,23 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
-		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
-		// daemon built a message the listener will never take.
-		noReader, err := r.refusedNoReaderEnd(row, kept)
-		if err != nil {
-			return err
+		var payload record.OutboxPayload
+		if row.Kind == record.OutboxKindNotice || row.Kind == record.OutboxKindControllerNotice {
+			decoded, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+			}
+			payload = decoded
 		}
-		follow := noReader
+		if owners, ok := payload.(record.Notice); ok {
+			notice, key := owners.Published(row.ID)
+			if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
+				return err
+			}
+		}
+		// Nobody else is told, and the line is what says the message is lost. It is at Error, since
+		// the daemon built a message the listener will never take.
+		follow := r.refusedNoReaderEnd(row, payload, kept)
 		if row.Kind == record.OutboxKindRoleMessage {
 			// A role message the listener refused is finished, so the next one to its role runs
 			// at once (expediteNextRoleMessage). refusedNoReaderEnd writes nothing for a role
@@ -1280,9 +1293,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // holder, session or claim of the role can take it, and no retry changes the answer. The row ends
 // at that run (permanentRefusal), with one ERROR line and no follow-up of its kind but a notice of
 // a pod no path can read's end on the store's record of that read (finishRefused,
-// refusedNoReaderEnd), whatever its executor's rule for its other failures. Every executor of those
-// kinds returns the refusal wrapped in the run's error, which is where this reads it. A state row
-// ends on the same refusal by its own rule (permanentRefusal), with a line of its own.
+// refusedNoReaderEnd), and an owner's telling of a held refresh written on its issue and alerted
+// (writeUnheardTelling), whatever its executor's rule for its other failures. Every executor of
+// those kinds returns the refusal wrapped in the run's error, which is where this reads it. A
+// state row ends on the same refusal by its own rule (permanentRefusal), with a line of its own.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
@@ -2719,7 +2733,11 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
 // will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
+// notice of the issue pod's disk (tellControllerOfKeptPod). A telling of a held refresh is written
+// on its issue and alerted (writeUnheardTelling) at those endings, at every other ending that
+// finishes it undelivered, and while its architect's claim is suspended by anyone but the idle
+// release (waitsOnSuspendedOwner), its own exit's included, where its row keeps waiting for that
+// architect.
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -2875,6 +2893,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {
+		notice, key := payload.Published(row.ID)
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach"); err != nil {
+			return err
+		}
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
 	}
@@ -2971,16 +2993,33 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	owner := r.supervisedClaim(architect)
+	if stoppedWithTree(tree.root.Lingers(), owner) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+			return err
+		}
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree"); err != nil {
 			return err
 		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+	}
+	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
+	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
+	// below), so it is written on its issue and alerted here, before the wake and the fence, while
+	// the row keeps waiting for the architect and reaches it once its claim resumes. A tree root's
+	// architect its own exit suspended is written for too. The wake below can start it again, where
+	// a wake reaches its issue and no pause or queued start holds it, but the rule can refuse that
+	// resume, as it can a queued start, and nothing then brings the architect back, so the telling
+	// waits on neither.
+	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+			return err
+		}
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -3767,7 +3806,10 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // again on its backoff rather than finished with the alert lost. A route with no topic reaches no
 // person: the route writes the alert line and a line at ERROR, and answers alertline.ErrNoTopic,
 // which finishes the row refused (permanentRefusal, finishRefused), logged at ERROR, never told to
-// the controller.
+// the controller. A refresh-held-alert names the start of the hold it tells as the alert's Detail,
+// and, for a role held on another project's issue, whose alert is keyed by this daemon's project,
+// the held issue beside it (record.Notice.HeldIssue), so the post's summary names the held role,
+// its issue and the hold's start.
 //
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
@@ -3781,6 +3823,12 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+		if payload.Kind == record.RefreshHeldAlertNotice {
+			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+			if payload.HeldIssue != "" {
+				alert.Detail += ", issue " + payload.HeldIssue
+			}
+		}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}

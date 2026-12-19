@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -266,6 +267,11 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	stale.PluginContract = DaemonAPIVersion() - 1
 	if err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
+	}
+	// The process reported, after its last turn, that nothing of its own runs: the report an
+	// automatic refresh waits for before it replaces a worker's process (supervise.ReplacementHold).
+	if known, err := h.store.PutClaimActivity(h.ctx, token, stale.Generation, claim.SessionActivity{At: time.Now()}); err != nil || !known {
+		t.Fatalf("report that nothing of %s's process runs = %t, %v", token, known, err)
 	}
 	m = h.supervisor.restart(t, token)
 	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {

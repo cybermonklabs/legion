@@ -48,6 +48,8 @@ bun_test(
         # read pi-shared's startup turn.
         "//packages/pi-shared:srcs",
         "//packages/test-fixtures:srcs",
+        "//scripts:daemon-contract-order.sh",
+        "//scripts:daemon-contract.sh",
         "//scripts:e2e_files",
     ],
     directory = "",
@@ -164,6 +166,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "pack-plugin.sh",
+        "stale-plugin-interruption.fixture.json",  # keep
         "step-models-check.ts",
     ],
     visibility = [

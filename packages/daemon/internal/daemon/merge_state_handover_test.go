@@ -367,7 +367,8 @@ func (a *armedFailure) fire() bool {
 	return a.on.CompareAndSwap(true, false)
 }
 
-// failingIssueRecords fails one armed issue read so a test can make the post-start phase check fail.
+// failingIssueRecords fails one armed issue read, so a test can fail a step that reads an issue:
+// the post-start phase check, or the owner walk of a notice's delivery.
 type failingIssueRecords struct {
 	record.Store
 	armed *armedFailure

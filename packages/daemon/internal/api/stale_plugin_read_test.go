@@ -25,8 +25,8 @@ const failedInstallRead = "api: the read of whether this claim's launch installs
 
 // A read of whether a stale claim's launch installs a plugin that fails while its caller waits is
 // the store's fault, and one line names it. A read that fails because the caller hung up says
-// nothing of the store, and no line is written for it. The rule is asked in both cases: the read
-// is counted, so the quiet case is one the read did reach.
+// nothing of the store, and no line is written for it. Exit is outside the stale-plugin drain,
+// so it still asks the rule; ready does not. A failed read must not refuse the exit.
 func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
 	logs := &lockedLog{}
 	var reads atomic.Int32
@@ -62,7 +62,10 @@ func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
 			session := "ses_" + tc.issue
 			current := h.registerContract(boot, session, DaemonAPIVersion(), true)
 			h.makeStale(t, token, session, current.Secret, stale)
-			body, err := json.Marshal(claim.ReadyRequest{ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation})
+			body, err := json.Marshal(claim.ExitRequest{
+				ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+				Reason: "the role ended after its task",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,17 +74,21 @@ func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
 			if tc.hungUp {
 				hangUp()
 			}
-			request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready", bytes.NewReader(body)).WithContext(ctx)
+			request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/exit", bytes.NewReader(body)).WithContext(ctx)
 			request.Header.Set("Content-Type", "application/json")
 			before, logged := reads.Load(), len(logs.String())
 
-			h.handler.ServeHTTP(httptest.NewRecorder(), request)
+			answer := httptest.NewRecorder()
+			h.handler.ServeHTTP(answer, request)
+			if answer.Code == claim.StalePluginContract(stale, DaemonAPIVersion()).Status {
+				t.Fatalf("the exit of %s after its install read failed = %d %s, want it served, not the stale refusal", tc.issue, answer.Code, answer.Body)
+			}
 
 			if reads.Load() == before {
-				t.Fatalf("the ready of %s read nothing of whether its launch installs a plugin: this case proves nothing", tc.issue)
+				t.Fatalf("the exit of %s read nothing of whether its launch installs a plugin: this case proves nothing", tc.issue)
 			}
 			if got := strings.Count(logs.String()[logged:], failedInstallRead); got != tc.lines {
-				t.Fatalf("the ready of %s wrote %d lines of a failed read, want %d; it logged:\n%s", tc.issue, got, tc.lines, logs.String()[logged:])
+				t.Fatalf("the exit of %s wrote %d lines of a failed read, want %d; it logged:\n%s", tc.issue, got, tc.lines, logs.String()[logged:])
 			}
 		})
 	}

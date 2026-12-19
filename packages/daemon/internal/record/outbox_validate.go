@@ -1,9 +1,11 @@
 package record
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
@@ -135,8 +137,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+		if value.Claim != "" && value.Kind != RefreshHeldNotice {
+			return fmt.Errorf("a %s notice names a claim; only a refresh-held notice does, which names the held claim where it is not its role's own, and the controller's provider-errors notice", value.Kind)
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -196,6 +201,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldIssue(value.Kind, value.HeldIssue); err != nil {
+			return err
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -209,10 +220,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
-		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
-			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
+		if value.Claim != "" && value.Kind != ProviderErrorsNotice && value.Kind != RefreshHeldAlertNotice {
+			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role, and a refresh-held-alert names the held claim", value.Kind)
 		}
-		if err := namedClaim(value.Claim, issue); err != nil {
+		// The alert of a role held on another project's issue is keyed by this daemon's project, so
+		// the claim it names is of its held issue.
+		if err := namedClaim(value.Claim, cmp.Or(value.HeldIssue, issue)); err != nil {
 			return err
 		}
 		if value.Kind == ParkedDecisionNotice {
@@ -261,6 +274,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldIssue(value.Kind, value.HeldIssue); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -774,6 +793,36 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
 		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
+	}
+	return nil
+}
+
+// validateNoticeHeldSince holds the start of a held refresh to the two kinds that tell of one,
+// each of which names it: the refresh-held notice and the refresh-held-alert. Both arms of the
+// switch above call it, as they call validateNoticeFailure and for the same reason.
+func validateNoticeHeldSince(kind NoticeKind, heldSince *time.Time) error {
+	tells := kind == RefreshHeldNotice || kind == RefreshHeldAlertNotice
+	if !tells && heldSince != nil {
+		return fmt.Errorf("a %s notice carries the start of a held refresh; only a refresh-held or a refresh-held-alert notice does", kind)
+	}
+	if tells && (heldSince == nil || heldSince.IsZero()) {
+		return fmt.Errorf("a %s notice names the start of the hold it tells", kind)
+	}
+	return nil
+}
+
+// validateNoticeHeldIssue holds the issue of a role held on another project's issue to the one
+// kind that names it, the refresh-held-alert, whose row is then keyed by the daemon's project. Both
+// arms of the switch above call it, as they call validateNoticeHeldSince.
+func validateNoticeHeldIssue(kind NoticeKind, heldIssue string) error {
+	if heldIssue == "" {
+		return nil
+	}
+	if kind != RefreshHeldAlertNotice {
+		return fmt.Errorf("a %s notice names the issue of a held role; only a refresh-held-alert does", kind)
+	}
+	if !claim.IsIssueKey(heldIssue) {
+		return fmt.Errorf("a refresh-held-alert names the held issue %q, which is no issue key", heldIssue)
 	}
 	return nil
 }

@@ -252,19 +252,20 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // it is enough.
 //
 // It is one rule read in three places, each of which would otherwise act on a claim no install
-// of this deployment can move: this package's own stale-plugin pass (refreshStalePlugins); the
-// machine's stale registration, which supervise cannot decide for itself because a role's
-// backend is the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same
-// function); and the API's stale-caller refusal, which would otherwise hold such a worker's
-// grants, its handoff_complete and its ready on a relaunch that never comes
-// (api.Options.NoPluginInstall, api's staleClaim). The harness is backends' for c's issue
-// (roleBackends); nil reads worker_backends alone. backends reads the issue's plan only for a role
-// worker_backends puts on Claude Code that is none of Legion's, the one case where a role of the
-// plan, which runs on Oh My Pi, changes the answer, and it reads it under ctx, the context of the
-// call that asks, so each reader asks this only of a claim the cheap terms of the stale-plugin rule
-// find stale (supervise.StaleRefusesCalls, staleForTheLane). A caller that holds a transaction of
-// the store hands in backends that read through it (stateNoPluginInstall): the pool refuses such a
-// caller a second connection (poolguard.ErrNestedAcquire).
+// of this deployment can move: this package's own stale-plugin lane (staleForTheLane, which its
+// pass and its raise read through laneTakes); the machine's stale registration, which supervise
+// cannot decide for itself because a role's backend is the daemon's configuration
+// (supervise.Deps.NoPluginInstall, handed this same function); and the API's stale-caller
+// refusal, which would otherwise hold such a worker's grants and its handoff_complete on a
+// relaunch that never comes (api.Options.NoPluginInstall, api's staleClaim). The harness is
+// backends' for c's issue (roleBackends); nil reads worker_backends alone. backends reads the
+// issue's plan only for a role worker_backends puts on Claude Code that is none of Legion's, the
+// one case where a role of the plan, which runs on Oh My Pi, changes the answer, and it reads it
+// under ctx, the context of the call that asks, so each reader asks this only of a claim the cheap
+// terms of the stale-plugin rule find stale (supervise.StaleRefusesCalls, staleForTheLane). A
+// caller that holds a transaction of the store hands in backends that read through it
+// (stateNoPluginInstall): the pool refuses such a caller a second connection
+// (poolguard.ErrNestedAcquire).
 //
 // A read of the issue's plan that fails is the error, and the answer beside it says nothing of
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs

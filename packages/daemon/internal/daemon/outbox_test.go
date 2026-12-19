@@ -4649,6 +4649,19 @@ type outboxClaimStore struct {
 	onPut func(supervise.Claim)
 }
 
+// takeSessions holds each of sessions for another claim, LEGION-943's implementer, as that claim
+// recording it first does (supervise.Store.HoldSessions), so a claim of sup that records one does
+// not hold it: the rule refuses its resume, and its own forget waits (supervise's resumeRefusal).
+func takeSessions(t *testing.T, sup *supervisor, sessions ...string) {
+	t.Helper()
+	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
+	for _, s := range sessions {
+		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
+			t.Fatalf("hold %s for %s, the claim that recorded it first: %v", s, holder, err)
+		}
+	}
+}
+
 // afterPut sets, or clears, the hook every later claim write runs (onPut).
 func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
 	s.mu.Lock()
@@ -4672,11 +4685,20 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	stored, known := s.claims[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if stored.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = stored.PodReplacement
 	}
+	// The four activity columns are the narrow write's alone (PutClaimActivity), as the store
+	// keeps them (store's putClaim): a claim write leaves the row's report standing, a write that
+	// moves the generation is a launch and clears it, and a row's first write holds none.
+	held := stored
+	if !known || held.Generation != c.Generation {
+		held = supervise.Claim{}
+	}
+	c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
+	c.ActivityKinds, c.ActivityNextReminderAt = held.ActivityKinds, held.ActivityNextReminderAt
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()
@@ -4684,6 +4706,49 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 		hook(c)
 	}
 	return nil
+}
+
+// PutClaimActivity writes the four activity columns of token's claim and nothing else, by the
+// store's own rules (store.Store.PutClaimActivity): onto the row only while it records launch
+// generation, with the report's clock bounded to its receipt, and never over a newer report than
+// this one. It answers whether the row was at generation, which a report dropped as older is too.
+func (s *outboxClaimStore) PutClaimActivity(_ context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
+	at := a.At.UTC()
+	if received := time.Now().UTC(); at.After(received) {
+		at = received
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known || c.Generation != generation {
+		return false, nil
+	}
+	if !c.ActivityAt.IsZero() && c.ActivityAt.After(at) {
+		return true, nil
+	}
+	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = at, a.BackgroundWork.Running, nil
+	if kinds := a.BackgroundWork.KnownKinds(); len(kinds) > 0 {
+		c.ActivityKinds = kinds
+	}
+	c.ActivityNextReminderAt = time.Time{}
+	if a.Phase.NextReminderAt != nil {
+		c.ActivityNextReminderAt = a.Phase.NextReminderAt.UTC()
+	}
+	s.claims[token] = c
+	return true, nil
+}
+
+// ClaimActivity is the report the row holds for launch generation of token's claim, and whether
+// it holds one, as the store answers it (store.Store.ClaimActivity): no report for a row at
+// another generation, a row whose launch has reported nothing, or a token no row holds.
+func (s *outboxClaimStore) ClaimActivity(_ context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
+		return supervise.ActivityReport{}, false, nil
+	}
+	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
 func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {

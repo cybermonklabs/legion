@@ -202,23 +202,33 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // it holds none of what the gate counts, and it is the one session an operator's own reading of a
 // running wave relies on. It is posted mid-turn as well, since its turn is never waited out
 // (refreshPlugin).
+//
+// A claim the replacement hold holds is posted with no credit too (supervise.ReplacementHold, read
+// once over the published claim with the store row's report merged in where the two are at the
+// same launch, withRowActivity): a claim in a turn, whose relaunch takes no wake until that turn's
+// end, where it asks the gate itself, and a claim whose process's report holds its refresh — a
+// report that names work of the process's own running, no report since its last turn began, or
+// none at all. Its machine reads the report again from the store and holds the refresh, so a
+// credit taken for it would be one of the K spent on a claim that raises nothing, while a settled
+// claim behind it waits a sweep. The pass reads the report for its pacing alone: the machine
+// decides from its own read.
+//
+// A pass that posts at least one claim writes one line naming its trigger and how many claims it
+// posted, with a credit and with none: the operator's sign that the lane still has claims, held
+// ones among them, and a reader's sign that a sweep ran.
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
-	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
-		read, end := context.WithTimeout(ctx, stalePluginReadBound())
-		defer end()
-		return noPluginInstall(read, s.cfg, s.backends, c)
-	}
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
-	refused := 0
+	refused, posted, credited := 0, 0, 0
 	left := 0
-	for i, c := range claims {
+	for i, row := range claims {
 		if ctx.Err() != nil {
 			left = len(claims) - i
 			break
 		}
-		if m, supervised := s.supervisor.Machine(c.Token); supervised {
-			c = m.Published()
+		c := row
+		if m, supervised := s.supervisor.Machine(row.Token); supervised {
+			c = withRowActivity(m.Published(), row)
 		}
 		// A claim a parked wake holds is passed over before its read on a daemon that can relaunch
 		// onto a plugin: nothing below posts it. A daemon that can relaunch onto none still reads
@@ -226,7 +236,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if s.plan.pluginRelaunchable && parked[c.Token] {
 			continue
 		}
-		stale, err := staleForTheLane(ctx, c, noInstall)
+		stale, err := s.laneTakes(ctx, c)
 		if err != nil {
 			if ctx.Err() != nil {
 				left = len(claims) - i
@@ -246,11 +256,14 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 			}
 			continue
 		}
-		// The two posts that take no credit, each for the reason above it: the controller's
-		// claim, whose relaunch is outside the pacing the gate bounds, and a claim in a turn,
-		// whose relaunch takes no wake until that turn's end, where it asks the gate itself.
-		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
-			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
+		// The posts that take no credit, each for the reason above it: the controller's claim,
+		// whose relaunch is outside the pacing the gate bounds, and a claim the replacement hold
+		// holds, for its turn or for its process's report.
+		report := supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}
+		if claim.IsController(c.Role, c.Issue, c.Tree) || supervise.ReplacementHold(c, report, nil) != supervise.HoldNone {
+			if s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}) {
+				posted++
+			}
 			continue
 		}
 		credit := s.refreshGate.Admit()
@@ -263,11 +276,18 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		}
 		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
 			credit.Release()
+			continue
 		}
+		posted++
+		credited++
 	}
 	if refused > 0 {
 		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
 			"claims", refused, "trigger", trigger)
+	}
+	if posted > 0 {
+		s.log.Info("daemon: the stale-plugin pass posted its claims",
+			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
 	}
 	// A pass whose own bound ended (bootStalePlugins) says how many claims it left unread; a pass
 	// the daemon's stop ended says nothing, since no sweep follows a stop.
@@ -277,13 +297,69 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
+// raiseStaleRefresh posts token's claim its stale-plugin refresh, with trigger and no credit of the
+// refresh gate, where the stale-plugin lane takes the claim by the pass's own rule: the API's
+// raise (api.Options.RaiseStaleRefresh), which internal/api's activity route calls with trigger
+// `activity` after each settled report of a stale claim, the report that the work its automatic
+// refresh waits for has ended (supervise.ReplacementHold).
+//
+// It reads the claim as its machine last published it (supervise.Machine.Published, which waits
+// for no decision) and posts only a claim the pass would post (laneTakes), on a daemon that can
+// relaunch onto a plugin at all (plan.pluginRelaunchable). It reads no turn state and no report:
+// the machine decides the post as it decides the pass's (refreshPlugin), holding the refresh of a
+// claim in a turn for that turn's end (holdStaleRelaunch) and replacing an idle one where nothing
+// its process reported runs. The post carries no credit: a report is one claim's, outside the pass
+// whose pacing the credits are, and the machine asks the gate itself where it lets the replacement
+// through. A claim already holding a wake is posted all the same, and its machine decides the post
+// nothing (refreshPlugin).
+//
+// ctx is the reporting request's own. A read of whether the claim's launch installs a plugin that
+// fails decides nothing: nothing is posted, one Warn line names the claim and the read's error
+// unless ctx ended, and the lane's next sweep reads the claim again (refreshStalePlugins).
+func (s *supervision) raiseStaleRefresh(ctx context.Context, token claim.Token, trigger string) {
+	if !s.plan.pluginRelaunchable {
+		return
+	}
+	m, supervised := s.supervisor.Machine(token)
+	if !supervised {
+		return
+	}
+	c := m.Published()
+	takes, err := s.laneTakes(ctx, c)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("supervise: the stale-plugin raise could not read whether this claim's launch installs a plugin, so it posts nothing; the next sweep reads it again",
+				"claim", token, "trigger", trigger, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion(), "error", err)
+		}
+		return
+	}
+	if !takes {
+		return
+	}
+	s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
+}
+
+// laneTakes is whether the stale-plugin lane takes c, read through the lane's one predicate over
+// this deployment's configuration (staleForTheLane, noPluginInstall): the rule the pass and the
+// raise both read (refreshStalePlugins, raiseStaleRefresh), so neither can read it differently
+// from the other. Its read of whether c's launch installs a plugin is bounded on its own
+// (stalePluginReadBound), whatever ctx allows, and one that fails is the error.
+func (s *supervision) laneTakes(ctx context.Context, c supervise.Claim) (bool, error) {
+	return staleForTheLane(ctx, c, func(ctx context.Context, c supervise.Claim) (bool, error) {
+		read, end := context.WithTimeout(ctx, stalePluginReadBound())
+		defer end()
+		return noPluginInstall(read, s.cfg, s.backends, c)
+	})
+}
+
+// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its three readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
 // that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
-// The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
-// of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
-// added to one of them alone makes the count name work the lane never does or hide work it will
-// — which is the one thing the count exists not to do.
+// The readers are the pass that posts the lane's relaunches (refreshStalePlugins), the raise a
+// stale claim's settled report makes (raiseStaleRefresh), and the count of what the lane still has
+// to do (claimsToRefresh), and they are one predicate because a term added to one of them alone
+// makes the count name work the lane never does or hide work it will — which is the one thing the
+// count exists not to do — or has a report relaunch a claim the pass leaves to another replacement.
 //
 // A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
 // round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
@@ -308,14 +384,15 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 // contract term above passes over it.
 //
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
-// hand holds: serve gives the state's source the rule over this deployment's configuration and
-// the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
-// nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins). The install term is
-// read last, under ctx, once the cheap terms find c stale: it can read the plan of c's issue.
+// hand holds: serve gives the state's source the rule over this deployment's configuration, and
+// the lane's own pass and its raise read it over the same configuration at every call (laneTakes),
+// so no daemon reads this term as nil, a tmux daemon included (noPluginInstall, serve, laneTakes).
+// The install term is read last, under ctx, once the cheap terms find c stale: it can read the
+// plan of c's issue.
 //
 // A read of whether c's launch installs a plugin that fails is the error, and the claim is then
-// neither in the set nor out of it: each reader decides nothing of it and says why, the pass in a
-// line of its own and the count by ending the state's read with the error.
+// neither in the set nor out of it: each reader decides nothing of it and says why, the pass and
+// the raise each in a line of its own and the count by ending the state's read with the error.
 func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (bool, error) {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
 		return false, nil
@@ -432,12 +509,14 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
 // differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
-// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
-// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
-// periodic pass that already reads the claims, rather than running a timer of their own; its
-// minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// tells the owner of each claim whose refresh its machine holds past the limit
+// (tellHeldRefreshes), carries every update round a step (reconcilePodUpdates), ends the turn of
+// every claim whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of
+// every phase worker that nothing will prompt (tellSilentPhaseWorkers). All six ride the sweep
+// because it is the one periodic pass that already reads the claims, rather than running a timer
+// of their own; its minute is far below the smallest backstop bound a configuration can hold, and
+// far below the floor under `worker_silence_minutes`. Every one of them takes the one list
+// sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -459,6 +538,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
+		s.tellHeldRefreshes(ctx, claims)
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)

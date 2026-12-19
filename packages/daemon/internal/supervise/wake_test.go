@@ -1127,6 +1127,7 @@ func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 	machines := make([]*Machine, wave)
 	for i := range machines {
 		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), PodUpdateContract))
+		h.reportActivityOf(waveToken(i), machines[i].Claim().Generation)
 	}
 
 	for i, m := range machines {
@@ -1161,6 +1162,7 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
+	h.reportActivityOf(secondToken, stale.Claim().Generation)
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "boot"})
 	for range 60 {
@@ -1196,6 +1198,7 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
+	h.reportActivityOf(secondToken, stale.Claim().Generation)
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "sweep"})
 	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken})
@@ -1263,6 +1266,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), PodUpdateContract))
 	reserved := h.clock.Now()
 
+	h.reportActivityOf(thirdToken, stale.Claim().Generation)
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(launching, RequestSpawn{Claim: secondToken})
 	h.mustPostTo(stale, StalePlugin{Claim: thirdToken, Trigger: "sweep"})
@@ -1324,6 +1328,7 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	sent := len(h.prompts())
 	h.m.deps.PluginContract = PodUpdateContract + 1
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	replaced := h.locator()
@@ -1353,15 +1358,15 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 
 	h.relaunched()
 
-	// The stale process left no report the daemon took (a stale plugin's report is refused), so
-	// its let-go at the launch's turn recorded its background work as unknown, and the task
-	// carries that sentence in front of it (dispatch://INFRA-3276 R3).
-	ended := h.claim().EndedWork
-	if ended.Cause != endStalePlugin || !ended.Tells() {
-		t.Fatalf("the launch's turn recorded %+v, want an untold end of the stale plugin's process", ended)
+	// The stale process reported that nothing of its own runs, which is what lets the lane
+	// replace it (ReplacementHold), so its let-go at the launch's turn ended no work and recorded
+	// nothing (recordEnd): the task goes to the process the launch started with no sentence in
+	// front of it.
+	if ended := h.claim().EndedWork; ended.Cause != "" {
+		t.Fatalf("the launch's turn recorded %+v, want nothing: the process it replaced ended no work", ended)
 	}
-	if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
-		t.Fatalf("the prompt after the relaunch is %+v, want the task %q, to the process the launch started", got, want)
+	if got := h.wantPrompts(sent + 1)[sent]; got.Message != next {
+		t.Fatalf("the prompt after the relaunch is %+v, want the task %q alone, to the process the launch started", got, next)
 	}
 }
 
@@ -1499,6 +1504,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
@@ -2291,6 +2297,7 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
@@ -2558,6 +2565,7 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	if got := h.claim(); got.PluginRelaunchFor != 0 {
@@ -2620,6 +2628,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
+	h.reportActivity()
 	// The first stale registration of this claim: relaunched for free, and marked for the
 	// contract that relaunch is made for. Its turn replaces the process.
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -2652,6 +2661,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 
 	// The store answers again and the same process registers again, still on the old contract.
 	// It is the second stale registration in a row of a relaunch that did run, so it is charged.
+	h.reportActivity()
 	store.failing = false
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
@@ -3123,6 +3133,7 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -3175,6 +3186,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	if got := h.claim(); got.PluginRelaunchFor != 0 {
@@ -3242,6 +3254,7 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 		t.Fatal("the suspension is no longer held; this test needs one held over a live process")
 	}
 
+	h.reportActivity()
 	// The sweep finds the claim's plugin stale. The relaunch ends the held suspension rather
 	// than launching, and the write of that suspension fails.
 	h.store.fail("PutClaim", errBoom)

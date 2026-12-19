@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 51408e9..f1c0453 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -452,12 +452,8 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
+ // initial registration parks reads none of it, since no report can exist at that process's
+ // launch (staleRegistration).
+ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+-	if m.claim.PluginContract == m.deps.PluginContract || m.claim.State == StateWorking {
+-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
+-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+-		return true
+-	}
+-	return m.holdsReplacement(ctx, "wake")
++	// Control arm m-final: nothing overturns the replacement at the wake's turn.
++	return false
+ }
+ 
+ // staleRegistration is what register and reregister run once they have recorded the plugin

@@ -188,9 +188,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "Stale claims", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/plugin.go", "Machine.staleReplacementOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
+		// The hold a machine publishes stands only while its claim still speaks another contract.
+		comparedIn("internal/supervise/machine.go", "Machine.refreshHoldStands", "m.claim.PluginContract != m.deps.PluginContract"),
 		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A launch installs the current pair for a registered claim on another plugin, and for the
 		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.

@@ -400,6 +400,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:               p.workingCopy,
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
+		PutClaimActivity:          st.PutClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
 		LaunchStarted:             p.launchStarted,
 		SessionLost:               p.sessionLost,
@@ -467,11 +468,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.backends, supervisionOf.planRole = backends, planRole
-	// The machines' report of a stalled turn they ended goes to supervision, which is built
-	// after their deps: the one callback whose receiver is supervision itself, set here before
-	// any machine exists, as every answer the workflow lends supervision is on the plan built
-	// before it.
-	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	// The machines' report of a stalled turn they ended, and every decision of theirs that holds
+	// a stale-plugin refresh, go to supervision, which is built after their deps: the two
+	// callbacks whose receiver is supervision itself, set here before any machine exists, as every
+	// answer the workflow lends supervision is on the plan built before it.
+	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
 	supervisionOf.holdReviewDeliveries(sup)
 	return supervisionOf, nil
 }
