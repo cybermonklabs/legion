@@ -19,25 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tracedProcessPool is otherProcessPool with tracer on each of its connections, where tracer is not
-// nil.
-func tracedProcessPool(t *testing.T, store *Store, size int32, tracer pgx.QueryTracer) *Pool {
-	t.Helper()
-	config := store.Pool.Config()
-	config.MaxConns = size
-	config.MinConns = 0
-	config.MinIdleConns = 0
-	if tracer != nil {
-		config.ConnConfig.Tracer = tracer
-	}
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open another pool on the test's database: %v", err)
-	}
-	t.Cleanup(opened.Close)
-	return NewPool(opened)
-}
-
 // finalizeCounter counts the DETACH ... FINALIZE statements run on the connections it traces.
 type finalizeCounter struct {
 	mu    sync.Mutex

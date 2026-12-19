@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // otherProcessPool is a pool of the test's own on store's database, holding at most size
@@ -18,6 +19,25 @@ import (
 func otherProcessPool(t *testing.T, store *Store, size int32) *Pool {
 	t.Helper()
 	return tracedProcessPool(t, store, size, nil)
+}
+
+// tracedProcessPool is otherProcessPool with tracer on each of its connections, where tracer is not
+// nil.
+func tracedProcessPool(t *testing.T, store *Store, size int32, tracer pgx.QueryTracer) *Pool {
+	t.Helper()
+	config := store.Pool.Config()
+	config.MaxConns = size
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	if tracer != nil {
+		config.ConnConfig.Tracer = tracer
+	}
+	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open another pool on the test's database: %v", err)
+	}
+	t.Cleanup(opened.Close)
+	return NewPool(opened)
 }
 
 // partitionNames is the names of partitions, in their order.
