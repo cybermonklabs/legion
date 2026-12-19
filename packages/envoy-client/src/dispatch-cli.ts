@@ -415,9 +415,10 @@ async function runProxyCommand(
  * variables would follow ones a launcher or an outer session left there. Memory a long-lived host
  * kept across calls lives in the session's state directory.
  *
- * The calls that run as no session are a CI job's `dispatch result --project`
- * (`jobResultCommand`, dispatch-commands/job-result.ts), `dispatch login`, and `dispatch api`
- * with no host.
+ * Calls that no host session runs: a CI job's `dispatch result --project` (`jobResultCommand`,
+ * dispatch-commands/job-result.ts), `dispatch login`, and, where no host is found, each command
+ * that `DispatchCommand.hostless` marks (table.ts): `read`, `search`, `whoami` and `api` as any
+ * session or none, and `artifact` and `doc-edit` only as the session `DISPATCH_SESSION_ID` names.
  */
 export async function runDispatchCli(
   argv: readonly string[],
