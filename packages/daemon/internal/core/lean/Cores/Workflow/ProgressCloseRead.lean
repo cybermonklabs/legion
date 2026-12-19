@@ -296,6 +296,65 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
   rw [hout]
   rfl
 
+/-- A loop whose every step from an unanswered state holds `P` of its element and stays unanswered, or stops with a
+result, holds `P` of each element where it ends unanswered. -/
+theorem forIn_none_all {α R A : Type} (P : α → Prop) (f : α → Option R × A → Id (ForInStep (Option R × A)))
+    (hf : ∀ a acc, (P a ∧ ∃ acc', f a (none, acc) = .yield (none, acc')) ∨
+      ∃ r acc', f a (none, acc) = .done (some r, acc')) :
+    ∀ (L : List α) (acc : A), (forIn L ((none : Option R), acc) f).1 = none → ∀ a ∈ L, P a
+  | [], _, _ => fun _ h => by simp at h
+  | a :: L, acc, hn => by
+    rw [List.forIn_cons] at hn
+    rcases hf a acc with ⟨hp, acc', he⟩ | ⟨r, acc', he⟩
+    · rw [he] at hn
+      intro b hb
+      rcases List.mem_cons.mp hb with rfl | hb
+      · exact hp
+      · exact forIn_none_all P f hf L acc' hn b hb
+    · rw [he] at hn
+      simp at hn
+
+/-- A loop whose only early stop is with the result `v` ends with no result or with `v`. -/
+theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id (ForInStep (Option R × A)))
+    (hf : ∀ a acc, (∃ acc', f a (none, acc) = .yield (none, acc')) ∨ ∃ acc', f a (none, acc) = .done (some v, acc')) :
+    ∀ (L : List α) (acc : A) (r : R), (forIn L ((none : Option R), acc) f).1 = some r → r = v
+  | [], _, _, h => by simp at h
+  | a :: L, acc, r, hn => by
+    rw [List.forIn_cons] at hn
+    rcases hf a acc with ⟨acc', he⟩ | ⟨acc', he⟩
+    · rw [he] at hn
+      exact forIn_some_val v f hf L acc' r hn
+    · rw [he] at hn
+      exact (Option.some.inj hn).symm
+
+/-- Where the join of `t` is ready, each task it joins passed. -/
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+  unfold joinInputs at hr
+  simp only [Id.run_bind] at hr
+  revert hr
+  generalize t.needs ++ implementationInputs tasks t = L
+  intro hr
+  split at hr
+  · rename_i r heq
+    have hv := forIn_some_val ([], false) _ (fun a acc => by
+      dsimp only
+      split
+      · exact Or.inr ⟨_, rfl⟩
+      · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
+    rw [hv] at hr
+    exact absurd hr (by decide)
+  · rename_i heq
+    refine forIn_none_all (fun id => stepsPassed (Workflow.taskOf tasks id).1 = true) _ (fun a acc => ?_) L [] heq
+    dsimp only
+    split
+    · exact Or.inr ⟨_, _, rfl⟩
+    · rename_i hc
+      refine Or.inl ⟨?_, ?_⟩
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+        simpa using hc.1.2
+      · split <;> exact ⟨_, rfl⟩
+
 /-! ## What `taskAttested` false names -/
 
 /-- The inner loop of `attestedPass`: the ids `l` added to the required ones. -/
