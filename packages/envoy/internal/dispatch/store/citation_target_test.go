@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,10 +27,25 @@ var citingWorld = []string{
 		values ('PUB', 'linking', 'linking', 'doc', '{"kind":"user","id":"alice"}')`,
 }
 
+// openStep is one step commitBeside runs in its open transaction.
+type openStep func(context.Context, pgx.Tx) error
+
+// statements is an openStep that runs each of list in order.
+func statements(list ...string) openStep {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		for _, statement := range list {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("%w\n%s", err, statement)
+			}
+		}
+		return nil
+	}
+}
+
 // commitBeside runs first in a transaction it holds open, then second on another connection,
-// waits until second ends or waits on the open transaction, commits the open one, and waits for
-// second to end. It fails t on any error.
-func commitBeside(t *testing.T, ctx context.Context, database *Store, first []string, second func(context.Context) error) {
+// waits until second ends or waits on the open transaction, runs then (where it is not nil) in the
+// open transaction, commits it, and waits for second to end. It fails t on any error.
+func commitBeside(t *testing.T, ctx context.Context, database *Store, first openStep, second func(context.Context) error, then openStep) {
 	t.Helper()
 	open, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -38,7 +56,9 @@ func commitBeside(t *testing.T, ctx context.Context, database *Store, first []st
 	if err := open.QueryRow(ctx, `select pg_backend_pid()`).Scan(&openPID); err != nil {
 		t.Fatalf("read the open transaction's backend: %v", err)
 	}
-	keyExec(t, ctx, open, "the open transaction's statements", first...)
+	if err := first(ctx, open); err != nil {
+		t.Fatalf("the open transaction's first step: %v", err)
+	}
 
 	done := make(chan error, 1)
 	go func() { done <- second(ctx) }()
@@ -56,6 +76,11 @@ func commitBeside(t *testing.T, ctx context.Context, database *Store, first []st
 	})
 	if waitErr != nil {
 		t.Fatalf("the second transaction, or the read of what it waits on: %v", waitErr)
+	}
+	if then != nil {
+		if err := then(ctx, open); err != nil {
+			t.Fatalf("the open transaction's step after the second waits: %v", err)
+		}
 	}
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the open transaction: %v", err)
@@ -205,7 +230,7 @@ func TestACitationWrittenBesideItsTargetTakesTheTarget(t *testing.T) {
 				if order == "the write first" {
 					first, second = second, first
 				}
-				commitBeside(t, ctx, database, first, inTransaction(database, second...))
+				commitBeside(t, ctx, database, statements(first...), inTransaction(database, second...), nil)
 				where := fmt.Sprintf(`to_kind = '%s' and to_id = '%s'`, row.kind, row.id)
 				if got := readKeys(t, ctx, database.Pool, "block_refs", where, []string{"target_project_key"}); !slices.Equal(got, []string{row.want}) {
 					t.Errorf("%s: the citation of %s stores the target %v, want %s", order, row.name, got, row.want)
@@ -268,7 +293,7 @@ func TestASuggestionFollowsItsSourceFilesPlacement(t *testing.T) {
 // project_key; after FillKeys the first stores no target and the second PRIV, and
 // write_suggestions' census counts no row.
 //
-// Control: the write_suggestions_reread entry removed from keyFills fails it at both suggestions
+// Control: the write_suggestions_reread pass removed from keyPasses fails it at both suggestions
 // after FillKeys, and the census counts them.
 func TestTheDocumentFillReReadsSuggestionsWrittenBeforeIt(t *testing.T) {
 	t.Parallel()
@@ -303,36 +328,217 @@ func TestTheDocumentFillReReadsSuggestionsWrittenBeforeIt(t *testing.T) {
 	checkCensusOf(t, ctx, database, "after FillKeys", "write_suggestions")
 }
 
-// TestTheSuggestionPassKeepsAKeyAPlacementWritesBesideIt: a write suggestion whose source is an
-// ask on a file of session ses_source, placed in PUB with no trigger firing, holds no project_key,
-// so write_suggestions_reread's pass would write PUB; while the pass runs, the session is placed
-// again, in PRIV, by a transaction that re-keys the suggestion to PRIV and holds it. The pass waits
-// on that row, and once the placement commits it leaves the row as the placement wrote it: the
-// suggestion stores PRIV.
+// suggestionPass is keyPasses' write_suggestions_reread.
+func suggestionPass(t *testing.T) keyFill {
+	t.Helper()
+	index := slices.IndexFunc(keyPasses, func(pass keyFill) bool { return pass.Table == "write_suggestions_reread" })
+	if index < 0 {
+		t.Fatalf("keyPasses holds no pass write_suggestions_reread")
+	}
+	return keyPasses[index]
+}
+
+// runPass runs pass's first batch on q.
+func runPass(ctx context.Context, q Queryer, pass keyFill) error {
+	var written int64
+	var cursor *string
+	var notes []string
+	return q.QueryRow(ctx, pass.Fill, nil, pass.Batch).Scan(&written, &cursor, &notes)
+}
+
+// TestTheSuggestionPassKeepsAKeyAMoveWritesBesideIt: a write suggestion of PUB-2 whose source is
+// PUB-1, after PUB-1 moved to MOVE with no trigger firing, holds PUB as its project_key where
+// dispatch_project_of_suggestion_source answers MOVE, so write_suggestions_reread's pass would
+// write MOVE. While the pass runs, PUB-1 moves again, to OTHER, in a transaction whose move re-keys
+// the suggestion (20261217063010) and holds it. An issue's move takes no name or session lock, so
+// the pass reads past it and waits on the row; once the move commits, the pass leaves the row as
+// the move wrote it, and the suggestion stores OTHER. The pass's locks order it with a placement or
+// an item's write, so a move is the writer its compare-and-set meets.
 //
-// Control: the compare-and-set removed from writeSuggestionsReread (its last condition) fails it:
-// the pass writes PUB, the key it read before the placement committed, over PRIV.
-func TestTheSuggestionPassKeepsAKeyAPlacementWritesBesideIt(t *testing.T) {
+// Control: the compare-and-set removed from dispatch_reread_write_suggestions (its last condition)
+// fails it: the pass writes MOVE, the key it read before the move committed, over OTHER.
+func TestTheSuggestionPassKeepsAKeyAMoveWritesBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, latestVersion)
-	keyExec(t, ctx, database.Pool, "seed the session's file, its ask and the suggestion", suggestionSourceWorld...)
-	writeWithNoTrigger(t, ctx, database, "place ses_source in PUB with no trigger",
-		`update agent_sessions set project_key = 'PUB' where id = 'ses_source'`)
-	index := slices.IndexFunc(keyFills, func(fill keyFill) bool { return fill.Table == "write_suggestions_reread" })
-	if index < 0 {
-		t.Fatalf("keyFills holds no entry write_suggestions_reread")
-	}
-	pass := keyFills[index]
+	keyExec(t, ctx, database.Pool, "seed the projects, the issues and the suggestion",
+		`insert into projects (key, name, default_assignee)
+			values ('PUB', 'Public', 'alice'), ('MOVE', 'Moved', 'alice'), ('OTHER', 'Other', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001'),
+			('PUB-2', 'PUB', 2, 'Two', '{"kind":"user","id":"alice"}', 'U0002')`,
+		`insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
+				role, rank, suggested_kind, suggested_id, suggested_issue_key)
+			values ('issue', 'PUB-1', null, null, 'user', 'alice', 'related', 0, 'issue', 'PUB-2', 'PUB-2')`)
+	writeWithNoTrigger(t, ctx, database, "move PUB-1 to MOVE with no trigger", `update issues set project_key = 'MOVE' where key = 'PUB-1'`)
+	pass := suggestionPass(t)
 	commitBeside(t, ctx, database,
-		[]string{`update agent_sessions set project_key = 'PRIV' where id = 'ses_source'`},
-		func(ctx context.Context) error {
-			var keyed int64
-			var cursor *string
-			var notes []string
-			return database.Pool.QueryRow(ctx, pass.Fill, nil, pass.Batch).Scan(&keyed, &cursor, &notes)
+		statements(`update issues set project_key = 'OTHER' where key = 'PUB-1'`),
+		func(ctx context.Context) error { return runPass(ctx, database.Pool, pass) }, nil)
+	if got := readKeys(t, ctx, database.Pool, "write_suggestions", `suggested_id = 'PUB-2'`, []string{"project_key"}); !slices.Equal(got, []string{"OTHER"}) {
+		t.Errorf("after the pass and the move beside it, the suggestion stores the project_key %v, want OTHER", got)
+	}
+}
+
+// TestTheSuggestionPassReadsATargetWrittenBesideIt: a write suggestion of the document PUB/gone,
+// removed with no trigger firing, holds PUB as its target where dispatch_project_of_item answers
+// none. A write of PUB/gone again beside write_suggestions_reread's pass finds the row already
+// holding its answer, PUB, so its re-read writes nothing, and only the document's name lock, which
+// the pass takes shared before it reads, orders the two: when the write comes first, the pass
+// waits and reads PUB; when the pass comes first, the write waits and its re-read writes PUB over
+// the pass's none. The suggestion stores PUB in both orders, and write_suggestions' census counts
+// no row.
+//
+// Control: the lock statement removed from dispatch_reread_write_suggestions fails it in both
+// orders: the pass writes none, read before the write committed, and the write's re-read, which
+// read the row as PUB, leaves it.
+func TestTheSuggestionPassReadsATargetWrittenBesideIt(t *testing.T) {
+	t.Parallel()
+	const write = `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('PUB', 'gone', 'gone', 'doc', '{"kind":"user","id":"alice"}')`
+	for _, order := range []string{"the write first", "the pass first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openMigratedTestStore(t, latestVersion)
+			keyExec(t, ctx, database.Pool, "seed the document and its suggestion",
+				`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice')`,
+				`insert into issues (key, project_key, number, title, created_by, rank)
+					values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001')`,
+				write,
+				`insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
+						role, rank, suggested_kind, suggested_id, suggested_issue_key)
+					values ('issue', 'PUB-1', null, null, 'user', 'alice', 'related', 0, 'document', 'PUB/gone', null)`)
+			writeWithNoTrigger(t, ctx, database, "remove PUB/gone with no trigger", `delete from artifacts where ref_key = 'PUB/gone'`)
+			pass := suggestionPass(t)
+			if order == "the write first" {
+				commitBeside(t, ctx, database, statements(write),
+					func(ctx context.Context) error { return runPass(ctx, database.Pool, pass) }, nil)
+			} else {
+				commitBeside(t, ctx, database,
+					func(ctx context.Context, tx pgx.Tx) error { return runPass(ctx, tx, pass) },
+					inTransaction(database, write), nil)
+			}
+			if got := readKeys(t, ctx, database.Pool, "write_suggestions", `suggested_id = 'PUB/gone'`, []string{"target_project_key"}); !slices.Equal(got, []string{"PUB"}) {
+				t.Errorf("%s: the suggestion of PUB/gone stores the target %v, want PUB", order, got)
+			}
+			checkCensusOf(t, ctx, database, order, "write_suggestions")
 		})
-	if got := readKeys(t, ctx, database.Pool, "write_suggestions", sourcedSuggestion, []string{"project_key"}); !slices.Equal(got, []string{"PRIV"}) {
-		t.Errorf("after the pass and the placement beside it, the suggestion stores the project_key %v, want PRIV", got)
+	}
+}
+
+// TestABlockIndexThatDropsAndAddsACitationBesideItsTargetsWriteCommits: a version of PUB's
+// document whose block index drops its citation of PUB-9 in block old and adds one in block new
+// (store.DeleteDroppedBlockRefs, then the insert), beside PUB-9's insert, commits, and so does the
+// insert, in either order; the new citation stores PUB, and block_refs' census counts no row. When
+// the index comes first, PUB-9's insert lands between its delete and its insert: it waits on the
+// name lock the delete took before it removed a row, where it would otherwise take that lock, then
+// wait on the dropped row its re-read updates, while the index's insert waited on the lock.
+//
+// Control: the delete's one-time filter removed, so the insert's key trigger takes the lock after
+// the delete, fails it when the index comes first: the two wait on each other, and Postgres aborts
+// one with 40P01.
+func TestABlockIndexThatDropsAndAddsACitationBesideItsTargetsWriteCommits(t *testing.T) {
+	t.Parallel()
+	const insertIssue = `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PUB-9', 'PUB', 9, 'Nine', '{"kind":"user","id":"alice"}', 'U0009')`
+	for _, order := range []string{"the index first", "the issue first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openMigratedTestStore(t, latestVersion)
+			keyExec(t, ctx, database.Pool, "seed the citing document and its old citation of PUB-9",
+				append(slices.Clone(citingWorld), citationOf("PUB/linking", "old", "issue", "PUB-9"))...)
+			var document string
+			if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where ref_key = 'PUB/linking'`).Scan(&document); err != nil {
+				t.Fatalf("read the citing document's id: %v", err)
+			}
+			drop := func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, DeleteDroppedBlockRefs, document,
+					[]string{"new"}, []string{"mentions"}, []string{"issue"}, []string{"PUB-9"}, []string(nil), []string(nil))
+				return err
+			}
+			add := statements(citationOf("PUB/linking", "new", "issue", "PUB-9"))
+			if order == "the index first" {
+				commitBeside(t, ctx, database, drop, inTransaction(database, insertIssue), add)
+			} else {
+				commitBeside(t, ctx, database, statements(insertIssue), func(ctx context.Context) error {
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = tx.Rollback(context.Background()) }()
+					if err := drop(ctx, tx); err != nil {
+						return err
+					}
+					if err := add(ctx, tx); err != nil {
+						return err
+					}
+					return tx.Commit(ctx)
+				}, nil)
+			}
+			if got := readKeys(t, ctx, database.Pool, "block_refs", `block_id = 'new'`, []string{"target_project_key"}); !slices.Equal(got, []string{"PUB"}) {
+				t.Errorf("%s: the new citation of PUB-9 stores the target %v, want PUB", order, got)
+			}
+			var dropped int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where block_id = 'old'`).Scan(&dropped); err != nil || dropped != 0 {
+				t.Errorf("%s: %d rows of the dropped citation remain (read error %v), want none", order, dropped, err)
+			}
+			checkCensusOf(t, ctx, database, order, "block_refs")
+		})
+	}
+}
+
+// TestThePlacementsSuggestionUpdateReadsTheSourceIndex: the statement a session's placement runs to
+// write project_key again on the suggestions sourced on its files (dispatch_rekey_session_documents)
+// reads them through write_suggestions_source_artifact (20261219002219), over 5,000 suggestions of
+// PUB-1 and three sourced on an ask on PUB's document; once that index is dropped, the same
+// statement walks the table. These are the plan read before the index and after it.
+func TestThePlacementsSuggestionUpdateReadsTheSourceIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed 5,000 suggestions of an issue and three of an ask on a document",
+		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001')`,
+		`insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('PUB', 'asking', 'asking', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into asks (artifact_id, author, question)
+			select id, '{"kind":"user","id":"alice"}', 'Which?' from artifacts where ref_key = 'PUB/asking'`,
+		`insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
+			select 'issue', 'PUB-1', 'user', 'alice', 'related', g, 'issue', 'PUB-1' from generate_series(1, 5000) g`,
+		`insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
+				role, rank, suggested_kind, suggested_id)
+			select 'ask', null, k.artifact_id, k.id, 'user', 'alice', 'related', g, 'issue', 'PUB-1'
+			from asks k cross join generate_series(1, 3) g where k.question = 'Which?'`,
+		`analyze write_suggestions`)
+	var document string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where ref_key = 'PUB/asking'`).Scan(&document); err != nil {
+		t.Fatalf("read the document's id: %v", err)
+	}
+	plan := func() string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `explain (costs off)
+			update public.write_suggestions w
+			set project_key = public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id)
+			where w.source_artifact_id = any($1::uuid[])
+			  and w.project_key is distinct from public.dispatch_project_of_suggestion_source(
+				w.source_issue_key, w.source_artifact_id, w.source_ask_id)`, []string{document})
+		if err != nil {
+			t.Fatalf("explain the placement's suggestion update: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	if indexed := plan(); !strings.Contains(indexed, "write_suggestions_source_artifact") {
+		t.Errorf("with write_suggestions_source_artifact, the placement's suggestion update reads the plan\n%s\nwhich names no read of that index", indexed)
+	}
+	keyExec(t, ctx, database.Pool, "drop write_suggestions_source_artifact", `drop index write_suggestions_source_artifact`)
+	if walked := plan(); !strings.Contains(walked, "Seq Scan on write_suggestions") {
+		t.Errorf("without write_suggestions_source_artifact, the placement's suggestion update reads the plan\n%s\nwhich does not walk the table, so the first plan's index read proves nothing", walked)
 	}
 }
