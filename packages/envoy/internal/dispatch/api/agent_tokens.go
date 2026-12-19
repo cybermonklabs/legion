@@ -518,7 +518,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser.
-	credential := &model.Credential{Scopes: scopes, TokenID: id, TokenName: name, Projects: projects}
+	credential := &model.Credential{Scopes: scopes, TokenID: id, TokenName: name, Projects: nil}
 	if readOnly {
 		credential.Scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == model.ScopeRead })
 		credential.ReadOnly = true
