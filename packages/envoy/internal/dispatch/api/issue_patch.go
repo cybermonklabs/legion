@@ -846,7 +846,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// A withdrawn approval request whose text breaks the form of The Spec stays resolved,
 		// with the findings as its reason (prepareRestoration), and the reopen still answers 200.
 		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, ledger, key, restore, actor)
+			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
 		}
 	}
 	if err != nil {

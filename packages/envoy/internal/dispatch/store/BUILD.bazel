@@ -47,6 +47,7 @@ go_library(
         "store.go",
         "testhooks.go",
         "text_versions.go",
+        "timed_batch.go",
         "version_count_fill.go",
         "versions.go",
         "word_questions.go",

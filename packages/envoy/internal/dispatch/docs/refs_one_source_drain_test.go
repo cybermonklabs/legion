@@ -76,7 +76,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
 
-	service.refsFormsTick(ctx, newFormsDrains())
+	service.refsFormsTick(ctx, newFormsDuty())
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")
 	if refs := refsFrom(t, database, "ask", stored.ask); len(refs) != 0 {
 		t.Fatalf("this build's index of the block's ask wrote the edges %#v, want none: the document is its question's one source", refs)
@@ -125,7 +125,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 }
 
 // requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
-// named here rather than read from newFormsDrains, so a queue the duty stops draining stays checked.
+// named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	for _, queue := range []string{
@@ -257,7 +257,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("the one source queue holds %v after the release before settled its message, want the message owed = %t", relayed, row.relay)
 			}
 
-			wait := service.refsFormsTick(ctx, newFormsDrains())
+			wait := service.refsFormsTick(ctx, newFormsDuty())
 
 			if wait != BlockIndexReconcileInterval {
 				t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)

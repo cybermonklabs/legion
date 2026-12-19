@@ -107,12 +107,14 @@ func (s *server) queueLoggedEventOn(
 // question the document's own index holds.
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	document := refs.PendingAskDocument(ask)
 	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
-	located := reader.Mentions(refs.AskIndexedText(ask).Question)
+	indexed := refs.AskIndexedText(ask, held)
+	located := reader.Mentions(indexed.Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -122,7 +124,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	}
 	// The question's reconciliation is queued before the parts, so the parts' statements settle
 	// the ask's row of the forms queue (questionReconciled).
-	return s.queueAskParts(ctx, ledger, ask, document, ask.CreatedAt, true, changes)
+	return s.queueAskParts(ctx, ledger, ask, indexed, document, ask.CreatedAt, true, changes)
 }
 
 // queueEditedReferences reconciles fromKind/fromID's references in the route's two phases for an

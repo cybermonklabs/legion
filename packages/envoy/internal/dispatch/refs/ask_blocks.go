@@ -151,8 +151,8 @@ type AskText struct {
 	answer string
 }
 
-// AskIndexedText is what each of ask's own indexes reads of its text, which whether a document
-// block holds it decides (AskBlockHeld), so a mention has one source:
+// AskIndexedText is what each of ask's own indexes reads of its text, which held - whether a
+// document block holds the ask (AskBlockHeld) - decides, so a mention has one source:
 //
 //   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
 //     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
@@ -172,12 +172,16 @@ type AskText struct {
 // ids whichever way this reads it (AskParts). This decides the links each part pairs and the
 // references the ask's row holds, and nothing else.
 //
-// Every writer of an ask's edges reads its text through this: the document service's
-// (planAskReferences, planEditedAskReferences, planAskQuestionAfterParts and the part index
-// under them), the routes' (api's queueNewAskReferences and writeAskEdit), the drain's repair of
-// an owed ask (planAskIfOwed), and, in SQL, the rebuild's read of an ask's text (sourceRead).
-func AskIndexedText(ask model.Ask) AskText {
-	indexed := AskText{Question: ask.Question, block: AskBlockHeld(ask)}
+// Every writer of an ask's edges reads its text through this, and each one answers held where it
+// has the ask: a writer that read the ask from the database asks the block index (AskBlockHeld),
+// and one that holds the document's tree with the block in it - settlement, whose version index
+// may write that block after it - takes the ask's own block_id, since the tree is what the index
+// will record. The writers are the document service's (planAskReferences,
+// planEditedAskReferences, planAskQuestionAfterParts and the part index under them), the routes'
+// (api's queueNewAskReferences and writeAskEdit), the drain's repair of an owed ask
+// (planAskIfOwed), and, in SQL, the rebuild's read of an ask's text (sourceRead).
+func AskIndexedText(ask model.Ask, held bool) AskText {
+	indexed := AskText{Question: ask.Question, block: held}
 	if indexed.block {
 		indexed.Question = ""
 	}
@@ -185,37 +189,6 @@ func AskIndexedText(ask model.Ask) AskText {
 		indexed.answer = *ask.Answer.Text
 	}
 	return indexed
-}
-
-// AskBlockHeld reports whether a document block holds ask: it names a block (model.Ask.BlockID)
-// that its document still holds (model.Ask.BlockHeld). An ask whose BlockHeld no reader set is
-// held by its block, the case of a writer that holds the document's tree with the block in it
-// (HeldByTree); every writer that reads the ask from the database sets it first
-// (ResolveAskBlockHeld, askPartColumns).
-//
-// Why the document's block index decides it, rather than the ask's own row. A block leaves its
-// document in several ways the row records differently or not at all: settlement retracts an open
-// ask in its own name, a person's editor takes an answered ask's block out and the row keeps its
-// answer, and a closed issue's settlement retracts nothing. What every one of them changes is the
-// document's block index (document_blocks), which the same version's index writes beside the
-// block's own edges (block_refs): so the ask reads its question exactly while no block of the
-// document indexes it, and a block that comes back takes the question back. A change of that index
-// owes each ask whose block it adds or drops a new index of its own (migration
-// 20261219031708's trigger), so the ask's stored edges follow it. The block must be an ask block
-// (document_blocks.type = 'ask'): an id a block of another type carries holds no ask's question,
-// and the same test runs in Go (ResolveAskBlockHeld), in SQL (askBlockHeldSQL) and in the trigger.
-func AskBlockHeld(ask model.Ask) bool {
-	return ask.BlockID != nil && (ask.BlockHeld == nil || *ask.BlockHeld)
-}
-
-// HeldByTree is ask as a writer that holds its document's tree with ask's block in it indexes it:
-// a document block holds it (AskBlockHeld), whatever the block index says yet, since that index
-// of the version the writer settles may follow its write. Settlement passes every ask it matches
-// to a block, and every ask it opens, through this.
-func HeldByTree(ask model.Ask) model.Ask {
-	held := ask.BlockID != nil
-	ask.BlockHeld = &held
-	return ask
 }
 
 // AskBlockType is the type a document's block index records an ask block under
@@ -231,26 +204,35 @@ func askBlockHeldSQL(alias string) string {
 		  and held.type = '` + AskBlockType + `')`
 }
 
-// ResolveAskBlockHeld sets ask's BlockHeld from its document's block index, for a writer of the
-// ask's edges that read the ask from the database: a no-op for an ask that names no block or
-// whose BlockHeld is set already (HeldByTree). It answers no reader: it tells the writers of an
-// ask's own edges whether the document's block index still holds the block, which is a fact of
-// the index and not of what anyone may see, so it binds no visibility predicate
-// (visibility_census_test.go's readsWithoutAViewer).
-func ResolveAskBlockHeld(ctx context.Context, q store.Queryer, ask *model.Ask) error {
-	if ask.BlockID == nil || ask.BlockHeld != nil {
-		return nil
+// AskBlockHeld reports whether a document block holds ask, for a writer of the ask's own edges
+// that read the ask from the database: it names a block (model.Ask.BlockID) that its document's
+// block index still holds as an ask block.
+//
+// Why the document's block index decides it, rather than the ask's own row. A block leaves its
+// document in several ways the row records differently or not at all: settlement retracts an open
+// ask in its own name, a person's editor takes an answered ask's block out and the row keeps its
+// answer, and a closed issue's settlement retracts nothing. What every one of them changes is the
+// document's block index (document_blocks), which the same version's index writes beside the
+// block's own edges (block_refs): so the ask reads its question exactly while no block of the
+// document indexes it, and a block that comes back takes the question back. A change of that index
+// owes each ask whose block it adds or drops a new index of its own (migration
+// 20261219031708's trigger), so the ask's stored edges follow it. The block must be an ask block
+// (AskBlockType): an id a block of another type carries holds no ask's question, and the same test
+// runs here, in SQL (askBlockHeldSQL) and in the trigger.
+//
+// It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
+// binds no visibility predicate (visibility_census_test.go's readsWithoutAViewer).
+func AskBlockHeld(ctx context.Context, q store.Queryer, ask model.Ask) (bool, error) {
+	if ask.BlockID == nil || ask.BlockArtifactID == nil {
+		return false, nil
 	}
 	held := false
-	if ask.BlockArtifactID != nil {
-		if err := q.QueryRow(ctx, `select exists (
-			select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2 and type = $3)
-		`, *ask.BlockArtifactID, *ask.BlockID, AskBlockType).Scan(&held); err != nil {
-			return fmt.Errorf("read whether the document of ask %s holds its block: %w", ask.ID, err)
-		}
+	if err := q.QueryRow(ctx, `select exists (
+		select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2 and type = $3)
+	`, *ask.BlockArtifactID, *ask.BlockID, AskBlockType).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the document of ask %s holds its block: %w", ask.ID, err)
 	}
-	ask.BlockHeld = &held
-	return nil
+	return held, nil
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
@@ -340,12 +322,12 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 // first indexing alone, where it is the difference between parts made at the time of the edit and
 // parts that record no making time, which is what an ask edited before the index first reached it
 // has.
-func PlanAskParts(index ItemIndex, r *Reader, ask model.Ask, at time.Time) (ItemIndexing, error) {
+func PlanAskParts(index ItemIndex, r *Reader, ask model.Ask, indexed AskText, at time.Time) (ItemIndexing, error) {
 	if ask.EditedAt != nil {
 		index = index.Edited()
 	}
 	parts := AskParts(ask)
-	return planAskParts(index, ask, parts, askPartsSum(parts), r, at)
+	return planAskParts(index, ask, parts, askPartsSum(parts), r, indexed, at)
 }
 
 // planAskParts is PlanAskParts over parts the caller has already read and summed, against index
@@ -357,9 +339,10 @@ func planAskParts(
 	parts []itemblocks.Block,
 	sum string,
 	r *Reader,
+	indexed AskText,
 	at time.Time,
 ) (ItemIndexing, error) {
-	source, err := askPartsSource(ask, parts, sum, r)
+	source, err := askPartsSource(ask, parts, sum, r, indexed)
 	if err != nil {
 		return ItemIndexing{}, err
 	}
@@ -377,7 +360,7 @@ func planAskParts(
 // answer, through r for the answerer (askPartPairs). It is the one reading of an ask's blocks:
 // every plan of them takes it, the owed repair's (planAskIfOwed) and a write's own
 // (PlanAskParts) alike.
-func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Reader) (itemBlockSource, error) {
+func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Reader, indexed AskText) (itemBlockSource, error) {
 	makers, err := askPartMakers(ask, parts)
 	if err != nil {
 		return itemBlockSource{}, err
@@ -396,7 +379,7 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 			return ids, counter, nil
 		},
 		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
-			return askPartPairs(next, ids, AskIndexedText(ask), r, answered)
+			return askPartPairs(next, ids, indexed, r, answered)
 		},
 	}, nil
 }
@@ -409,40 +392,43 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 var askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
 	askBlockHeldSQL("a")
 
-func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.Time, error) {
+// scanAskForParts reads one asks row through askPartColumns, and answers the ask, the time its
+// row was last written and whether its document's block index holds its block (AskBlockHeld).
+func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.Time, bool, error) {
 	ask := model.Ask{ID: askID}
 	var options, answer []byte
 	var writtenAt time.Time
 	var held bool
 	targets := append([]any{&ask.Question, &options, &answer, &writtenAt, &ask.BlockID, &held}, extra...)
 	if err := row.Scan(targets...); err != nil {
-		return model.Ask{}, time.Time{}, err
+		return model.Ask{}, time.Time{}, false, err
 	}
-	ask.BlockHeld = &held
 	if err := json.Unmarshal(options, &ask.Options); err != nil {
-		return model.Ask{}, time.Time{}, fmt.Errorf("decode the options of ask %s: %w", askID, err)
+		return model.Ask{}, time.Time{}, false, fmt.Errorf("decode the options of ask %s: %w", askID, err)
 	}
 	if len(answer) > 0 {
 		var value model.AskAnswer
 		if err := json.Unmarshal(answer, &value); err != nil {
-			return model.Ask{}, time.Time{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return model.Ask{}, time.Time{}, false, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
 		ask.Answer = &value
 	}
-	return ask, writtenAt, nil
+	return ask, writtenAt, held, nil
 }
 
-func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, error) {
-	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
+// askForParts reads the ask askID for a plan of its parts: the ask, the time its row was last
+// written, whether its document's block index holds its block, and whether the ask is there.
+func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, bool, error) {
+	ask, writtenAt, held, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+` from asks a where a.id = $1::uuid
 	`, askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return model.Ask{}, time.Time{}, false, nil
+		return model.Ask{}, time.Time{}, false, false, nil
 	case err != nil:
-		return model.Ask{}, time.Time{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
+		return model.Ask{}, time.Time{}, false, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
 	}
-	return ask, writtenAt, true, nil
+	return ask, writtenAt, held, true, nil
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
@@ -458,7 +444,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var stated, owed bool
 	var sum *string
 	var author []byte
-	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
+	ask, writtenAt, held, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
@@ -481,12 +467,13 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 		return ItemRepair{}, fmt.Errorf("read the author of ask %s: %w", askID, err)
 	}
 	resolve := NewReader(ctx, q, writer, string(ItemAsk), askID, origins)
-	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, writtenAt); err != nil {
+	indexed := AskIndexedText(ask, held)
+	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, indexed, writtenAt); err != nil {
 		return ItemRepair{}, err
 	}
 	// The question's edges were read beside the parts' links when the ask's index was read
 	// (ItemIndex.HeldRefs), so its reconciliation is planned against them with no read of its own.
-	found := text.Refs(resolve.Mentions(AskIndexedText(ask).Question))
+	found := text.Refs(resolve.Mentions(indexed.Question))
 	if held, read := index.HeldRefs(); read {
 		repair.refs = PlanReplaceFrom(held, string(ItemAsk), askID, found, &writtenAt)
 	} else if repair.refs, err = PlanReplace(ctx, q, string(ItemAsk), askID, found, &writtenAt); err != nil {

@@ -2657,17 +2657,10 @@ type Ask struct {
 	BlockID *string `json:"block_id"`
 	// BlockArtifactID identifies the document holding BlockID. It is internal to
 	// Dispatch's answer write-back; row ownership remains issue or unlinked document.
-	BlockArtifactID *string `json:"-"`
-	// BlockHeld is whether the document BlockArtifactID names still holds BlockID, as its block
-	// index stands (document_blocks), for the writers of the ask's own edges, which read the ask's
-	// question only while no document holds it (refs.AskIndexedText). nil is a writer that holds
-	// the document's tree with the block in it, or an ask no writer of its edges read; a writer
-	// that reads the ask from the database sets it (refs.ResolveAskBlockHeld). It is never
-	// stored or served.
-	BlockHeld      *bool              `json:"-"`
-	AnchorArtifact *AskAnchorArtifact `json:"anchor_artifact,omitempty"`
-	BlockArtifact  *AskBlockArtifact  `json:"block_artifact,omitempty"`
-	Author         Actor              `json:"author"`
+	BlockArtifactID *string            `json:"-"`
+	AnchorArtifact  *AskAnchorArtifact `json:"anchor_artifact,omitempty"`
+	BlockArtifact   *AskBlockArtifact  `json:"block_artifact,omitempty"`
+	Author          Actor              `json:"author"`
 	// Kind is "question" for ordinary asks, whose asker chooses the options, and
 	// "approval" for server-created document reviews.
 	Kind     string      `json:"kind"`

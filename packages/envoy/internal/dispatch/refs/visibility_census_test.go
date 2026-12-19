@@ -147,6 +147,9 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (the code-rule analyzer storereads holds it to the package's source).
 var readsWithoutAViewer = map[string]string{
+	"AskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
+		"the ask names still holds that block as an ask block; it is a fact of that index, it answers no reader, and the " +
+		"caller then writes edges with their own predicates, which every read of the graph binds",
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -229,12 +232,8 @@ var readsWithoutAViewer = map[string]string{
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,
 	"RemovedBlockNode": nodeDetail,
-	"ResolveAskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
-		"the ask names still holds that block as an ask block, which decides whether the ask indexes its own question or " +
-		"leaves it to the document (AskBlockHeld); it is a fact of that index, it answers no reader, and the edges the " +
-		"caller then writes carry their own predicates, which every read of the graph binds",
-	"ScopeSources": serverWork,
-	"SourceText":   serverWork,
+	"ScopeSources":     serverWork,
+	"SourceText":       serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",

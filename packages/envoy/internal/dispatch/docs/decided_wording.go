@@ -311,7 +311,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// was given on, which the restore leaves as it is, and the block a document holds it as,
 		// which the plan read with the wording (decidedWordingPlan). Whether that document still
 		// holds the block decides what each of the ask's own indexes reads of that text
-		// (refs.AskIndexedText, refs.ResolveAskBlockHeld): a decided wording restored into a block
+		// (refs.AskIndexedText, refs.AskBlockHeld): a decided wording restored into a block
 		// the document holds is the block's question, which the document indexes, so the ask
 		// writes no reference of its own and only its answer's part pairs links; one whose block
 		// a person took out of the document is read whole.
@@ -323,14 +323,16 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 			Options:         wording.wording.Options,
 			Answer:          wording.answer,
 		}
-		if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+		held, err := refs.AskBlockHeld(ctx, tx, ask)
+		if err != nil {
 			return nil, err
 		}
+		indexed := refs.AskIndexedText(ask, held)
 		// The question and the parts of the restored ask through one reader, which holds what
 		// the database answered for the first of them and resolves their short ids for the ask's
 		// author.
 		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
-		_, step, err := planAskReferences(ctx, tx, reader, ask)
+		_, step, err := planAskReferences(ctx, tx, reader, ask, indexed)
 		if err != nil {
 			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
 		}
@@ -341,7 +343,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// already run when this index clears it, and after the question's, so the statement that
 		// ends the parts' index settles the ask's row of the forms queue after both deletes
 		// (refs.ItemIndexing.SettlingForms).
-		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, at)
+		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, indexed, at)
 		if err != nil {
 			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
 		}

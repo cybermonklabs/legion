@@ -184,11 +184,11 @@ func Refs(located []Located) []Ref {
 // with the offsets the scan gave them. A bare key or a `#id` in a code span, a fenced block or
 // an indented block is shown rather than written, so it makes no edge, no backlink and no block
 // mention; an address written there is a reference as one written in prose is, since an address
-// names its target wherever it stands. Every writer of an edge reads its scan through this:
-// refs.Reader.Mentions, which every indexer of the server reads a text through, and the seed's
-// own writes (cmd/dispatch-seed). What still reads the whole scan is delivery, which tells a
-// party in code from one in prose by the fact itself (api.commentPartiesOf), and the readers of a
-// text that index nothing: Extract, ExtractAt and mentions.Mentions answer every reference,
+// names its target wherever it stands. Server indexers read their scans through
+// refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
+// What still reads the whole scan is delivery, which tells a party in code from one in prose by
+// the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
+// Extract, ExtractAt and mentions.Mentions answer every reference,
 // marked.
 //
 // It answers located itself where the body writes none it drops, which is the common text, so no

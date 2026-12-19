@@ -885,6 +885,7 @@ func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 func (l *Ledger) QueueAskParts(
 	ctx context.Context,
 	ask model.Ask,
+	indexed refs.AskText,
 	origins text.Origins,
 	document *refs.PendingDocument,
 	at time.Time,
@@ -902,11 +903,10 @@ func (l *Ledger) QueueAskParts(
 	// route's own context carries no ledger where the route passed the request's, and a caller
 	// that derived its own from this ledger already hands one that does (ReadContext).
 	ctx = l.ReadContext(ctx)
-	// The parts are the only text of the ask this call holds, so the reader is its own: a route
-	// that reconciles the question too builds one and reconciles through it
-	// (refs.NewReaderInScope).
+	// A route reconciling the question hands the same indexed text to both plans; a parts-only
+	// route reads whether the document holds the block before calling this method.
 	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
+	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, indexed, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

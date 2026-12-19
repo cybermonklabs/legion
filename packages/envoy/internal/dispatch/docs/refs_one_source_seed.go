@@ -10,7 +10,7 @@ import (
 )
 
 // oneSourceTickBudget is the time one tick of the forms duty may spend on the one source rule's
-// work, the seed and both of its queues' drains together (tickShare, formsDrainPass): a quarter of
+// work, the seed and both of its queues' drains together (oneSourcePass): a quarter of
 // blockIndexStep. The duty arms the next tick only after a tick returns
 // (duty.RunLeasedAfterEachPassOn), so a tick that leaves work takes its work and blockIndexStep
 // after it, and the one source work holds the database for at most the budget in every budget
@@ -44,19 +44,16 @@ const (
 // takes it up where the last committed batch left it.
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
-	size  int
-	done  bool
-	clock clock.Clock
-	// held answers how long a batch held, in place of the batch's own time on clock, nil outside a
-	// test: a test plants a cost for each source a batch reads, so the sizes it checks are set by
-	// what the batches read and by no machine's speed.
+	size int
+	done bool
+	// held replaces a batch's measured duration in tests that plant a cost per source.
 	held func(refs.OneSourceSeedBatch) time.Duration
 	// seeded is how many rows the seed has owed in this process, which its last line logs.
 	seeded int64
 }
 
 func newOneSourceSeeder() *oneSourceSeeder {
-	return &oneSourceSeeder{size: 1, clock: clock.Real()}
+	return &oneSourceSeeder{size: 1}
 }
 
 // seedOneSource runs batches of the one source seed until they have held budget, timed batch by
@@ -68,7 +65,7 @@ func newOneSourceSeeder() *oneSourceSeeder {
 // Why the duty seeds rather than a migration, and why before its drain. See refs.SeedOneSourceBatch
 // for the first. The bootstrap queue holds nothing but what the seed owes, so its drain finishes
 // only once the seed has: the pass seeds first, and drains with what the seed left of its budget
-// (formsDrainPass).
+// (oneSourcePass).
 // kept for one release: one-source-ref-repair
 func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, budget time.Duration) (time.Duration, error) {
 	var spent time.Duration
@@ -76,7 +73,7 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, seeder.clock)
+		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
 		if err != nil {
 			return spent, err
 		}

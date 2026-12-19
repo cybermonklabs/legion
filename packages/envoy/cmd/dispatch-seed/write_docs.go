@@ -104,8 +104,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	latest := indexed[len(indexed)-1]
 	// The latest version's mentions as the server's version write reads them (refs.Reader.Mentions
 	// of an artifact): a reference written inside an ask opener's answer attributes is the ask's
-	// (refs.DocumentIndexed), and a key written bare in code is no reference (text.Indexed).
-	located := text.Indexed(refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins)))
+	// (refs.DocumentIndexed). Every reference the seed writes is an address, which the code rule
+	// keeps wherever it stands (text.Located.Address), so no pass of text.Indexed is needed.
+	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
 	for offset, rendered := range indexed {
 		number := firstIndexed + offset
 		var citations []text.Located

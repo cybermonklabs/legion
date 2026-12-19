@@ -675,7 +675,11 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// answer a transition wrote is queued before the event, so the ask's Replies rows are read by
 	// the event's insert, after it.
 	at := refs.AskPartsAt(ask)
-	changes, err := s.queueAskParts(ctx, ledger, ask, nil, at, false, model.ReferenceChanges{})
+	blockHeld, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
+	changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, at, false, model.ReferenceChanges{})
 	if err != nil {
 		return model.Ask{}, nil, err
 	}

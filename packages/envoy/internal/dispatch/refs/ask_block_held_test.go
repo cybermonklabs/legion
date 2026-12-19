@@ -114,7 +114,7 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 }
 
 // A block of another type carrying the ask's block id does not hold the ask: the rule reads the
-// index for an ask block (AskBlockType), in Go (ResolveAskBlockHeld), in SQL (askBlockHeldSQL)
+// index for an ask block (AskBlockType), in Go (AskBlockHeld), in SQL (askBlockHeldSQL)
 // and in the trigger (migration 20261219031708), so the ask writes its question's edge while its
 // own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
 // block's write. The control is the rule that reads the index by id alone: it leaves the ask
@@ -161,10 +161,11 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 	}
 	block := "q1"
 	held := model.Ask{ID: ask, BlockID: &block, BlockArtifactID: &document}
-	if err := ResolveAskBlockHeld(ctx, tx, &held); err != nil {
+	isHeld, err := AskBlockHeld(ctx, tx, held)
+	if err != nil {
 		t.Fatalf("resolve whether the paragraph holds the ask: %v", err)
 	}
-	if AskBlockHeld(held) {
+	if isHeld {
 		t.Fatal("a paragraph carrying the ask's block id holds the ask, want it held by an ask block alone")
 	}
 }

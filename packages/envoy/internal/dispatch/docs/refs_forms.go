@@ -93,8 +93,9 @@ type RefsFormsTick struct {
 // period the older process served there would drain nothing of these queues. One tick at start,
 // then every blockIndexStep while a batch of any queue is full and every
 // BlockIndexReconcileInterval once none is, until ctx ends, as the block-index pass is paced
-// (duty.RunLeasedAfterEachPass). A tick is one pass of each queue, the forms queue first and the
-// bootstrap queues last, so a row the older release relays while the first pass runs is listed by
+// (duty.RunLeasedAfterEachPass). A tick is one pass of each queue, the forms queue first, the
+// Decisions page's bootstrap queue after the live ones and the one source rule's work last
+// (oneSourceWork), so a row the older release relays while the first pass runs is listed by
 // the passes after it. Each queue keeps the block index's two pieces of state across its passes:
 // the keyset cursor each pass starts from, and the documents its passes found live ahead
 // (formsLiveAhead), apart from the others', since a cursor is a row of one queue's order. The
@@ -102,9 +103,9 @@ type RefsFormsTick struct {
 // cmd/dispatch's main), whichever of them was full or failed.
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	drains := newFormsDrains()
+	duties := newFormsDuty()
 	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
-		return s.refsFormsTick(ctx, drains)
+		return s.refsFormsTick(ctx, duties)
 	})
 }
 
@@ -117,141 +118,133 @@ type formsDrain struct {
 	// logged is the last pass this drain logged: a pass that drained nothing and leaves the same
 	// counts (a document whose live text stays ahead, left owed every pass) logs nothing.
 	logged RefsFormsTick
-	// oneShot says nothing writes the queue but its seed, so a pass that finds it empty once the
-	// seed is finished is the last: done is then set, and the tick reads the queue no more.
+	// oneShot says nothing writes the queue but its seed, so a pass that finds it empty is the
+	// last: done is then set, and the tick reads the queue no more. A bootstrap queue the duty
+	// seeds itself is drained only once its seed is finished (oneSourcePass), so a pass of it
+	// reads a queue nothing will write again.
 	// kept for one release: decisions-ref-repair
 	// kept for one release: one-source-ref-repair
 	oneShot bool
 	done    bool
-	// share is the time the tick's one source work may spend, on clock, seeding and indexing,
-	// which every drain that holds it draws on (tickShare), nil for a pass bounded by its batches
-	// alone; seeder is the seed the pass runs before it drains its queue, nil for a queue a
-	// migration or a relay fills (oneSourceSeeder).
-	// kept for one release: one-source-ref-repair
-	share  *tickShare
-	clock  clock.Clock
-	seeder *oneSourceSeeder
-}
-
-// tickShare is the time one tick may spend on the drains that hold it: per, which each tick
-// starts from (refsFormsTick), and left, what the passes of this tick have not spent yet. The
-// one source rule's live queue and its bootstrap queue, the seed included, hold one between them
-// (newFormsDrains), so their work in a tick is per and the overshoot of the one row or batch
-// that crosses it, however the work falls between them.
-// kept for one release: one-source-ref-repair
-type tickShare struct {
-	per, left time.Duration
 }
 
 func newFormsDrain(queue refs.OwedQueue) *formsDrain {
-	return &formsDrain{queue: queue, liveAhead: newFormsLiveAhead(), clock: clock.Real()}
+	return &formsDrain{queue: queue, liveAhead: newFormsLiveAhead()}
 }
 
-// newFormsDrains is the drains of the forms duty, in the order a tick runs them: the forms queue,
-// the live queue of the Decisions page's reading, the store forms queue, the result forms queue,
-// the live queue of the one source rule, and the two bootstrap queues, the Decisions page's, which
-// only its seed migration writes, and the one source rule's, which the duty seeds itself
-// (oneSourceSeeder); the duty stops reading each once a pass finds it empty after its seed. The one
-// source rule's two queues share one budget a tick, oneSourceTickBudget (tickShare).
-func newFormsDrains() []*formsDrain {
+// formsDuty is what the forms duty keeps across its ticks: the drains a tick runs one by one,
+// each bounded by its batches alone, and the one source rule's own step, which a tick runs last
+// under one budget (oneSourceWork).
+type formsDuty struct {
+	drains []*formsDrain
+	// kept for one release: one-source-ref-repair
+	one *oneSourceWork
+}
+
+// oneSourceWork is the one source rule's work in the forms duty: the drain of its live queue,
+// refs_one_source_owed, the seed that owes its bootstrap queue every text stored before this
+// release (oneSourceSeeder), and that queue's drain. One pass of the three holds one budget
+// between them (oneSourcePass, oneSourceTickBudget).
+// kept for one release: one-source-ref-repair
+type oneSourceWork struct {
+	live, bootstrap *formsDrain
+	seeder          *oneSourceSeeder
+}
+
+// newFormsDuty is the forms duty's state at a process's start: the drains of the queues a tick
+// runs one by one, in that order - the forms queue, the live queue of the Decisions page's
+// reading, the store forms queue, the result forms queue, and that page's bootstrap queue, which
+// only its seed migration writes - and the one source rule's step, whose live queue, seed and
+// bootstrap queue a tick runs last on one budget. The duty stops reading a bootstrap queue once a
+// pass finds it empty.
+func newFormsDuty() *formsDuty {
 	// kept for one release: decisions-ref-repair
 	seed := newFormsDrain(refs.RefsDecisionsFormsSeedOwed)
 	seed.oneShot = true
 	// kept for one release: one-source-ref-repair
-	share := &tickShare{per: oneSourceTickBudget, left: oneSourceTickBudget}
-	oneSource := newFormsDrain(refs.RefsOneSourceOwed)
-	oneSource.share = share
-	oneSourceSeed := newFormsDrain(refs.RefsOneSourceSeedOwed)
-	oneSourceSeed.oneShot = true
-	oneSourceSeed.share = share
-	oneSourceSeed.seeder = newOneSourceSeeder()
-	return []*formsDrain{
-		newFormsDrain(refs.RefsFormsOwed),
-		// kept for one release: decisions-ref-repair
-		newFormsDrain(refs.RefsDecisionsFormsOwed),
-		// kept for one release: store-forms-ref-repair
-		newFormsDrain(refs.RefsStoreFormsOwed),
-		// kept for one release: result-forms-ref-repair
-		newFormsDrain(refs.RefsResultFormsOwed),
+	bootstrap := newFormsDrain(refs.RefsOneSourceSeedOwed)
+	bootstrap.oneShot = true
+	return &formsDuty{
+		drains: []*formsDrain{
+			newFormsDrain(refs.RefsFormsOwed),
+			// kept for one release: decisions-ref-repair
+			newFormsDrain(refs.RefsDecisionsFormsOwed),
+			// kept for one release: store-forms-ref-repair
+			newFormsDrain(refs.RefsStoreFormsOwed),
+			// kept for one release: result-forms-ref-repair
+			newFormsDrain(refs.RefsResultFormsOwed),
+			// kept for one release: decisions-ref-repair
+			seed,
+		},
 		// kept for one release: one-source-ref-repair
-		oneSource,
-		// kept for one release: decisions-ref-repair
-		seed,
-		// kept for one release: one-source-ref-repair
-		oneSourceSeed,
+		one: &oneSourceWork{
+			live:      newFormsDrain(refs.RefsOneSourceOwed),
+			bootstrap: bootstrap,
+			seeder:    newOneSourceSeeder(),
+		},
 	}
 }
 
-// refsFormsTick runs one pass of each drain that is not done, in order, and returns how long to
-// wait before the next tick: blockIndexStep when any pass reported a full batch,
-// BlockIndexReconcileInterval otherwise. A pass that fails or is full never keeps the passes after
-// it from running; only the end of ctx does. Each tick starts every drain's share of time afresh
-// (tickShare).
-func (s *Service) refsFormsTick(ctx context.Context, drains []*formsDrain) time.Duration {
-	// kept for one release: one-source-ref-repair
-	for _, drain := range drains {
-		if drain.share != nil {
-			drain.share.left = drain.share.per
-		}
-	}
+// refsFormsTick runs the forms drains followed by the one-source step.
+func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Duration {
 	wait := BlockIndexReconcileInterval
-	for _, drain := range drains {
-		// kept for one release: decisions-ref-repair
-		// kept for one release: one-source-ref-repair
+	for _, drain := range duties.drains {
 		if drain.done {
 			continue
 		}
-		if s.formsDrainPass(ctx, drain) {
+		if more, _ := s.formsDrainPass(ctx, drain, 0, clock.Real()); more {
 			wait = blockIndexStep
 		}
 		if ctx.Err() != nil {
 			return BlockIndexReconcileInterval
 		}
 	}
+	if s.oneSourcePass(ctx, duties.one) {
+		wait = blockIndexStep
+	}
 	return wait
 }
 
-// formsDrainPass runs one pass of drain from its cursor, logs what it did unless it drained
-// nothing and left the counts drain.logged holds, moves the drain's cursor, and reports whether
-// the pass left more waiting (RefsFormsTick.Full). A drain holding a share of the tick's time
-// (tickShare) spends what is left of it and no more, and a pass that finds none left reads
-// nothing and reports more waiting, so the next tick, after blockIndexStep, comes to it. A drain
-// with a seed that is not finished runs it first, within that budget (seedOneSource), and drains
-// its queue with what the seed left of it, or leaves it for the next pass. A one-shot drain whose
-// seed is finished and whose pass ran without an error and left its queue empty is done, and logs
-// that once.
-func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
-	var budget, spent time.Duration
-	// kept for one release: one-source-ref-repair
-	if share := drain.share; share != nil {
-		if share.left <= 0 {
-			return true
-		}
-		budget = share.left
-		defer func() { share.left -= spent }()
-	}
-	if drain.seeder != nil && !drain.seeder.done {
-		seeded, err := s.seedOneSource(ctx, drain.seeder, budget)
-		spent += seeded
-		switch {
-		case ctx.Err() != nil:
-			return false
-		case err != nil:
-			s.log().Error("dispatch: refs forms seed", "queue", drain.queue.Table(), "error", err)
-			return false
-		case !drain.seeder.done:
-			return true
-		case budget > 0 && seeded >= budget:
-			return true
-		case budget > 0:
-			budget -= seeded
-		}
-	}
-	draining := drain.clock.Now()
-	tick, err := s.reconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead, budget, drain.clock)
-	spent += drain.clock.Now().Sub(draining)
+// oneSourcePass shares one budget among the live drain, the seed and the bootstrap drain.
+// kept for one release: one-source-ref-repair
+func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork) bool {
+	return s.oneSourcePassOn(ctx, w, oneSourceTickBudget, clock.Real())
+}
+
+// oneSourcePassOn takes a clock and budget so the same pass can be checked with a planted cost.
+func (s *Service) oneSourcePassOn(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
+	left := budget
+	more, spent := s.formsDrainPass(ctx, w.live, left, clk)
+	left -= spent
 	if ctx.Err() != nil {
 		return false
+	}
+	if budget > 0 && left <= 0 {
+		return true
+	}
+	if !w.seeder.done {
+		seeded, err := s.seedOneSource(ctx, w.seeder, left)
+		left -= seeded
+		if err != nil {
+			s.log().Error("dispatch: refs forms seed", "queue", w.bootstrap.queue.Table(), "error", err)
+			return more
+		}
+		if !w.seeder.done || (budget > 0 && left <= 0) {
+			return true
+		}
+	}
+	if !w.bootstrap.done {
+		pending, _ := s.formsDrainPass(ctx, w.bootstrap, left, clk)
+		more = more || pending
+	}
+	return more
+}
+
+// formsDrainPass runs one queue's pass and returns whether it left work and its elapsed time.
+func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget time.Duration, clk clock.Clock) (bool, time.Duration) {
+	tick, spent, err := s.reconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead, budget, clk)
+	if ctx.Err() != nil {
+		return false, spent
 	}
 	if err != nil {
 		s.log().Error("dispatch: refs forms reconciliation", "queue", drain.queue.Table(), "error", err)
@@ -266,12 +259,12 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 	drain.cursor = tick.Cursor
 	// kept for one release: decisions-ref-repair
 	// kept for one release: one-source-ref-repair
-	if drain.oneShot && err == nil && tick.OwedTexts == 0 && !tick.Full && (drain.seeder == nil || drain.seeder.done) {
+	if drain.oneShot && err == nil && tick.OwedTexts == 0 && !tick.Full {
 		drain.done = true
 		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its seed writes, and reads it no more",
 			"queue", drain.queue.Table())
 	}
-	return tick.Full
+	return tick.Full, spent
 }
 
 // ReconcileRefsForms runs one pass over queue, refs.RefsFormsOwed, refs.RefsDecisionsFormsOwed,
@@ -298,7 +291,8 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // document an earlier pass remembered live ahead goes to drainFormsDocument, which settles its row
 // as gone and forgets it.
 func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	return s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, nil)
+	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
+	return tick, err
 }
 
 // reconcileRefsForms is ReconcileRefsForms bounded by budget as well as by its batches: once the
@@ -310,23 +304,21 @@ func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 // whole markdown and blocks, and a count that keeps one queue's passes short holds another's long;
 // a fixed 200 texts every 2 s has no measured cost behind it (INFRA-4847's ruling on #10408). The
 // time the one source work may take is the duty's own share of the database (oneSourceTickBudget,
-// tickShare). The pass ends after the row that crossed it, so a pass takes at least one row and a
+// oneSourcePass). The pass ends after the row that crossed it, so a pass takes at least one row and a
 // row is never cut.
 // kept for one release: one-source-ref-repair
-func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (RefsFormsTick, error) {
+func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (tick RefsFormsTick, spent time.Duration, result error) {
 	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
 	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
-	if clk == nil {
-		clk = clock.Real()
-	}
 	started := clk.Now()
-	tick := RefsFormsTick{Cursor: after}
+	defer func() { spent = clk.Now().Sub(started) }()
+	tick = RefsFormsTick{Cursor: after}
 	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, queue, after, blockIndexItemBatch)
 	if err != nil {
-		return tick, err
+		return tick, 0, err
 	}
 	tick.Full = len(owed) == blockIndexItemBatch
 	taken := owed
@@ -338,7 +330,7 @@ rows:
 			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 			switch {
 			case ctx.Err() != nil:
-				return tick, ctx.Err()
+				return tick, 0, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped text it could not index",
 					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", LoggedError(err))
@@ -349,7 +341,7 @@ rows:
 			document, retired, err := s.latestDocumentVersion(ctx, source.ID)
 			switch {
 			case ctx.Err() != nil:
-				return tick, ctx.Err()
+				return tick, 0, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped a document it could not index",
 					"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
@@ -365,7 +357,7 @@ rows:
 				drained, err := s.drainFormsDocument(ctx, source, document, retired, liveAhead)
 				switch {
 				case ctx.Err() != nil:
-					return tick, ctx.Err()
+					return tick, 0, ctx.Err()
 				case errors.Is(err, ErrDocNewerContent):
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
@@ -394,9 +386,9 @@ rows:
 		tick.Cursor = refs.Owed{}
 	}
 	if tick.OwedTexts, err = queue.Count(ctx, s.store.Pool); err != nil {
-		return tick, err
+		return tick, 0, err
 	}
-	return tick, nil
+	return tick, 0, nil
 }
 
 // formsLiveAhead is the forms drain's memo of the owed documents its passes found live ahead

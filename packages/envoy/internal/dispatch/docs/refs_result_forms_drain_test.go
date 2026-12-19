@@ -88,7 +88,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	}
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)

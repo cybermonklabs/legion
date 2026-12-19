@@ -752,12 +752,12 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	// The ask's own references are read from the text its refs rows hold, before the edit and
 	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
 	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.ResolveAskBlockHeld).
-	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+	// read from the document's block index (refs.AskBlockHeld).
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	indexed := refs.AskIndexedText(ask)
+	indexed := refs.AskIndexedText(ask, held)
 	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
 		indexed.Before(previous.Question), indexed.Question)
 	if err != nil {
@@ -767,7 +767,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	// them at the edited_at the queued update writes, which the row above carries already, queue
 	// the index after that update and after the question's reconciliation just queued, and name
 	// what they moved beside the rest.
-	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}

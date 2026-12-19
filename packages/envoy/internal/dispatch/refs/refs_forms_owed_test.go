@@ -254,7 +254,12 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if err != nil {
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
-	parts, err := PlanAskParts(index, reader, ask, at)
+	held, err := AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		t.Fatalf("read the ask's block: %v", err)
+	}
+	indexed := AskIndexedText(ask, held)
+	parts, err := PlanAskParts(index, reader, ask, indexed, at)
 	if err != nil {
 		t.Fatalf("plan the parts of ask %s: %v", ask.ID, err)
 	}
@@ -262,7 +267,7 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if questionFirst {
 		dated = nil
 	}
-	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(ask.Question)), dated)
+	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(indexed.Question)), dated)
 	if err != nil {
 		t.Fatalf("plan the question of ask %s: %v", ask.ID, err)
 	}
