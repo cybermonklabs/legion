@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -192,6 +193,13 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 			suggestionPID := make(chan int, 1)
 			written := make(chan error, 1)
 			release := make(chan struct{})
+			// letGo ends the suggestion's wait. It runs on every way out of the row: a row that fails
+			// before it lets the suggestion go leaves the goroutine holding its connection, and the
+			// store's cleanup waits for every connection to come back (openDatabaseCopy), so the cleanup
+			// below, registered after the store's and so run before it, lets it go first.
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
 			committed := make(chan error, 1)
 			go func() {
 				tx, err := database.Pool.Begin(ctx)
@@ -249,7 +257,7 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 			}
 
 			if !row.moveWhileOpen {
-				close(release)
+				letGo()
 				if err := testwait.Receive(t, "the suggestion to commit", committed); err != nil {
 					t.Fatalf("commit the suggestion: %v", err)
 				}
@@ -278,7 +286,7 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 				if ranPast {
 					t.Errorf("the move finished while the suggestion was open (%v): the suggestion held no lock on the issue it read, so the move's re-key could not see its row", movedErr)
 				}
-				close(release)
+				letGo()
 				if err := testwait.Receive(t, "the suggestion to commit", committed); err != nil {
 					t.Fatalf("commit the suggestion: %v", err)
 				}
