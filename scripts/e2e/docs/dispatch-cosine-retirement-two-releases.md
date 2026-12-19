@@ -11,8 +11,12 @@ It tests the release order and the retirement, not a production rollout or a pro
 Run from a checkout with no uncommitted tracked change and no untracked file under `packages/envoy`, so the head stamp names the source the build compiles.
 The checkout must hold the Git objects of all three commits; the script fetches nothing and changes no checkout.
 
-- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning. Use the last build production served before the reader release, so the proof runs against the reader that had to end before the retirement deploys: `8f73174a44e836a0066431b307f4b23b5ca20031`, the base of every run of this proof since 2026-12-19.
+- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning.
+  Use the last build production served before the reader release, so the proof runs against the reader that had to end before the retirement deploys:
+  `8f73174a44e836a0066431b307f4b23b5ca20031`, the base of every run of this proof since 2026-12-19.
+
 - `RETIREMENT_TWO_RELEASES_READER_COMMIT` names the reader release: a descendant of the base and an ancestor of `HEAD`, whose search at a past time finds documents and comments by their words alone, and which retires no index.
+
 - `HEAD` is the retirement release: it holds `internal/dispatch/store/retired_indexes.go`.
 
 ```sh
@@ -33,36 +37,50 @@ A run takes about fifteen minutes, five of them the retirement's lock bound, so 
 
 ## Steps
 
-1. **Earlier reader.** The base builds and migrates the database, which migration `0072` gives the graph.
+1. **Earlier reader.**
+   The base builds and migrates the database, which migration `0072` gives the graph.
    It seeds project `RETR`: a lexical issue whose spec and comment hold `Quasar drift`, and a meaning-only issue whose spec and comment hold `Quasar`.
    Once their vectors are current, the proof takes a database-clock cut, which every search below reads at.
    The base's search of documents and comments at the cut finds both the lexical and the meaning-only rows: it reads the graph.
 
-2. **Reader release.** The reader release starts beside the base.
+2. **Reader release.**
+   The reader release starts beside the base.
    The base still finds the meaning-only rows; the reader release finds the lexical rows alone.
-   The base then takes no request for 30 seconds; its registry heartbeats and re-admissions are then suppressed by a trigger until the registry reads its row stale, and its heartbeat is moved past the prune age until the servers' own prune deletes the row.
+   The base then takes no request for 30 seconds;
+   its registry heartbeats and re-admissions are then suppressed by a trigger until the registry reads its row stale, and its heartbeat is moved past the prune age until the servers' own prune deletes the row.
    Through each state the base still answers by meaning, and `graph_check` finds `embeddings_cosine` valid, ready and live under the identity and filenode of its first reading.
 
-3. **Release gate.** The proof stops the base's process and records its exit: the pid, its registry instance, its commit and the exit status its parent shell reads, with the process gone from `/proc`.
+3. **Release gate.**
+   The proof stops the base's process and records its exit:
+   the pid, its registry instance, its commit and the exit status its parent shell reads, with the process gone from `/proc`.
    The gate passes only on that record, never on the registry's state.
 
-4. **Leftovers.** Two `REINDEX CONCURRENTLY` of the graph, each under a one-second `lock_timeout`, are cut short: one behind an idle reader's transaction after its swap, which leaves `embeddings_cosine_ccold` not valid but still taking writes, and one behind an idle writer's transaction before its build, which leaves `embeddings_cosine_ccnew`.
+4. **Leftovers.**
+   Two `REINDEX CONCURRENTLY` of the graph, each under a one-second `lock_timeout`, are cut short:
+   one behind an idle reader's transaction after its swap, which leaves `embeddings_cosine_ccold` not valid but still taking writes, and one behind an idle writer's transaction before its build, which leaves `embeddings_cosine_ccnew`.
 
-5. **Retirement under maintenance.** A session holds `SHARE UPDATE EXCLUSIVE` on `embeddings`, as a vacuum or a rebuild does, and then sits idle in its transaction, so it holds the lock and no snapshot.
-   A vacuum holds no snapshot that a concurrent index build waits for either; a session that held one would hold up every `create index concurrently` among the head's own migrations, whatever its table, since such a build waits for every older snapshot (main's `20261217112820_issues_rank_order` did, and the head never answered `/healthz`).
-   The retirement release starts beside the reader release, answers `/healthz`, and writes a comment while its drop waits behind the session; both releases answer their searches at the cut, and the graph is unchanged.
+5. **Retirement under maintenance.**
+   A session holds `SHARE UPDATE EXCLUSIVE` on `embeddings`, as a vacuum or a rebuild does, and then sits idle in its transaction, so it holds the lock and no snapshot.
+   A vacuum holds no snapshot that a concurrent index build waits for either;
+   a session that held one would hold up every `create index concurrently` among the head's own migrations, whatever its table, since such a build waits for every older snapshot (main's `20261217112820_issues_rank_order` did, and the head never answered `/healthz`).
+   The retirement release starts beside the reader release, answers `/healthz`, and writes a comment while its drop waits behind the session;
+   both releases answer their searches at the cut, and the graph is unchanged.
    The head logs the deferred attempt about 300 seconds after its drop began to wait (`pgmigrate.IndexBuildLockTimeout`), and still answers `/healthz`.
 
-6. **Retirement.** The proof ends the maintenance session.
+6. **Retirement.**
+   The proof ends the maintenance session.
    The head's next attempt, a minute later, drops the graph and both leftovers, and logs the completed removal.
    The HNSW indexes of `embeddings`, and the indexes of the graph's definition, are then exactly the three per-kind graphs, each valid and ready.
    The head writes another comment, and both releases answer their searches at the cut.
 
-7. **Rollback.** The proof stops the head, as a rollback's first step replaces it, then runs the rollback the README writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
+7. **Rollback.**
+   The proof stops the head, as a rollback's first step replaces it, and plants a not-valid index named `embeddings_cosine`, as a drop or a build cut short leaves one:
+   a unique build on a constant, which fails since `embeddings` holds more than one row.
+   Then it runs the rollback the README writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
    It sets `enable_seqscan` and `enable_sort` off on the database, so the tiny corpus is read the way production's size has it read, by an index where one serves.
    It starts the base again, whose search of documents and comments at the cut finds the meaning-only rows, and `pg_stat_user_indexes.idx_scan` of `embeddings_cosine` rises within 30 seconds: the earlier reader reads the graph.
 
-The registry trigger, the heartbeat moved back, the cut-short rebuilds, the maintenance session and the two planner settings are fixture actions on the disposable database.
+The registry trigger, the heartbeat moved back, the cut-short rebuilds, the maintenance session, the planted not-valid index and the two planner settings are fixture actions on the disposable database.
 
 ## Negative controls
 
@@ -74,8 +92,9 @@ A control succeeds only when its run fails with the check and message below; any
 | `retire-while-earlier-serves` | The base is not stopped at the release gate; its registry row is pruned. | `FAIL release-gate: the earlier reader pid <pid> (instance <instance>) has no termination record; its registry row reads pruned` |
 | `obsolete-graph-left` | After the removal, a copy of the graph that takes writes is built under the name `embeddings_cosine_ccold`. | `FAIL retirement: after the removal embeddings holds [...embeddings_cosine_ccold hnsw valid ready...]; want the three per-kind graphs alone, valid: [...]` |
 | `rollback-without-rebuild` | The rollback starts the base without building the graph again. | `FAIL rollback: the earlier build answered its past-time document search without embeddings_cosine (idx_scan -1 -> -1), reading embeddings by sequential scans (seq_scan <n> -> <m>): it needs the graph rebuilt before it serves` |
+| `rollback-if-not-exists` | The rollback runs `create index concurrently if not exists` alone over the planted not-valid index. | `FAIL rollback: the earlier build answered its past-time document search without embeddings_cosine (idx_scan 0 -> 0)`, since the not-valid index stays and serves no scan |
 
-The fourth negative control of the retirement, a drop at boot that holds readiness behind maintenance, is a change of code rather than of the fixture: the Go test `TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable` (`packages/envoy/cmd/dispatch`) fails against a build that drops the graph before it serves.
+The fifth negative control of the retirement, a drop at boot that holds readiness behind maintenance, is a change of code rather than of the fixture: the Go test `TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable` (`packages/envoy/cmd/dispatch`) fails against a build that drops the graph before it serves.
 
 ## Evidence and verdict
 

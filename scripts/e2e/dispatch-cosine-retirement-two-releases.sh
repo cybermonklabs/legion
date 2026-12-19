@@ -69,8 +69,8 @@ base_instance=''
 retirement_prerequisites() {
   command -v sha256sum >/dev/null || fail "sha256sum is not on PATH"
   case "$control" in
-    '' | retire-while-earlier-serves | rollback-without-rebuild | obsolete-graph-left) ;;
-    *) fail "RETIREMENT_TWO_RELEASES_CONTROL '$control' is none of retire-while-earlier-serves, rollback-without-rebuild and obsolete-graph-left" ;;
+    '' | retire-while-earlier-serves | rollback-without-rebuild | rollback-if-not-exists | obsolete-graph-left) ;;
+    *) fail "RETIREMENT_TWO_RELEASES_CONTROL '$control' is none of retire-while-earlier-serves, rollback-without-rebuild, rollback-if-not-exists and obsolete-graph-left" ;;
   esac
   [ -n "$reader_commit" ] ||
     fail "RETIREMENT_TWO_RELEASES_READER_COMMIT is required: it names the reader release, whose search at a past time no longer reads embeddings_cosine and which keeps it"
@@ -465,10 +465,24 @@ pass
 begin rollback
 terminate head
 if [ "$control" != rollback-without-rebuild ]; then
-  # The rollback the README writes: drop whatever graph stands, then build it again.
-  sql -c 'drop index concurrently if exists public.embeddings_cosine'
-  sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
-  note "the rollback dropped any graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
+  # A rollback can meet a graph of that name left not valid, by a drop or a build cut short, which
+  # `create index ... if not exists` would leave as it is. The proof plants one: a unique build on
+  # a constant fails, since embeddings holds more than one row, and leaves its index standing, not
+  # valid and not ready, so no write maintains it.
+  ! sql -c 'create unique index concurrently embeddings_cosine on public.embeddings ((1))' 2>/dev/null ||
+    fail "the planted unique build of embeddings_cosine succeeded; it must fail and leave a not-valid index"
+  [ "$(scalar -c "select indisvalid from pg_index where indexrelid = to_regclass('public.embeddings_cosine')")" = f ] ||
+    fail "no not-valid embeddings_cosine stands before the rollback, so the rollback's drop would be untested"
+  note "planted a not-valid embeddings_cosine, as a drop or a build cut short leaves one"
+  if [ "$control" = rollback-if-not-exists ]; then
+    sql -c 'create index concurrently if not exists embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
+    note "negative control: the rollback ran create index ... if not exists alone, over the not-valid index"
+  else
+    # The rollback the README writes: drop whatever graph stands, then build it again.
+    sql -c 'drop index concurrently if exists public.embeddings_cosine'
+    sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
+    note "the rollback dropped the graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
+  fi
 fi
 # The corpus is tiny, so the earlier build reads it the way production's size makes it: by an index
 # where one serves, never by a whole read and sort of the table.
