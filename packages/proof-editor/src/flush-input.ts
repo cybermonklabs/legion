@@ -13,15 +13,20 @@ import { domObserverOf } from "./progressive-build";
  * blur makes it do (`DOMObserver.stop`) - and what a pending 20 ms read would read
  * (`forceFlush`), and dispatches it: ProseMirror leaves each of those for a later task, which a
  * teardown in this one would never reach. The editor's binding writes what it dispatches to the
- * Yjs document in the same task, where the host's store of unsent edits records it.
+ * Yjs document in the same task, where the host's store of unsent edits records it. A read that
+ * throws still has the save wait for `saved`, and its error follows once `saved` settles: a host
+ * that waits for the store, as a reload does, waits for what the editor did read.
  */
 export async function saveInputBeforeTeardown(
   view: EditorView,
   saved: () => Promise<void>
 ): Promise<void> {
-  if (!view.isDestroyed) {
-    if (view.composing) view.dom.blur();
-    domObserverOf(view).forceFlush(true);
+  try {
+    if (!view.isDestroyed) {
+      if (view.composing) view.dom.blur();
+      domObserverOf(view).forceFlush(true);
+    }
+  } finally {
+    await saved();
   }
-  await saved();
 }
