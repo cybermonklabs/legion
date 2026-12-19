@@ -2550,6 +2550,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
