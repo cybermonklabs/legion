@@ -2098,25 +2098,33 @@ type loadStatementSample struct {
 	TotalTime float64   `json:"totalMs"`
 }
 
+// loadSampler is the live records read's counter, read every interval on a goroutine of its own
+// (sampleStatements) until its context ends or a reading fails.
+type loadSampler struct {
+	mu      sync.Mutex
+	samples []loadStatementSample
+	failed  error
+	done    chan struct{}
+}
+
 // sampleStatements reads the live records read's counter (liveIssuesSample) every interval until
-// ctx ends, into the series statements.jsonl, and answers every reading, and the error that ended
-// the sampling where one did.
-func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) func() ([]loadStatementSample, error) {
-	var samples []loadStatementSample
-	var failed error
-	done := make(chan struct{})
+// ctx ends, into the series statements.jsonl, from its first reading at once.
+func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) *loadSampler {
+	s := &loadSampler{done: make(chan struct{})}
 	go func() {
-		defer close(done)
+		defer close(s.done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			calls, total, err := r.liveIssuesSample(r.t.Context())
 			if err != nil {
-				failed = err
+				s.failed = err
 				return
 			}
 			sample := loadStatementSample{At: time.Now(), Calls: calls, TotalTime: float64(total) / float64(time.Millisecond)}
-			samples = append(samples, sample)
+			s.mu.Lock()
+			s.samples = append(s.samples, sample)
+			s.mu.Unlock()
 			r.writeSeries("statements.jsonl", sample)
 			select {
 			case <-ctx.Done():
@@ -2125,10 +2133,32 @@ func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) 
 			}
 		}
 	}()
-	return func() ([]loadStatementSample, error) {
-		<-done
-		return samples, failed
+	return s
+}
+
+// readingFrom is the sampler's last reading, and whether it was taken at or after from, or the
+// sampling has ended, after which no reading comes: a wait for a reading ends either way, and the
+// failure that ended the sampling is readings' to answer.
+func (s *loadSampler) readingFrom(from time.Time) (loadStatementSample, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var last loadStatementSample
+	if len(s.samples) > 0 {
+		last = s.samples[len(s.samples)-1]
 	}
+	select {
+	case <-s.done:
+		return last, true
+	default:
+		return last, len(s.samples) > 0 && !last.At.Before(from)
+	}
+}
+
+// readings waits for the sampling to end, after its context has, and answers every reading, and
+// the error that ended the sampling where one did.
+func (s *loadSampler) readings() ([]loadStatementSample, error) {
+	<-s.done
+	return s.samples, s.failed
 }
 
 // loadConsumerReading is one consumer's reading from JetStream: its pending count (waiting to be

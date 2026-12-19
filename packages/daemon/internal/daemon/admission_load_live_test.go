@@ -325,7 +325,9 @@ type loadBurstEvent struct {
 }
 
 // burst publishes counts[class] events of each class within spread, sampling the live records
-// read's counter every 100 ms from before the first publish to after the last event's commit.
+// read's counter every 100 ms from before the first publish to after the last event's commit:
+// burstCalls counts from the last reading at or before the first publish to the first at or after
+// that commit, so the first publish waits for a reading and the sampling ends only after another.
 func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurst {
 	var order []loadClass
 	for _, class := range []loadClass{classLine, classHolder, classOther, classOutOfTodo, classTodoUnlabelled, classNewRoot} {
@@ -336,8 +338,10 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 	r.rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] })
 	used := map[string]bool{}
 	ctx, cancel := context.WithCancel(r.t.Context())
-	samples := r.sampleStatements(ctx, 100*time.Millisecond)
-	time.Sleep(250 * time.Millisecond)
+	sampler := r.sampleStatements(ctx, 100*time.Millisecond)
+	testwait.Until(r.t, "a reading of the live records read's counter before the burst's first publish", func() (loadStatementSample, bool) {
+		return sampler.readingFrom(time.Time{})
+	})
 	b := loadBurst{FirstPublish: time.Now()}
 	gap := spread / time.Duration(max(1, len(order)))
 	for n, class := range order {
@@ -355,10 +359,12 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 		ids[n] = e.ID
 	}
 	b.LastApplied = r.awaitProcessed("dispatch", 10*time.Minute, ids...)
-	time.Sleep(250 * time.Millisecond)
+	testwait.Until(r.t, "a reading of the live records read's counter at or after the burst's last commit", func() (loadStatementSample, bool) {
+		return sampler.readingFrom(b.LastApplied)
+	})
 	cancel()
 	var err error
-	if b.Samples, err = samples(); err != nil {
+	if b.Samples, err = sampler.readings(); err != nil {
 		r.t.Fatalf("sample the live records read through the burst: %v", err)
 	}
 	r.note("published %d Dispatch issue events in %s; the last was applied %s after the first publish", len(b.Events),
