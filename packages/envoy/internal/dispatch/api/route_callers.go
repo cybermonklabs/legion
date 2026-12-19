@@ -10,9 +10,8 @@ package api
 // then the rest of the early part, which reads the caller's credential alone (gateCallerRule, and
 // each socket's gate, socketGate); and the late part, of the rules whose refusal waits for the
 // body or for the project check: those that judge a writer a body names, once the body is read,
-// and the results token's, a follower's and a subscription remover's (gateCallerRuleLate). No
-// handler refuses a caller for its route's rule again: each layer and handler behind the gate
-// reads the caller it admitted (admittedCaller, admittedCallerOf). A handler still builds the
+// and the results token's, a follower's and a subscription remover's (gateCallerRuleLate). A
+// handler still builds the
 // actor it records (actingPerson, requireActor, bearerSessionActor, subscriptionRemover), and
 // still makes each check that reads a value of the request or a row it loaded: a scope that one
 // value of a request needs (an authority rule of gateV2Authorities, refuseP0WithoutScope), the

@@ -28,7 +28,7 @@ The three share one module, which pins their dependency versions, and one image;
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
-  The server refuses to start with a route or a socket that declares none, so the check lives in one place and a new route cannot leave it out.
+  The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
