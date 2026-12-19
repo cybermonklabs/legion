@@ -1,0 +1,23 @@
+--- a/ipn/ipnlocal/serve.go
++++ b/ipn/ipnlocal/serve.go
+@@ -1090,6 +1090,10 @@
+ 			TLSClientConfig: &tls.Config{
+ 				InsecureSkipVerify: rp.insecure,
+ 			},
++			// The proxy forwards the client's Accept-Encoding as sent, and the
++			// backend's coding as answered: a transport that asked for gzip on its
++			// own would decode the body and keep the backend's validators.
++			DisableCompression: true,
+ 			// Values for the following parameters have been copied from http.DefaultTransport.
+ 			ForceAttemptHTTP2:     true,
+ 			MaxIdleConns:          100,
+@@ -1108,7 +1112,8 @@
+ 		var p http.Protocols
+ 		p.SetUnencryptedHTTP2(true)
+ 		tr := &http.Transport{
+-			Protocols: &p,
++			Protocols:          &p,
++			DisableCompression: true,
+ 			DialTLSContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
+ 				if rp.socketPath != "" {
+ 					return rp.lb.dialServeUnixSocket(ctx, rp.socketPath)
