@@ -17,10 +17,10 @@ import (
 )
 
 // agreementCase is one row the agreement test judges: the class of refusal its payload was changed
-// within, what was changed, and the row.
+// within, what was changed, the enumerated path it changes for that class, and the row.
 type agreementCase struct {
-	class, label string
-	row          OutboxRow
+	class, label, path string
+	row                OutboxRow
 }
 
 // Within the five things the predicate of readable rows reads — the kind, the crit names, the
@@ -65,6 +65,17 @@ func TestThePredicateOfReadableRowsAgreesWithTheDecoderWithinWhatItReads(t *test
 		t.Logf("%s: %d rows, %d the decoder refuses, %d disagreements", class, count.cases, count.refused, count.disagreements)
 		if count.cases == 0 || count.refused == 0 {
 			t.Errorf("the class %s judged %d rows and the decoder refused %d: the test cannot fail for it", class, count.cases, count.refused)
+		}
+	}
+	reached := map[string]int{}
+	for _, c := range cases {
+		if c.path != "" {
+			reached[string(c.row.Kind)+":"+c.path]++
+		}
+	}
+	for _, entry := range enumeratedFields {
+		if reached[string(entry.Kind)+":"+entry.Path] == 0 {
+			t.Errorf("no change reaches the enumerated path %s of %s: no sample holds a value there, so the test cannot fail for it", entry.Path, entry.Kind)
 		}
 	}
 }
@@ -166,13 +177,16 @@ func agreementCasesOf(t *testing.T, payload OutboxPayload, at time.Time) []agree
 		for _, at := range places {
 			for _, value := range []any{"probe-unknown-word", "", nil, json.Number("7"), true, []any{}, map[string]any{}, []any{"probe-unknown-word"}} {
 				emit("enumerated", fmt.Sprintf("%s at %v = %s", entry.Path, at, mustJSON(t, value)), func(doc map[string]any) { setAt(doc, at, value) })
+				cases[len(cases)-1].path = entry.Path
 			}
 			if key, ok := at[len(at)-1].(string); ok {
 				emit("enumerated", fmt.Sprintf("%s at %v removed", entry.Path, at), func(doc map[string]any) { removeAt(doc, at[:len(at)-1], key) })
+				cases[len(cases)-1].path = entry.Path
 			}
 			for i := len(at) - 1; i >= 0; i-- {
 				if _, index := at[i].(int); index {
 					emit("enumerated", fmt.Sprintf("%s at %v, its element null", entry.Path, at[:i+1]), func(doc map[string]any) { setAt(doc, at[:i+1], nil) })
+					cases[len(cases)-1].path = entry.Path
 					break
 				}
 			}

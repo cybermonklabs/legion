@@ -114,6 +114,7 @@ func predicateSamples(at time.Time) []OutboxPayload {
 		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "read the merge", Person: "sami",
 			Progress: MergeReadProgress{
 				Stage:      MergeReadStageCandidates,
+				State:      MergeReadStateUnread,
 				Bases:      []MergeReadBase{{Repo: "cybermonklabs/legion", SHA: strings.Repeat("b", 40), Source: MergeReadSourceResults}},
 				Candidates: []MergeReadCandidate{{Repo: "cybermonklabs/legion", Number: 9170, Source: MergeReadSourceLink}},
 			}},
@@ -343,6 +344,42 @@ func TestANullPayloadOfAKindWithRequiredKeysIsNotReadable(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no kind requires a key, so no null payload was judged")
 	}
+}
+
+// A time field reads a JSON string alone (time.Time.UnmarshalJSON), so a time that holds any other
+// JSON type makes the row one the decoder refuses, and the predicate of readable rows refuses it
+// too. The comparison test cannot see this: it picks the keys it changes, and the type each takes,
+// with jsonType, the function that types a time for the predicate.
+func TestATimeThatHoldsNoJSONStringIsNotReadable(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	kind := OutboxKindConflictConfirm
+	row, err := NewOutboxRow(exampleRowIssue(kind), OnePayloadOfEachKind("LEGION-208", at)[kind], at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, value := range []string{`5`, `true`, `[]`, `{}`} {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(row.Payload, &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["firstReadAt"] = json.RawMessage(value)
+			encoded, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := row
+			candidate.Payload = encoded
+			if _, unreadable := DecodeOutboxPayload(candidate); unreadable == nil {
+				t.Fatalf("the decoder reads a %s whose firstReadAt is %s: %s", kind, value, encoded)
+			}
+			if sqlReadable(t, tx, candidate) {
+				t.Errorf("the predicate admits a %s whose firstReadAt is %s, which the decoder refuses: %s", kind, value, encoded)
+			}
+		}
+	})
 }
 
 // A row whose writer stored a lane this build does not run is in an order only that writer's build
