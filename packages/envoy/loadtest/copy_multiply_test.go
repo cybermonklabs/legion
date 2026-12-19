@@ -612,6 +612,38 @@ func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
 	}
 }
 
+// TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount finds the copy's
+// artifact_version_counts empty (copyRules omits it), and after the fill a server's boot runs
+// (store.FillVersionCounts) one row for every artifact of the multiplied tables, replicas among
+// them, holding that artifact's count of versions.
+func TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount(t *testing.T) {
+	database, _ := openCopiedFixture(t)
+	ctx := context.Background()
+	if kept := countTable(t, ctx, database.Pool, "artifact_version_counts"); kept != 0 {
+		t.Fatalf("the copy left %d rows in artifact_version_counts; want none, for the server's boot fill to store", kept)
+	}
+	filled, err := store.FillVersionCounts(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("FillVersionCounts over the copy: %v", err)
+	}
+	if artifacts := countTable(t, ctx, database.Pool, "artifacts"); filled != artifacts {
+		t.Errorf("the boot fill stored %d rows; want one for each of the copy's %d artifacts", filled, artifacts)
+	}
+	var replicas, wrong int64
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from artifacts where id in (select md5(id::text || ':1')::uuid from artifacts)),
+			(select count(*)
+			   from artifacts a
+			   left join artifact_version_counts c on c.artifact_id = a.id
+			   left join (select artifact_id, count(*) as n from artifact_versions group by artifact_id) v on v.artifact_id = a.id
+			  where c.version_count is distinct from coalesce(v.n, 0))`).Scan(&replicas, &wrong); err != nil {
+		t.Fatalf("compare each artifact's stored count with its versions: %v", err)
+	}
+	if replicas == 0 || wrong != 0 {
+		t.Errorf("after the boot fill, %d artifacts' stored counts differ from their versions (%d replicas of replica number 1 read); want none, over at least one replica", wrong, replicas)
+	}
+}
+
 // TestAReplicaDocumentOpensWithItsVersionsText opens the room of a replica document whose text
 // the copy rewrote and of one it left as it was, and finds each holding its newest version's
 // markdown, with no version more than its source.

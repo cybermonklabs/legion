@@ -1759,6 +1759,15 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "the retirement worker's record of the room updates and versions it retired of each document; the copy reseeds the rooms it remaps (docs.CopySeedUpdate), so a clone row would name updates those rooms do not hold, and the worker records the copy's own",
 	},
+	"artifact_version_counts": {
+		Table: copyRuleOmit,
+		Why: "each document's kept count of its versions (migration 20261203071000), which artifact_versions' " +
+			"triggers (20261203071001) keep; emptied by the copy after the multiply and rebuilt, one row per " +
+			"artifact of the multiplied tables, by the server's boot fill (store.FillVersionCounts) before it " +
+			"listens. A reader counts an artifact that has no row with count(*) (model.KeptVersionCount), so " +
+			"no answer moves while the table is empty. A replicated row would collide with the row that each " +
+			"replica's first version write stores through those triggers",
+	},
 	"ask_rewrites": {
 		Table: copyRuleOmit,
 		Why:   "a model's rewrite runs of asks, with the asks' original text; the copy calls no model, and its asks keep the text the runs left",
