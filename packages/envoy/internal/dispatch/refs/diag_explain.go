@@ -39,11 +39,11 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 	if err != nil {
 		return "", err
 	}
-	outer, outerArgs, err := edgeRowsStatement(who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: keys, viewer: &query.Viewer, diagOuterOnly: true})
+	count, countArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
 	if err != nil {
 		return "", err
 	}
-	count, countArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
+	separate, separateArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer, diagSeparate: true})
 	if err != nil {
 		return "", err
 	}
@@ -57,11 +57,10 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 		args []any
 	}{
 		{"candidates", candidatesStatement, []any{query.Issue}},
-		{"check-outer", outer, dropMode(outerArgs)},
 		{"check-inner", check, dropMode(checkArgs)},
 		{"count", count, dropMode(countArgs)},
+		{"count-separate", separate, dropMode(separateArgs)},
 		{"count-noviewer", noViewer, dropMode(noViewerArgs)},
-		{"count-parallel", "/*parallel*/" + count, dropMode(countArgs)},
 		{"count-block", strings.Replace(count, "where true", "where true and other_kind = 'block'", 1), dropMode(countArgs)},
 		{"count-comment-block", strings.Replace(count, "where true", "where true and other_kind = 'comment_block'", 1), dropMode(countArgs)},
 		{"count-rest", strings.Replace(count, "where true", "where true and other_kind not in ('block', 'comment_block')", 1), dropMode(countArgs)},

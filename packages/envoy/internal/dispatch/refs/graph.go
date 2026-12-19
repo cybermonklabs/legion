@@ -72,6 +72,8 @@ type Query struct {
 	viewer *model.Viewer
 	// diagOuterOnly (scratch) leaves out the inner source restriction of onlyEdges.
 	diagOuterOnly bool
+	// diagSeparate (scratch) writes the count's test and the access rule as two predicates.
+	diagSeparate bool
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
@@ -792,13 +794,22 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
 	}
-	if query.counted != nil {
-		sql.WriteString(" and (" + query.counted.condition(bind, seen) + ")")
-	}
+	viewer := ""
 	if query.viewer != nil && !query.viewer.All {
+		viewer = bind(access.VisibilityArgument(*query.viewer))
+	}
+	switch {
+	case query.counted != nil && !query.diagSeparate:
+		sql.WriteString(" and (" + query.counted.readableCondition(bind, seen, viewer) + ")")
+	case query.counted != nil:
+		sql.WriteString(" and (" + query.counted.condition(bind, seen) + ")")
+		if viewer != "" {
+			sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", viewer))
+		}
+	case viewer != "":
 		// other_kind and other_id are the source's kind and its id as the from side spells it
 		// (edgeFrom): the access rule reads the same row the source's own loader reads.
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", bind(access.VisibilityArgument(*query.viewer))))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", viewer))
 	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each

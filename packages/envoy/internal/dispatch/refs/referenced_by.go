@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -524,6 +525,111 @@ func (c *countedRows) condition(bind func(value any) string, seen string) string
 	condition.WriteString(`
 			else false end`)
 	return condition.String()
+}
+
+// readableCondition is condition with each counted row's source also held to the reader's access
+// rule (sourceReadable) for the viewer bound at viewer, "" for a read the rule does not restrict:
+// one case over the counted source kinds, whose test of each kind reads the source's row once for
+// both, where condition and sourceReadable each read it.
+func (c *countedRows) readableCondition(bind func(value any) string, seen, viewer string) string {
+	var tested []string
+	for _, kind := range c.sourceKinds {
+		if _, ok := referencedByNodeTests[kind]; ok {
+			tested = append(tested, kind)
+		}
+	}
+	if len(tested) == 0 {
+		return `false`
+	}
+	issue := ""
+	own := func() string {
+		if c.ownIssue != "" && issue == "" {
+			issue = bind(c.ownIssue)
+		}
+		return issue
+	}
+	var condition strings.Builder
+	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
+	for _, kind := range tested {
+		test := referencedByNodeTests[kind](own, seen)
+		switch {
+		case viewer == "":
+		case referencedByReadableTests[kind] != nil:
+			test = referencedByReadableTests[kind](own, seen, viewer)
+		default:
+			test += ` and ` + sourceAccess[kind]("e.other_id", viewer)
+		}
+		condition.WriteString(`
+			when '` + kind + `' then ` + test)
+	}
+	condition.WriteString(`
+			else false end`)
+	return condition.String()
+}
+
+// referencedByReadableTests is, for a source kind whose test (referencedByNodeTests) and whose
+// access rule (sourceAccess) read the same rows, the two in one exists over those rows. A block's
+// node id names one row of its table (its item's or its document's id, '#' and its block id), so
+// one row's passing both is each row's passing its own.
+var referencedByReadableTests = map[string]func(own func() string, seen, viewer string) string{
+	BlockNodeKind: func(_ func() string, seen, viewer string) string {
+		return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
+			where x.node_id = e.other_id
+			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
+			loaderVisible(BlockNodeKind, "x.node_id", seen) + ` and ` + access.DocumentClause("source_document", viewer) + ` offset 0)`
+	},
+	graphstore.KindArtifact: func(_ func() string, seen, viewer string) string {
+		return `exists (select 1 from artifacts source_document where source_document.id::text = e.other_id` +
+			loaderVisible(graphstore.KindArtifact, "source_document.ref_key", seen) + ` and ` + access.DocumentClause("source_document", viewer) + ` offset 0)`
+	},
+	string(ItemAsk):         referencedByReadableItemTest(ItemAsk),
+	string(ItemComment):     referencedByReadableItemTest(ItemComment),
+	string(ItemMessage):     referencedByReadableItemTest(ItemMessage),
+	ItemAsk.BlockKind():     referencedByReadableItemBlockTest(ItemAsk),
+	ItemComment.BlockKind(): referencedByReadableItemBlockTest(ItemComment),
+	ItemMessage.BlockKind(): referencedByReadableItemBlockTest(ItemMessage),
+}
+
+// readableItemOwner is the owner joins and the access rule of the item row source_item: an ask's
+// or a comment's issue and document joined, so the rule reads each once (access.OwnedRowClause,
+// which ItemOwnerClause reads them for), and a message's own rule (access.MessageClause).
+func readableItemOwner(kind ItemKind, viewer string) (joins, rule string) {
+	if kind == ItemMessage {
+		return "", access.MessageClause("source_item", viewer)
+	}
+	return ` left join issues owner_issue on owner_issue.key = source_item.issue_key
+			left join artifacts owner_document on owner_document.id = source_item.artifact_id`,
+		access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.session_id`, viewer)
+}
+
+func referencedByReadableItemTest(kind ItemKind) func(own func() string, seen, viewer string) string {
+	tables, _ := kind.tables()
+	return func(own func() string, seen, viewer string) string {
+		joins, rule := readableItemOwner(kind, viewer)
+		test := `exists (select 1 from ` + tables.items + ` source_item` + joins + ` where source_item.id::text = e.other_id` +
+			loaderVisible(string(kind), "source_item.id::text", seen)
+		if issue := own(); issue != "" {
+			test += ` and source_item.issue_key is distinct from ` + issue
+		}
+		return test + ` and ` + rule + ` offset 0)`
+	}
+}
+
+func referencedByReadableItemBlockTest(kind ItemKind) func(own func() string, seen, viewer string) string {
+	tables, _ := kind.tables()
+	return func(own func() string, seen, viewer string) string {
+		joins, rule := readableItemOwner(kind, viewer)
+		where := ""
+		if kind == ItemMessage {
+			where = ` and source_item.issue_key is not null`
+		}
+		if issue := own(); issue != "" {
+			where += ` and source_item.issue_key is distinct from ` + issue
+		}
+		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` source_item on source_item.id = x.` + tables.item + joins +
+			` where x.node_id = e.other_id and x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) +
+			` and ` + rule + ` offset 0)`
+	}
 }
 
 // referencedByNodeTests is, for each source kind nodeRegistry resolves, the test that its loader
