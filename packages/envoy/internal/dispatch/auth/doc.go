@@ -8,7 +8,8 @@
 // A deployment reads the credentials of the GitHub App from the DISPATCH_APP_* variables of its
 // environment (LoadAppFromEnv). On a developer's machine they come from
 // ~/.local/share/dispatch/app.json (ReadApp), which a person writes by hand with the client ID and
-// the private key (PEM) of the App. The variables take precedence over the file
-// (cmd/dispatch's loadAppCredentials). Dispatch only reads that file, and never creates or
-// changes it.
+// the private key (PEM) of the App. The variables take precedence over the file (cmd/dispatch's
+// loadAppCredentials). Dispatch only reads that file, and never creates or changes it. A person
+// registers the App once, as docs/site/src/content/docs/legion/running-legion.md, "The GitHub
+// Apps", says.
 package auth

@@ -28,7 +28,7 @@
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
 -- for one release, as 20261218043224 keeps them: the root's own pull request deletes them, and
--- restates the view from this file, the newest restatement, so that dependency_kind stays.
+-- restates the view from the newest restatement it finds, so that dependency_kind stays.
 -- kept for one release: asks-arms
 --
 -- Adding the column writes the catalog and rewrites no row; its check reads each stored edge once
