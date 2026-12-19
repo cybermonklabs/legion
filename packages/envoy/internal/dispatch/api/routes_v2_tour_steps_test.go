@@ -252,13 +252,13 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
-// answeredWhileTheRowIsHeld serves the equal write sending on a backend of its own
-// (oneConnectionHandler) while another transaction holds the workflow row of kind and id, and
+// answeredWhileTheRowIsHeld serves the equal write sending, which name names, on a backend of its
+// own (oneConnectionHandler) while another transaction holds the workflow row of kind and id, and
 // answers the write's answer. An equal write takes no lock of that row, so its backend queued
-// behind the hold is a write that took it: the wait then fails at once with waited, where the
-// shared wait would fail only at its bound. It watches that one backend, since another session
-// queued on the same row would say nothing of this write. The hold ends before it returns.
-func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, waited string) *httptest.ResponseRecorder {
+// behind the hold is a write that took it: the test then fails at once, where the shared wait
+// would fail only at its bound. It watches that one backend, since another session queued on the
+// same row would say nothing of this write. The hold ends before it returns.
+func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, tour.served.deps)
 	holding, err := tour.database.Pool.Begin(t.Context())
@@ -281,7 +281,7 @@ func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, 
 	}()
 	response, early := storetest.WaitForQueuedBehind(t, holding, pid, answered)
 	if !early {
-		t.Fatal(waited)
+		t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", name)
 	}
 	return response
 }
@@ -303,8 +303,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	started := tour.writeStep(t, issue, run, tourStepStart())
 
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
-	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again,
-		"the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again, "the start again")
 	if response.Code != http.StatusOK {
 		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
 	}
@@ -387,8 +386,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	} {
 		t.Run(again.name, func(t *testing.T) {
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
-			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending,
-				again.name+" waited on the lock of the record's row: it wrote, where an equal write writes nothing")
+			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending, again.name)
 			if response.Code != http.StatusOK || !again.stands(t, response) {
 				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
 			}

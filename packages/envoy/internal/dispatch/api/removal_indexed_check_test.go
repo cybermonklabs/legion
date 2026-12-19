@@ -256,15 +256,7 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL from its lock_timeout: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
-	recorded := trace.recorded()
-	timeoutPID, bounded, rolledBack, found := lockTimeoutRefusal(recorded)
-	if !found {
-		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (55P03) at its lock_timeout", recorded)
-	}
-	if !bounded || !rolledBack {
-		t.Fatalf("the removal's backend %d set its five-second lock_timeout in its transaction: %t, rolled it back: %t; statements: %v",
-			timeoutPID, bounded, rolledBack, recorded)
-	}
+	requireRemovalLockTimeoutRefusal(t, trace.recorded())
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
 	}
@@ -288,23 +280,31 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 	return stands
 }
 
-// lockTimeoutRefusal reads, from every statement of a traced pool (statementTrace.recorded), the
-// transaction whose statement ended with lock_not_available (55P03), the last such statement: the
-// backend it ran on, whether that transaction set a five-second lock_timeout after its begin and
-// before the failure, and whether that backend's first rollback after the failure succeeded.
-// found is false where no statement ended with 55P03.
-func lockTimeoutRefusal(events []statementTraceEvent) (pid uint32, bounded, rolledBack, found bool) {
-	failed := -1
+// requireRemovalLockTimeoutRefusal reads every statement of a traced pool
+// (statementTrace.recorded) and fails unless exactly one of them ended with lock_not_available
+// (55P03), the transaction of that statement set a five-second lock_timeout after its begin and
+// before the failure, and its backend's first rollback after the failure succeeded. A removal
+// that tries again after its refusal waits a lock_timeout of its own each time, so a second
+// 55P03 fails here.
+func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent) {
+	t.Helper()
+	var refusals []int
 	for at, event := range events {
 		var failure *pgconn.PgError
 		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
-			failed = at
+			refusals = append(refusals, at)
 		}
 	}
-	if failed < 0 {
-		return 0, false, false, false
+	if len(refusals) == 0 {
+		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (55P03) at its lock_timeout", events)
 	}
-	pid = events[failed].pid
+	if len(refusals) != 1 {
+		t.Fatalf("%d of the test pool's statements ended with lock_not_available (55P03), want the removal's one refusal at its lock_timeout; statements: %v",
+			len(refusals), events)
+	}
+	failed := refusals[0]
+	pid := events[failed].pid
+	bounded := false
 	for at := failed - 1; at >= 0; at-- {
 		event := events[at]
 		if event.pid != pid {
@@ -317,11 +317,15 @@ func lockTimeoutRefusal(events []statementTraceEvent) (pid uint32, bounded, roll
 			bounded = true
 		}
 	}
+	rolledBack := false
 	for _, event := range events[failed+1:] {
 		if event.pid == pid && event.ended && strings.EqualFold(strings.TrimSpace(event.sql), "rollback") {
 			rolledBack = event.err == nil
 			break
 		}
 	}
-	return pid, bounded, rolledBack, true
+	if !bounded || !rolledBack {
+		t.Fatalf("the removal's backend %d set its five-second lock_timeout in its transaction: %t, rolled it back: %t; statements: %v",
+			pid, bounded, rolledBack, events)
+	}
 }
