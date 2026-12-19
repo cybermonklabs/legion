@@ -392,6 +392,37 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	}
 }
 
+// requireSeeded fails the test unless binary side's settled document artifactID holds every
+// comment seedAnchors anchored on it, each naming a block and not orphaned, and a comment mark
+// for each in its live tree: a build that dropped a mark or a block would time its upload with
+// fewer anchors than the other.
+func requireSeeded(t *testing.T, ctx context.Context, server timedServer, side int, artifactID string, anchors []map[string]any) {
+	t.Helper()
+	var standing int
+	if err := server.database.QueryRow(ctx, `
+		select count(*) from comments
+		where anchor->>'artifact_id' = $1 and coalesce(anchor->>'block_id', '') <> ''
+			and not coalesce((anchor->>'orphaned')::boolean, false)
+	`, artifactID).Scan(&standing); err != nil {
+		t.Fatalf("count the anchored comments of %s under binary %d: %v", artifactID, side, err)
+	}
+	tab := openTab(t, server.process, artifactID, anchors[0]["quote"].(string))
+	defer tab.Close()
+	tree, err := pmdoc.Read(tab.Doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read %s under binary %d: %v", artifactID, side, err)
+	}
+	marks := 0
+	for _, mark := range pmdoc.ListMarks(tree) {
+		if mark.Type == string(docs.MarkComment) {
+			marks++
+		}
+	}
+	if standing != len(anchors) || marks != len(anchors) {
+		t.Fatalf("binary %d holds %d anchored comments naming a block and %d comment marks on %s, want %d of each", side, standing, marks, artifactID, len(anchors))
+	}
+}
+
 // anchoredUploadTimes is uploadTimes with anchoredComments comments anchored across each live
 // document before its upload, so each timed upload also writes its stand-ins and anchors again:
 // one timed upload of each shape on each side, since the upload orphans or moves the comments
@@ -430,6 +461,7 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 		}
 		for side, server := range servers {
 			settledAndIndexed(t, ctx, server, artifacts[side])
+			requireSeeded(t, ctx, server, side, artifacts[side], anchors)
 		}
 		for side, server := range servers {
 			for other, quiet := range servers {
