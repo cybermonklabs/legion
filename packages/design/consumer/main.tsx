@@ -87,7 +87,7 @@ function App() {
   }, []);
   const page = PAGES.find((each) => each.id === id);
   return (
-    <div className="flex min-h-screen gap-8 p-6 text-sm">
+    <div className="flex min-h-screen flex-col gap-8 p-6 text-sm md:flex-row">
       <div className="flex shrink-0 flex-col gap-6">
         <SchemeSwitch />
         <nav aria-label="Pages">
