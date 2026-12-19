@@ -324,7 +324,7 @@ theorem implementing_mem {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Impl
   split at h
   · exact absurd h (by decide)
   · rename_i hc
-    rw [if_neg hc]
+    rw [ite_eq_right hc]
     dsimp only at h ⊢
     generalize (p - 1).toNatClampNeg = k at h ⊢
     by_cases hk : k < t.line.length

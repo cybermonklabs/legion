@@ -414,7 +414,7 @@ theorem kept_readmitCarried {s s' : State} (hK : JoinedHeadKept s) (htl : s'.tas
       · exact Or.inr (Or.inr (Or.inr (Or.inr hv)))
     · refine (unjoined_congr ?_ ?_ ?_ ?_).2 hU
       · rfl
-      · exact if_neg hw
+      · exact ite_eq_right hw
       · rfl
       · rfl
   · have hw : (taskAt s k).wait = "" := (Heads.ended_getD hE k).2.2.2.2.2
@@ -613,7 +613,7 @@ theorem getD_prefix {l m : List LineStep} (h : l <+: m) {k : Nat} (hk : k < l.le
   rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_append_left hk]
 
 /-- An index at or past a prefix's length reads a step of what follows it. -/
-theorem getD_mem_drop {l m : List LineStep} (h : l <+: m) {k : Nat} (hk1 : l.length ≤ k) (hk2 : k < m.length) :
+theorem getD_mem_drop {l m : List LineStep} (_h : l <+: m) {k : Nat} (hk1 : l.length ≤ k) (hk2 : k < m.length) :
     m.getD k default ∈ m.drop l.length := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk2, Option.getD_some]
   have e : m[k] = (m.drop l.length)[k - l.length]'(by rw [List.length_drop]; omega) := by
@@ -712,11 +712,11 @@ theorem attested_replan {s : State} {tasks : List Task} {rows : List Row} {planR
     split at hid
     · simp at hid
     · rename_i hA
-      rw [if_neg hA]
+      rw [ite_eq_right hA]
       split at hid
       · simp at hid
       · rename_i hB
-        rw [if_neg hB]
+        rw [ite_eq_right hB]
         have hid' := List.mem_filter.1 hid
         obtain ⟨hm, heu⟩ := Heads.implInputs_replan (t' := u) hN hSt hkeep hnd hI ht hts (by rw [he]) hid'.1
         exact List.mem_filter.2 ⟨hm, by rw [heu]; exact hid'.2⟩
