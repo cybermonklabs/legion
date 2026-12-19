@@ -927,7 +927,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   transition the round's approval triggers (`workflow/review.go:1775`), after `approveAttestation`
   (`attestation.go:165-211`) wrote the task's own pass at that place in the same fact: where the task implements and its
   attestation reads the step it waits at, its own evidence there is a pass at its passed head. `putScope` (`:351`)
-  rewrites the running steps. -/
+  rewrites the running steps. **Contract (L)** (ProgressProof 2026-12-19, for `JoinedHeadKept`): the task does not wait
+  for its join. The gate's one trigger is the transition's merge gate (`engine_transition.go:164-171`), right after the
+  move that ended the task's wait (`record.MoveTask`'s `endsStepWait`, `record/plan.go:1673-1750`, from
+  `engine_transition.go:381-510`). Its Go test is `TestTheMergeGateWaitFollowsTheMoveThatEndedTheWait` (to be written,
+  ledger); the route showing it matters is `JoinedHead.waitAttestJoin_breaks` (`ProgressJoinedHead.lean`). -/
   | waitAttest (s : State) (i : Nat) (ra : List AgentOccupant) : i < s.tasks.length → s.attests = true →
       (taskAt s i).state = TaskRunning → (taskAt s i).wait ≠ WaitAttestation →
       (stepAt (taskAt s i) (taskAt s i).«at»).2 = true →
@@ -941,6 +945,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
             (taskAt s i).passedHead ∧
           (evidenceOf s.evidence (taskAt s i).id (taskAt s i).id (taskAt s i).«at»).1.verdict = VerdictPass) →
       Snap (withTask s i { taskAt s i with wait := WaitAttestation }) ra s.runningAgents →
+      (taskAt s i).wait ≠ WaitJoin →
       EngineWrite s { withTask s i { taskAt s i with wait := WaitAttestation } with runningAgents := ra } [] []
   /-- G7. A step's pass records its head (`workflow/engine_transition.go:136-160`): on an attesting plan, at a step
   place (`:146`), not waiting for its attestation, the passed head where the step is the last implementation step or

@@ -6873,8 +6873,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | moved {s m h1} : HeadsNarrowed (EngineWrite.moved s m h1)
   | closeHeldWrite {s held} : HeadsNarrowed (EngineWrite.closeHeldWrite s held)
   | tell {s m h1 h2} : HeadsNarrowed (EngineWrite.tell s m h1 h2)
-  | waitAttest {s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.waitAttest s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | waitAttest {s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
+      HeadsNarrowed (EngineWrite.waitAttest s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
   | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)

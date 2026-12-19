@@ -147,12 +147,6 @@ field across the settle's rejoin, which moves a task back to its first attesting
 def RunJ (a : Bool) (s : State) : Prop :=
   ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → r.place ≤ u.«at» → Reads a u → u.joinedHead ≠ ""
 
-/-- A task the field reads with a passed head has a joined head: the engine's head writes write both (`passHead`),
-and the core's pass of a task that implements nothing records its joined head as its passed head (`passHead`,
-`Attest.lean`). -/
-def PassedJ (a : Bool) (s : State) : Prop :=
-  ∀ u ∈ s.tasks, Reads a u → u.passedHead ≠ "" → u.joinedHead ≠ ""
-
 /-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
 (`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
 read's answer takes a task with a run, `EngineWrite.readAnswer`). -/
@@ -178,12 +172,11 @@ join of its needs is current on it); each step of an implementing phase implemen
 contract: the core's pull-request event moves only a task standing at an implementing step, which the field then does
 not read); each step that implements stands at a step place (`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s,
 which `Inv` carries: no retro implements, so a line walked beside its merge implements where the line does,
-`runStarted`); a task the field reads with a passed head has a joined head (`PassedJ`: the merge gate's wait,
-`EngineWrite.waitAttest`, takes a task with a passed head); and the settle's rerun is safe (`RerunSafe`). -/
+`runStarted`); and the settle's rerun is safe (`RerunSafe`). -/
 def JoinedHeadKept (s : State) : Prop :=
   (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
-    PassedJ s.attests s ∧ RerunSafe s
+    RerunSafe s
 
 /-! The invariant decides on a concrete state (`LastAccept` by its index form), so a witness or a planted fault decides
 it with `decide +kernel`. -/
@@ -192,7 +185,6 @@ noncomputable instance (a : Bool) (u : Task) : Decidable (Reads a u) := by unfol
 noncomputable instance (s : State) (u : Task) : Decidable (JGt s u) := by unfold JGt Unstarted; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (RunJ a s) := by unfold RunJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
-noncomputable instance (a : Bool) (s : State) : Decidable (PassedJ a s) := by unfold PassedJ; infer_instance
 noncomputable instance (s : State) : Decidable (DoneNoRun s) := by unfold DoneNoRun; infer_instance
 noncomputable instance (s : State) : Decidable (RerunSafe s) := by unfold RerunSafe Heads.EndedState; infer_instance
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
@@ -683,6 +675,46 @@ theorem runStartedInputs_breaks :
   have := h inputsX (by decide) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl
   exact absurd this (by decide)
 
+namespace Routes
+
+/-- The merge, after the owner's acceptance. -/
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "LEG-9/merger" }
+
+/-- `x` implements nothing and merges: at its acceptance, its last step place, running and waiting for its join, with a
+passed head and no joined head. -/
+def gateX : Task :=
+  { (default : Task) with
+    id := "x", line := [quietTest, acceptStep, mergeStep], «at» := 2, state := TaskRunning, wait := WaitJoin,
+    needs := ["a"], passedHead := "x0", joinAttempt := 1 }
+
+def gwState : State :=
+  { (default : State) with
+    issue := "LEG-9", tree := "LEG-9", generation := 2, owner := "LEG-9/architect", attests := true,
+    tasks := [doneA, gateX] }
+
+/-- The state the merge gate's wait leaves. -/
+def gwAfter : State :=
+  { withTask gwState 1 { taskAt gwState 1 with wait := WaitAttestation } with runningAgents := gwState.runningAgents }
+
+end Routes
+
+open Routes in
+/-- **Route of `EngineWrite.waitAttest`'s contract on the join wait (`(taskAt s i).wait ≠ WaitJoin`).** Without it, the
+merge gate's wait takes `x`, which waits for its join at its last step place with a passed head and no joined head: every
+other premise of `waitAttest` holds (its acceptance attests nothing, so the evidence premise is empty; the running steps
+kept); the state before keeps `JoinedHeadKept` (`x` waits for its join), the state after does not (`x` waits for its
+attestation where it attests nothing, with no joined head). -/
+theorem waitAttestJoin_breaks :
+    1 < gwState.tasks.length ∧ gwState.attests = true ∧ (taskAt gwState 1).state = TaskRunning ∧
+      (taskAt gwState 1).wait ≠ WaitAttestation ∧ (stepAt (taskAt gwState 1) (taskAt gwState 1).«at»).2 = true ∧
+      merges (taskAt gwState 1) = true ∧
+      (isStepPlace (taskAt gwState 1) (taskAt gwState 1).«at» &&
+        !isStepPlace (taskAt gwState 1) ((taskAt gwState 1).«at» + 1)) = true ∧
+      (taskAt gwState 1).passedHead ≠ "" ∧ (stepAt (taskAt gwState 1) (taskAt gwState 1).«at»).1.attests = false ∧
+      (taskAt gwState 1).wait = WaitJoin ∧ JoinedHeadKept gwState ∧ ¬ JoinedHeadKept gwAfter := by
+  refine ⟨by decide, rfl, rfl, by decide, by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel,
+    rfl, by decide +kernel, by decide +kernel⟩
+
 end JoinedHead
 end Progress
 end Workflow
@@ -713,3 +745,6 @@ end Workflow
 
 /-- info: 'Workflow.Progress.JoinedHead.runStarted_join_breaks' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.runStarted_join_breaks
+
+/-- info: 'Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.waitAttestJoin_breaks
