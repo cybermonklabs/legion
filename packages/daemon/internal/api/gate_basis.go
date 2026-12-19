@@ -245,7 +245,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 	list, err := reviews()
 	if err != nil {
-		return failed(&readFailure{what: "the reviews of " + document, err: err})
+		return failed(err)
 	}
 	if len(list) > 0 && list[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",

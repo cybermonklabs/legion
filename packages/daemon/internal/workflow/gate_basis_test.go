@@ -513,8 +513,7 @@ func TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion(t *testing.T) 
 // (intake.GateRegistered.OlderApproval). A registration keeps it whichever came first, and keeps
 // it once with both, on a basis (KeptPerson) and with none (the step's approval of an older
 // version): an event that comes after the registration is a review below the step's latest
-// version and changes nothing (artifactIgnored), so the read is its one carrier then. An approval
-// the read names of the version registered is no earlier version's, and is not kept.
+// version and changes nothing (artifactIgnored), so the read is its one carrier then.
 func TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst(t *testing.T) {
 	t.Parallel()
 	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-time.Hour)}
@@ -528,7 +527,6 @@ func TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst(t *t
 		}{
 			{"the event before the registration", true, nil, older},
 			{"the registration's read, the event after it", false, older, older},
-			{"the read naming the version registered", false, &record.PersonApproval{Version: 4, Mark: approved}, nil},
 		} {
 			t.Run(fmt.Sprintf("%s, on a basis %t", tc.name, basis != nil), func(t *testing.T) {
 				pool := migratedPool(t)
@@ -609,33 +607,21 @@ func TestARegistrationsReadOfAChangesRequestDropsTheApprovalItAnswered(t *testin
 	t.Parallel()
 	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-2 * time.Hour)}
 	changed := record.EventMark{Seq: 5, At: basisApprovedAt.Add(-time.Hour)}
-	for _, tc := range []struct {
-		name string
-		read *record.EventMark
-		want *record.PersonApproval
-	}{
-		{"the read shows the changes request", &changed, nil},
-		{"the read shows nothing newer", nil, &record.PersonApproval{Version: 2, Mark: approved}},
-		{"the read shows a request placed before the approval", &record.EventMark{Seq: 1, At: basisApprovedAt.Add(-3 * time.Hour)}, &record.PersonApproval{Version: 2, Mark: approved}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			seedGatedTree(t, pool)
-			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 2})
-			apply("approved-v2", stepApproval(gatedRoot, gateDoc, 2, approved))
-			apply("version-3", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3})
-			apply("version-4", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 4})
-			apply("register-at-4", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: 7}, OlderChanges: tc.read})
-			apply("changes-v3-late", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 3,
-				Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: changed})
-			gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
-			if record.GateOpen(gate) || !reflect.DeepEqual(gate.ApprovedByPerson(), tc.want) {
-				t.Fatalf("the spec step = %#v, keeping %#v; want it closed at 4, keeping %#v", gate, gate.ApprovedByPerson(), tc.want)
-			}
-		})
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
+	seedGatedTree(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 2})
+	apply("approved-v2", stepApproval(gatedRoot, gateDoc, 2, approved))
+	apply("version-3", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3})
+	apply("version-4", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 4})
+	apply("register-at-4", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, DispatchVersion: 4,
+		Since: record.EventMark{Seq: 7}, OlderChanges: &changed})
+	apply("changes-v3-late", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 3,
+		Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: changed})
+	gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+	if record.GateOpen(gate) || gate.ApprovedByPerson() != nil {
+		t.Fatalf("the spec step = %#v, keeping %#v; want it closed at 4, keeping no approval", gate, gate.ApprovedByPerson())
 	}
 }
 

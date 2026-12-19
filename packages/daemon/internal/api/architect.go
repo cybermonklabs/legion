@@ -549,22 +549,28 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	// Dispatch's review list of the document, read at most once for the call, and only by what
 	// needs it: what this read found of the person's review of a version below the latest
-	// (olderReview) and the basis check (registrationBasis) both take its one answer. Both decide
-	// on who approved, so the read logs its newest review where that is an approval Dispatch does
-	// not record as a person's (intake.NotAPersonsApprovalLine), once, right after the read, with
-	// read `reviews`, whatever the approval read showed, since the two reads share no review id.
+	// (olderReview) and the basis check (registrationBasis) both take its one answer, and a failed
+	// read answers the one readFailure either refuses the call with. Both decide on who approved,
+	// so the read logs its newest review where that is an approval Dispatch does not record as a
+	// person's (intake.NotAPersonsApprovalLine), once, right after the read, with read `reviews`,
+	// whatever the approval read showed, since the two reads share no review id.
 	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
 		list, err := s.dispatch.Reviews(r.Context(), artifactID)
-		if err == nil && len(list) > 0 {
+		if err != nil {
+			return nil, &readFailure{what: "the reviews of " + artifactID, err: err}
+		}
+		if len(list) > 0 {
 			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
 		}
-		return list, err
+		return list, nil
 	})
 	// The person's review of an older version travels with every version-mode registration,
 	// with a basis or with none. Hash-mode reads already carry Dispatch's approval and verdict
 	// through ReadApproval and registeredVerdict.
 	if len(s.steps) > 0 && approval.DigestOwed == nil {
-		if fact.OlderApproval, fact.OlderChanges, ok = s.olderReview(w, r, artifactID, approval, reviews); !ok {
+		var err error
+		if fact.OlderApproval, fact.OlderChanges, err = olderReview(approval, reviews); err != nil {
+			s.refuseFailedRead(w, r, err)
 			return
 		}
 	}
@@ -637,19 +643,17 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 // Awaiting hides which kind of review it names, so the call's one review-list read settles it:
 // only the newest review, a person's (dispatch.Review.ByPerson) and of the same version, may be
 // carried. A review made between the reads names the latest version or the open request's, not
-// that older version. A failed list read refuses the call and records nothing.
-func (s *server) olderReview(w http.ResponseWriter, r *http.Request, document string, approval dispatch.Approval,
-	reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, bool) {
+// that older version. A failed list read answers that read's error, and the call is refused.
+func olderReview(approval dispatch.Approval, reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, error) {
 	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.ByPerson() {
-		return nil, nil, true
+		return nil, nil, nil
 	}
 	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
 	state := approval.State
 	if state == "awaiting" {
 		list, err := reviews()
 		if err != nil {
-			s.refuseFailedRead(w, r, &readFailure{what: "the reviews of " + document, err: err})
-			return nil, nil, false
+			return nil, nil, err
 		}
 		state = ""
 		if len(list) > 0 && list[0].Version == version && list[0].ByPerson() {
@@ -658,11 +662,11 @@ func (s *server) olderReview(w http.ResponseWriter, r *http.Request, document st
 	}
 	switch state {
 	case "stale", "approved":
-		return &record.PersonApproval{Version: version, Mark: mark}, nil, true
+		return &record.PersonApproval{Version: version, Mark: mark}, nil, nil
 	case "changes_requested":
-		return nil, &mark, true
+		return nil, &mark, nil
 	}
-	return nil, nil, true
+	return nil, nil, nil
 }
 
 // stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
