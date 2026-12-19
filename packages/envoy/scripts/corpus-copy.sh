@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restores the newest nightly Dispatch dump into a local Postgres container and prints its
-# DATABASE_URL, so a search change can be measured on the real corpus (cmd/dispatch/README.md,
-# "Search"). The dump is production data: it stays on this machine, the downloaded file is deleted
+# DATABASE_URL, so a search change can be measured on the real corpus (packages/envoy/scripts/README.md,
+# "Measuring search on a copy of the corpus"). The dump is production data: it stays on this machine, the downloaded file is deleted
 # once it is restored, and the container is the copy (`docker rm -f -v <container>` deletes it with its data volume).
 # Re-running while the container holds the database skips the download and the restore.
 set -euo pipefail
@@ -46,6 +46,13 @@ wait_for_server() {
 }
 
 if docker container inspect "$container" >/dev/null 2>&1; then
+  # A restore builds the HNSW indexes with parallel workers, whose segment does not fit docker's
+  # default 64 MiB /dev/shm, and docker sets /dev/shm only when it creates a container.
+  shm_size="$(docker container inspect --format '{{.HostConfig.ShmSize}}' "$container")"
+  if [ "$shm_size" -lt 1073741824 ]; then
+    printf '%s has a /dev/shm of %s bytes, not 1 GiB, and docker sets it only when it creates a container; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$shm_size" >&2
+    exit 1
+  fi
   running="$(docker container inspect --format '{{.State.Running}}' "$container")"
   if [ "$running" = true ]; then
     # A running container's server may still be starting; its setting is read once it answers.
@@ -96,8 +103,9 @@ aws s3 cp --only-show-errors "s3://${bucket}/dispatch/${newest}" "$dump"
 
 if ! docker container inspect "$container" >/dev/null 2>&1; then
   # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; the corpus lives on
-  # the container's volume, outside that memory.
-  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
+  # the container's volume, outside that memory. A 1 GiB /dev/shm, as CI's Postgres services have
+  # (docs/testing/containers-a-test-starts.md says why).
+  docker run -d --name "$container" --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
 else
   docker start "$container" >/dev/null
 fi

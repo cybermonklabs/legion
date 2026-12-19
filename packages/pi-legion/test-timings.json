@@ -17,7 +17,6 @@
     "extensions/legion.test.ts": 49144,
     "scripts/prepack.test.ts": 693,
     "scripts/skill-scenarios/daemon-pane.test.ts": 24237,
-    "scripts/skill-scenarios/daemon-standin-plan.test.ts": 3562,
     "scripts/skill-scenarios/daemon-standin.test.ts": 5282,
     "scripts/skill-scenarios/dispatch-proxy.test.ts": 595,
     "scripts/skill-scenarios/fetch-spec-sources.test.ts": 87,

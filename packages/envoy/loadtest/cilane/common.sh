@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# What surface.sh and load.sh share (README.md beside this file): the tools, the builds, the
+# three-server hub admitted through the auth callout, the listener under test, and the CHECK lines.
+# Each runs in one build Job pod at the repository root. The rig's own command (cilanehub) and
+# webhook-corpus are built from the checkout the script runs in (SRC); the listener and
+# envoy-infra under test from HEAD_ROOT, SRC unless set; the controls' from BASE_ROOT, the Job's
+# second tree (RT_SECOND_ROOT) unless set.
+# shellcheck disable=SC2034 # HERE, FIX and URL are read by the scripts that source this file
+set -uo pipefail
+OUT=${OUT:-/work/out}
+DATA=${DATA:-/work/data}
+BIN=${BIN:-/work/rigbin}
+TOOLS=${TOOLS:-$DATA/tools}
+SRC=${SRC:-$(git rev-parse --show-toplevel)}
+HEAD_ROOT=${HEAD_ROOT:-$SRC}
+BASE_ROOT=${BASE_ROOT:-${RT_SECOND_ROOT:-}}
+ENVOY=$SRC/packages/envoy
+HERE=$ENVOY/loadtest/cilane
+SECRET=cilane-webhook-secret
+MACHINE=cilane-webhook
+FIX=$ENVOY/scripts/fixtures/github/recorded
+URL=http://127.0.0.1:19020/webhook/github
+SERVERS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
+mkdir -p "$OUT" "$DATA" "$BIN" "$TOOLS"
+# A run's checks are its own: an OUT a run before used holds that run's lines and summary, and a run
+# that stops before finish must leave no summary of an earlier one.
+: > "$OUT/checks.jsonl"
+rm -f -- "$OUT/summary.json"
+# fresh_outputs PREFIX: removes the files $OUT/PREFIX-* that a run before left, so a check that reads
+# one reads this run's.
+fresh_outputs() { rm -f -- "$OUT/$1"-*; }
+log() { echo "[$(date -u +%FT%TZ)] $*"; }
+FAILED=0
+CHECKED=0
+
+# total FILE KEY: KEY's value on the "TOTAL" line a cilanehub read (notif, order) printed into FILE,
+# empty when the line or the key is missing.
+total() { awk -v key="$2" '/: TOTAL / {for (i = 1; i <= NF; i++) {split($i, kv, "="); if (kv[1] == key) print kv[2]}}' "$1" 2> /dev/null; }
+
+verdict_of() {
+  case $1 in
+    0 | PASS) echo PASS ;;
+    UNKNOWN) echo UNKNOWN ;;
+    *) echo FAIL ;;
+  esac
+}
+
+check() {
+  local name=$1 result=$2 detail=${3:-} verdict
+  verdict=$(verdict_of "$result")
+  echo "CHECK $name: $verdict $detail"
+  CHECKED=$((CHECKED + 1))
+  [ "$verdict" = PASS ] || FAILED=$((FAILED + 1))
+  jq -cn --arg name "$name" --arg verdict "$verdict" --arg detail "$detail" '{name: $name, verdict: $verdict, detail: $detail}' >> "$OUT/checks.jsonl"
+}
+
+note() {
+  local name=$1 result=$2 detail=${3:-} verdict
+  verdict=$(verdict_of "$result")
+  echo "INFO $name: $verdict $detail"
+  jq -cn --arg name "$name" --arg verdict "$verdict" --arg detail "$detail" '{name: $name, verdict: $verdict, detail: $detail, gated: false}' >> "$OUT/checks.jsonl"
+}
+
+finish() {
+  [ "$CHECKED" -gt 0 ] || check "$(basename "$0" .sh)-checks-ran" UNKNOWN "the run wrote no CHECK line, so it judged nothing"
+  jq -s --argjson failed "$FAILED" '{failed: $failed, checks: .}' "$OUT/checks.jsonl" > "$OUT/summary.json" 2> /dev/null
+  log "==== DONE: $FAILED checks failed"
+  exit $((FAILED > 255 ? 255 : FAILED))
+}
+
+# stream_clean VERIFY LANE FLOODS: verify's report VERIFY shows no stray and no double on the CI
+# stream: no id stored twice, no delivery GUID no -sent line names, no id that is no delivery GUID
+# (no lane publisher but the listener exists yet), no kind outside the JSON array LANE with a
+# message that is not a flood's, and no flood message outside the kinds of the JSON array FLOODS.
+stream_clean() {
+  jq -e --argjson lane "$2" --argjson floods "$3" '.stream.stored_id_not_sent == 0 and .stream.stored_id_not_a_delivery == 0 and .stream.ids_stored_more_than_once == 0 and ([.kinds | to_entries[] | select(.value.msgs - .value.flood_msgs > 0) | .key] - $lane) == [] and ([.kinds | to_entries[] | select(.value.flood_msgs > 0) | .key] - $floods) == []' "$1" > /dev/null
+}
+
+# kind_taken VERIFY KIND: verify's report VERIFY shows one delivery of KIND or more, every one
+# answered 2xx. stored-once judges only the deliveries answered 2xx, so without this a listener that
+# refused most of them would pass.
+kind_taken() { jq -e --arg k "$2" '.kinds[$k] | .distinct_ids > 0 and .answered_2xx == .distinct_ids' "$1" > /dev/null; }
+
+# class_issued REPLAY CLASS: cilanehub replay's output REPLAY shows CLASS issued its whole schedule,
+# with no "incomplete:" line for it; it prints "<issued> of <scheduled>". The class table is read only
+# after its header, since a class can share its name with an event in the answers table above it.
+class_issued() {
+  local scheduled issued
+  read -r scheduled issued <<< "$(awk -F'\t' -v c="$2" '/^class\trequested/ {t = 1; next} t && $1 == c {print $3, $4; exit}' "$1")"
+  echo "${issued:-?} of ${scheduled:-?}"
+  [ "${scheduled:-0}" -gt 0 ] && [ "$issued" = "$scheduled" ] && ! grep -q "^incomplete: $2 " "$1"
+}
+
+fetch_tools() {
+  curl -fsSL -o "$TOOLS/nats.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz || return 1
+  # SHA256SUMS of nats-io/nats-server v2.15.4, the release production's hub runs.
+  echo "f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85  $TOOLS/nats.tgz" | sha256sum -c - || return 1
+  tar -xzf "$TOOLS/nats.tgz" -C "$TOOLS" || return 1
+  NATS=$TOOLS/nats-server-v2.15.4-linux-amd64/nats-server
+  curl -fsSL -o "$TOOLS/natscli.zip" https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip || return 1
+  # SHA256SUMS of nats-io/natscli v0.5.2.
+  echo "9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2  $TOOLS/natscli.zip" | sha256sum -c - || return 1
+  python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TOOLS/natscli.zip" "$TOOLS/natscli" || return 1
+  NATSCLI=$(find "$TOOLS/natscli" -type f -name nats | awk 'NR == 1')
+  [ -n "$NATSCLI" ] || return 1
+  chmod +x "$NATSCLI"
+  "$NATS" --version
+  "$NATSCLI" --version
+}
+
+build_all() {
+  log "revisions rig=$(git -C "$SRC" rev-parse HEAD) head=$(git -C "$HEAD_ROOT" rev-parse HEAD) base=${BASE_ROOT:+$(git -C "$BASE_ROOT" rev-parse HEAD)}"
+  go version
+  (cd "$ENVOY" && go build -o "$BIN/hub" ./internal/testnats/cmd/cilanehub && go build -o "$BIN/corpus" ./loadtest/cmd/webhook-corpus) || return 1
+  (cd "$HEAD_ROOT/packages/envoy" && go build -o "$BIN/listener-head" ./cmd/listener) || return 1
+  if [ "${WITH_INFRA:-}" = 1 ]; then
+    (cd "$HEAD_ROOT/packages/envoy/infra" && go build -o "$BIN/envoy-infra-head" ./cmd/envoy-infra) || return 1
+  fi
+  if [ "${WITH_BASE:-}" = 1 ]; then
+    [ -n "$BASE_ROOT" ] || { log "no BASE_ROOT: run the Job with --second-ref <base commit>"; return 1; }
+    (cd "$BASE_ROOT/packages/envoy" && go build -o "$BIN/listener-base" ./cmd/listener) || return 1
+    if [ "${WITH_INFRA:-}" = 1 ]; then
+      (cd "$BASE_ROOT/packages/envoy/infra" && go build -o "$BIN/envoy-infra-base" ./cmd/envoy-infra) || return 1
+    fi
+  fi
+  sha256sum "$BIN"/* | tee "$OUT/binaries.sha256"
+  printf '%s' "$SECRET" > "$DATA/secret"
+}
+
+H=""
+NPID=()
+CALLOUT=""
+LPID=""
+# start_hub NAME [CPU LISTS]: on failure it stops whatever it started, so a later part starts clean.
+start_hub() {
+  start_hub_processes "$@" && return 0
+  stop_hub
+  return 1
+}
+
+start_hub_processes() {
+  H=$DATA/$1
+  local pin=("${@:2}")
+  rm -rf "$H"
+  mkdir -p "$H/cfg"
+  "$BIN/hub" setup -dir "$H/cfg" -data "$H" -n 3 > /dev/null || return 1
+  NPID=()
+  for i in 0 1 2; do
+    if [ ${#pin[@]} -ge 3 ]; then
+      GOMEMLIMIT=26214MiB taskset -c "${pin[$i]}" "$NATS" -c "$H/cfg/nats-$i.conf" > "$OUT/$1-nats-$i.log" 2>&1 &
+    else
+      "$NATS" -c "$H/cfg/nats-$i.conf" > "$OUT/$1-nats-$i.log" 2>&1 &
+    fi
+    NPID[i]=$!
+  done
+  for i in 0 1 2; do
+    for _ in $(seq 1 120); do curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1 && break; sleep 1; done
+    curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1 || {
+      log "nats-server $i not healthy"
+      tail -5 "$OUT/$1-nats-$i.log"
+      return 1
+    }
+  done
+  "$BIN/hub" callout -dir "$H/cfg" -machine "$MACHINE" > "$OUT/$1-callout.log" 2>&1 &
+  CALLOUT=$!
+  for _ in $(seq 1 120); do grep -q 'callout: ready' "$OUT/$1-callout.log" && break; sleep 1; done
+  grep -q 'callout: ready' "$OUT/$1-callout.log" || {
+    log "callout not ready"
+    tail -20 "$OUT/$1-callout.log"
+    return 1
+  }
+  "$BIN/hub" provision -dir "$H/cfg" || return 1
+  log "hub $1 up: nats pids ${NPID[*]}, callout $CALLOUT"
+}
+
+stop_hub() {
+  [ -n "$CALLOUT" ] && kill "$CALLOUT" 2> /dev/null
+  for p in "${NPID[@]}"; do kill "$p" 2> /dev/null; done
+  for p in "${NPID[@]}" $CALLOUT; do wait "$p" 2> /dev/null; done
+  CALLOUT=""
+  NPID=()
+  du -sh "$H" 2> /dev/null
+  rm -rf "$H"/js-*
+}
+
+start_listener() {
+  local bin=$1 name=$2
+  shift 2
+  local pin=()
+  [ -n "${LCPU:-}" ] && pin=(taskset -c "$LCPU")
+  env -i PATH="$PATH" HOME="$HOME" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$MACHINE" \
+    NATS_URLS="$SERVERS" ENVOY_API_TOKEN=cilane-api \
+    NATS_SERVICE_TOKEN_FILE="$H/cfg/token" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github \
+    ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES=44023414784 \
+    GOMEMLIMIT=2560MiB ENVOY_SENDER_MESSAGES_PER_MINUTE=4 ENVOY_SENDER_MESSAGE_BURST=8 ENVOY_SESSION_MAX_AGE=2h "$@" \
+    "${pin[@]}" "$bin" > "$DATA/$name-listener.log" 2>&1 &
+  LPID=$!
+  for _ in $(seq 1 300); do
+    grep -q 'envoy-listener webhooks open' "$DATA/$name-listener.log" && break
+    kill -0 "$LPID" 2> /dev/null || break
+    sleep 1
+  done
+  if ! grep -q 'envoy-listener webhooks open' "$DATA/$name-listener.log"; then
+    log "listener $name did not open its webhooks"
+    tail -40 "$DATA/$name-listener.log"
+    # A listener that is still starting holds its port: stop it, so a later part can start one.
+    kill "$LPID" 2> /dev/null && wait "$LPID" 2> /dev/null
+    LPID=""
+    return 1
+  fi
+  log "listener $name up: pid $LPID"
+}
+
+stop_listener() {
+  local name=$1
+  [ -n "$LPID" ] && kill "$LPID" 2> /dev/null && wait "$LPID" 2> /dev/null
+  LPID=""
+  {
+    echo "lines $(wc -l < "$DATA/$name-listener.log")"
+    echo "error lines $(grep -c '"level":"ERROR"' "$DATA/$name-listener.log")"
+    echo "github publish failed/refused lines $(grep -cE 'github publish (failed|refused)' "$DATA/$name-listener.log")"
+    echo "ci lane lines by result: $(grep -oE 'github ci lane (stored|duplicate|marker)' "$DATA/$name-listener.log" | sort | uniq -c | tr '\n' ' ')"
+    echo "nats disconnect/reconnect lines $(grep -ci 'disconnect\|reconnect' "$DATA/$name-listener.log")"
+    echo "--- first 30 ERROR lines"
+    grep '"level":"ERROR"' "$DATA/$name-listener.log" | awk 'NR <= 30' | cut -c1-600
+    echo "--- github publish failed/refused (first 20)"
+    grep -E 'github publish (failed|refused)' "$DATA/$name-listener.log" | awk 'NR <= 20' | cut -c1-600
+    echo "--- github ci lane lines that are not stored/duplicate/marker (first 40)"
+    grep 'github ci lane' "$DATA/$name-listener.log" | grep -vE 'github ci lane (stored|duplicate|marker)' | awk 'NR <= 40' | cut -c1-600
+  } > "$OUT/$name-listener-summary.txt" 2>&1
+  gzip -c "$DATA/$name-listener.log" > "$DATA/$name-listener.log.gz"
+  if [ "$(stat -c %s "$DATA/$name-listener.log.gz")" -lt 400000000 ]; then cp "$DATA/$name-listener.log.gz" "$OUT/"; fi
+}
+
+natsc() { "$NATSCLI" --server "$SERVERS" --nkey "$H/cfg/admin.seed" "$@"; }
+
+topo() {
+  local bin=$1 word=$2
+  shift 2
+  "$bin" topology "$word" --servers "$SERVERS" --token-file "$H/cfg/topology-token" --admit-wait 60s "$@"
+}
+
+metrics() {
+  curl -fsS "http://127.0.0.1:19020/metrics" > "$DATA/metrics.txt" 2> /dev/null
+  grep -E '^(envoy_webhook_ci_lane_total|envoy_webhook_deliveries_total|envoy_webhook_body_refused_total|process_cpu_seconds_total|process_resident_memory_bytes|go_memstats_heap_inuse_bytes|go_goroutines)' "$DATA/metrics.txt" > "$OUT/$1-metrics.txt"
+}
+
+seqs() {
+  echo "$("$BIN/hub" lastseq -dir "$H/cfg" -stream ENVOY_CI_EVENTS) $("$BIN/hub" lastseq -dir "$H/cfg" -stream ENVOY_NOTIFICATIONS | cut -d' ' -f1)"
+}

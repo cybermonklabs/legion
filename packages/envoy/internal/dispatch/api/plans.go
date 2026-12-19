@@ -60,8 +60,9 @@ type planRecordInput struct {
 // as does a write a Dispatch of the release before took, since it ignores the member.
 //
 // So needs is an exception to the rule that a member whose loss changes what a request does ships
-// as a new route (cmd/dispatch/README.md, "Two builds at once", "Request bodies", names it): a
-// Dispatch of the release before drops it, and a later write at the same version cannot put it
+// as a new route (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once",
+// "Request bodies", names it): a Dispatch of the release before drops it, and a later write at
+// the same version cannot put it
 // back (workflowstore.PutPlan). It ships as a member because the loss changes only what the steps
 // read shows, never what Legion runs: the daemon, the one writer of this route, reads no need back
 // from Dispatch. And the release that adds it deploys Dispatch before the daemon

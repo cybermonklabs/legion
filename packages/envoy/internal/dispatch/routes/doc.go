@@ -32,8 +32,7 @@
 //
 // Before issuer discovery succeeds, the route returns 503 SIGNIN_UNAVAILABLE and sets no cookie.
 //
-// If Dispatch cannot generate a state or nonce, or sign the state cookie, it returns 500
-// SIGNIN_START_FAILED.
+// If Dispatch cannot sign the state cookie, it returns 500 SIGNIN_START_FAILED.
 //
 // On a former origin’s host at any port, the start and callback routes return the same 404 as an
 // unmatched route. An issuer callback would otherwise go to a different host.
@@ -204,8 +203,8 @@
 // A person without a verified principal gets 303 to /auth/start?next=/settings where the server
 // has a sign-in issuer, and 403 BROWSER_SIGN_IN_REQUIRED where it has none.
 //
-// If Dispatch cannot draw a random value, sign the state or the flow cookie, or record the pending
-// flow, it returns 500 GITHUB_LINK_START_FAILED.
+// If Dispatch cannot sign the state or the flow cookie, or record the pending flow, it returns 500
+// GITHUB_LINK_START_FAILED.
 //
 // GET /auth/github/callback needs no credential.
 //

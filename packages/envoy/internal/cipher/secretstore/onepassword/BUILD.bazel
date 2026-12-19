@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags onepasswordlive
+
 go_library(
     name = "onepassword",
     srcs = [
@@ -54,6 +56,7 @@ go_library(
 
 go_test(
     name = "onepassword_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 128.7 s
     srcs = [
         "backend_test.go",
         "budget_error_test.go",
@@ -131,6 +134,7 @@ go_test(
 # keep
 go_test_part(
     name = "onepassword_build_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 239.7 s
     of = "onepassword_test",
     args = [
         "-test.run",

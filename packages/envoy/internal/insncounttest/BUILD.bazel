@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "insncounttest",
+    srcs = [
+        "insncounttest.go",
+        "mark_linux.go",
+        "mark_other.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/insncounttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
