@@ -3,8 +3,9 @@
 // the real secrets broker (packages/envoy's ciphertest rig, which holds POST
 // /v1/oauth/exchange/pod-sessions/release) through a proxy, with the daemon's store on the test
 // database and the operator's route wired as the daemon wires it. Each test skips without
-// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the daemon's test
-// job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (the rig's own skip), except under Bazel (TEST_SRCDIR) or on GitHub
+// Actions, where its target's own Postgres service sets it and a skip would hide that it stopped
+// (newBrokerRig).
 package daemon
 
 import (

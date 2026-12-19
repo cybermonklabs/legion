@@ -3,8 +3,9 @@
 // byte-compatibility proof for jws.go and the token login, judged by the broker's own
 // record.VerifyRequestObject, its Kubernetes token verifier against the rig's local OIDC issuer, and
 // its proof.Verifier, not by a reimplementation of the wire contract by inspection. It skips without
-// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except on GitHub Actions, where its Bazel
-// target's own Postgres service sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except under Bazel (TEST_SRCDIR) or on
+// GitHub Actions, where its Bazel target's own Postgres service sets it and a skip would hide that it
+// stopped (newBrokerRig).
 //
 // This is the only file in this package that imports anything under github.com/sjawhar/envoy/...:
 // those imports are test-only, never leaking into the agent-secrets client's build. It imports

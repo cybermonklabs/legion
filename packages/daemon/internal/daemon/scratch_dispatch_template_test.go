@@ -41,7 +41,8 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	t.Helper()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
 	if server == "" {
-		// With no Postgres, testdb.PlainDatabase skips t, with testdb's own message.
+		// With no Postgres, testdb.PlainDatabase skips t under go test, and fails it under Bazel,
+		// with testdb's own message.
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
