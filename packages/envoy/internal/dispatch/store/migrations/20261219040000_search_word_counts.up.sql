@@ -18,6 +18,11 @@
 --     whether it is on the list the walk has not filled yet (listed), with the last key of
 --     search_items the walk has counted for it (cursor_kind, cursor_id: the primary key (kind, id),
 --     null for the start of the table). A project with no row is off the list with no item.
+--     relists is how many times a statement found the project's counts wrong and listed it again
+--     ("A count wrong", below), and relisted_word the count it found wrong the last time: a word,
+--     or '' for the item count. A recount by hand changes neither, so the two say how often, and
+--     where, a write made without the triggers left the counts wrong, which the walk's finished
+--     line reports for each project it fills.
 --
 -- What the counts hold. A row of no project, and a row whose vector holds no word (a soft-deleted
 -- comment's empty text), counts nowhere. Each row counts once in its project's item count and once
@@ -45,11 +50,20 @@
 -- applies them with one MERGE into each table, the projects first, each in key order, so two
 -- statements that change the same counts take their row locks in one order. A MERGE and not an
 -- insert … on conflict, because Postgres checks the proposed row's check constraint before it
--- finds the conflict, so an insert of a negative change of an existing count is refused. A
--- negative change with no row to apply it to, or one past a count, is a count that a write made
--- without its triggers left wrong: the check refuses the statement rather than store a count
--- below zero, and a recount of the project (store.RecountSearchWordCounts), after which no
--- trigger counts its rows until the walk has, rebuilds its counts.
+-- finds the conflict, so an insert of a negative change of an existing count is refused.
+--
+-- A count wrong. A change that would take a project's item count or one of its word counts below
+-- zero is a count that a write made without its triggers left wrong (a move by hand, a restore of
+-- data alone). The statement must not fail for it: the worker would fail every batch that touches
+-- the project, and stop the index of every project. So search_word_counts_add recounts that project
+-- instead, in the statement's transaction, which holds the search items lock already: it deletes
+-- the project's word counts and lists the project with no item and its cursor at the start, as
+-- store.RecountSearchWordCounts does, applies none of the statement's changes to it, records the
+-- relist on the project's row (relists one more, relisted_word the count) and logs a warning naming
+-- the project and the count; the statement's other projects take their changes. A warning in the
+-- server's log is no count a reader can rely on, so the row keeps one.
+-- From then no trigger counts a row of the project until the walk has, which fills it exactly. The
+-- check stays, so a change no recount catches still fails rather than store a count below zero.
 --
 -- Why they are exact. Every writer of search_items takes the one advisory lock
 -- (store.lockSearchItemsQuery, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, the
@@ -100,7 +114,11 @@ create table public.search_word_projects (
   items integer not null default 0 check (items >= 0),
   listed boolean not null default false,
   cursor_kind text,
-  cursor_id text
+  cursor_id text,
+  -- A count of the times a statement listed the project again, far fewer than 2^31.
+  -- squawk-ignore prefer-bigint-over-int
+  relists integer not null default 0,
+  relisted_word text
 );
 
 -- Whether the counts hold a row of search_items keyed (p_kind, p_id) of a project in this state:
@@ -116,36 +134,92 @@ $$;
 -- Adds rows to the counts: each row's project, stored vector and sign (1 for a row counted in, -1
 -- for one counted out), in three arrays of one length. Rows of no project are the caller's to
 -- leave out. The changes are summed per project and per (project, word), and a change that sums
--- to 0 writes nothing.
+-- to 0 writes nothing. A project whose counts the changes would take below zero is listed for the
+-- walk to recount instead ("A count wrong", above).
 create function public.search_word_counts_add(p_project_keys text[], p_searches tsvector[], p_signs integer[])
 returns void
 language plpgsql as $$
+declare
+  v_projects text[];
+  v_project_items integer[];
+  v_word_projects text[];
+  v_words text[];
+  v_word_items integer[];
+  v_wrong text[] := '{}';
+  v_wrong_words text[] := '{}';
+  v_below record;
 begin
   if p_project_keys is null then
     return;
   end if;
+  select coalesce(pg_catalog.array_agg(d.project_key order by d.project_key), '{}'),
+         coalesce(pg_catalog.array_agg(d.items order by d.project_key), '{}')
+    into v_projects, v_project_items
+    from (select c.project_key, pg_catalog.sum(c.sign)::integer as items
+            from rows from (pg_catalog.unnest(p_project_keys), pg_catalog.unnest(p_searches), pg_catalog.unnest(p_signs))
+                 as c (project_key, search, sign)
+           where pg_catalog.length(c.search) > 0
+           group by c.project_key
+          having pg_catalog.sum(c.sign) <> 0) as d;
+  select coalesce(pg_catalog.array_agg(d.project_key order by d.project_key, d.word), '{}'),
+         coalesce(pg_catalog.array_agg(d.word order by d.project_key, d.word), '{}'),
+         coalesce(pg_catalog.array_agg(d.items order by d.project_key, d.word), '{}')
+    into v_word_projects, v_words, v_word_items
+    from (select c.project_key, w.word, pg_catalog.sum(c.sign)::integer as items
+            from rows from (pg_catalog.unnest(p_project_keys), pg_catalog.unnest(p_searches), pg_catalog.unnest(p_signs))
+                 as c (project_key, search, sign)
+           cross join lateral pg_catalog.unnest(pg_catalog.tsvector_to_array(c.search)) as w (word)
+           group by c.project_key, w.word
+          having pg_catalog.sum(c.sign) <> 0) as d;
+  -- Each project a change would take below zero, with the first of its words it would (null for its
+  -- item count alone).
+  for v_below in
+    select b.project_key, pg_catalog.min(b.word) as word
+      from (select d.project_key, null::text as word
+              from rows from (pg_catalog.unnest(v_projects), pg_catalog.unnest(v_project_items)) as d (project_key, items)
+              left join public.search_word_projects t on t.project_key = d.project_key
+             where coalesce(t.items, 0) + d.items < 0
+            union all
+            select d.project_key, d.word
+              from rows from (pg_catalog.unnest(v_word_projects), pg_catalog.unnest(v_words), pg_catalog.unnest(v_word_items))
+                   as d (project_key, word, items)
+              left join public.search_word_counts t on t.project_key = d.project_key and t.word = d.word
+             where coalesce(t.items, 0) + d.items < 0) as b
+     group by b.project_key
+     order by b.project_key
+  loop
+    raise warning 'the search word counts of project % would fall below zero at %: a write made without their triggers left them wrong, so the project is listed for the walk to recount',
+      v_below.project_key, coalesce('the word ' || v_below.word, 'its item count');
+    v_wrong := v_wrong || v_below.project_key;
+    v_wrong_words := v_wrong_words || coalesce(v_below.word, '');
+  end loop;
+  if pg_catalog.cardinality(v_wrong) > 0 then
+    insert into public.search_word_projects (project_key, items, listed, cursor_kind, cursor_id, relists, relisted_word)
+    select k.project_key, 0, true, null, null, 1, k.word
+      from rows from (pg_catalog.unnest(v_wrong), pg_catalog.unnest(v_wrong_words)) as k (project_key, word)
+     order by k.project_key
+    on conflict (project_key) do update
+       set items = 0, listed = true, cursor_kind = null, cursor_id = null,
+           relists = search_word_projects.relists + 1, relisted_word = excluded.relisted_word;
+    delete from public.search_word_counts where project_key = any (v_wrong);
+  end if;
   merge into public.search_word_projects as t
   using (
-    select c.project_key, pg_catalog.sum(c.sign)::integer as items
-      from rows from (pg_catalog.unnest(p_project_keys), pg_catalog.unnest(p_searches), pg_catalog.unnest(p_signs))
-           as c (project_key, search, sign)
-     where pg_catalog.length(c.search) > 0
-     group by c.project_key
-    having pg_catalog.sum(c.sign) <> 0
-     order by c.project_key
+    select d.project_key, d.items
+      from rows from (pg_catalog.unnest(v_projects), pg_catalog.unnest(v_project_items)) as d (project_key, items)
+     where d.project_key <> all (v_wrong)
+     order by d.project_key
   ) as d
   on t.project_key = d.project_key
   when matched then update set items = t.items + d.items
   when not matched then insert (project_key, items) values (d.project_key, d.items);
   merge into public.search_word_counts as t
   using (
-    select c.project_key, w.word, pg_catalog.sum(c.sign)::integer as items
-      from rows from (pg_catalog.unnest(p_project_keys), pg_catalog.unnest(p_searches), pg_catalog.unnest(p_signs))
-           as c (project_key, search, sign)
-     cross join lateral pg_catalog.unnest(pg_catalog.tsvector_to_array(c.search)) as w (word)
-     group by c.project_key, w.word
-    having pg_catalog.sum(c.sign) <> 0
-     order by c.project_key, w.word
+    select d.project_key, d.word, d.items
+      from rows from (pg_catalog.unnest(v_word_projects), pg_catalog.unnest(v_words), pg_catalog.unnest(v_word_items))
+           as d (project_key, word, items)
+     where d.project_key <> all (v_wrong)
+     order by d.project_key, d.word
   ) as d
   on t.project_key = d.project_key and t.word = d.word
   when matched and t.items + d.items = 0 then delete
