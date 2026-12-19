@@ -184,14 +184,14 @@ func TestParseGhHelpReadsRealGhHelp(t *testing.T) {
 	}
 }
 
-// Every argument gh's usages name, across every command its reference lists, is of a kind the
-// tables know, but for the few TargetOf refuses on purpose: what `gh copilot` and `gh extension
-// exec` hand another program, codespace arguments of no fixed shape, and gh api's endpoint, which
-// it reads itself. So the pinned gh refuses no command for an argument this does not know, and a
-// later gh's new spelling is refused rather than read as naming nothing. Each name's cardinality
-// holds too: a plural name (`{<numbers> | <urls>}`, one or more issues) is one the tables take as
-// one or more arguments even with no `...`, and every slot taking more than one fits one argument
-// more than the usage has slots, wherever the slot stands.
+// Every argument gh's usages name, across every command the reference of each saved gh release
+// lists (ghReferences), is of a kind the tables know, but for the few TargetOf refuses on purpose:
+// what `gh copilot` and `gh extension exec` hand another program, codespace arguments of no fixed
+// shape, and gh api's endpoint, which it reads itself. So no saved gh refuses a command for an
+// argument this does not know, and a later gh's new spelling is refused rather than read as
+// naming nothing. Each name's cardinality holds too: a plural name (`{<numbers> | <urls>}`, one or
+// more issues) is one the tables take as one or more arguments even with no `...`, and every slot
+// taking more than one fits one argument more than the usage has slots, wherever the slot stands.
 func TestEveryArgumentGhsReferenceNamesIsOfAKnownKind(t *testing.T) {
 	t.Parallel()
 	refused := map[string]bool{"args": true, "command": true, "flags": true, "...": true, "public": true, "private": true, "org": true, "endpoint": true}
@@ -202,83 +202,116 @@ func TestEveryArgumentGhsReferenceNamesIsOfAKnownKind(t *testing.T) {
 	}
 	// The one name gh spells ending in "s" that stands for one argument.
 	singular := map[string]bool{"alias": true}
-	leaves, many := 0, 0
-	for _, usage := range ghReferenceUsages(t) {
-		if ghUsageNamesSubcommands(usage.args) {
-			continue
-		}
-		leaves++
-		spelled := "gh " + strings.Join(usage.path, " ") + " " + usage.args
-		slots, _ := ghSlots(usage.path, usage.args)
-		for _, slot := range slots {
-			for _, arg := range slot.args {
-				switch {
-				case !arg.known && !refused[arg.name]:
-					t.Errorf("`%s` names <%s>, of no kind the tables know", spelled, arg.name)
-				case arg.known && strings.HasSuffix(arg.name, "s") && !singular[arg.name] && !arg.kind.many:
-					t.Errorf("`%s` names <%s>, a plural, which the tables take as one argument", spelled, arg.name)
+	references := ghReferences(t)
+	for _, release := range slices.Sorted(maps.Keys(references)) {
+		t.Run(release, func(t *testing.T) {
+			leaves, many := 0, 0
+			for _, usage := range ghReferenceUsages(t, references[release]) {
+				if ghUsageNamesSubcommands(usage.args) {
+					continue
+				}
+				leaves++
+				spelled := "gh " + strings.Join(usage.path, " ") + " " + usage.args
+				slots, _ := ghSlots(usage.path, usage.args)
+				for _, slot := range slots {
+					for _, arg := range slot.args {
+						switch {
+						case !arg.known && !refused[arg.name]:
+							t.Errorf("`%s` names <%s>, of no kind the tables know", spelled, arg.name)
+						case arg.known && strings.HasSuffix(arg.name, "s") && !singular[arg.name] && !arg.kind.many:
+							t.Errorf("`%s` names <%s>, a plural, which the tables take as one argument", spelled, arg.name)
+						}
+					}
+					if slot.takesMany() {
+						many++
+						if placed, ok := (&ghCommand{slots: slots}).slotsFor(len(slots) + 1); !ok || !slices.ContainsFunc(placed, func(s ghSlot) bool { return slices.Equal(s.args, slot.args) }) {
+							t.Errorf("`%s` takes one or more arguments in %v, and %d arguments do not fit its usage there: %v", spelled, slot.args, len(slots)+1, placed)
+						}
+					}
 				}
 			}
-			if slot.takesMany() {
-				many++
-				if placed, ok := (&ghCommand{slots: slots}).slotsFor(len(slots) + 1); !ok || !slices.ContainsFunc(placed, func(s ghSlot) bool { return slices.Equal(s.args, slot.args) }) {
-					t.Errorf("`%s` takes one or more arguments in %v, and %d arguments do not fit its usage there: %v", spelled, slot.args, len(slots)+1, placed)
-				}
+			if leaves < 150 || many < 10 {
+				t.Errorf("gh's reference lists %d commands this reads and %d arguments taking more than one, want every one of its at least 150 and 10", leaves, many)
 			}
-		}
-	}
-	if leaves < 150 || many < 10 {
-		t.Errorf("gh's reference lists %d commands this reads and %d arguments taking more than one, want every one of its at least 150 and 10", leaves, many)
+		})
 	}
 }
 
-// Every option of every command gh's reference lists whose help mentions a repository, an owner,
-// an organization or a URL is one ghOptionKinds holds, as a selector or as naming nothing, so the
-// pinned gh refuses no command for an option this does not know, and an option a later gh adds
-// that names one is refused rather than read as naming nothing. No entry names nothing while its
-// placeholder is a repository's, an owner's or an organization's.
+// Every option of every command the reference of each saved gh release lists (ghReferences) whose
+// help mentions a repository, an owner, an organization or a URL is one ghOptionKinds holds, as a
+// selector or as naming nothing, so no saved gh refuses a command for an option this does not
+// know, and an option a later gh adds that names one is refused rather than read as naming
+// nothing. No entry names nothing while its placeholder is a repository's, an owner's or an
+// organization's.
 func TestEveryOptionGhsReferenceNamesARepositoryWithIsInTheTable(t *testing.T) {
 	t.Parallel()
-	options, mentioning := 0, 0
-	for _, usage := range ghReferenceUsages(t) {
-		for _, line := range usage.flags {
-			cmd := ghCommand{flags: map[string]ghFlag{}, shorts: map[byte]string{}}
-			if err := cmd.addFlag(line); err != nil {
-				t.Fatalf("gh %s: %v", strings.Join(usage.path, " "), err)
-			}
-			for name, flag := range cmd.flags {
-				options++
-				if flag.value && (ghMentionsSelector.MatchString(flag.description) || ghMentionsSelector.MatchString(flag.placeholder)) {
-					mentioning++
+	references := ghReferences(t)
+	for _, release := range slices.Sorted(maps.Keys(references)) {
+		t.Run(release, func(t *testing.T) {
+			options, mentioning := 0, 0
+			for _, usage := range ghReferenceUsages(t, references[release]) {
+				for _, line := range usage.flags {
+					cmd := ghCommand{flags: map[string]ghFlag{}, shorts: map[byte]string{}}
+					if err := cmd.addFlag(line); err != nil {
+						t.Fatalf("gh %s: %v", strings.Join(usage.path, " "), err)
+					}
+					for name, flag := range cmd.flags {
+						options++
+						if flag.value && (ghMentionsSelector.MatchString(flag.description) || ghMentionsSelector.MatchString(flag.placeholder)) {
+							mentioning++
+						}
+						if kind := ghOptionKind(usage.path, name, flag); kind == "unknown" {
+							t.Errorf("gh %s's --%s %s (%q) names a repository, an owner or a URL, and ghOptionKinds holds no kind for it", strings.Join(usage.path, " "), name, flag.placeholder, flag.description)
+						}
+					}
 				}
-				if kind := ghOptionKind(usage.path, name, flag); kind == "unknown" {
-					t.Errorf("gh %s's --%s %s (%q) names a repository, an owner or a URL, and ghOptionKinds holds no kind for it", strings.Join(usage.path, " "), name, flag.placeholder, flag.description)
-				}
 			}
-		}
+			if options < 1000 || mentioning < 50 {
+				t.Errorf("gh's reference lists %d options and %d naming a repository, an owner or a URL, want every one of its at least 1000 and 50", options, mentioning)
+			}
+		})
 	}
 	for key, kind := range ghOptionKinds {
 		if kind == "nothing" && regexp.MustCompile(`(?i)repo|owner|org`).MatchString(key[strings.LastIndex(key, " ")+1:]) {
 			t.Errorf("ghOptionKinds names %q as naming nothing, while its placeholder names a repository or an owner", key)
 		}
 	}
-	if options < 1000 || mentioning < 50 {
-		t.Errorf("gh's reference lists %d options and %d naming a repository, an owner or a URL, want every one of its at least 1000 and 50", options, mentioning)
-	}
 }
 
-// ghReferenceUsage is one command of gh's reference (testdata/gh-help/reference.txt): its path,
-// the arguments its usage names after it, and its option lines.
+// ghReferences are the references of the gh releases whose help this package's tests keep, each
+// at its path: the pinned gh's, in ghHelpDir, which regenerate-gh-help.sh saves from `gh help
+// reference`, and each release's in its saved walk (ghHelpWalkDir), the help of the topic
+// reference, which is the same text.
+func ghReferences(t *testing.T) map[string]string {
+	t.Helper()
+	references := map[string]string{"the pinned gh": filepath.Join(ghHelpDir, "reference.txt")}
+	releases, err := os.ReadDir(ghHelpWalkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range releases {
+		if release.IsDir() {
+			references["gh "+release.Name()] = filepath.Join(ghHelpWalkDir, release.Name(), "reference.txt")
+		}
+	}
+	if len(references) < 3 {
+		t.Fatalf("the saved helps hold the references %q, want the pinned gh's and those of the releases %s holds", slices.Sorted(maps.Keys(references)), ghHelpWalkDir)
+	}
+	return references
+}
+
+// ghReferenceUsage is one command of gh's reference: its path, the arguments its usage names
+// after it, and its option lines.
 type ghReferenceUsage struct {
 	path  []string
 	args  string
 	flags []string
 }
 
-// ghReferenceUsages reads every command of gh's saved reference.
-func ghReferenceUsages(t *testing.T) []ghReferenceUsage {
+// ghReferenceUsages reads every command of the gh reference saved at path.
+func ghReferenceUsages(t *testing.T, path string) []ghReferenceUsage {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(ghHelpDir, "reference.txt"))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,6 +632,58 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 	}
 }
 
+// An option or an argument whose kind the selector reader has no reading of is refused, never
+// read as naming nothing: a kind a table comes to hold before the reader learns it, here one
+// planted on `gh repo view`'s real help, its --branch option's and its <repository> argument's.
+// Control: the same call under the help as read routes by its repository argument.
+func TestAnOptionOrArgumentOfAKindTheReaderDoesNotReadIsRefused(t *testing.T) {
+	t.Parallel()
+	path := []string{"repo", "view"}
+	text, err := savedGhHelp(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{"acme/widgets", "--branch", "main"}
+	read := func(t *testing.T, plant func(*ghCommand)) (string, error) {
+		t.Helper()
+		cmd, err := parseGhHelp(path, ghHelpWhat(path), text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plant(&cmd)
+		parsed, err := cmd.parse(argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sel := selectors{}
+		err = sel.fromCommand(&cmd, parsed)
+		return sel.onlyOwner(), err
+	}
+	if owner, err := read(t, func(*ghCommand) {}); err != nil || owner != "acme" {
+		t.Fatalf("gh repo view %q under its help as read names the owner %q, %v; want acme", argv, owner, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		plant func(*ghCommand)
+		want  string
+	}{
+		{"an option", func(cmd *ghCommand) {
+			branch := cmd.flags["branch"]
+			branch.selects = "planted-kind"
+			cmd.flags["branch"] = branch
+		}, `"--branch" is an option of a kind this does not read`},
+		{"an argument", func(cmd *ghCommand) {
+			cmd.slots[0].args[0].kind = ghArgKind{kind: "planted-kind"}
+		}, "the 1st argument fills <repository> of `gh repo view`'s usage, an argument this does not know"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if owner, err := read(t, tc.plant); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("gh repo view %q with %s of a planted kind names the owner %q, %v; want a refusal containing %q", argv, tc.name, owner, err, tc.want)
+			}
+		})
+	}
+}
+
 // Beside the owner, TargetOf reads the repository a command names, which is the repository the
 // leak guard is told the call acts on (leakguard.GhRequest.Repo): a `<repository>` argument, -R,
 // a pull request's URL, a search repo: qualifier, `gh api`'s repos/<owner>/<repo>/… endpoint,
@@ -655,7 +740,7 @@ func TestGhTargetOfNamesTheOneRepositoryEverySelectorNames(t *testing.T) {
 // through each, runs with acme's directory, the pane's, and is not refused, and the same read
 // naming sjawhar, whom the bundle serves, runs with sjawhar's directory as selectors.dir routes a
 // served owner. R4 is a rule over a class, so the class is read from the code and from gh's own
-// saved help rather than from memory, at both saved gh releases: each kind of argument
+// saved help rather than from memory, at each saved gh release: each kind of argument
 // (ghSlot.kind) and of option (ghOptionKind) the help of a leaf of readLeaves gives, but the
 // kinds that select nothing, must have a row reading octocat through it, and a leaf an older help
 // does not list is skipped at that release. To those come, by name, the members no help lists:
@@ -810,7 +895,7 @@ func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 // the zero GhSent, no read, and no git remote read. Its Command names the leaf whose help gh
 // prints for a leaf's help, by --help or by a -h no option of the leaf takes, wherever the -R and
 // the leaf's own arguments stand, and nothing for every other: gh alone, gh's --version, gh's -h
-// alone, a group alone and `gh help` of a group. Read at both saved gh releases, whose walks save
+// alone, a group alone and `gh help` of a group. Read at each saved gh release, whose walks save
 // each command under its canonical path alone (a cobra alias's help call is
 // ghroutetest.LeafCommandCalls').
 func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
@@ -819,7 +904,7 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 		t.Error("a print-only call read the working directory's git remotes")
 		return nil, nil
 	}
-	for _, version := range []string{"2.98.0", "2.104.0"} {
+	for _, version := range []string{"2.98.0", "2.104.0", "2.107.0"} {
 		help := savedGhHelpOf(t, version)
 		for _, tc := range []struct {
 			argv, command []string
@@ -842,10 +927,10 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 }
 
 // `gh codespace ports` runs by itself and lists two subcommands, forward and visibility (gh
-// 2.98.0's and 2.104.0's help: `USAGE gh codespace ports [flags]`, its own -R, -c and --json, and
-// AVAILABLE COMMANDS), so TargetOf reads it as a leaf wherever no word naming either follows it,
-// at both saved gh releases. It routes by its -R/--repo and its --repo-owner, wherever the -R
-// stands, to the owner's directory, naming the command `codespace ports`; a word one of its
+// 2.98.0's, 2.104.0's and 2.107.0's help: `USAGE gh codespace ports [flags]`, its own -R, -c and
+// --json, and AVAILABLE COMMANDS), so TargetOf reads it as a leaf wherever no word naming either
+// follows it, at each saved gh release. It routes by its -R/--repo and its --repo-owner, wherever
+// the -R stands, to the owner's directory, naming the command `codespace ports`; a word one of its
 // options takes, `visibility` as --json's value among them, names no subcommand. Naming no owner,
 // it gets what any leaf naming no owner gets (`gh codespace list`, compared row by row): the
 // working directory's git remotes, every one, since codespace commands honour no default marker,
@@ -864,7 +949,7 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 	}
 	acmeClone := Remote{name: "origin", url: "https://github.com/acme/widgets.git"}
 	sjawharUpstream := Remote{name: "upstream", url: "https://github.com/sjawhar/legion.git"}
-	for _, version := range []string{"2.98.0", "2.104.0"} {
+	for _, version := range []string{"2.98.0", "2.104.0", "2.107.0"} {
 		t.Run(version, func(t *testing.T) {
 			help := savedGhHelpOf(t, version)
 			dir := filepath.Join(ghHelpWalkDir, version)
@@ -1164,17 +1249,20 @@ func TestGhTargetOfReadsTheFilesTheCallWouldSend(t *testing.T) {
 	}
 }
 
-// gh 2.104.0's --attach uploads the file it names to GitHub, an SVG's text among what it takes,
-// and the leak guard reads no such file, so TargetOf refuses a call giving one, naming the
-// option, before anything runs, on each of the eight leaves whose help lists it. On the six issue
-// and pr leaves the same calls without it read as they did, so the option alone is what is
-// refused; and at gh 2.98.0, which has no --attach, each is refused already, as an option its help
-// does not list. On `gh issue artifact create` and `edit` --attach is refused by name too; a
-// create that names a file by argument, which it also uploads, is refused for an argument this
-// does not know.
+// --attach, gh 2.104.0's on eight leaves and gh 2.107.0's on `gh pr review` too, uploads the file
+// it names to GitHub, an SVG's text among what it takes, and the leak guard reads no such file. So
+// under the help of every saved gh release (savedHelps) a call giving one is refused before
+// anything runs, and never with its value named: by the option's name where the leaf's help lists
+// it, and as an option the help does not list where it does not (gh 2.98.0). Where the help lists
+// it, the same call without it reads as it did, so the option alone is what is refused; each row
+// meets a help that lists it. On `gh issue artifact create` and `edit` --attach is refused by name
+// too, and a create naming a file by argument, which it uploads as the artifact's content, is
+// refused for that argument, a URL there as well, since the slot is a file's too; a help that
+// lists no `gh issue artifact` is skipped for those rows.
 func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 	t.Parallel()
-	latest := savedGhHelpOf(t, "2.104.0")
+	const byName = `"--attach" uploads the file it names to GitHub, which the leak guard does not read`
+	helps := savedHelps(t)
 	rows := 0
 	for _, argv := range [][]string{
 		{"issue", "comment", "5", "-R", "acme/widgets", "--body", "hi", "--attach", "notes.svg"},
@@ -1183,42 +1271,196 @@ func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 		{"pr", "comment", "5", "-R", "acme/widgets", "--attach", "notes.svg#alt"},
 		{"pr", "create", "-R", "acme/widgets", "--title", "t", "--body", "b", "--attach", "notes.svg"},
 		{"pr", "edit", "5", "-R", "acme/widgets", "--attach", "notes.svg"},
+		{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--attach", "notes.svg"},
 	} {
 		attach := slices.IndexFunc(argv, func(arg string) bool { return strings.HasPrefix(arg, "--attach") })
 		t.Run(strings.Join(argv[:attach], " "), func(t *testing.T) {
 			rows++
-			_, err := TargetOf(argv, nil, latest, noGitRepository, ghroutetest.OwnersOwnDirectories)
-			if err == nil || !strings.Contains(err.Error(), `"--attach" uploads the file it names to GitHub, which the leak guard does not read`) || strings.Contains(err.Error(), "notes.svg") {
-				t.Errorf("TargetOf(%q) at gh 2.104.0 = %v, want a refusal naming \"--attach\" and not its value", argv, err)
-			}
 			end := attach + 2
 			if strings.Contains(argv[attach], "=") {
 				end = attach + 1
 			}
 			without := slices.Delete(slices.Clone(argv), attach, end)
-			if target, err := TargetOf(without, nil, latest, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.Owner != "acme" {
-				t.Errorf("TargetOf(%q) at gh 2.104.0 = %+v, %v; want acme's call", without, target, err)
+			named := 0
+			for _, release := range slices.Sorted(maps.Keys(helps)) {
+				help := helps[release]
+				text, err := help(argv[:2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+				if err != nil && strings.Contains(err.Error(), "notes.svg") {
+					t.Errorf("TargetOf(%q) under %s's help = %v, which names --attach's value", argv, release, err)
+				}
+				if !strings.Contains(text, "--attach file") {
+					if err == nil || !strings.Contains(err.Error(), "an option the command's help does not list is given to") {
+						t.Errorf("TargetOf(%q) under %s's help, which lists no --attach = %v, want it refused as an option its help does not list", argv, release, err)
+					}
+					continue
+				}
+				named++
+				if err == nil || !strings.Contains(err.Error(), byName) {
+					t.Errorf("TargetOf(%q) under %s's help = %v, want a refusal naming \"--attach\"", argv, release, err)
+				}
+				if target, err := TargetOf(without, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.Owner != "acme" {
+					t.Errorf("TargetOf(%q) under %s's help = %+v, %v; want acme's call", without, release, target, err)
+				}
 			}
-			if _, err := TargetOf(argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), "an option the command's help does not list is given to") || strings.Contains(err.Error(), "notes.svg") {
-				t.Errorf("TargetOf(%q) at gh 2.98.0 = %v, want --attach refused as an option its help does not list, and not its value", argv, err)
+			if named == 0 {
+				t.Errorf("no saved help of `gh %s` lists --attach, so its refusal by name was never read", strings.Join(argv[:2], " "))
 			}
 		})
 	}
-	if rows != 6 {
-		t.Errorf("%d rows ran, want 6", rows)
+	if rows != 7 {
+		t.Errorf("%d rows ran, want 7", rows)
 	}
-	for _, tc := range []struct {
-		argv   []string
-		refuse string
-	}{
-		{[]string{"issue", "artifact", "create", "5", "-R", "acme/widgets", "--attach", "notes.svg"}, `"--attach" uploads the file it names to GitHub, which the leak guard does not read`},
-		{[]string{"issue", "artifact", "edit", "142", "2", "-R", "acme/widgets", "--attach", "./flow.png"}, `"--attach" uploads the file it names to GitHub, which the leak guard does not read`},
-		{[]string{"issue", "artifact", "create", "5", "plan.md", "-R", "acme/widgets"}, "an argument this does not know"},
-	} {
-		if _, err := TargetOf(tc.argv, nil, latest, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), tc.refuse) {
-			t.Errorf("TargetOf(%q) at gh 2.104.0 = %v, want a refusal containing %q", tc.argv, err, tc.refuse)
+	const uploadArgument = "names a file it uploads to GitHub, which the leak guard does not read"
+	artifacts := 0
+	for _, release := range slices.Sorted(maps.Keys(helps)) {
+		help := helps[release]
+		issue, err := readGhCommand([]string{"issue"}, "`gh issue`", help)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !issue.listed["artifact"] {
+			continue
+		}
+		artifacts++
+		for _, tc := range []struct {
+			argv   []string
+			refuse string
+		}{
+			{[]string{"issue", "artifact", "create", "5", "-R", "acme/widgets", "--attach", "notes.svg"}, byName},
+			{[]string{"issue", "artifact", "edit", "142", "2", "-R", "acme/widgets", "--attach", "./flow.png"}, byName},
+			{[]string{"issue", "artifact", "create", "5", "plan.md", "-R", "acme/widgets"}, "the 2nd argument of `gh issue artifact create` " + uploadArgument},
+			{[]string{"issue", "artifact", "create", "5", "https://github.com/acme/widgets/wiki/Runbook", "-R", "acme/widgets"}, "the 2nd argument of `gh issue artifact create` " + uploadArgument},
+		} {
+			if _, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), tc.refuse) || strings.Contains(err.Error(), "plan.md") {
+				t.Errorf("TargetOf(%q) under %s's help = %v, want a refusal containing %q that names no value", tc.argv, release, err, tc.refuse)
+			}
 		}
 	}
+	if artifacts == 0 {
+		t.Error("no saved help lists `gh issue artifact`, so its uploads were never read")
+	}
+}
+
+// The arguments and options gh added after 2.98.0 are each read for what they name, as their help
+// says, under the help of every saved gh release whose help lists the leaf and the options the row
+// gives (savedHelps, helpLists), and each row meets one: `gh issue artifact`'s issue, by number or
+// by URL (`<issue>` is either, its help says), and its artifact, by number or by URL, whose URL
+// names the artifact's repository, a URL of another owner's beside -R naming two owners; an
+// artifact's --body, whose URL is the content of a link and names nothing; `gh event`'s
+// --resource, the URL of the pull request whose events gh subscribes to, which names its
+// repository and, gh sending the token to its host, is refused on any other host than github.com;
+// a subscription's id, which names nothing; and --hash-algorithm, a new repository's object hash.
+// A boolean option gh 2.104.0 and later mark `[=true|false]` reads as the boolean it is.
+func TestGhTargetOfReadsTheArgumentsAndOptionsOfLaterGhs(t *testing.T) {
+	t.Parallel()
+	helps := savedHelps(t)
+	const pull, artifact = "https://github.com/acme/widgets/pull/1", "https://github.com/acme/widgets/issues/142/artifacts/3"
+	const review = "com.github.pull_request.review.submitted.v1"
+	for _, tc := range []struct {
+		argv             []string
+		owner, repo, err string
+	}{
+		{argv: []string{"issue", "artifact", "list", "142", "-R", "acme/widgets"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "list", "https://github.com/acme/widgets/issues/142"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "list", "https://github.com/octocat/hello/issues/1", "-R", "acme/widgets"}, err: "more than one owner"},
+		{argv: []string{"issue", "artifact", "view", "142", "3", "-R", "acme/widgets"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "view", artifact}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "view", "https://github.com/acme/widgets/issues/142", "3"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "delete", "142", "2", "5", "-R", "acme/widgets", "--yes"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "delete", artifact, "https://github.com/acme/widgets/issues/142/artifacts/5", "--yes"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "download", "142", "-R", "acme/widgets", "--dir", "notes"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "edit", "142", "3", "-R", "acme/widgets", "--body", "https://github.com/octocat/hello/wiki"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "edit", artifact, "--name", "Runbook"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"issue", "artifact", "create", "142", "-R", "acme/widgets", "--body", "The plan", "--name", "Plan"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"event", "listen", "--resource", pull, "--event", review}, owner: "acme", repo: "widgets"},
+		{argv: []string{"event", "listen", "--resource=" + pull, "--event", review, "--follow=false"}, owner: "acme", repo: "widgets"},
+		{argv: []string{"event", "listen", "--resource", "https://ghe.example/acme/widgets/pull/1", "--event", review}, err: "names another host"},
+		{argv: []string{"event", "listen", "--subscription", "sub_1"}},
+		{argv: []string{"event", "subscription", "create", "--resource", pull, "--event", review}, owner: "acme", repo: "widgets"},
+		{argv: []string{"event", "subscription", "view", "sub_1"}},
+		{argv: []string{"event", "subscription", "delete", "sub_1"}},
+		{argv: []string{"repo", "create", "acme/fresh", "--public", "--hash-algorithm", "sha256"}, owner: "acme", repo: "fresh"},
+		{argv: []string{"extension", "create", "gh-fresh", "--hash-algorithm", "sha256"}},
+		{argv: []string{"pr", "view", "5", "-R", "acme/widgets", "--comments=false"}, owner: "acme", repo: "widgets"},
+	} {
+		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
+			read := 0
+			for _, release := range slices.Sorted(maps.Keys(helps)) {
+				help := helps[release]
+				if !helpLists(t, help, tc.argv) {
+					continue
+				}
+				read++
+				target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+				switch {
+				case tc.err != "":
+					if err == nil || !strings.Contains(err.Error(), tc.err) {
+						t.Errorf("TargetOf(%q) under %s's help = %+v, %v; want a refusal containing %q", tc.argv, release, target, err, tc.err)
+					}
+				case err != nil || target.Owner != tc.owner || target.Repo != tc.repo:
+					t.Errorf("TargetOf(%q) under %s's help = %+v, %v; want the owner %q and the repository %q", tc.argv, release, target, err, tc.owner, tc.repo)
+				}
+			}
+			if read == 0 {
+				t.Errorf("no saved help lists `gh %s`", strings.Join(tc.argv[:3], " "))
+			}
+		})
+	}
+}
+
+// savedHelps answers gh's help of a command path as each gh release whose whole help this
+// package's tests keep prints it (savedGhHelpOf), by the release's name: the pinned gh's among
+// them, of which savedGhHelp answers the commands `legion gh`'s tests read alone.
+func savedHelps(t *testing.T) map[string]func([]string) (string, error) {
+	t.Helper()
+	helps := map[string]func([]string) (string, error){}
+	releases, err := os.ReadDir(ghHelpWalkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range releases {
+		if release.IsDir() {
+			helps["gh "+release.Name()] = savedGhHelpOf(t, release.Name())
+		}
+	}
+	if len(helps) < 2 {
+		t.Fatalf("%s holds the releases %q, want the one the worker image pins and the one CI's runner image carries", ghHelpWalkDir, slices.Sorted(maps.Keys(helps)))
+	}
+	return helps
+}
+
+// helpLists says whether help lists the command argv names and every long option argv gives it:
+// each group on the way, the first gh's own, lists the next word, and the leaf's help lists each
+// option.
+func helpLists(t *testing.T, help func([]string) (string, error), argv []string) bool {
+	t.Helper()
+	var path []string
+	for i, word := range argv {
+		cmd, err := readGhCommand(path, ghHelpWhat(path), help)
+		if err != nil {
+			t.Fatalf("%s: %v", ghHelpWhat(path), err)
+		}
+		if !cmd.group {
+			for _, arg := range argv[i:] {
+				if name, ok := strings.CutPrefix(arg, "--"); ok {
+					name, _, _ = strings.Cut(name, "=")
+					if _, listed := cmd.flags[name]; !listed {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		if !cmd.listed[word] {
+			return false
+		}
+		path = append(path, word)
+	}
+	return true
 }
 
 // TargetOf refuses, before gh runs, what has gh's git recurse into a submodule or take
@@ -1227,12 +1469,12 @@ func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 // full, abbreviated, joined, with `=`, or after a second `--`, each named by its place alone. It
 // reads every flag passed on, not the first alone: the second review's `-- --depth 1 -c ...` is
 // refused at its `-c`. The flags it holds, a directory first, pass, scripts/e2e's fixture clone
-// among them, at gh 2.104.0 and 2.98.0.
+// among them, at gh 2.107.0, 2.104.0 and 2.98.0.
 func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 	t.Parallel()
 	off, proxy := "http.https://github.com/.sslVerify=false", "http.https://github.com/.proxy=http://127.0.0.1:1"
 	const refused = "hands a git flag after -- to git clone"
-	for _, version := range []string{"2.104.0", "2.98.0"} {
+	for _, version := range []string{"2.107.0", "2.104.0", "2.98.0"} {
 		help := savedGhHelpOf(t, version)
 		for _, tc := range []struct {
 			argv   []string

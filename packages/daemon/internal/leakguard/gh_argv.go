@@ -728,10 +728,11 @@ var ghFileOptions = map[string]bool{
 
 // ghUnreadUploads are the options whose value names a file gh uploads to GitHub that this
 // package does not read: gh 2.104.0's --attach, of `gh issue` and `gh pr` comment, create and
-// edit and of `gh issue artifact create` and `edit`, which uploads an image (an SVG's text among
-// them, up to 10 MiB) or a video (up to 100 MiB) as an asset GitHub serves. It has no short
-// spelling, and `gh api` and `gh workflow run` have none of them. The fallback refuses a call
-// naming one, in its separate or its attached spelling (`--attach=<path>`), before a bare `--`
-// (ghArgv.upload), rather than read a file of that kind and size; `legion gh`, which hands the
-// guard its parse (GhRequest.Sent), refuses it before the guard runs.
+// edit and of `gh issue artifact create` and `edit`, and gh 2.107.0's of `gh pr review` too, which
+// uploads an image (an SVG's text among them, up to 10 MiB) or a video (up to 100 MiB) as an asset
+// GitHub serves. It has no short spelling, and `gh api` and `gh workflow run` have none of them.
+// The fallback refuses a call naming one, in its separate or its attached spelling
+// (`--attach=<path>`), before a bare `--` (ghArgv.upload), rather than read a file of that kind and
+// size; `legion gh`, which hands the guard its parse (GhRequest.Sent), refuses it before the guard
+// runs.
 var ghUnreadUploads = map[string]bool{"--attach": true}

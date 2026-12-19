@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `legion gh` reads gh 2.107.0's help, and gh 2.104.0's, as it reads gh 2.98.0's: `gh issue artifact` routes by the repository its issue or artifact URL names, `gh event`'s `--resource` routes by its pull request's URL and is refused on any host but github.com, and `--hash-algorithm` and an artifact's `--body` name no repository.
+    A file `gh issue artifact create` takes as an argument, which it uploads as the artifact's text, is refused, and so is gh 2.107.0's `--attach` on `gh pr review`, as on every other leaf.
+    An option or an argument of a kind the guard has no reading of is refused rather than read as naming nothing.
+    The answer loop's gh tool refuses `--attach` by name.
+time: 2026-12-19T13:29:18Z
+custom:
+    Issue: gh-guard-gh-2107

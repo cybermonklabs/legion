@@ -390,7 +390,8 @@ func (c *ghCommand) addFlag(line string) error {
 // ghSlots reads the arguments of the leaf path's USAGE line after the command's path: each
 // `<name>`, `[…]` or `{…}` group naming arguments is a slot; `[flags]`, an option a usage names
 // (`[--owner | --repo]`, `-s <shell>`) and a `[-- <gitflags>...]` passthrough are not, and the
-// last marks passthrough.
+// last marks passthrough. A group spelled with `...`, or one of whose alternatives names arguments
+// in turn (`{<issue> <artifact-number> | <artifact-url>}`), takes more than one argument.
 func ghSlots(path []string, args string) (slots []ghSlot, passthrough bool) {
 	var groups []string
 	depth, start := 0, -1
@@ -436,7 +437,7 @@ func ghSlots(path []string, args string) (slots []ghSlot, passthrough bool) {
 			if len(names) == 0 {
 				names = strings.Fields(strings.ReplaceAll(inner, "|", " "))
 			}
-			slot := ghSlot{variadic: strings.Contains(group, "...")}
+			slot := ghSlot{variadic: strings.Contains(group, "...") || ghNamesInTurn(inner)}
 			for _, name := range names {
 				kind, known := ghArgKindOf(path, name)
 				slot.args = append(slot.args, ghArg{name: name, kind: kind, known: known})
@@ -447,22 +448,40 @@ func ghSlots(path []string, args string) (slots []ghSlot, passthrough bool) {
 	return slots, passthrough
 }
 
+// ghNamesInTurn says whether one of the alternatives of a group's inner text, split at `|`, names
+// more than one argument in turn: two of its words name one each (`<issue> <artifact-number>`).
+func ghNamesInTurn(inner string) bool {
+	for _, alternative := range strings.Split(inner, "|") {
+		named := 0
+		for _, word := range strings.Fields(alternative) {
+			if strings.Contains(word, "<") {
+				named++
+			}
+		}
+		if named > 1 {
+			return true
+		}
+	}
+	return false
+}
+
 // ghArgKind is what one argument name of gh's usages selects — a repository, another repository a
 // command acts on beside its own, an owner, a URL that may name a repository, a search query, the
 // repository a command creates (OWNER/NAME, or a name alone, which names none), an issue or pull
 // request number, which names none (a pr leaf reads OWNER/REPO#N as a branch of its own
-// repository, and `gh agent-task`, whose view read it as a repository, is refused whole), or
-// nothing ("") — and whether it stands for one or more arguments, as a plural name does with no
-// `...` (`gh issue edit {<numbers> | <urls>}` edits one or more issues).
+// repository, and `gh agent-task`, whose view read it as a repository, is refused whole), a file
+// the command uploads ("upload"), which fromCommand refuses, or nothing ("") — and whether it
+// stands for one or more arguments, as a plural name does with no `...` (`gh issue edit
+// {<numbers> | <urls>}` edits one or more issues).
 type ghArgKind struct {
 	kind string
 	many bool
 }
 
-// ghSlotKinds is the ghArgKind of each argument name gh's usages spell, gh 2.98.0's and 2.65.0's,
-// every command of their references; a leaf's quirk (ghLeafQuirks) may give one of its own names
-// another. A name neither holds is one this cannot read: an argument filling it is refused, never
-// read as naming nothing.
+// ghSlotKinds is the ghArgKind of each argument name gh's usages spell, every command of the
+// references of gh 2.65.0, 2.98.0, 2.104.0 and 2.107.0; a leaf's quirk (ghLeafQuirks) may give one
+// of its own names another. A name neither holds is one this cannot read: an argument filling it
+// is refused, never read as naming nothing.
 var ghSlotKinds = map[string]ghArgKind{
 	"repository":             {kind: "repository"},
 	"destination-repo":       {kind: "second-repository"},
@@ -478,6 +497,15 @@ var ghSlotKinds = map[string]ghArgKind{
 	"number":                 {kind: "number"},
 	"numbers":                {kind: "number", many: true},
 	"pr-number":              {kind: "number"},
+	// `gh issue artifact`'s (gh 2.104.0 and later): its issue by number or by URL, `<issue>` being
+	// either, as its help says, and its artifact by number or by the URL of its page, which names
+	// the artifact's repository (cli/cli v2.107.0 pkg/cmd/issue/artifact/shared/shared.go,
+	// parseArtifactURL).
+	"issue":           {kind: "url"},
+	"issue-number":    {kind: "number"},
+	"issue-url":       {kind: "url"},
+	"artifact-number": {kind: "number"},
+	"artifact-url":    {kind: "url"},
 	// Arguments naming no repository, several of them in one slot.
 	"files": {many: true}, "sources": {many: true},
 	// Arguments naming no repository, one to a slot. A discussion's comment-id may be a node id of
@@ -506,16 +534,18 @@ type ghLeafQuirk struct {
 	slotKinds                                       map[string]ghArgKind
 }
 
-// ghLeafQuirks are gh 2.98.0's and 2.65.0's quirks, by leaf path, read from gh's source: project
-// link and unlink call gh's repository override with -R a plain string, and act on --team when it
-// is given; repo set-default resolves every remote's network before it reads its argument; every
-// pr leaf reads a URL through the pr finder (quirkOf); and repo create's <name> is the repository
-// it creates.
+// ghLeafQuirks are the quirks of gh 2.65.0 through 2.107.0, by leaf path, read from gh's source:
+// project link and unlink call gh's repository override with -R a plain string, and act on --team
+// when it is given; repo set-default resolves every remote's network before it reads its argument;
+// every pr leaf reads a URL through the pr finder (quirkOf); repo create's <name> is the repository
+// it creates; and issue artifact create's <file> is a file whose text it uploads as an artifact's
+// content, which the leak guard does not read.
 var ghLeafQuirks = map[string]ghLeafQuirk{
-	"project link":     {readsGHRepo: true, targetOption: "team"},
-	"project unlink":   {readsGHRepo: true, targetOption: "team"},
-	"repo set-default": {readsAllRemotes: true},
-	"repo create":      {slotKinds: map[string]ghArgKind{"name": {kind: "new-repository"}}},
+	"project link":          {readsGHRepo: true, targetOption: "team"},
+	"project unlink":        {readsGHRepo: true, targetOption: "team"},
+	"repo set-default":      {readsAllRemotes: true},
+	"repo create":           {slotKinds: map[string]ghArgKind{"name": {kind: "new-repository"}}},
+	"issue artifact create": {slotKinds: map[string]ghArgKind{"file": {kind: "upload"}}},
 }
 
 // quirkOf is the leaf path's ghLeafQuirk, every pr leaf reading a URL through gh's pr finder.
@@ -538,20 +568,23 @@ func ghArgKindOf(path []string, name string) (ghArgKind, bool) {
 }
 
 // ghKindRank orders the kinds of a slot's names: the slot is of its most specific name's kind
-// (`[<number> | <url> | <branch>]` is a URL's when the argument is one).
-var ghKindRank = map[string]int{"": 0, "number": 1, "new-repository": 2, "url": 3, "query": 4, "owner": 5, "second-repository": 6, "repository": 7}
+// (`[<number> | <url> | <branch>]` is a URL's when the argument is one), and of an upload's
+// wherever one of its names is a file gh uploads, since any argument filling it may be that file.
+var ghKindRank = map[string]int{"": 0, "number": 1, "new-repository": 2, "url": 3, "query": 4, "owner": 5, "second-repository": 6, "repository": 7, "upload": 8}
 
 // kind is what a slot's argument selects, its most specific name's kind, or the first of its names
-// neither table holds, which makes it a slot this cannot read.
+// that neither table holds or whose kind ghKindRank does not rank, which makes it a slot this
+// cannot read.
 func (s ghSlot) kind() (kind, unknown string) {
 	if len(s.args) == 0 {
 		return "", "an argument with no name"
 	}
 	for _, arg := range s.args {
-		if !arg.known {
+		rank, ranked := ghKindRank[arg.kind.kind]
+		if !arg.known || !ranked {
 			return "", arg.name
 		}
-		if ghKindRank[arg.kind.kind] > ghKindRank[kind] {
+		if rank > ghKindRank[kind] {
 			kind = arg.kind.kind
 		}
 	}
@@ -629,10 +662,10 @@ func (c *ghCommand) readsOwnRepository(n int) bool {
 // command's --org ("org-repositories", a name alone that organization's), an owner, an owner and
 // a name of its own that is no repository ("owner/name": a team, a project), a host, a URL
 // that may name a repository ("url": an issue or pull request by number or URL), or nothing
-// ("nothing"). It holds every such option of gh 2.98.0's and 2.65.0's references: an option whose
-// help mentions one that it does not hold is one this cannot read, refused when it is given. An
-// option that mentions none is no selector: gh reads its value as text (a body, a title), never as
-// a repository to act on.
+// ("nothing"). It holds every such option of the references of gh 2.65.0, 2.98.0, 2.104.0 and
+// 2.107.0: an option whose help mentions one that it does not hold is one this cannot read,
+// refused when it is given. An option that mentions none is no selector: gh reads its value as
+// text (a body, a title), never as a repository to act on.
 var ghOptionKinds = map[string]string{
 	"--repo [HOST/]OWNER/REPO":     "repository",
 	"--repo OWNER/REPO":            "repository",
@@ -653,6 +686,7 @@ var ghOptionKinds = map[string]string{
 	"--target-owner string":        "owner",
 	"--hostname string":            "host",
 	"--url string":                 "url",
+	"--resource string":            "url", // the pull request whose events `gh event` subscribes to; gh sends the token to its URL's host
 	"--add-blocked-by number":      "url",
 	"--add-blocking number":        "url",
 	"--remove-blocked-by number":   "url",
@@ -679,6 +713,8 @@ var ghOptionKinds = map[string]string{
 	"--homepage URL":               "nothing",    // the new repository's home page
 	"--team name":                  "nothing",    // a team of the new repository's organization
 	"repo create --source string":  "nothing",    // a local directory
+	"--hash-algorithm string":      "nothing",    // the git object hash of the repository gh creates, sha1 or sha256
+	"--body string":                "nothing",    // text gh posts, a link artifact's URL among it, never a repository it acts on
 	"--fork-name string":           "nothing",
 	"--remote string":              "nothing",
 	"--description string":         "nothing",

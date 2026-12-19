@@ -36,7 +36,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// helpDir is gh 2.98.0's saved help, beside `legion gh`'s tests (cmd/legion/testdata/gh-help).
+// helpDir is the saved help of the gh the worker image pins, beside `legion gh`'s tests
+// (cmd/legion/testdata/gh-help, whose VERSION names it).
 func helpDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-help"))
@@ -1511,10 +1512,11 @@ func TestACommentRunsWithNoHeadRead(t *testing.T) {
 // a lock reason, a search query and a query word after `--` all begin with a hyphen where the
 // text does, and the tool reads each command's options as pflag does (optionSpecs) rather than
 // every argument. An option of its own — a browser, a file read on the daemon's host, a typed
-// field reading one — is still refused, and so is a `-w` of a command whose own `-w` opens a
-// browser, while `gh run list -w <workflow>`, where gh's own `-w` is --workflow, runs. gh's
-// saved help holds no `pr edit`, `pr merge` or `pr lock`, which the routing would refuse for
-// that alone, so the forms are read here rather than run.
+// field reading one, a file uploaded to GitHub (--attach, gh 2.104.0's and later, on a comment, a
+// review, and a pull request's create and edit), in either spelling — is still refused, and so is
+// a `-w` of a command whose own `-w` opens a browser, while `gh run list -w <workflow>`, where gh's
+// own `-w` is --workflow, runs. gh's saved help holds no `pr edit`, `pr merge` or `pr lock`, which
+// the routing would refuse for that alone, so the forms are read here rather than run.
 func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	for _, argv := range [][]string{
 		{"pr", "create", "-R", "acme/widgets", "--title", "-Fix the leak", "--body", "-worker.Stop() is gone"},
@@ -1556,6 +1558,12 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 		{[]string{"pr", "list", "-R", "acme/widgets", "--web"}, "opens a web browser"},
 		{[]string{"search", "issues", "-w", "repo:acme/widgets"}, "opens a web browser"},
 		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, "reads a field's value from a file"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "--title", "t", "--body", "b", "--attach", "shot.png"}, "uploads the file it names to GitHub"},
+		{[]string{"pr", "edit", "5", "-R", "acme/widgets", "--attach=shot.png#alt"}, "uploads the file it names to GitHub"},
+		{[]string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done.", "--attach", "shot.png"}, "uploads the file it names to GitHub"},
+		{[]string{"issue", "comment", "5", "-R", "acme/widgets", "--body", "Done.", "--attach", "shot.svg"}, "uploads the file it names to GitHub"},
+		{[]string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--attach", "shot.png"}, "uploads the file it names to GitHub"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "--brand-new", "x", "--attach", "shot.png"}, "uploads the file it names to GitHub"},
 		// An option no spec holds is read as every argument is: a later gh's new option never
 		// lets a browser through.
 		{[]string{"pr", "create", "-R", "acme/widgets", "--brand-new", "x", "-w"}, "opens a web browser"},
@@ -1566,9 +1574,8 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	}
 }
 
-// ghReferenceCommand is one command of gh's saved reference
-// (cmd/legion/testdata/gh-help/reference.txt): the options it names, by long name, and the
-// cobra aliases gh runs it under.
+// ghReferenceCommand is one command of a gh release's saved reference: the options it names, by
+// long name, and the cobra aliases gh runs it under.
 type ghReferenceCommand struct {
 	flags   map[string]flagSpec
 	aliases []string
@@ -1576,17 +1583,41 @@ type ghReferenceCommand struct {
 
 // ghReferenceHeading opens a command of the reference, `### gh pr list [flags]`, and
 // ghReferenceFlag is one of its option lines, `  -b, --body text   The comment body text`: the
-// shorthand, the long name, and a placeholder one space after the name where the option takes a
+// shorthand, the long name, the marker `[=true|false]` gh 2.104.0 and later print right after a
+// boolean option's name, and a placeholder one space after the name where the option takes a
 // value, the description two or more spaces after it.
 var (
 	ghReferenceHeading = regexp.MustCompile(`^#+ gh ([a-z0-9][a-z0-9 -]*?)(?: [\[{<].*)?$`)
-	ghReferenceFlag    = regexp.MustCompile(`^ {2,}(?:-([A-Za-z]), )?--([a-z0-9-]+)(?: ([^\s]+))?(?: {2,}|\s*$)`)
+	ghReferenceFlag    = regexp.MustCompile(`^ {2,}(?:-([A-Za-z]), )?--([a-z0-9-]+)(?:\[=true\|false\])?(?: ([^\s]+))?(?: {2,}|\s*$)`)
 )
 
-// ghReferenceCommands reads every command of gh 2.98.0's saved reference.
-func ghReferenceCommands(t *testing.T) map[string]ghReferenceCommand {
+// ghReferences are the saved references of the gh releases whose help `legion gh`'s tests keep,
+// each at its path: the pinned gh's (helpDir), which regenerate-gh-help.sh saves from `gh help
+// reference`, and each release's in its saved walk (cmd/legion/testdata/gh-help-walk), the help of
+// the topic reference, which is the same text.
+func ghReferences(t *testing.T) map[string]string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(helpDir(t), "reference.txt"))
+	references := map[string]string{"the pinned gh": filepath.Join(helpDir(t), "reference.txt")}
+	walks := filepath.Join(filepath.Dir(helpDir(t)), "gh-help-walk")
+	releases, err := os.ReadDir(walks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range releases {
+		if release.IsDir() {
+			references["gh "+release.Name()] = filepath.Join(walks, release.Name(), "reference.txt")
+		}
+	}
+	if len(references) < 3 {
+		t.Fatalf("the saved helps hold the references %q, want the pinned gh's and those of the releases %s holds", slices.Sorted(maps.Keys(references)), walks)
+	}
+	return references
+}
+
+// ghReferenceCommands reads every command of the gh reference saved at path.
+func ghReferenceCommands(t *testing.T, path string) map[string]ghReferenceCommand {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1618,50 +1649,66 @@ func ghReferenceCommands(t *testing.T) map[string]ghReferenceCommand {
 	return commands
 }
 
-// The options the tool reads each allowed command's arguments against are gh's own: every
-// option of gh 2.98.0's reference, with its shorthand and its arity, and nothing besides the
-// inherited --help and -R/--repo the reference leaves out; every cobra alias gh lists is read
-// as the command it runs; and every command the allow list holds has them, so no allowed call
-// falls back to reading its values as options. A gh that adds, drops or re-spells an option
-// fails here when its saved help is updated, rather than silently refusing a body or letting an
-// option through.
+// The options the tool reads each allowed command's arguments against are gh's own, those of the
+// saved gh releases (ghReferences): every option any release's reference names for the command,
+// with that release's shorthand and arity, and none that no release names but the inherited
+// --help and -R/--repo the references leave out (--attach is gh 2.104.0's and later's, and no
+// option of gh 2.98.0); every cobra alias a release lists is read as the command it runs; and
+// every command of a release that the allow list holds has them, so no allowed call falls back to
+// reading its values as options. A gh that adds, drops or re-spells an option fails here when its
+// help is saved, rather than silently refusing a body or letting an option through, and so does
+// one giving an option another shorthand or arity than another release gives it.
 func TestEveryAllowedCommandsOptionsAreGhsOwn(t *testing.T) {
-	reference := ghReferenceCommands(t)
 	inherited := commandSpec{"help": helpFlag, "repo": repoFlag}
 	specs := maps.Clone(optionSpecs)
 	specs["api"] = apiSpec
-	for name, spec := range specs {
-		command, ok := reference[name]
-		if !ok {
-			t.Errorf("the gh tool holds the options of `gh %s`, which gh's reference does not name", name)
-			continue
-		}
-		for option, flag := range command.flags {
-			if read, ok := spec[option]; !ok || read != flag {
-				t.Errorf("the gh tool reads `gh %s`'s --%s as %+v (held: %t); gh's own help names it %+v", name, option, read, ok, flag)
-			}
-		}
-		for option, flag := range spec {
-			if _, ok := command.flags[option]; ok {
+	// named is every option some release's reference names, by the command it names it for.
+	named := map[string]map[string]bool{}
+	references := ghReferences(t)
+	for _, release := range slices.Sorted(maps.Keys(references)) {
+		reference := ghReferenceCommands(t, references[release])
+		for name, spec := range specs {
+			command, ok := reference[name]
+			if !ok {
 				continue
 			}
-			if want, ok := inherited[option]; !ok || want != flag {
-				t.Errorf("the gh tool reads an option --%s (%+v) of `gh %s` gh's own help does not name", option, flag, name)
+			if named[name] == nil {
+				named[name] = map[string]bool{}
+			}
+			for option, flag := range command.flags {
+				named[name][option] = true
+				if read, ok := spec[option]; !ok || read != flag {
+					t.Errorf("the gh tool reads `gh %s`'s --%s as %+v (held: %t); %s's help names it %+v", name, option, read, ok, release, flag)
+				}
+			}
+			for _, alias := range command.aliases {
+				if ghAliases[alias] != name && specs[alias] == nil {
+					t.Errorf("%s runs `gh %s` as `gh %s`, and the gh tool reads it as %q", release, alias, name, ghAliases[alias])
+				}
 			}
 		}
-		for _, alias := range command.aliases {
-			if ghAliases[alias] != name && specs[alias] == nil {
-				t.Errorf("gh runs `gh %s` as `gh %s`, and the gh tool reads it as %q", alias, name, ghAliases[alias])
+		for name := range reference {
+			words := strings.Fields(name)
+			if len(words) != 2 || allowed(words, "") != "" {
+				continue
+			}
+			if spec, _ := specOf(words); spec == nil {
+				t.Errorf("`gh %s` is one of %s's commands the gh tool allows, and the tool holds none of its options, so it reads every argument of such a call as an option", name, release)
 			}
 		}
 	}
-	for name := range reference {
-		words := strings.Fields(name)
-		if len(words) != 2 || allowed(words, "") != "" {
+	for name, spec := range specs {
+		if named[name] == nil {
+			t.Errorf("the gh tool holds the options of `gh %s`, which no saved gh reference names", name)
 			continue
 		}
-		if spec, _ := specOf(words); spec == nil {
-			t.Errorf("`gh %s` is one of the gh tool's commands and the tool holds none of its options, so it reads every argument of such a call as an option", name)
+		for option, flag := range spec {
+			if named[name][option] {
+				continue
+			}
+			if want, ok := inherited[option]; !ok || want != flag {
+				t.Errorf("the gh tool reads an option --%s (%+v) of `gh %s` no saved gh's help names", option, flag, name)
+			}
 		}
 	}
 	for alias, name := range ghAliases {

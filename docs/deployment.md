@@ -299,7 +299,8 @@ command whose last `--help` is true, and `gh --version` and `gh -h`, each alone,
 command it cannot read for certain (an option the leaf's
 help does not list or names a repository with in a way it does not know, a subcommand gh does not
 know, a first word gh's own help does not list, anything before the command but `-R` and
-`--help`, an argument the leaf's usage has no place for or names in a way it does not know, a
+`--help`, an argument the leaf's usage has no place for or names in a way it does not know, an
+option or an argument of a kind its tables give and its reader has no reading of, a
 search qualifier gh or GitHub could read otherwise, a gh alias or an extension, run or named as
 `gh help`'s target, whose help it never reads since reading it runs them, `gh copilot` and `gh
 extension exec`), one whose repositories route to two directories (two owners' repositories, an
@@ -338,7 +339,9 @@ an editor unless a file is named; `gh agent-task`, which sends the token to the 
 GitHub names; `gh auth login`, `logout`, `refresh` and `switch`, which write the gh directory the
 daemon alone writes; `gh auth setup-git`, which writes git's global configuration, a file the git
 `legion gh` runs never reads; `--recurse-submodules` on any command (`gh pr checkout`'s), which
-runs `git submodule update`, whose fetch reads each submodule's own configuration; and any git
+runs `git submodule update`, whose fetch reads each submodule's own configuration; `--attach` on
+any command, and a file `gh issue artifact create` takes as an argument, each of which gh uploads
+to GitHub unread by the leak guard; and any git
 flag `gh repo clone`, `gh repo fork` or `gh gist clone` would hand git clone after `--` but a
 directory and these, spelled exactly: `--quiet`/`-q`, `--verbose`/`-v`, `--progress`,
 `--no-progress`, `--depth`, `--shallow-since`, `--shallow-exclude`, `--single-branch`,
