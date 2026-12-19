@@ -630,8 +630,10 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
+	probeSlowEventUpdates(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
+	probeGaps(t, relay, database.Pool)
 	for range 20 {
 		_, cancelFirst, _ := subscribeRelay(t, relay)
 		cancelled := make(chan struct{})
@@ -926,8 +928,10 @@ func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake 
 func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
+	probeSlowEventUpdates(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
+	probeGaps(t, relay, database.Pool)
 	var hold atomic.Bool
 	held, release := make(chan struct{}), make(chan struct{})
 	releaseHeld := sync.OnceFunc(func() { close(release) })
