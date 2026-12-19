@@ -9,8 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -66,7 +68,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
 			}
 			for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
-				if got, want := dir(working, repo), filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)); got != want {
+				taskRoot := tc.want
+				if strings.HasPrefix(taskRoot, "/vws/") {
+					taskRoot = pod
+				}
+				if got, want := dir(working, repo), filepath.Join(filepath.Dir(taskRoot), strings.ToLower(working)); got != want {
 					t.Fatalf("the engine's workspace of the working copy %s = %q, want %q beside the issue's %q", working, got, want, tc.want)
 				}
 			}
@@ -97,10 +103,52 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo); got != sameWorkspace {
 				t.Fatalf("the task sent to an existing workspace = %q, want %q", got, sameWorkspace)
 			}
-			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
+			taskRoot := tc.want
+			if strings.HasPrefix(taskRoot, "/vws/") {
+				taskRoot = pod
+			}
+			wantTaskB := filepath.Join(filepath.Dir(taskRoot), "legion-208.b")
 			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
 			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo); got != taskB {
 				t.Fatalf("a task naming a task's working copy sent to its own workspace = %q, want %q", got, taskB)
+			}
+		})
+	}
+}
+
+func TestLiveTaskUsesKeptPodWorkspace(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("sjawhar/legion")
+	for _, tc := range []struct {
+		name               string
+		configured, actual bool
+		want               string
+	}{
+		{"kept checkout", true, false, "/legion/workspaces/sjawhar/legion/legion-208"},
+		{"kept virtual", false, true, "/vws/workspaces/sjawhar/legion/legion-208"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := &config.VirtualConfig{Issues: []string{"LEGION-208"}}
+			if !tc.configured {
+				block = nil
+			}
+			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: block}}}}
+			w := &workflowRuntime{
+				engine:             workflow.New(nil, engineConfig(cfg, "", nil), quietLogger()),
+				virtualWorkspaceOf: func(runtime.Locator) (bool, error) { return tc.actual, nil },
+			}
+			c := supervise.Claim{Issue: "LEGION-208", WorkingRepository: &repo, Locator: &runtime.Locator{Sandbox: &runtime.SandboxLocator{}}}
+			text := "Working copy: branch legion/LEGION-208, directory /old.\nContinue."
+			got, _, err := w.workingCopy(t.Context(), c, supervise.Delivery{Task: text})
+			want := "Working copy: branch legion/LEGION-208, directory " + tc.want + ".\nContinue."
+			if err != nil || got != want {
+				t.Fatalf("task = %q, %v; want %q", got, err, want)
+			}
+			task := "Working copy: branch legion/LEGION-208.b, directory /old.\nContinue."
+			got, _, err = w.workingCopy(t.Context(), c, supervise.Delivery{Task: task})
+			want = "Working copy: branch legion/LEGION-208.b, directory /legion/workspaces/sjawhar/legion/legion-208.b.\nContinue."
+			if err != nil || got != want {
+				t.Fatalf("task-copy text = %q, %v; want %q", got, err, want)
 			}
 		})
 	}

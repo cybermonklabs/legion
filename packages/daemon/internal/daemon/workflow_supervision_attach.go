@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -108,6 +109,11 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
 // zero deployment.
 func (w *workflowRuntime) attach(supervision *supervision) {
+	if pods, ok := supervision.runtime.(interface {
+		VirtualWorkspaceOf(runtime.Locator) (bool, error)
+	}); ok {
+		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
+	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),

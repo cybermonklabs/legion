@@ -932,6 +932,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		InitContainers:    l.kind.initContainers(r, l),
 		Containers:        []corev1.Container{r.launcherContainer(l, providersMounts)},
 	}
+	if l.virtual != nil {
+		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -953,6 +956,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
+		labels["theorem.dev/metadata"] = "denied"
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256

@@ -315,6 +315,8 @@ type RoleInitConfig struct {
 	// namespace of its own (roleNamespaceAttr), keeps the container's /proc, and puts its home
 	// layer on a memory filesystem of its own (privateHome). Unset, role-init is a gVisor pod's.
 	MicroVM bool `json:"microVM"`
+	// VirtualPod comes from the launcher's pod workspace, not the role's working directory.
+	VirtualPod bool `json:"virtualPod"`
 	// Stdout and Stderr are the launcher's own, which the shim inherits, so one container's log
 	// carries every role's output behind its own prefix.
 	Stdout io.Writer `json:"-"`
@@ -582,6 +584,9 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
+	}
+	if cfg.VirtualPod {
+		argv = append(argv, "--virtual-pod")
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

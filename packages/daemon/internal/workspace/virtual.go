@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -37,16 +38,34 @@ import (
 //     workspace runs none of.
 //
 // A sidecar that is not READY, a branch with no one fork point, and a mount vwsd refuses each give
-// the pod a checkout instead (R2.6): it logs `virtual workspace unavailable (<reason>); checking
+// the pod a checkout instead: it logs `virtual workspace unavailable (<reason>); checking
 // out`, runs Provision at the issue volume's workspace (Location), makes the virtual workspace's
 // path a symlink to that checkout, and logs `virtual-miss reason=<reason>`, so the pod counts as a
 // miss. A clone this provision made is taken away first, so the checkout's own fill makes the
 // clone a checkout needs. request.Source must be the issue pod's (ForIssuePod) with a repository
-// cache, which answers K9 and which vwsd reads from.
+// cache, which answers independence queries and serves vwsd.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
 		return Workspace{}, err
+	}
+	if target, err := os.Readlink(workspace.Dir); err == nil {
+		checkout, err := Location(request.StateDir, request.Repo, request.Issue)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if target != checkout.Dir {
+			return Workspace{}, fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", workspace.Dir, target, checkout.Dir)
+		}
+		return Provision(ctx, run, request)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		info, statErr := os.Lstat(workspace.Dir)
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			return Workspace{}, statErr
+		}
+		if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return Workspace{}, err
+		}
 	}
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return Workspace{}, err
@@ -182,21 +201,63 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil || len(commit) != 20 {
 		return "", fmt.Errorf("the fork point %q is no 40-hex commit id", fork)
 	}
-	if _, err := vws.Mount(ctx, &vwsv1.MountRequest{
+	_, err = vws.Mount(ctx, &vwsv1.MountRequest{
 		WorkspacePath: workspace.Dir, Repo: request.Repo.String(), CommitId: commit, Listing: cmp.Or(request.Listing, vwsv1.Listing_WHOLE),
 		Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid()), Workspace: filepath.Base(workspace.Dir),
-	}); err != nil {
-		if fresh {
-			if removed := rolefile.RemoveTree(workspace.Clone); removed != nil {
-				return "", fmt.Errorf("%w; remove the virtual workspace's clone before the checkout: %v", err, removed)
+	})
+	if err != nil {
+		var reply *vwsclient.Error
+		if errors.As(err, &reply) && reply.Code == vwsv1.Error_BUSY {
+			status, statusErr := vws.Status(ctx)
+			if statusErr != nil {
+				return "", statusErr
+			}
+			for _, mounted := range status.GetMounts() {
+				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == 20 {
+					fork = hex.EncodeToString(mounted.GetCommitId())
+					err = nil
+					break
+				}
 			}
 		}
-		return err.Error(), nil
+		if err != nil {
+			if fresh {
+				if removed := rolefile.RemoveTree(workspace.Clone); removed != nil {
+					return "", fmt.Errorf("%w; remove the virtual workspace's clone before the checkout: %v", err, removed)
+				}
+			}
+			return err.Error(), nil
+		}
 	}
 
 	steps.Begin("workspace-registration")
-	if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+	if _, err := os.Lstat(filepath.Join(workspace.Dir, ".jj")); errors.Is(err, fs.ErrNotExist) {
+		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+			return "", err
+		}
+	} else if err != nil {
 		return "", err
+	} else if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
+		return "", err
+	} else {
+		_, recorded, err := Created(workspace.Dir)
+		if err != nil {
+			return "", err
+		}
+		if !recorded {
+			if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
+				return "", err
+			}
+		}
+		rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
+		if err != nil {
+			return "", err
+		}
+		if !rows.local.present && !rows.local.conflict && !rows.origin.present && !rows.origin.conflict {
+			if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"}); err != nil {
+				return "", err
+			}
+		}
 	}
 
 	steps.Begin("configuration")
@@ -239,7 +300,7 @@ func virtualClone(ctx context.Context, run Runner, clone string, log func(string
 	return staging, true, nil
 }
 
-// checkOutInstead is R2.6's fallback: the checkout at the issue volume's workspace (Provision), and
+// checkOutInstead uses the checkout at the issue volume's workspace (Provision), and
 // the virtual workspace's path, virtual, a symlink to it, each logged with reason on one line.
 func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, reason string) (Workspace, error) {
 	reason = strings.Join(strings.Fields(reason), " ")

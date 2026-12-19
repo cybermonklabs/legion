@@ -106,6 +106,7 @@ go_test(
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
         "verified_history_test.go",
+        "virtual_gitworktree_test.go",
         "virtual_test.go",
         "work_test.go",
         "workspace_test.go",

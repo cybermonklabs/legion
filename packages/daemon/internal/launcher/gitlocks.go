@@ -182,15 +182,9 @@ type gitLockSweep struct {
 	fromWorkDir bool
 
 	mu sync.Mutex
-	// ws is the workspace the sweep walks and the shared clone it belongs to, derived once
-	// (workspace.WorkspaceOf) by whoever gave the sweep its workspace, and read by every pass
-	// after. It is derived from the workspace's own path through the runtime's layout, and the
-	// two files jj resolves a git directory through — the workspace's .jj/repo and the
-	// repository's store/git_target — are not read at all: every role of the pod can write
-	// them, and an absolute path in either is taken as it stands, so a sweep that read them
-	// would walk and remove under whatever directory the last writer named, under another
-	// role's entry of /roles, which role-init hides from the role, as readily as under the
-	// clone's own.
+	// ws is derived from the workspace's layout and guarded before each sweep. For a virtual
+	// workspace, its jj pointers must resolve to that layout's clone; they never choose the
+	// directory to sweep.
 	//
 	// The first pass's rule and this derivation rest on two different properties, and a roles
 	// container that restarts on the pod's own disk keeps only one of them. The pod's restart
@@ -202,11 +196,8 @@ type gitLockSweep struct {
 	// lock no process holds whatever its age, and the launcher's own first pass runs before it
 	// serves anything (newGitLockSweep, serve).
 	//
-	// "What the pod's provisioning wrote is what is read" does not survive it: a role of the
-	// container before the restart could have written store/git_target, and the new launcher
-	// reading it would take a role's file for the provisioning's and send its first pass, which
-	// removes at any age, wherever that file points. That is why the clone is derived from the
-	// layout rather than read from the workspace's files.
+	// A role can rewrite the jj pointers before a launcher restart. The layout still determines
+	// the clone, and a pointer naming another clone is refused.
 	//
 	// What the derivation settles is the text of a path, which no role can write. The
 	// directories that text names are another matter: they are on the issue's volume, mounted

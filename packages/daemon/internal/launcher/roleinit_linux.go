@@ -122,6 +122,11 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := roleWorkspace(stop); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
+	if cfg.VirtualPod {
+		if err := verifyAdminSocketCover(); err != nil {
+			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
+		}
+	}
 	if err := runRoleShim(stop, cfg, exits); err != nil {
 		return endFailedSetup(cfg, err)
 	}
@@ -231,7 +236,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
 	}
-	if err := hideAdminSocket(); err != nil {
+	if err := hideAdminSocket(cfg.VirtualPod); err != nil {
 		return err
 	}
 	// A generation that failed midway left its stage's empty stand-ins behind, whose mounts went
@@ -1258,20 +1263,50 @@ func privateMounts() error {
 }
 
 // hideAdminSocket puts an empty read-only filesystem over vwsAdminDir, the directory vwsd serves
-// its admin socket in, in the namespace of a role whose LEGION_WORKSPACE is a virtual-mode pod's
-// (inVirtualRoot). Every process of the pod runs as the one uid, so vwsd can tell no role from
+// its admin socket in, in the namespace of each role of a virtual pod. Every process of the pod
+// runs as the one uid, so vwsd can tell no role from
 // workspace-init or the launcher by its peer, and the socket's unmount and move_base would take the
 // workspace from under every role. The cover is over the directory, not the socket: vwsd makes only
 // the socket again when it restarts, and a mount over the socket file would go with the file. The
 // role still reaches record.sock beside it. A directory that is not there is a refusal, as for any
 // path a role's namespace must cover: vwsd makes it before workspace-init runs, and never removes
 // it.
-func hideAdminSocket() error {
-	if _, virtual := inVirtualRoot(os.Getenv("LEGION_WORKSPACE")); !virtual {
+func hideAdminSocket(virtualPod bool) error {
+	if !virtualPod {
 		return nil
+	}
+	info, err := os.Lstat(vwsAdminDir)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("hide vwsd's admin socket: %s is not a directory: %v", vwsAdminDir, err)
 	}
 	if err := unix.Mount("tmpfs", vwsAdminDir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555"); err != nil {
 		return fmt.Errorf("hide vwsd's admin socket from the role: cover %s: %w", vwsAdminDir, err)
+	}
+	return verifyAdminSocketCover()
+}
+
+func verifyAdminSocketCover() error {
+	var cover, parent unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, vwsAdminDir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &cover); err != nil {
+		return fmt.Errorf("inspect admin socket cover: %w", err)
+	}
+	if err := unix.Statx(unix.AT_FDCWD, filepath.Dir(vwsAdminDir), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &parent); err != nil {
+		return fmt.Errorf("inspect admin socket cover parent: %w", err)
+	}
+	if cover.Mask&unix.STATX_MNT_ID == 0 || parent.Mask&unix.STATX_MNT_ID == 0 || cover.Mnt_id == parent.Mnt_id {
+		return fmt.Errorf("admin socket cover at %s is not a separate mount", vwsAdminDir)
+	}
+	var stat unix.Statfs_t
+	if err := unix.Statfs(vwsAdminDir, &stat); err != nil {
+		return fmt.Errorf("verify admin socket cover: %w", err)
+	}
+	const flags = unix.ST_RDONLY | unix.ST_NOSUID | unix.ST_NODEV | unix.ST_NOEXEC
+	if stat.Type != unix.TMPFS_MAGIC || stat.Flags&flags != flags {
+		return fmt.Errorf("admin socket cover at %s is not a restricted tmpfs", vwsAdminDir)
+	}
+	entries, err := os.ReadDir(vwsAdminDir)
+	if err != nil || len(entries) != 0 {
+		return fmt.Errorf("admin socket cover at %s is not empty: %v", vwsAdminDir, err)
 	}
 	return nil
 }

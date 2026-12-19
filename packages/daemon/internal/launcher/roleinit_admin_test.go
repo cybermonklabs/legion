@@ -32,18 +32,31 @@ func TestRoleCannotReachAdminSocket(t *testing.T) {
 	report, output := microVMStageReport(t, microVMPlan{Case: "admin"})
 	for _, want := range []struct{ key, value, why string }{
 		{"stage admin", "reached", "control: the launcher reaches admin.sock"},
+		{"stage unmasked", "refused", "the verifier refuses a reachable unmasked admin socket"},
 		{"agent-a admin", "ENOENT", "a role of a virtual-mode pod finds no admin.sock: an empty directory hides it"},
 		{"agent-a record", "reached", "the role still reaches record.sock, which jj's vws working copy reads"},
 		{"agent-a admin-uncover", "refused", "the role cannot take away what hides admin.sock from a namespace of its own"},
 		{"stage admin-after-restart", "reached", "control: the launcher reaches the admin.sock vwsd made again"},
 		{"agent-a admin-after-restart", "ENOENT", "the role still finds no admin.sock once vwsd has made it again in the same directory"},
 		{"agent-a record-after-restart", "reached", "the role still reaches record.sock after the restart"},
+		{"agent-task admin", "ENOENT", "a task checkout in a virtual pod cannot reach the admin socket"},
+		{"agent-task record", "reached", "the task still reaches the record socket"},
 		{"stage-a status", "0", "role A's role-init reports its agent's exit"},
 		{"agent-b admin", "reached", "control: a role whose workspace is no virtual one reaches admin.sock through the same agent"},
 		{"stage-b status", "0", "role B's role-init reports its agent's exit"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
+		}
+	}
+	for _, key := range []string{"agent-unsafe-issue admin", "agent-unsafe-task admin"} {
+		if _, ok := report[key]; ok {
+			t.Errorf("%s was reported: the role started without an admin cover\n%s", key, output)
+		}
+	}
+	for _, key := range []string{"stage-unsafe-issue role-init", "stage-unsafe-task role-init"} {
+		if got := report[key]; got != "exit status 71" {
+			t.Errorf("%s = %q, want a role setup failure\n%s", key, got, output)
 		}
 	}
 }
@@ -74,25 +87,36 @@ func (s *microVMStage) admin() error {
 	}
 	defer stopRecord()
 	fmt.Printf("stage admin=%s\n", dialed(adminSocket))
+	previousAdminDir := vwsAdminDir
+	vwsAdminDir = admin
+	if err := verifyAdminSocketCover(); err == nil {
+		fmt.Println("stage unmasked=accepted")
+	} else {
+		fmt.Println("stage unmasked=refused")
+	}
+	vwsAdminDir = previousAdminDir
 	paths, err := json.Marshal(roleInitVirtualPaths{Root: workspaces, Admin: admin})
 	if err != nil {
 		return err
 	}
-	start := func(role, workspace string, agent microVMAgentPlan) (*stagedGeneration, error) {
-		agent.Case, agent.Label, agent.Role, agent.Cover, agent.Run, agent.Deadline = "admin", "agent-"+role, role, s.cover, run, s.plan.Deadline
+	start := func(role, workspace string, agent microVMAgentPlan, virtualPod bool) (*stagedGeneration, error) {
+		agent.Case, agent.Role, agent.Cover, agent.Run, agent.Deadline = "admin", role, s.cover, run, s.plan.Deadline
+		if agent.Label == "" {
+			agent.Label = "agent-" + role
+		}
 		body, err := json.Marshal(agent)
 		if err != nil {
 			return nil, err
 		}
-		process, err := s.startShim(role, 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(paths)})
+		process, err := s.startShimInPod(role, 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
+			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(paths)}, virtualPod)
 		if err != nil {
 			return nil, err
 		}
 		return running("stage-"+role, process), nil
 	}
 
-	roleA, err := start("a", virtual, microVMAgentPlan{Control: control})
+	roleA, err := start("a", virtual, microVMAgentPlan{Control: control}, true)
 	if err != nil {
 		return err
 	}
@@ -123,12 +147,32 @@ func (s *microVMStage) admin() error {
 	}
 	roleA.finish()
 	finished = true
+	task, err := start("b", checkout, microVMAgentPlan{Label: "agent-task"}, true)
+	if err != nil {
+		return err
+	}
+	task.finish()
 
-	roleB, err := start("b", checkout, microVMAgentPlan{})
+	roleB, err := start("b", checkout, microVMAgentPlan{}, false)
 	if err != nil {
 		return err
 	}
 	roleB.finish()
+	stopAdmin()
+	if err := os.Rename(admin, admin+"-unavailable"); err != nil {
+		return err
+	}
+	for _, tc := range []struct{ role, dir, label string }{
+		{"a", virtual, "unsafe-issue"},
+		{"b", checkout, "unsafe-task"},
+	} {
+		role, err := start(tc.role, tc.dir, microVMAgentPlan{Label: "agent-" + tc.label}, true)
+		if err != nil {
+			return err
+		}
+		role.who = "stage-" + tc.label
+		role.finish()
+	}
 	return nil
 }
 

@@ -184,7 +184,7 @@ type provisionMode struct {
 }
 
 // check refuses a --listing that is neither whole nor lazy, a --listing without --virtual, and a
-// --virtual with no repository cache, which K9 and vwsd read from.
+// --virtual with no repository cache, which provisioning and vwsd read from.
 func (m provisionMode) check(inputs provisionInput) error {
 	switch {
 	case m.listing != "" && m.listing != "whole" && m.listing != "lazy":

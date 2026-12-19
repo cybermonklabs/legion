@@ -1474,7 +1474,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			MicroVM: m.cfg.MicroVM,
+			MicroVM: m.cfg.MicroVM, VirtualPod: m.cfg.Workspace != "",
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err

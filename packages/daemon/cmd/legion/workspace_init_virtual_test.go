@@ -15,7 +15,7 @@ import (
 // `provision --virtual` asks vwsd for its state on the step clock (step vws-status); a sidecar
 // that answers UNAVAILABLE gets the checkout at the issue volume's workspace, the virtual
 // workspace's path a symlink to it, and the miss logged by the sidecar's reason, so the pod starts
-// (R2.6). The control is the same volume provisioned without --virtual, which asks vwsd nothing
+// as a fallback. The control is the same volume provisioned without --virtual, which asks vwsd nothing
 // and makes no virtual path.
 func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) {
 	t.Parallel()

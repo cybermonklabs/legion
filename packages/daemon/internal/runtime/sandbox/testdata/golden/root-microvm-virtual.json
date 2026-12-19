@@ -28,7 +28,8 @@
           "legion.dev/project": "legion",
           "legion.dev/sandbox": "microvm",
           "legion.dev/tree": "LEGION-208",
-          "legion.dev/workspace": "virtual"
+          "legion.dev/workspace": "virtual",
+          "theorem.dev/metadata": "denied"
         }
       },
       "spec": {
@@ -435,7 +436,10 @@
           "fsGroupChangePolicy": "OnRootMismatch",
           "runAsGroup": 1000,
           "runAsNonRoot": true,
-          "runAsUser": 1000
+          "runAsUser": 1000,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
         },
         "terminationGracePeriodSeconds": 30,
         "tolerations": [

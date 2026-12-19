@@ -514,12 +514,8 @@ func workspaceName(branch string) (string, error) {
 	return name, nil
 }
 
-// TaskDir is the directory of the working copy of the task whose branch is branch, derived from
-// the directory of its issue's own working copy, issueWorkspace (a role's LEGION_WORKSPACE), and
-// the branch, never from a path anyone sends: issueWorkspace itself for "" and for the issue's own
-// branch, and the directory beside it that Location names for the task (workspaceName) otherwise.
-// issueWorkspace must be a working copy Location names, and branch one of its issue's: a branch of
-// another issue is refused.
+// TaskDir returns the issue workspace for its own branch, and the task's checkout on the issue
+// disk for a task branch. A branch of another issue is refused.
 func TaskDir(issueWorkspace, branch string) (string, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
@@ -535,9 +531,8 @@ func TaskDir(issueWorkspace, branch string) (string, error) {
 	return task.Dir, nil
 }
 
-// taskLocation is the working copy Location (LocationIn for a virtual workspace) names for the task
-// whose branch is branch, of the issue whose own working copy is issue: of the same clone, in the
-// same directory of workspaces.
+// taskLocation places task copies on the issue volume, while the issue's own branch keeps its
+// current workspace.
 // locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
 // compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
 func taskLocation(issue Workspace, branch string) (Workspace, error) {
@@ -549,20 +544,19 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	if strings.ToLower(key) != filepath.Base(issue.Dir) {
 		return Workspace{}, fmt.Errorf("branch %s is of issue %s, not of the issue whose working copy is %s", branch, key, issue.Dir)
 	}
-	located, err := LocationIn(filepath.Dir(filepath.Dir(filepath.Dir(issue.Dir))), stateDirOf(issue.Clone), issue.Repo, name)
+	if strings.EqualFold(name, filepath.Base(issue.Dir)) {
+		return issue, nil
+	}
+	located, err := Location(stateDirOf(issue.Clone), issue.Repo, name)
 	if err != nil {
 		return Workspace{}, err
 	}
-	located.TaskCopy = located.Dir != issue.Dir
+	located.TaskCopy = true
 	return located, nil
 }
 
-// TaskLocation is the working copy of the task whose branch is branch beside issue, the working
-// copy Location names for its issue (taskLocation): what the removal of the working copy of a task
-// a later version of the plan removed hands Remove (the daemon's removeTaskCopy). It reads no
-// file. issue must be a working copy Location names, and branch a task's own branch of its issue:
-// a branch of another issue is refused, and so is the issue's own, whose working copy is issue
-// itself, which only its issue's removal takes.
+// TaskLocation returns a task branch's checkout on the issue disk. It refuses the issue branch and
+// branches of another issue.
 func TaskLocation(issue Workspace, branch string) (Workspace, error) {
 	if !located(issue) {
 		return Workspace{}, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)

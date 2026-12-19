@@ -80,7 +80,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	return addWorkspace(ctx, run, workspace, log, nil)
 }
 
-// virtualCopy is what addWorkspace's `jj workspace add` takes for jj's vws working copy (K6): the
+// virtualCopy is what addWorkspace's `jj workspace add` takes for jj's vws working copy: the
 // fork point vwsd mounted as the workspace's lower layer, the record socket jj reads the overlay's
 // changes from, and the environment the add runs in, the one-shot credential's, through which
 // jj's git fetches a blob the shallow, blob-less clone lacks.
@@ -90,7 +90,7 @@ type virtualCopy struct {
 }
 
 // addWorkspace is createWorkspace, with virtual, when set, making the workspace jj's vws working
-// copy of the directory vwsd mounted: its add names K6's flags and --no-colocate, so it writes only
+// copy of the directory vwsd mounted: its add names the vws flags and --no-colocate, so it writes only
 // diff(base, revision) and leaves no git worktree entry; and no checkout marker is written, since
 // that add is the whole checkout.
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {

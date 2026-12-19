@@ -111,8 +111,8 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 // default branch's head where there is no branch).
 //
 // Otherwise P is the parents that the branch's own commits (scratch, shallowHistory) name and that
-// are not among them. One parent is F. Several are asked of the repository cache (K9,
-// independentHeads): the shallow boundary stops at the newest commit with a parent on the default
+// are not among them. One parent is F. Several are asked of the repository cache
+// (independentHeads): the shallow boundary stops at the newest commit with a parent on the default
 // branch, so P holds that commit's other parents, the branch's, as well, which the cache, holding
 // the default branch alone, answers it does not hold; each is taken out and the rest asked again.
 // One head is F, and more than one is no fork point: `fork point not unique`.
@@ -228,7 +228,7 @@ func (e *uncachedCommit) Error() string {
 	return "the repository cache holds no commit " + e.commit
 }
 
-// independentHeads is K9, the repository cache's POST /v1/independent: of commits, those no other
+// independentHeads asks the repository cache's POST /v1/independent: of commits, those no other
 // of them reaches (`git merge-base --independent` over the cache's default branch). A 404 naming
 // one of commits is an *uncachedCommit. An answer that refuses the token, names another repository
 // (CacheRepositoryHeader) or names a head that is not one of commits is refused.

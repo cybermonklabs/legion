@@ -44,6 +44,17 @@ func TestVirtualPodShape(t *testing.T) {
 		t.Errorf("the template's %s label = %q, want virtual", labelWorkspace, got)
 	}
 	pod := template.Spec
+	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
+		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
+	}
+	if pod.SecurityContext == nil || pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("virtual pod security context = %+v, want RuntimeDefault seccomp", pod.SecurityContext)
+	}
+	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
+		if container.SecurityContext != nil && container.SecurityContext.SeccompProfile != nil && container.SecurityContext.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
+			t.Errorf("container %s disables seccomp", container.Name)
+		}
+	}
 	if len(pod.InitContainers) != 2 || pod.InitContainers[0].Name != "vws" || pod.InitContainers[1].Name != initContainer {
 		t.Fatalf("the init containers are %v, want vws then %s", containerNames(pod.InitContainers), initContainer)
 	}
@@ -219,6 +230,9 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			if got := startEnv(lastStart(t, g, otherToken))["LEGION_WORKSPACE"]; got != tc.kept {
 				t.Errorf("the reviewer in the kept pod is told LEGION_WORKSPACE %q, want %s", got, tc.kept)
 			}
+			if actual, err := r2.VirtualWorkspaceOf(reviewerLoc); err != nil || actual != (tc.before != nil) {
+				t.Errorf("kept pod virtual = %t, %v; want %t", actual, err, tc.before != nil)
+			}
 			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: otherToken, Locator: &reviewerLoc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
@@ -232,6 +246,12 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			}
 			if got := startEnv(lastStart(t, g, otherToken))["LEGION_WORKSPACE"]; got != tc.next {
 				t.Errorf("the reviewer in the issue's next pod is told LEGION_WORKSPACE %q, want %s", got, tc.next)
+			}
+			if actual, err := r2.VirtualWorkspaceOf(next); err != nil || actual != (tc.after != nil) {
+				t.Errorf("next pod virtual = %t, %v; want %t", actual, err, tc.after != nil)
+			}
+			if _, err := r2.VirtualWorkspaceOf(reviewerLoc); err == nil {
+				t.Error("a locator for the replaced pod was accepted")
 			}
 		})
 	}

@@ -26,10 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// A workspace under VirtualRoot is the one LocationIn puts there for the clone on VirtualStateDir,
-// and its task copies and retired review clones are where they are for that clone: beside it under
-// VirtualRoot, and under VirtualStateDir. The control is the same issue's workspace on the issue
-// volume, which keeps the layout Location gives it.
+// Task copies of a virtual issue use the issue volume, as checkout tasks do.
 func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")
@@ -63,9 +60,18 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 			t.Errorf("ReviewRootOf(%s) = %q, %v; want /legion/reviews", want.Dir, review, err)
 		}
 	}
-	task, err := TaskDir(virtual.Dir, "legion/WIDGETS-42.lemma-a")
-	if err != nil || task != "/vws/workspaces/acme/widgets/widgets-42.lemma-a" {
-		t.Errorf("TaskDir of the virtual workspace = %q, %v; want its sibling under VirtualRoot", task, err)
+	for _, issueDir := range []string{virtual.Dir, checkout.Dir} {
+		task, err := TaskDir(issueDir, "legion/WIDGETS-42.lemma-a")
+		if err != nil || task != "/legion/workspaces/acme/widgets/widgets-42.lemma-a" {
+			t.Errorf("TaskDir(%s) = %q, %v; want the task on the issue disk", issueDir, task, err)
+		}
+		if strings.HasPrefix(task, VirtualRoot+string(filepath.Separator)) {
+			t.Errorf("task path %q is under the virtual mount root", task)
+		}
+	}
+	own, err := TaskDir(virtual.Dir, "legion/WIDGETS-42")
+	if err != nil || own != virtual.Dir {
+		t.Errorf("TaskDir for the issue branch = %q, %v; want %q", own, err, virtual.Dir)
 	}
 	if _, err := locationOf("/vws/workspaces/acme/widgets"); err == nil {
 		t.Error("locationOf took a directory above the virtual layout's workspaces")
@@ -74,7 +80,7 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 
 // virtualRig is a virtual provision of WIDGETS-42 of acme/widgets: a bare remote that stands in
 // for GitHub and a git clone of it to make history in (history), a stand-in repository cache that
-// answers K9 from the remote's default branch alone and streams it for a fallback's checkout
+// answers independence queries from the remote's default branch alone and streams a fallback checkout
 // (virtualCache), a stand-in vwsd (vwstest), and a runner that acts out jj's vws working copy
 // (k6Runner). Its virtual root, state directory and vwsd run directory are the test's own.
 type virtualRig struct {
@@ -178,6 +184,93 @@ func (r *virtualRig) onlyMount() *vwsv1.MountRequest {
 	return mounts[0]
 }
 
+func TestReviewProbeRerunInTheSamePod(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRig(t)
+	first := r.provision()
+	mount := r.onlyMount()
+	r.mu.Lock()
+	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
+	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+		State:  vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
+	}}})
+	r.mu.Unlock()
+	second := r.provision()
+	if second.Dir != first.Dir {
+		t.Fatalf("retry returned %q, want mounted workspace %q", second.Dir, first.Dir)
+	}
+}
+
+func TestVirtualRetryAfterFallback(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRig(t)
+	r.status = vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "fuse unavailable")
+	first := r.provision()
+	second := r.provision()
+	if second.Dir != first.Dir {
+		t.Fatalf("fallback retry returned %q, want checkout %q", second.Dir, first.Dir)
+	}
+	if target, err := os.Readlink(r.virtualDir()); err != nil || target != first.Dir {
+		t.Fatalf("fallback symlink = %q, %v; want %q", target, err, first.Dir)
+	}
+}
+
+func TestVirtualRetryAfterRegistrationFailure(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRig(t)
+	request := r.request
+	request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	runner := &failVirtualAddOnce{Runner: r.run}
+	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+	if err == nil || !strings.Contains(err.Error(), "registration interrupted") {
+		t.Fatalf("first provision = %v, want registration failure", err)
+	}
+	mount := r.onlyMount()
+	r.mu.Lock()
+	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
+	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+		State:  vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
+	}}})
+	r.mu.Unlock()
+	working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+	if err != nil || working.Dir != r.virtualDir() {
+		t.Fatalf("retry = %+v, %v, want registered virtual workspace", working, err)
+	}
+	if _, err := os.Stat(filepath.Join(working.Dir, ".jj")); err != nil {
+		t.Fatalf("retry did not register the workspace: %v", err)
+	}
+}
+
+func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRig(t)
+	request := r.request
+	request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	runner := &failVirtualBookmarkOnce{Runner: r.run, dir: r.virtualDir()}
+	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+	if err == nil || !strings.Contains(err.Error(), "bookmark interrupted") {
+		t.Fatalf("first provision = %v, want bookmark failure", err)
+	}
+	mount := r.onlyMount()
+	r.mu.Lock()
+	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
+	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+		State:  vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
+	}}})
+	r.mu.Unlock()
+	working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readBookmark(testwait.Context(t), r.run, working, working.Bookmark)
+	if err != nil || !rows.local.present {
+		t.Fatalf("retry bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	}
+}
+
 // history is a git clone of the remote that stands in for GitHub, in which a test makes the commits
 // of the default branch and of the issue's branch and pushes them.
 type history struct {
@@ -243,10 +336,10 @@ func (h *history) push(branches ...string) {
 	h.git(append([]string{"push", "--quiet", "--force", "origin"}, branches...)...)
 }
 
-// virtualCache is the stand-in repository cache of a virtual provision: K9's POST /v1/independent,
+// virtualCache is the stand-in repository cache of a virtual provision: POST /v1/independent,
 // answered from the remote's default branch alone, as the narrowed cache holds it (a commit main
 // does not reach is 404, naming it), and every other route as fakeCache answers it, streaming main
-// for a fallback's checkout. It records the commits each K9 request named.
+// for a fallback's checkout. It records the commits each independence request named.
 type virtualCache struct {
 	fakeCache
 	remote string
@@ -313,7 +406,7 @@ func (c *virtualCache) independentAsks() [][]string {
 	return slices.Clone(c.asks)
 }
 
-// k6Runner is the test's runner, recordingRunner, with jj's vws working copy acted out (K6): a `jj
+// k6Runner is the test's runner, recordingRunner, with jj's vws working copy acted out: a `jj
 // workspace add --working-copy vws --vws-base F … --revision R W` registers the workspace as jj's
 // local working copy does with no file (--sparse-patterns empty), keeping its --no-colocate, so
 // that every later jj command opens W as a workspace of the clone, and then writes into W what the
@@ -327,7 +420,34 @@ type k6Runner struct {
 	upper map[string]string
 }
 
-// vwsAdd is one K6 `jj workspace add` as provisioning ran it.
+type failVirtualAddOnce struct {
+	Runner
+	failed bool
+}
+
+func (r *failVirtualAddOnce) Run(ctx context.Context, command Command) (Result, error) {
+	if _, ok := parseVwsAdd(command.Argv); ok && !r.failed {
+		r.failed = true
+		return Result{ExitCode: 1, Stderr: "registration interrupted"}, nil
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+type failVirtualBookmarkOnce struct {
+	Runner
+	dir    string
+	failed bool
+}
+
+func (r *failVirtualBookmarkOnce) Run(ctx context.Context, command Command) (Result, error) {
+	if !r.failed && command.Dir == r.dir && len(command.Argv) >= 3 && command.Argv[0] == "jj" && command.Argv[1] == "bookmark" && command.Argv[2] == "set" {
+		r.failed = true
+		return Result{ExitCode: 1, Stderr: "bookmark interrupted"}, nil
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+// vwsAdd is one `jj workspace add` as provisioning ran it.
 type vwsAdd struct {
 	argv                               []string
 	base, record, name, revision, dest string
@@ -335,7 +455,7 @@ type vwsAdd struct {
 	noColocate                         bool
 }
 
-// parseVwsAdd is argv's K6 add, and whether argv is one.
+// parseVwsAdd is argv's virtual workspace add, and whether argv is one.
 func parseVwsAdd(argv []string) (vwsAdd, bool) {
 	if len(argv) < 3 || argv[0] != "jj" || argv[1] != "workspace" || argv[2] != "add" || !slices.Contains(argv, "--working-copy") {
 		return vwsAdd{}, false
@@ -481,7 +601,7 @@ func entriesOf(t *testing.T, dir string) []string {
 }
 
 // requireVirtual holds a virtual provision's workspace to what it must be: W under the rig's
-// virtual root, mounted once at fork with the clone's workspace name, registered through K6 with
+// virtual root, mounted once at fork with the clone's workspace name, registered through jj with
 // fork as its base, the stand-in vwsd's record socket, the revision start and --no-colocate (once,
 // or twice with the same argv where jj still registered the workspace and the add was run again
 // after its forget), starting at start, holding no checkout marker, and logging no miss.
@@ -614,8 +734,8 @@ func TestProvisionVirtualAgainOnAKeptVolume(t *testing.T) {
 	}
 }
 
-// Review focus 5. An issue branch that merged main twice holds two main commits; its fork point is
-// the newer one, which the repository cache names as the one head (K9), whatever commits of the
+// An issue branch that merged main twice holds two main commits; its fork point is
+// the newer one, which the repository cache names as the one head, whatever commits of the
 // branch the shallow history leaves out. A branch whose main parents are two commits neither of
 // which holds the other has no one fork point: it is checked out instead, saying why by name.
 func TestForkPointWithTwoBoundaryParents(t *testing.T) {
@@ -675,7 +795,7 @@ func TestForkPointWithTwoBoundaryParents(t *testing.T) {
 	})
 }
 
-// requireFallback holds a provision that fell back to a checkout to R2.6: the checkout at the issue
+// requireFallback checks a provision that fell back to a checkout: the checkout at the issue
 // volume's workspace of the clone, the virtual workspace a symlink to it, and the two lines, the
 // first before the checkout's steps and the last after it, each naming the reason, which starts
 // with reason.
@@ -712,7 +832,7 @@ func requireFallback(t *testing.T, r *virtualRig, working Workspace, reason stri
 	}
 }
 
-// Review focus 3. A sidecar that answers UNAVAILABLE gets the checkout at the issue volume's
+// A sidecar that answers UNAVAILABLE gets the checkout at the issue volume's
 // workspace, the virtual workspace a symlink to it, and the miss logged by the sidecar's reason. A
 // mount vwsd refuses, as it refuses a lazy listing it does not serve, takes the same fallback with
 // the refusal as its reason, and never a whole listing in its place.
