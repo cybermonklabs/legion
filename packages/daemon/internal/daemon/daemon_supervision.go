@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -331,7 +330,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	background := pods.WithClaimRoles(context.Background(), pods.ClaimRolesOf(cfg.Deployment()))
+	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)

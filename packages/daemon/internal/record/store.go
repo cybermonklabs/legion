@@ -618,7 +618,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(ctx, running)
+		rows, planned, err := pods.DecodeRunning(pods.ClaimRoles(), running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -659,7 +659,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(ctx, raw)
+	rows, planned, err := pods.DecodeRunning(pods.ClaimRoles(), raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -727,7 +727,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(ctx, raw)
+		steps, _, err := pods.DecodeRunning(pods.ClaimRoles(), raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}

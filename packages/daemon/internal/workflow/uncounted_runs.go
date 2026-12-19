@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -30,7 +29,6 @@ import (
 // a boot that runs again opens nothing. It answers how many runs it opened. The daemon runs it at
 // each boot, before any fact applies (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
-	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return 0, err

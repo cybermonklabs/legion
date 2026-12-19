@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -246,7 +245,6 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
-	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
 	}

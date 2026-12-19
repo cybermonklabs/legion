@@ -2522,7 +2522,7 @@ GROUPS = [
         "TestGatedStepsPublishAtBoot",
         "TestHeardRepositoriesKeepGitHubsSpellingOverThePairs",
         "TestHeldLandedMessagesWaitForCustomReviewCommitsCapability",
-        "TestHeldLandedMessagesWaitForCustomReviewRoleHeads",
+        "TestHeldLandedMessagesWaitForPlanReviewRoleHeads",
         "TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady",
         "TestHostReviewerPreparesObjectsInTheExistingWorkspace",
         "TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder",

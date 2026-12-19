@@ -5,7 +5,6 @@
 package pods
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -470,47 +469,28 @@ func stepsColumn(key, generation, which, order string) string {
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
-// ClaimRolesOf lists canonical role-claim identities from the deployment: Legion's standing roles,
-// then each other role of a step the deployment holds, which are Legion's own (acceptance), in name
-// order, so each reader built from one deployment holds an equal catalogue. This catalogue reserves
-// tokens; it never supplies an agent's origin role.
-func ClaimRolesOf(deployment plan.Deployment) []claim.Role {
-	roles := make([]claim.Role, 0, len(claim.Roles)+len(deployment.Roles))
-	roles = append(roles, claim.Roles...)
-	for name := range deployment.Roles {
-		role := claim.Role(name)
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
+// claimNames is every canonical role-claim identity a retained agent name of another role may not
+// take: Legion's roles of a claim (claim.Roles), then each of Legion's roles of a step that is no
+// role of a claim (acceptance). It is fixed, since no deployment adds a role. It reserves tokens;
+// it never supplies an agent's origin role.
+var claimNames = func() []claim.Role {
+	names := append(make([]claim.Role, 0, len(claim.Roles)+1), claim.Roles...)
+	for _, def := range plan.BuiltinRolesInOrder() {
+		if !slices.Contains(names, claim.Role(def.Name)) {
+			names = append(names, claim.Role(def.Name))
 		}
 	}
-	slices.Sort(roles[len(claim.Roles):])
-	return roles
-}
+	return names
+}()
 
-type claimRolesKey struct{}
+// ClaimRoles is the canonical catalogue. Callers must not mutate the returned slice.
+func ClaimRoles() []claim.Role { return claimNames }
 
-// WithClaimRoles carries the configured canonical identities to plan and running-step reads.
-// Callers retain the immutable slice for their engine, server or runtime. A context that already
-// carries an equal catalogue is returned as it is, so each fact allocates no second value.
-func WithClaimRoles(ctx context.Context, roles []claim.Role) context.Context {
-	if len(roles) == 0 {
-		return ctx
-	}
-	if held, ok := ctx.Value(claimRolesKey{}).([]claim.Role); ok && slices.Equal(held, roles) {
-		return ctx
-	}
-	return context.WithValue(ctx, claimRolesKey{}, roles)
-}
-
-// ClaimNameReserved says whether name is another configured role's canonical claim identity.
+// ClaimNameReserved says whether name is another role's canonical claim identity in roles.
 // Exact identity, not a prefix or numbered-name grammar, protects retained role-shaped names.
-func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) bool {
+func ClaimNameReserved(roles []claim.Role, name claim.Agent, role claim.Role) bool {
 	if name == "" || name == claim.Agent(role) {
 		return false
-	}
-	roles, ok := ctx.Value(claimRolesKey{}).([]claim.Role)
-	if !ok {
-		roles = claim.Roles
 	}
 	return slices.Contains(roles, claim.Role(name))
 }
@@ -565,7 +545,7 @@ func OfAnotherRoleSQL(step string) string {
 
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(roles []claim.Role, raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
@@ -575,7 +555,7 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 	for i := range rows {
 		row := &rows[i]
 		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
+			ClaimNameReserved(roles, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }

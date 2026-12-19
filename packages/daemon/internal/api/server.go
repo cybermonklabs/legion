@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -597,7 +596,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
-	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -703,11 +701,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
-	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
-	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -717,18 +713,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	handler := trackTransactions(noteRequesters(mux))
-	// Served requests derive from base, so the handler finds the catalogue already there and keeps
-	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
 		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
-		BaseContext: func(net.Listener) context.Context { return base },
-		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
-				r = r.WithContext(ctx)
-			}
-			handler.ServeHTTP(w, r)
-		})},
+		Handler: statingContract{handler: handler},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }

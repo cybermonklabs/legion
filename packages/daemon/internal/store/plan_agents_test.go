@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -199,18 +198,15 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 }
 
 // A retained canonical role name cannot become another role's claim before its first start.
-// checker is configured but absent from all current plan/claim rows: only configuration can
-// reserve its identity. Controls: ignoring reservations gives the tester implementer's canonical
-// token; using only built-in or recorded roles gives it checker in the second case.
+// Acceptance is a built-in step role absent from claim.Roles and from current plan and claim rows:
+// the canonical role catalogue still reserves its identity. The control also covers implementer.
 func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
+	for _, reserved := range []claim.Role{claim.RoleImplementer, "acceptance"} {
 		t.Run(string(reserved), func(t *testing.T) {
 			t.Parallel()
 			st := migratedStore(t)
-			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			ctx := pods.WithClaimRoles(t.Context(), pods.ClaimRolesOf(deployment))
+			ctx := t.Context()
 			records := record.NewStore()
 			const key = "LEGION-215"
 			var workName claim.Agent
@@ -227,7 +223,7 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 					BlockText: "Original work.", State: record.TaskWaiting}
 				earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
 					{Issue: key, Generation: 1, Task: original.Task, Position: 1, Role: string(reserved),
-						Type: deployment.Roles[string(reserved)].Type, AgentKey: "k"},
+						Type: plan.BuiltinRoles()[string(reserved)].Type, AgentKey: "k"},
 				})
 				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
 					return err
@@ -269,11 +265,11 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if reserved == "checker" {
+				if reserved == "acceptance" {
 					for _, steps := range stored.Steps {
 						for _, step := range steps {
 							if step.Role == string(reserved) {
-								t.Fatal("premise: checker still has a plan role row")
+								t.Fatal("premise: acceptance still has a plan step")
 							}
 						}
 					}
