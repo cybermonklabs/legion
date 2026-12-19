@@ -1858,7 +1858,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		ack, forwarded := cfg.forwardAndWait(context.Background(), subject, forward, msgID, roleForwardBound(), stored.Keep, holdBound{})
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			_, forwarded = forwardPastLateFrame(ctx, cfg, role, handed, forward, msgID, ack.Sequence, holdBound{})
+			_, forwarded = forwardPastLateFrame(ctx, cfg, role, handed, forward, msgID, ack.Sequence, nil, holdBound{})
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
@@ -1948,14 +1948,20 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 // outcome may be unknown. Every store meets the first forward's late-copy judgement
 // (judgeStoredCopy). A stale new resolution or a withdrawn late store returns storedWithdrawn, so
 // the role lane resolves its holder again. ctx bounds every read and forward: the walk's window,
-// or the role lane's stop context.
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64, bound holdBound) (storedVerdict, error) {
+// or the role lane's stop context. read is the frame at seq where the caller has read it back
+// already (judgeStoredCopy), so this check reads it no second time, and nil otherwise.
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64, read *storedFrame, bound holdBound) (storedVerdict, error) {
 	subject := contracts.LegacyAgentSubject(attempt.sessionID)
 	for {
-		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
-		if err != nil {
-			return storedDelivered, err
+		if read == nil {
+			frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+			if err != nil {
+				return storedDelivered, err
+			}
+			read = &storedFrame{frame: frame, stored: stored}
 		}
+		frame, stored := read.frame, read.stored
+		read = nil
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
 		if err == nil && !withdrawn && !frameStoredLate(frame, stored.Time) {
 			withdrawn, err = noRecordWithdrawal(ctx, cfg, frame, seq, role)
@@ -1974,7 +1980,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if !ack.Duplicate || ack.Resent {
 			attempt.item = frame
 			if late := forwardStoredLate(cfg, attempt); late {
-				return judgeStoredCopy(ctx, cfg, attempt, ack, false, late, stored.Keep)
+				verdict, _, err := judgeStoredCopy(ctx, cfg, attempt, ack, false, late, stored.Keep)
+				return verdict, err
 			}
 			return storedDelivered, nil
 		}

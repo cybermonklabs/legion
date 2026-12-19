@@ -65,7 +65,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			handover := keptLaneHandover{cfg: &rig.cfg, guard: guard, lane: keptLane{role: rig.role}}
 			checked := make(chan error, 1)
 			go func() {
-				_, err := forwardPastLateFrame(bus.WithLockHeld(ctx), rig.cfg, rig.role, handed, frame, msgID, duplicate.Sequence, holdBound{})
+				_, err := forwardPastLateFrame(bus.WithLockHeld(ctx), rig.cfg, rig.role, handed, frame, msgID, duplicate.Sequence, nil, holdBound{})
 				handover.outlasts(ctx, err)
 				checked <- err
 			}()

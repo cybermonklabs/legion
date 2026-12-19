@@ -224,7 +224,12 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	t.Parallel()
 	t.Run("a failed withdrawal read holds the pin until the takeover copy is known", withdrawalReadFailureKeepsTheCopiedForward)
 	t.Run("ambiguous_withdrawal_reaches_returning_holder_once", ambiguousWithdrawalReachesReturningHolderOnce)
-	t.Run("a late unmarked frame reaches the holder its claim names once", lateUnmarkedFrameReachesItsClaimedHolderOnce)
+	t.Run("a late unmarked frame on the claimed holder's subject reaches that holder under one event id", lateUnmarkedFrameReachesItsClaimedHolderUnderOneEventID)
+	t.Run("a pinned retry that meets another writer's marked late frame reaches the holder once", pinnedRetryPastAnotherWritersMarkedLateFrameReachesItOnce)
+	t.Run("a pinned retry that meets a frame the lane withdrew for a holder with no record reaches the holder once", pinnedRetryPastANoRecordMarkReachesItOnce)
+	t.Run("a pinned retry that meets a marked late frame while the role is away reaches the holder once", pinnedRetryPastAMarkWhileTheRoleIsAwayReachesItOnce)
+	t.Run("a frame withdrawn while the role was away reaches the holder once past the mark when the role returns", frameWithdrawnWhileAwayReachesTheReturningHolderOnce)
+	t.Run("a frame the holder's relay copied while away reaches the holder once when the role returns", frameCopiedWhileAwayReachesTheReturningHolderOnce)
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_p3_a", "ses_p3_b", "p3", "a held forward the former holder's relay copied"
 	previous := rig.relayed(a, answerDone)
@@ -583,4 +588,355 @@ func TestAMessageWithdrawnFromAHolderWithNoRecordReachesItOnceWhenItComesBack(t 
 	}
 	back := comeBack(t, rig, a, role, message, frame.seq, true)
 	heardOnceThroughHandover(t, rig, back, a, role, a+", back with the role", message, item.EventID)
+}
+
+// The held lane's rows, H1 to H6, are subtests of
+// TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce. Each runs through the
+// listener's lane, its relay and a holder's session consumer, then reads the frames of the
+// message on the holder's agent subject back from the stream (deliverableFrames).
+
+// storeEarlierFrame stores on holder's agent subject the frame of item that the lane's own forward
+// to holder stores, under that forward's message id, as another writer of the message leaves it
+// there before the lane meets it, and returns its sequence. late has the listener read it as
+// stored lateFrameAge after its issued_at (crashRig.storedAt).
+func storeEarlierFrame(t *testing.T, rig *crashRig, holder string, item contracts.Envelope, late bool) uint64 {
+	t.Helper()
+	forward := roleForward{item: item, sessionID: holder}
+	subject := contracts.LegacyAgentSubject(holder)
+	earlier, err := rig.harness.client.PublishStoredAck(rig.ctx, subject, forward.forwarded(), forward.msgID(subject))
+	if err != nil || earlier.Duplicate {
+		t.Fatalf("store the earlier frame on %s: %+v, %v", subject, earlier, err)
+	}
+	if late {
+		rig.storeOffsets.Store(earlier.Sequence, time.Duration(lateFrameAge))
+	}
+	return earlier.Sequence
+}
+
+// markEarlierFrame withdraws the frame of item stored at seq on holder's agent subject with its
+// mark on role's kept lane, as the frame's writer does once role's claim names another session or
+// none (publishWithdrawalMark), and fails t unless the mark withdrew it.
+func markEarlierFrame(t *testing.T, rig *crashRig, role, holder string, item contracts.Envelope, seq uint64) {
+	t.Helper()
+	forward := roleForward{item: item, sessionID: holder}
+	withdrawn, err := publishWithdrawalMark(rig.ctx, rig.cfg(), role, forward.forwarded(), seq, bus.Keep{})
+	if err != nil || !withdrawn {
+		t.Fatalf("withdraw the frame at seq %d on %s's subject: withdrawn %t, %v", seq, holder, withdrawn, err)
+	}
+}
+
+// sendOnLane publishes item on its role's lane over core NATS, as a session does.
+func sendOnLane(t *testing.T, rig *crashRig, item contracts.Envelope) {
+	t.Helper()
+	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("publish the message on the role lane: %v", err)
+	}
+	if err := rig.lane.Flush(); err != nil {
+		t.Fatalf("flush the role lane's publish: %v", err)
+	}
+}
+
+// claimAway is holder's claim of role through the routes of the machine whose listener is gone,
+// under the process instance a row hands a role back with (lateForwardProcess).
+func claimAway(t *testing.T, rig *crashRig, holder, role string) {
+	t.Helper()
+	if recorder := rig.claimThrough(rig.away, holder, role, lateForwardProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s; want 200", holder, role, recorder.Code, recorder.Body.String())
+	}
+}
+
+// framesAt is each frame of got as its stream sequence and event id.
+func framesAt(got []relayedFrame) []string {
+	shown := make([]string, len(got))
+	for i, frame := range got {
+		shown[i] = fmt.Sprintf("seq %d event %s", frame.seq, frame.item.EventID)
+	}
+	return shown
+}
+
+// deliverableFrames is how many frames of eventID the stream holds on sessionID's agent subject
+// that a session consumer may still relay: every one but a frame a withdrawal mark on role's kept
+// lane withdrew, and a frame sessionID's relay consumed without relaying it once it had copied it
+// to that lane (sessionRelays.takeOverFrame), which leaves the copy under the frame's arbitration
+// id (takenFrameMsgID) and the frame at or below the consumer's acknowledgement floor. A frame a
+// relay sent is acknowledged too, so a frame is read as consumed only where its copy stands.
+func deliverableFrames(t *testing.T, rig *crashRig, sessionID, role, eventID string) int {
+	t.Helper()
+	info, err := rig.consumers.Info(rig.ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	floor := info.AckFloor.Stream
+	marked := map[string]bool{}
+	lane := bus.KeptRoleSubject(role)
+	countStoredMatching(t, rig, lane, func(stored bus.StoredMessage) bool {
+		if frame, err := readRoleFrame(stored.Data); err == nil {
+			marked[stored.MsgID] = isWithdrawnFrame(frame.envelope().DedupeKey, stored.MsgID, role)
+		}
+		return false
+	})
+	deliverable := 0
+	for _, stored := range copiesOn(rig, sessionID, eventID) {
+		mark, copied := marked[takenFrameMsgID(frameForwardKey(stored.item.DedupeKey), role, stored.seq)]
+		switch {
+		case copied && mark:
+		case copied && stored.seq <= floor:
+		default:
+			deliverable++
+		}
+	}
+	return deliverable
+}
+
+// requireOneDeliveryPastTheFrame is the end of a row whose holder's subject holds a frame of the
+// message a mark withdrew, at withdrawn: holder's process registers through this listener, whose
+// relay reads holder's consumer from where it stands, and receives the message exactly once,
+// under item's event id and never as the withdrawn frame; other, a session that does not hold
+// role, receives nothing; and holder's subject holds one deliverable frame of the message.
+func requireOneDeliveryPastTheFrame(t *testing.T, rig *crashRig, holder, role, message string, item contracts.Envelope, withdrawn uint64, other *sessionStandIn, otherSession string) {
+	t.Helper()
+	back := startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.register(rig.mux, holder, "epoch-2")
+	got := framesOf(rig.throughHandover(back, holder, role), message)
+	if len(got) != 1 || got[0].item.EventID != item.EventID || got[0].seq == withdrawn {
+		t.Errorf("%s received the message as %v, want exactly one delivery, under %s and not the withdrawn frame at seq %d", holder, framesAt(got), item.EventID, withdrawn)
+	}
+	if relayed := framesOf(rig.throughHandover(other, otherSession, role), message); len(relayed) != 0 {
+		t.Errorf("%s, which does not hold the role, received the message as %v, want never", otherSession, framesAt(relayed))
+	}
+	if deliverable := deliverableFrames(t, rig, holder, role, item.EventID); deliverable != 1 {
+		t.Errorf("%s's subject holds %d deliverable frames of %s, want one: the forward past the withdrawn frame", holder, deliverable, item.EventID)
+	}
+}
+
+// H1. A late frame of a message that no mark withdrew, on the subject of the session the role's
+// claim names, is R5's known limit: that session can receive the message a second time, under the
+// same event id. The frame was stored under the lane's own forward id before the lane met the
+// message, as another writer of it leaves it, and the listener reads it as stored late
+// (crashRig.storedAt). The holder is relayed here and holds the role throughout. The lane's first
+// forward meets that frame as a duplicate, whose late judgement (lateFrameWithdrawn) stores the
+// frame's takeover copy on the role's kept lane, which the walk forwards to the holder, while the
+// holder's relay relays the frame. The holder receives the message at least once and at most
+// twice, each time under the frame's event id; its subject holds the frame and at most one kept
+// copy's forward; and no relay delivers it to a session that does not hold the role.
+func lateUnmarkedFrameReachesItsClaimedHolderUnderOneEventID(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h1_holder", "ses_h1_other", "h1", "a late earlier frame no mark withdrew"
+	standIn := rig.relayed(h, answerDone)
+	rig.claim(rig.mux, h, role)
+	other := rig.relayed(b, answerDone)
+	rig.idle(rig.cfg(), role)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, h, item, true)
+	held, release, _ := laneForwardsOf(rig, message)
+
+	sendOnLane(t, rig, item)
+	testwait.Receive(t, "the lane's forward to "+h+" to reach the hold", held)
+	release()
+	rig.cfg().roleForwards.settled(t)
+
+	got := framesOf(rig.throughHandover(standIn, h, role), message)
+	if len(got) < 1 || len(got) > 2 {
+		t.Errorf("%s received the message as %v, want at least once and at most twice", h, framesAt(got))
+	}
+	for _, frame := range got {
+		if frame.item.EventID != item.EventID {
+			t.Errorf("%s received the message as %v, want every delivery under the frame's event id %s", h, framesAt(got), item.EventID)
+			break
+		}
+	}
+	var frames, keptForwards []uint64
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(h)) {
+		switch {
+		case stored.item.PayloadSummary != message:
+		case stored.item.KeptAt != nil:
+			keptForwards = append(keptForwards, stored.seq)
+		default:
+			frames = append(frames, stored.seq)
+		}
+	}
+	if len(frames) != 1 || frames[0] != earlier || len(keptForwards) > 1 {
+		t.Errorf("%s's subject holds the message's frames at %v and kept copies' forwards at %v, want the earlier frame at seq %d and at most one kept copy's forward", h, frames, keptForwards, earlier)
+	}
+	if relayed := framesOf(rig.throughHandover(other, b, role), message); len(relayed) != 0 {
+		t.Errorf("%s, which does not hold the role, received the message as %v, want never", b, framesAt(relayed))
+	}
+}
+
+// H2. A pinned retry whose duplicate names another writer's late frame of the message, which that
+// writer's mark withdrew, forwards past the frame (forwardPastLateFrame) while the role's claim
+// names the holder. The holder claimed through the machine whose listener is gone, so no relay
+// reads its subject until its process registers here. The frame and its mark stand before the
+// lane takes the message; the lane's first forward meets the frame and its acknowledgement is
+// lost, so the message is pinned to the holder and the retry meets the same frame. A retry that
+// counted the duplicate delivered would leave the holder nothing, since its relay acknowledges the
+// withdrawn frame with no delivery.
+func pinnedRetryPastAnotherWritersMarkedLateFrameReachesItOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h2_holder", "ses_h2_other", "h2", "a pinned retry meeting another writer's marked late frame"
+	rig.gone(h)
+	claimAway(t, rig, h, role)
+	other := rig.relayed(b, answerDone)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, h, item, true)
+	markEarlierFrame(t, rig, role, h, item, earlier)
+	held, release, _ := laneForwardsOf(rig, message)
+	loseFirstAcknowledgementOf(rig, message, nil)
+
+	sendOnLane(t, rig, item)
+	testwait.Receive(t, "the lane's first forward to "+h+" to reach the hold", held)
+	release()
+	rig.cfg().roleForwards.settled(t)
+
+	requireOneDeliveryPastTheFrame(t, rig, h, role, message, item, earlier, other, b)
+}
+
+// H3. As H2, with a frame that was not stored late, withdrawn by the role lane's mark for a holder
+// with no session record (publishWithdrawalMark), which the retry's duplicate check reads on the
+// kept lane (noRecordWithdrawal).
+func pinnedRetryPastANoRecordMarkReachesItOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h3_holder", "ses_h3_other", "h3", "a pinned retry meeting a frame withdrawn for a holder with no record"
+	rig.gone(h)
+	claimAway(t, rig, h, role)
+	other := rig.relayed(b, answerDone)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, h, item, false)
+	markEarlierFrame(t, rig, role, h, item, earlier)
+	held, release, _ := laneForwardsOf(rig, message)
+	loseFirstAcknowledgementOf(rig, message, nil)
+
+	sendOnLane(t, rig, item)
+	testwait.Receive(t, "the lane's first forward to "+h+" to reach the hold", held)
+	release()
+	rig.cfg().roleForwards.settled(t)
+
+	requireOneDeliveryPastTheFrame(t, rig, h, role, message, item, earlier, other, b)
+}
+
+// H4. As H2, with the role moved to another session before the retry's judgement, and back to the
+// holder before the holder's relay reads the frame: the retry, held at its start while the role
+// moves, makes the duplicate check whoever the claim names, so it forwards past the frame to the
+// holder it is pinned to. The holder receives the message once, and the session that held the role
+// meanwhile receives nothing.
+func pinnedRetryPastAMarkWhileTheRoleIsAwayReachesItOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h4_holder", "ses_h4_other", "h4", "a pinned retry meeting a marked late frame while the role is away"
+	rig.gone(h)
+	claimAway(t, rig, h, role)
+	other := rig.relayed(b, answerDone)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, h, item, true)
+	markEarlierFrame(t, rig, role, h, item, earlier)
+	var forwards atomic.Int32
+	retried, release := rig.holdForwardOf(func(forward contracts.Envelope) bool {
+		return forward.PayloadSummary == message && forward.KeptAt == nil && forwards.Add(1) == 2
+	})
+	loseFirstAcknowledgementOf(rig, message, nil)
+
+	sendOnLane(t, rig, item)
+	testwait.Receive(t, "the lane's retry to "+h+" to reach the hold", retried)
+	rig.claim(rig.mux, b, role)
+	rig.idle(rig.cfg(), role)
+	release()
+	rig.cfg().roleForwards.settled(t)
+	claimAway(t, rig, h, role)
+	rig.idle(rig.cfg(), role)
+
+	requireOneDeliveryPastTheFrame(t, rig, h, role, message, item, earlier, other, b)
+}
+
+// H5. A frame the lane withdrew while the role was away reaches the holder once past its mark when
+// the role returns. The lane's first forward to the holder waited inside the listener while
+// another session claimed the role and the lane's clock passed the fence and the forward's wait,
+// and the stream stored it late on the holder's subject; the lane withdraws it, since the claim
+// names the other session (withdrawLateForward), and the holder claims the role back just before
+// the mark is published. The resolution after the withdrawal names the holder, whose forward
+// meets the withdrawn frame and forwards past it. The holder's relay reads its subject only once
+// the role is back, so it meets the withdrawn frame under a claim that names its own session.
+func frameWithdrawnWhileAwayReachesTheReturningHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h5_holder", "ses_h5_other", "h5", "a frame withdrawn while the role was away"
+	rig.gone(h)
+	claimAway(t, rig, h, role)
+	other := rig.relayed(b, answerDone)
+	held, release, _ := laneForwardsOf(rig, message)
+	var back sync.Once
+	var claimedBack atomic.Int32
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{withdrawPublish: func(r string) error {
+		if r == role {
+			back.Do(func() { claimedBack.Store(int32(rig.claimThrough(rig.away, h, role, lateForwardProcess).Code)) })
+		}
+		return nil
+	}})
+
+	item := rig.onLane(role, message)
+	testwait.Receive(t, "the lane's first forward to "+h+" to reach the hold", held)
+	rig.claim(rig.mux, b, role)
+	rig.idle(rig.cfg(), role)
+	rig.clock.advance(roles.ForwardFenceAge + listenerLaneForwardTimeout)
+	release()
+	rig.cfg().roleForwards.settled(t)
+	rig.idle(rig.cfg(), role)
+	if code := claimedBack.Load(); code != http.StatusOK {
+		t.Fatalf("%s's claim of %s back before the withdrawal mark answered %d, want 200", h, role, code)
+	}
+
+	requireOneDeliveryPastTheFrame(t, rig, h, role, message, item, rig.seqOn(contracts.LegacyAgentSubject(h), item.EventID), other, b)
+}
+
+// H6. A frame the holder's relay copied to the role's kept lane while no session held the role,
+// and acknowledged, reaches the holder once through the kept copy when the holder claims the role
+// back: the claim's walk forwards the copy to the holder's subject, and its relay relays that
+// forward and never sends the frame it consumed again. The holder's process then registers again,
+// as a session that restarted does, and its relay starts again at its consumer's acknowledgement
+// floor, past the consumed frame.
+func frameCopiedWhileAwayReachesTheReturningHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const h, b, role, message = "ses_h6_holder", "ses_h6_other", "h6", "a frame the holder's relay copied while away"
+	standIn := rig.relayed(h, answerDone)
+	if recorder := rig.claimThrough(rig.mux, h, role, lateForwardProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s; want 200", h, role, recorder.Code, recorder.Body.String())
+	}
+	other := rig.relayed(b, answerDone)
+	rig.release(h, role, lateForwardProcess)
+	rig.idle(rig.cfg(), role)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, h, item, false)
+	waitFor(t, h+"'s relay to copy the frame to the role's kept lane", func() bool {
+		return keptCopiesOf(t, rig, role, item.EventID) == 1
+	})
+	awaitAcked(t, rig.consumers, h, earlier)
+	rig.idle(rig.cfg(), role)
+
+	rig.claim(rig.mux, h, role)
+	rig.idle(rig.cfg(), role)
+	var walked []uint64
+	for _, stored := range copiesOn(rig, h, item.EventID) {
+		if stored.item.KeptAt != nil {
+			walked = append(walked, stored.seq)
+		}
+	}
+	if len(walked) != 1 {
+		t.Fatalf("%s's subject holds kept copies' forwards of %s at %v, want the walk's one", h, item.EventID, walked)
+	}
+	awaitAcked(t, rig.consumers, h, walked[0])
+	rig.register(rig.mux, h, "epoch-2")
+
+	got := framesOf(rig.throughHandover(standIn, h, role), message)
+	if len(got) != 1 || got[0].item.EventID != item.EventID || got[0].seq != walked[0] {
+		t.Errorf("%s received the message as %v, want exactly one delivery, the walk's forward at seq %d, and never the consumed frame at seq %d", h, framesAt(got), walked[0], earlier)
+	}
+	if relayed := framesOf(rig.throughHandover(other, b, role), message); len(relayed) != 0 {
+		t.Errorf("%s, which does not hold the role, received the message as %v, want never", b, framesAt(relayed))
+	}
+	if deliverable := deliverableFrames(t, rig, h, role, item.EventID); deliverable != 1 {
+		t.Errorf("%s's subject holds %d deliverable frames of %s, want one: the walk's forward of the kept copy", h, deliverable, item.EventID)
+	}
 }

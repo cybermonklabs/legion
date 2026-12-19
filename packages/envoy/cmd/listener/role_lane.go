@@ -612,6 +612,18 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // id, or the lane's own withdrawn frame - so it costs its reads. A holder with no record is judged
 // as below instead, whoever stored the frame.
 //
+// A pinned forward again that meets a duplicate (pinnedDuplicate) is the forward of an earlier
+// attempt whose outcome the lane did not learn, so nothing proves the frame it meets is that
+// attempt's: another writer's frame of the message, which a mark withdrew, can stand there under
+// the same id. It keeps the judgement below, its withdrawal of a copy stored past the fence
+// included, and only where that judgement counts the duplicate delivered does it first make the
+// duplicate check a first forward makes, whoever the claim names (forwardPastLateFrame, with the
+// frame the judgement read): a frame a mark withdrew is forwarded past, since the holder's relay
+// does not send it (sessionRelays.takeOverFrame), and every other one is the message's delivery.
+// A late frame that no mark withdrew is copied to the kept lane by that check, so the holder the
+// claim names can receive the message a second time under its event id, the spec's known limit
+// of one copy.
+//
 // A copy stored inside its resolution's fence and wait is the message's delivery: a holder with a
 // session record reads it from its own subject, and should the role have moved, the takeover
 // record the claim wrote copies it to the role's kept lane, since it is stored inside the hour its
@@ -651,20 +663,25 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // deadline at that end (forwardPinnedOnceMore), so no step of it outlives that share.
 func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone bool) (storedVerdict, error) {
 	meets := forward.meetsEarlierFrame(ack, holderGone)
+	pinned := forward.pinnedDuplicate(ack, holderGone)
 	var late bool
 	if !meets {
-		if late = forwardStoredLate(cfg, forward); !late && !holderGone {
+		if late = forwardStoredLate(cfg, forward); !late && !holderGone && !pinned {
 			return storedDelivered, nil
 		}
 	}
 	forwarded := forward.forwarded()
+	role, _ := roleOfLaneTopic(forward.item.Topic)
+	msgID := forward.msgID(contracts.LegacyAgentSubject(forward.sessionID))
 	if meets {
-		role, _ := roleOfLaneTopic(forward.item.Topic)
-		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, forward.msgID(subject), ack.Sequence, cfg.holdBoundOf(forward.held))
+		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, msgID, ack.Sequence, nil, cfg.holdBoundOf(forward.held))
 	}
 	forward.item = forwarded
-	return judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late, bus.Keep{})
+	verdict, read, err := judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late, bus.Keep{})
+	if err != nil || verdict != storedDelivered || !pinned {
+		return verdict, err
+	}
+	return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, msgID, ack.Sequence, read, cfg.holdBoundOf(forward.held))
 }
 
 // judgeStoredCopy settles a forward's own acknowledged copy once its resolution may be late or
@@ -672,17 +689,20 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // its forward mark, and keep the keep headers it was forwarded with, which its withdrawal mark
 // carries: none for the lane's own forward, the frame's for a forward past a mark. Both the first
 // forward (judgeStoredForward) and a forward past a withdrawal mark (forwardPastLateFrame) use the
-// same claim and withdrawal rules.
-func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool, keep bus.Keep) (storedVerdict, error) {
+// same claim and withdrawal rules. It returns the frame a duplicate's late judgement read back, or
+// nil where it read none, so a duplicate check after it reads that frame no second time.
+func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool, keep bus.Keep) (storedVerdict, *storedFrame, error) {
 	role, _ := roleOfLaneTopic(forward.item.Topic)
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
+	var read *storedFrame
 	if late && ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
 		frame, stored, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
 		cancelRead()
 		if err != nil {
-			return storedDelivered, fmt.Errorf("read back the copy its forward met at sequence %d on %s: %w", ack.Sequence, subject, err)
+			return storedDelivered, nil, fmt.Errorf("read back the copy its forward met at sequence %d on %s: %w", ack.Sequence, subject, err)
 		}
+		read = &storedFrame{frame: frame, stored: stored}
 		late = roles.ForwardStoredTooLate(forward.resolvedAt, stored.Time, listenerLaneForwardTimeout) && frameStoredLate(frame, stored.Time)
 		keep = stored.Keep
 	}
@@ -695,17 +715,17 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 		current, readErr := readRoleClaimHolder(ctx, cfg, role)
 		switch {
 		case readErr != nil:
-			return storedDelivered, fmt.Errorf("%w; role %s's claim was not read: %w", why, role, readErr)
+			return storedDelivered, read, fmt.Errorf("%w; role %s's claim was not read: %w", why, role, readErr)
 		case current == forward.sessionID:
-			return storedDelivered, fmt.Errorf("%w: %w", why, errPinnedHolderClaims)
+			return storedDelivered, read, fmt.Errorf("%w: %w", why, errPinnedHolderClaims)
 		}
 		if !late && current != "" {
 			copies, readErr := takeoverCopiesFrom(ctx, cfg, role, forward.sessionID)
 			if readErr != nil {
-				return storedDelivered, fmt.Errorf("%w; whether a takeover copies it was not read: %w", why, readErr)
+				return storedDelivered, read, fmt.Errorf("%w; whether a takeover copies it was not read: %w", why, readErr)
 			}
 			if copies {
-				return storedDelivered, nil
+				return storedDelivered, read, nil
 			}
 		}
 		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence, keep)
@@ -714,7 +734,7 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 			roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
 		withdrawn, err = withdrawLateForward(ctx, cfg, role, forward.sessionID, forward.item, ack.Sequence, keep)
 	default:
-		return storedDelivered, nil
+		return storedDelivered, read, nil
 	}
 	attrs := []slog.Attr{slog.Uint64("forward_sequence", ack.Sequence), slog.Bool("stored_past_fence", late),
 		slog.Bool("pinned_holder_gone", holderGone), slog.Bool("withdrawn", withdrawn), slog.String("error", why.Error())}
@@ -725,11 +745,11 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 	cfg.logger.DeliveryLog(slog.LevelInfo, roleStoredCopyLine, forward.sessionID, forward.item.Topic, forward.item.EventID, roleHeldDeliveryStatus, attrs...)
 	switch {
 	case err != nil:
-		return storedDelivered, err
+		return storedDelivered, read, err
 	case withdrawn:
-		return storedWithdrawn, nil
+		return storedWithdrawn, read, nil
 	}
-	return storedDelivered, nil
+	return storedDelivered, read, nil
 }
 
 // errPinnedHolderClaims is the judgement of a copy on the subject of a pinned holder whose session
@@ -748,6 +768,14 @@ var errStoredWithdrawalUnsettled = errors.New("the stored copy's withdrawal is u
 // record is judged by its claim instead, whoever stored the frame.
 func (f roleForward) meetsEarlierFrame(ack bus.StoredAck, holderGone bool) bool {
 	return ack.Duplicate && !holderGone && (f.held.pinned == "" || f.held.frameUnsettled)
+}
+
+// pinnedDuplicate reports whether ack, a duplicate the stream answered forward with, answers a
+// forward pinned to its holder (roleHeld.pinned) that meetsEarlierFrame leaves to the copy's own
+// judgement: a frame of the pin not marked unsettled, on the subject of a holder with a session
+// record, whose duplicate check judgeStoredForward makes once that judgement counts it delivered.
+func (f roleForward) pinnedDuplicate(ack bus.StoredAck, holderGone bool) bool {
+	return ack.Duplicate && !holderGone && f.held.pinned != "" && !f.held.frameUnsettled
 }
 
 // takeoverCopiesFrom reports whether a takeover's passes copy a role message stored now on

@@ -199,6 +199,13 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
 	return frame, stored, nil
 }
 
+// storedFrame is a frame readStoredFrame read back: the envelope, and the stored message with its
+// keep headers and the time the stream stored it.
+type storedFrame struct {
+	frame  contracts.Envelope
+	stored bus.StoredMessage
+}
+
 func frameRole(frame contracts.Envelope, fallback string) string {
 	if role, ok := roleOfLaneTopic(frame.Topic); ok {
 		return role
