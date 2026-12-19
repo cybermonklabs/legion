@@ -460,9 +460,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (hold !== undefined) {
         const head = next
         head.hold = undefined
-        void hold.then(() => {
+        const release = (): void => {
           if (behindHeld[0] === head) drawDecided()
-        })
+        }
+        void hold.then(release, release)
         return
       }
       behindHeld.shift()
@@ -818,14 +819,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      // Frames a held row delayed can still wait in a read through the journal head, or for their
-      // place, once nothing waits behind a held row, and only a transcript stopped while the view
-      // still runs publishes them: so what waits is drawn and the transcript stopped first.
+      // Frames can still wait in a read through the journal head, or for their place, once nothing
+      // waits behind a held row, and only a transcript stopped while the view still runs publishes
+      // them: so a stop draws every waiting frame and stops the transcript before the view.
       try {
         drawBehindHeld()
         stopTranscript()
       } catch (error) {
-        warn(`the live view could not publish what waited at its stop — ${messageFor(error)}`)
+        warn(
+          `the live view could not publish what waited, or stop following the transcript, at its stop — ${messageFor(error)}`,
+        )
       } finally {
         control.stop()
       }
