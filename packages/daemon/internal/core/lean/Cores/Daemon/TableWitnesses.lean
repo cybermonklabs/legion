@@ -35,20 +35,20 @@ def carriedWord (at_ : Time) (ref : ID) : TableEvent :=
   { kind := "notice_carried", at_ := at_, ref := ref }
 
 /-! Under `defaultLimits` an obligation of `task` opened at 1000 has its work point at 121000, its
-controller point at 2001000, its outage point at 3881000 and its deadline at 3891000. -/
+alert point at 2001000, its outage point at 2011000 and its deadline at 2021000. -/
 
 def everyPoint : List TableEvent :=
   [openEvent 1000 (deliver task), pointEvent 121000 task pointWork, ownerCheckEvent 121000 task,
-   pointEvent 2001000 task pointController, pointEvent 3881000 task pointOutage,
-   closeEvent 3881001 ⟨"step", "LEG-7", 3, "delivered"⟩]
+   pointEvent 2001000 task pointAlert, pointEvent 2011000 task pointOutage,
+   closeEvent 2011001 ⟨"step", "LEG-7", 3, "delivered"⟩]
 
 theorem everyPoint_reached :
     (List.range everyPoint.length).map
         (fun i => (effectsAt stepTable defaultLimits everyPoint i).map (·.kind)) =
       [["ask_point", "ask_point", "ask_point"], ["work_point"], ["owner_notice"],
-       ["controller_notice"], ["outage_join"], ["outage_end"]] ∧
+       ["issue_alert"], ["outage_join"], ["outage_end"]] ∧
     (find? task (stateAt stepTable defaultLimits everyPoint 5).entries).map
-        (fun x => (x.workDue, x.ownerTold, x.controllerTold, x.outage)) =
+        (fun x => (x.workDue, x.ownerTold, x.alerted, x.outage)) =
       some (true, true, true, 1) ∧
     find? task (stateAt stepTable defaultLimits everyPoint 6).entries = none ∧
     (stateAt stepTable defaultLimits everyPoint 6).outage = 0 ∧
@@ -100,19 +100,19 @@ its outage point event comes r + 1 after the deadline, so up to that event, the 
 the entry has no outcome and no outage item, which `deadline_met` excludes for a runner that keeps
 its allowance. -/
 def pastAllowance : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3901001 task pointOutage]
+  [openEvent 1000 (deliver task), pointEvent 2031001 task pointOutage]
 
 theorem pastAllowance_breaks_deadline :
     (find? task (stateAt stepTable defaultLimits pastAllowance 1).entries).map
-        (fun x => (x.deadline, x.outage)) = some (3891000, 0) ∧
-    (3881000 : Time) + defaultLimits.runner < 3901001 := by
+        (fun x => (x.deadline, x.outage)) = some (2021000, 0) ∧
+    (2011000 : Time) + defaultLimits.runner < 2031001 := by
   decide
 
 /-- The outage item count at the last `Int64`: the next item is the least `Int64`, as Go's `int64`
 wraps, and it is not 0, so it names an item. -/
 def wrapStart : Table := { Table.empty with lastOutage := 9223372036854775807 }
 
-def wrapRun : List TableEvent := [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage]
+def wrapRun : List TableEvent := [openEvent 1000 (deliver task), pointEvent 2011000 task pointOutage]
 
 theorem outageWrap_reached :
     (runOf stepTable defaultLimits wrapStart wrapRun).outage = 9223372036854775807 + 1 ∧
@@ -124,8 +124,8 @@ theorem outageWrap_reached :
 item 1 with `outage_end`; `other`'s outage point after that opens item 2. -/
 def itemThenNew : List TableEvent :=
   [openEvent 1000 (deliver task), openEvent 2000 (deliver other),
-   pointEvent 3881000 task pointOutage, closeEvent 3881001 ⟨"step", "LEG-7", 3, "delivered"⟩,
-   pointEvent 3882000 other pointOutage]
+   pointEvent 2011000 task pointOutage, closeEvent 2011001 ⟨"step", "LEG-7", 3, "delivered"⟩,
+   pointEvent 2012000 other pointOutage]
 
 theorem itemThenNew_reached :
     (List.range itemThenNew.length).map
@@ -143,7 +143,7 @@ theorem itemThenNew_reached :
 /-- An entry joins item 1 at its outage point, then an event of the restart's word comes, which the
 table does not take. -/
 def restartInItem : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartWord 3881500]
+  [openEvent 1000 (deliver task), pointEvent 2011000 task pointOutage, restartWord 2011500]
 
 theorem restartInItem_kept :
     effectsAt stepTable defaultLimits restartInItem 2 = [] ∧
@@ -186,10 +186,11 @@ theorem eachKind_closed :
   decide
 
 /-- A deliver obligation whose worker-named `until` puts its points within r of the largest
-`Int64` (the acceptance's `PriorItemsPort.nearMax`). -/
+`Int64` (the acceptance's `PriorItemsPort.nearMax`, its `until` moved down by the 1,870,000 ms the
+budget lost, so its outage point stays where it was). -/
 def nearMax : List TableEvent :=
   [openEvent 1000 ⟨task.kind, task.subject, task.episode, architect, DeliverBound,
-    9223372036851010807⟩]
+    9223372036852880807⟩]
 
 def wrappedAsk : TableEffect :=
   { id := 3, kind := "ask_point", ref := task, point := pointOutage, at_ := 9223372036854770807 }

@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	routeDropController = "Daemon.Faults.RouteDropController."
-	routeWitness        = "Daemon.WorkflowWitness."
+	routeDropAlert = "Daemon.Faults.RouteDropAlert."
+	routeWitness   = "Daemon.WorkflowWitness."
 )
 
 var (
@@ -22,9 +22,9 @@ var (
 		routeWitness+"agent_available_routed",
 		routeWitness+"settle_routed", routeWitness+"settle_run_end_routed", routeWitness+"settle_start_routed",
 		routeWitness+"merge_routed", routeWitness+"workflow_outage_new_item_coverage")
-	routeDropControllerFault = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteDropController",
-		routeDropController+"drop_controller_breaks_workflow_controller_told",
-		routeDropController+"drop_controller_control")
+	routeDropAlertFault = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteDropAlert",
+		routeDropAlert+"drop_alert_breaks_workflow_alerted",
+		routeDropAlert+"drop_alert_control")
 	lateOutagePointInt64 = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.LateOutagePointInt64",
 		"Daemon.Faults.late_outage_point_breaks_deadline_met_int64",
 		"Daemon.Faults.late_outage_point_int64_control")
@@ -73,11 +73,11 @@ func TestLean_workflow_outage_new_item_coverage(t *testing.T) {
 	workflowWitnesses.Check(t, routeWitness+"workflow_outage_new_item_coverage")
 }
 
-func TestLean_drop_controller_breaks_workflow_controller_told(t *testing.T) {
-	routeDropControllerFault.Check(t, routeDropController+"drop_controller_breaks_workflow_controller_told")
+func TestLean_drop_alert_breaks_workflow_alerted(t *testing.T) {
+	routeDropAlertFault.Check(t, routeDropAlert+"drop_alert_breaks_workflow_alerted")
 }
-func TestLean_drop_controller_control(t *testing.T) {
-	routeDropControllerFault.Check(t, routeDropController+"drop_controller_control")
+func TestLean_drop_alert_control(t *testing.T) {
+	routeDropAlertFault.Check(t, routeDropAlert+"drop_alert_control")
 }
 func TestLean_late_outage_point_breaks_deadline_met_int64(t *testing.T) {
 	lateOutagePointInt64.Check(t, "Daemon.Faults.late_outage_point_breaks_deadline_met_int64")

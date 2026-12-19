@@ -179,7 +179,7 @@ type runnerFault struct {
 	// its first on.
 	change func(*rig, *changedCore)
 	// resultLate: the runner holds a result that came back until r after the obligation's
-	// controller point, and applies it then.
+	// alert point, and applies it then.
 	resultLate bool
 }
 
@@ -224,7 +224,7 @@ type runnerControl struct {
 //   - Accepted event: a point event keeps its source time, its point, beside its runner time, the
 //     nearest path of this runner to "stores each input event with its source time"
 //     (sourceTimeKept says what it does not show); and each event below applies once.
-//   - Commit: a refused commit of the work point's event, of a report and of the controller and
+//   - Commit: a refused commit of the work point's event, of a report and of the alert and
 //     outage points' events each changes nothing and applies once on retry, and so does a store
 //     that refuses commits for a time.
 //   - Effect result: a restart between an effect and its result, for the owed task's start and for
@@ -268,7 +268,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 		}},
 		{"a start at the end of its stage keeps the obligation", startAtTheEndOfItsStage, []runnerControl{
 			{"the runner drops the start's result", runnerFault{change: dropsResults}, errNotOnce},
-			{"the runner applies the start's result past its controller point", runnerFault{resultLate: true}, errResultLate},
+			{"the runner applies the start's result past its alert point", runnerFault{resultLate: true}, errResultLate},
 		}},
 		{"a receiver ignores a repeated effect", repeatIgnoredByItsReceiver, []runnerControl{
 			{"the receiver acts on the repeat", runnerFault{change: actsOnRepeats}, errRepeatActed},
@@ -282,7 +282,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 		{"a refused commit of a report keeps the obligation", refusedReport, []runnerControl{
 			{"the report's settle of the owed task is taken outside the refused commit", runnerFault{change: settlesReportsOutside}, errEffectDropped},
 		}},
-		{"a refused commit of the controller point's event keeps the obligation", refusedPoint(composed.PointController), []runnerControl{
+		{"a refused commit of the alert point's event keeps the obligation", refusedPoint(composed.PointAlert), []runnerControl{
 			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
 		}},
 		{"a refused commit of the outage point's event keeps the obligation", refusedPoint(composed.PointOutage), []runnerControl{
@@ -442,27 +442,28 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 }
 
 // downtimeKeeps is downtime across each point in turn: the runner, up until r before the point and
-// finding nothing due, is down across it and started again r after it. The boot's sweep delivers
-// that point's event at the restart, at the restart's runner time, and the step acts on it (at the
-// work point the core's step, then the owner told; the controller told; the outage item joined, by
-// the deadline), while the obligation keeps its identity, points and deadline and nothing else is
-// lost. f.lose runs and f.resume is read as the daemon starts again.
+// finding nothing due, is down across it and started again r after it, or 1 ms before the next
+// point where that comes sooner (soleSweep: the alert point is r before the outage point). The
+// boot's sweep delivers that point's event at the restart, at the restart's runner time, and the
+// step acts on it (at the work point the core's step, then the owner told; the issue alerted; the
+// outage item joined, by the deadline), while the obligation keeps its identity, points and deadline
+// and nothing else is lost. f.lose runs and f.resume is read as the daemon starts again.
 func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
 	was := r.holding(id)
 	points := was.points
-	if len(points) != 3 || points[0].Due != was.entry.WorkPoint || points[1].Due != was.entry.ControllerPoint ||
+	if len(points) != 3 || points[0].Due != was.entry.WorkPoint || points[1].Due != was.entry.AlertPoint ||
 		points[2].Due != was.entry.OutagePoint {
-		r.t.Fatalf("the obligation %+v has the points %+v; want its work, controller and outage points", was.entry, points)
+		r.t.Fatalf("the obligation %+v has the points %+v; want its work, alert and outage points", was.entry, points)
 	}
 	runner := r.daemon()
 	var want acts
-	for _, p := range points {
+	for i, p := range points {
 		r.clock.Set(wall(p.Due - limits.Runner))
 		if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
 			return fmt.Errorf("r before the %s point the sweep delivered %d, %v; want nothing due", p.Point, n, err)
 		}
-		restart := p.Due + limits.Runner
+		restart := soleSweep(points, i)
 		r.clock.Set(wall(restart))
 		runner = r.started(f)
 		n, err := r.boot(runner)
@@ -485,8 +486,8 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		switch composed.Point(p.Point) {
 		case composed.PointWork:
 			want.owner++
-		case composed.PointController:
-			want.controller++
+		case composed.PointAlert:
+			want.alert++
 		case composed.PointOutage:
 			want.outage++
 		}
@@ -502,11 +503,11 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 }
 
 // pointActs is the act of the table at each point's event: the owner told at the work point (after
-// the core's step), the controller told, the outage item joined.
+// the core's step), the issue alerted, the outage item joined.
 var pointActs = map[string]composed.TableEffectKind{
-	string(composed.PointWork):       composed.OwnerNotice,
-	string(composed.PointController): composed.ControllerNotice,
-	string(composed.PointOutage):     composed.OutageJoin,
+	string(composed.PointWork):   composed.OwnerNotice,
+	string(composed.PointAlert):  composed.IssueAlert,
+	string(composed.PointOutage): composed.OutageJoin,
 }
 
 // opened applies the planner's report at the rig clock's now and answers the obligation it opens,
@@ -701,9 +702,9 @@ func (r *rig) pointApplied(p obligationPoint, at core.Time, act composed.TableEf
 	return nil
 }
 
-// acts counts the table's acts on one obligation the outbox holds: owner notices, controller
-// notices and outage joins naming it.
-type acts struct{ owner, controller, outage int }
+// acts counts the table's acts on one obligation the outbox holds: owner notices, alerts and
+// outage joins naming it.
+type acts struct{ owner, alert, outage int }
 
 func (r *rig) acts(id composed.ID) acts {
 	r.t.Helper()
@@ -716,8 +717,8 @@ func (r *rig) acts(id composed.ID) acts {
 		}
 	}
 	for _, n := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		if n.Kind == record.CoreObligationControllerNotice && names(n.Obligation) {
-			a.controller++
+		if n.Kind == record.CoreObligationAlertNotice && names(n.Obligation) {
+			a.alert++
 		}
 	}
 	for _, o := range payloads[record.CoreOutage](r, record.OutboxKindCoreOutage) {
@@ -736,6 +737,33 @@ type obligationPoint struct {
 
 // key is the key the runner applies p's event under (corerun.Runner.DeliverPoint).
 func (p obligationPoint) key() string { return fmt.Sprintf("point:LEGION:%d", p.ID) }
+
+// soleSweep is the latest runner time inside the runner's allowance after points[i] at which it alone
+// of points is due: r after it, or 1 ms before the next point where that comes sooner. The alert
+// point is r before the outage point (INFRA-6532 R7, version of 2026-12-19: the deadline minus 2r
+// and minus r), so r after the alert point the outage point is due as well.
+func soleSweep(points []obligationPoint, i int) core.Time {
+	at := points[i].Due + limits.Runner
+	if i+1 < len(points) && points[i+1].Due <= at {
+		at = points[i+1].Due - 1
+	}
+	return at
+}
+
+// pointGroups is points split into the runs a sweep r after a run's first point delivers together:
+// each point joins the run of the one before it where it is due at most r after that run's first
+// point. The alert and outage points, r apart, are one run; the work point is a run of its own.
+func pointGroups(points []obligationPoint) [][]obligationPoint {
+	var groups [][]obligationPoint
+	for _, p := range points {
+		if n := len(groups); n > 0 && p.Due-groups[n-1][0].Due <= limits.Runner {
+			groups[n-1] = append(groups[n-1], p)
+			continue
+		}
+		groups = append(groups, []obligationPoint{p})
+	}
+	return groups
+}
 
 type liveObligation struct {
 	Issue      string
@@ -827,8 +855,8 @@ func (h holding) after(p composed.Point) holding {
 	switch p {
 	case composed.PointWork:
 		want.entry.WorkDue, want.entry.OwnerTold = true, true
-	case composed.PointController:
-		want.entry.ControllerTold = true
+	case composed.PointAlert:
+		want.entry.Alerted = true
 	case composed.PointOutage:
 		want.entry.Outage = 1
 	}

@@ -263,40 +263,41 @@ namespace WorkflowWitness
 def passedRef : ID := ((stepWorkflow defaultLimits opening passed).1.table.entries.headD default).id
 
 /-- R10's largest delays under the default limits: the planner's pass at 200 opens the
-implementer's obligation (work point 120200, controller point 2000200, outage point 3880200,
-deadline 3890200), and the runner sends each point event r after its point. -/
+implementer's obligation (work point 120200, alert point 2000200, outage point 2010200, deadline
+2020200), and the runner sends each point event r after its point. -/
 def latestDelays : List WorkflowEvent :=
   [passed, workflowTableEvent (pointEvent 130200 passedRef pointWork),
-   workflowTableEvent (pointEvent 2010200 passedRef pointController),
-   workflowTableEvent (pointEvent 3890200 passedRef pointOutage)]
+   workflowTableEvent (pointEvent 2010200 passedRef pointAlert),
+   workflowTableEvent (pointEvent 2020200 passedRef pointOutage)]
 
-/-- At the largest delays the allowance permits, the obligation's owner is told, then its
-controller, and it joins the outage item by its deadline. -/
+/-- At the largest delays the allowance permits, the obligation's owner is told, then its issue is
+alerted, and it joins the outage item by its deadline. -/
 theorem latest_delays_reach_outage_by_deadline :
     (List.range 4).map (fun i => ((wfEffectsAt stepWorkflow defaultLimits opening latestDelays i).filter
         (·.part == partTable)).map (·.table.kind)) =
-      [["ask_point", "ask_point", "ask_point"], ["owner_notice"], ["controller_notice"],
+      [["ask_point", "ask_point", "ask_point"], ["owner_notice"], ["issue_alert"],
        ["outage_join"]] ∧
     (find? passedRef (wfStateAt stepWorkflow defaultLimits opening latestDelays 4).table.entries).map
-        (fun x => (x.deadline, x.ownerTold, x.controllerTold, decide (x.outage ≠ 0))) =
-      some (3890200, true, true, true) ∧
-    (3890200 : Time) ≤ 3880200 + defaultLimits.runner := by
+        (fun x => (x.deadline, x.ownerTold, x.alerted, decide (x.outage ≠ 0))) =
+      some (2020200, true, true, true) ∧
+    (2020200 : Time) ≤ 2010200 + defaultLimits.runner := by
   decide
 
 /-- Past the allowance: the runner is down from before the outage point to past the deadline and
 sends the outage point event r + 1 after the outage point, so up to that event, the deadline
 included, the obligation is open in no outage item, and the event comes after the deadline. -/
 def pastAllowance : List WorkflowEvent :=
-  [passed, workflowTableEvent (pointEvent 3890201 passedRef pointOutage)]
+  [passed, workflowTableEvent (pointEvent 2020201 passedRef pointOutage)]
 
 theorem past_allowance_breaks_deadline :
     (find? passedRef (wfStateAt stepWorkflow defaultLimits opening pastAllowance 1).table.entries).map
-        (fun x => (x.deadline, x.outage)) = some (3890200, 0) ∧
-    (3880200 : Time) + defaultLimits.runner < 3890201 ∧ (3890200 : Time) < 3890201 := by
+        (fun x => (x.deadline, x.outage)) = some (2020200, 0) ∧
+    (2010200 : Time) + defaultLimits.runner < 2020201 ∧ (2020200 : Time) < 2020201 := by
   decide
 
-/-- The default limits with a deliver work limit near the largest `Int64`. -/
-def nearMaxDeliver : Limits := { defaultLimits with workDeliver := 9223372036851010000 }
+/-- The default limits with a deliver work limit near the largest `Int64`: its outage point plus r
+passes the largest `Int64` by 4,393 ms, as it did before the budget lost 1,870,000 ms. -/
+def nearMaxDeliver : Limits := { defaultLimits with workDeliver := 9223372036852880000 }
 
 /-- Under `nearMaxDeliver`, the planner's pass asks for the implementer's outage point at a time
 whose sum with r passes the largest `Int64`: in `Int64` that window wraps below the point and holds

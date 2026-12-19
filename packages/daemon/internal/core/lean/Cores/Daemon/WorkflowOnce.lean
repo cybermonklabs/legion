@@ -6,7 +6,7 @@ import Cores.Daemon.WorkflowRun
 `WorkflowEffectIds` states R8's effect identity for the table's effects of the routed step: each
 step gives them, in order, the next identities of the table's counter, and over a run from the empty
 table no two share one and none is 0. `WorkflowActsOnce` states R7's "tells its owner, once" and the
-controller's and the outage item's acts the same way: a step answers each at most once, and no two
+issue alert's and the outage item's acts the same way: a step answers each at most once, and no two
 steps of a run from the empty table answer the same act of the same entry. Both read the effects a
 run answers, not the flags a step writes, so a route cannot meet them by resetting its own flags or
 identities. `workflow_effect_ids` and `workflow_acts_once` prove them for `stepWorkflow`.
@@ -83,9 +83,9 @@ def WorkflowEffectIds (R : RouteFn) : Prop :=
   (∀ l s0 evs, s0.table = Table.empty → (wfMinted R l s0 evs : Int) ≤ Int64.maxValue.toInt →
       (wfTableIds R l s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ wfTableIds R l s0 evs, 0 < id)
 
-/-- The acts R7 gives an obligation once: its owner told after its work point, its controller told
-at its controller point, its join to the outage item at its outage point. -/
-def OnceAct (k : String) : Prop := k = "owner_notice" ∨ k = "controller_notice" ∨ k = "outage_join"
+/-- The acts R7 gives an obligation once: its owner told after its work point, its issue alerted at
+its alert point, its join to the outage item at its outage point. -/
+def OnceAct (k : String) : Prop := k = "owner_notice" ∨ k = "issue_alert" ∨ k = "outage_join"
 
 instance (k : String) : Decidable (OnceAct k) := by unfold OnceAct; infer_instance
 
@@ -93,14 +93,15 @@ instance (k : String) : Decidable (OnceAct k) := by unfold OnceAct; infer_instan
 def isAct (k : String) (f : WorkflowEffect) : Bool := f.part == partTable && f.table.kind == k
 
 /-- R7's acts on an obligation, once: "an owner check of an entry whose work point came tells its
-owner, once" (`table.go:23-25`); "If no turn of the owner has carried the notice, the step tells the
-project's controller in the same way"; "If the obligation is open, it joins the project's outage
-item"; "A point event at or after its point, of an entry, acts once" (`table.go:20-21`). A step
-answers each of these acts at most once, and from the empty table no two steps of a run answer the
-same act of the same entry, whatever the runner repeats (R8: "A retry of an applied event changes
-nothing"). The table states the same of its own steps (`EffectsEmitted`, clauses 6-7; test
+owner, once" (`table.go:23-25`); "If the obligation is still open, the step writes it on its issue
+as a Dispatch message and posts once in #fleet-alerts"; "If the obligation is open, it joins the
+project's outage item"; "A point event at or after its point, of an entry, acts once"
+(`table.go:20-21`). A step answers each of these acts at most once, and from the empty table no two
+steps of a run answer the same act of the same entry, whatever the runner repeats (R8: "A retry of
+an applied event changes nothing"). The table states the same of its own steps (`EffectsEmitted`,
+clauses 6-7; test
 `TestStepTable` "the work point goes to the core first, and its owner check tells the owner once",
-`table_test.go:185`, and "the controller point tells the controller once", `:211`).
+`table_test.go`, and "the alert point alerts the issue once, and tells no agent").
 
 Hypothesis of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s, a project's first
 table; a table made again after the way back of `20261217084904` starts its `LastEffect` at the
@@ -588,18 +589,18 @@ def repeatedPoints : List WorkflowEvent :=
   [passed,
    workflowTableEvent (pointEvent 120200 passedRef pointWork),
    workflowTableEvent (pointEvent 120300 passedRef pointWork),
-   workflowTableEvent (pointEvent 2000200 passedRef pointController),
-   workflowTableEvent (pointEvent 2000300 passedRef pointController),
-   workflowTableEvent (pointEvent 3880200 passedRef pointOutage),
-   workflowTableEvent (pointEvent 3880300 passedRef pointOutage)]
+   workflowTableEvent (pointEvent 2000200 passedRef pointAlert),
+   workflowTableEvent (pointEvent 2000300 passedRef pointAlert),
+   workflowTableEvent (pointEvent 2010200 passedRef pointOutage),
+   workflowTableEvent (pointEvent 2010300 passedRef pointOutage)]
 
-/-- Each point's first event acts: the owner is told, then the controller, then the entry joins the
+/-- Each point's first event acts: the owner is told, then the issue alerted, then the entry joins the
 outage item; each point's second event answers nothing. -/
 theorem workflow_acts_once_coverage :
     (List.range 7).map (fun i => ((wfEffectsAt stepWorkflow defaultLimits opening repeatedPoints i).filter
         (·.part == partTable)).map (fun f => (f.table.kind, f.table.ref))) =
       [[("ask_point", passedRef), ("ask_point", passedRef), ("ask_point", passedRef)],
-       [("owner_notice", passedRef)], [], [("controller_notice", passedRef)], [],
+       [("owner_notice", passedRef)], [], [("issue_alert", passedRef)], [],
        [("outage_join", passedRef)], []] := by
   decide
 
