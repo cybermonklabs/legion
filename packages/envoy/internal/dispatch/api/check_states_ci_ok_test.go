@@ -103,7 +103,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 			number := base + w.number
 			if err := r.store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 				SHA: sha, CheckName: contracts.CheckNameKey(w.job), CheckRunID: uint64(base)*100 + w.id,
-				URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, uint64(base)*100+w.id),
+				URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, uint64(base)*100+w.id),
 				Status: status, Conclusion: w.conclusion, ObservedAt: w.observe, StartedAt: w.started}); err != nil {
 				t.Fatalf("%s: record run %d: %v", row.name, w.id, err)
 			}
