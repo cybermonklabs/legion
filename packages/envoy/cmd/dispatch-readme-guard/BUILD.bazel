@@ -18,6 +18,8 @@ go_test(
     name = "dispatch-readme-guard_test",
     srcs = ["main_test.go"],
     data = glob(["testdata/**"]) + [
+        # TestRevisionsScriptDeclaresTheBuildsTheGuardReads runs it beside changeSteps.
+        "revisions.sh",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
     ],
     deadline = 600,  # keep
@@ -60,8 +62,9 @@ harness_test(
 # outside CI) it judges the whole range as one change: the server at the base against the server at
 # the head. It exits 2 where it could not judge. The servers are declared builds, so the step runs no
 # go: the head's is //packages/envoy/cmd/dispatch, and each revision below it is a cached action of
-# @dispatch_readme_revisions (revisions.bzl), which picks them as the command does and names them by
-# commit in its manifest. It runs in the checkout, for git, which reads the base's README in a
+# @dispatch_readme_revisions (revisions.bzl), which picks them as the command does, names each build
+# by the sha256 of its tree, so commits of the same files share one, and maps each commit to its
+# build in its manifest. It runs in the checkout, for git, which reads the base's README in a
 # blobless checkout from the network. `env` runs the command by its runfiles path, which checkout.sh
 # expands.
 # keep

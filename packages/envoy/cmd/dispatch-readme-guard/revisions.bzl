@@ -8,14 +8,17 @@ leg tests; a run with no base carries CI_COMPARISON_KIND=none (bazel/change_base
 repository rule sees Bazel's whole client environment, so a developer names a base the same way,
 `LEGION_BASE_SHA=<commit> bazel test <target>`, and Bazel fetches the repository again whenever one
 of those variables, the server README or revisions.sh changes. revisions.sh picks the revisions as
-the guard does and writes each one's packages/envoy as a tar of the files alone. The repository
-holds:
+the guard does and writes each one's packages/envoy as a tar of the files alone, named by its key,
+the sha256 of that tar, and its go.mod and go.sum under its module key, a sha256 of the two. The
+repository holds:
   manifest.json  {"state": <base, none or unset>, "base": <the base's commit, or "">,
-                 "builds": {<commit>: <the build's file name beside the manifest>}};
+                 "builds": {<commit>: <its key, the build's file name beside the manifest>}};
   :builds        the manifest, with each build in its runfiles;
-and, for each revision, a go_module_proxy of its go.mod and go.sum (bazel/go/module_proxy.bzl) and a
-dispatch_revision_build of its tree. None of the builds' keys holds a commit id: a tree whose files
-are those of an earlier build reads that build from the cache.
+a go_module_proxy for each module key (bazel/go/module_proxy.bzl), and a dispatch_revision_build for
+each key, of its tar with its module key's proxy. Every file, target and output path is named by a
+key, never by a commit: commits whose packages/envoy holds the same files share one build target,
+trees whose go.mod and go.sum are the same share one module download, and a base whose files an
+earlier run built reads that build from the cache.
 
 The working tree's own server is //packages/envoy/cmd/dispatch:dispatch, which Bazel builds from the
 workspace, so no revision here stands for it.
@@ -46,10 +49,16 @@ def _dispatch_readme_revisions_impl(rctx):
     if result.return_code != 0:
         fail("dispatch_readme_revisions: revisions.sh exited %d: %s" % (result.return_code, result.stderr.strip()))
     state = rctx.read("state").strip()
-    revisions = [line for line in rctx.read("revisions").splitlines() if line]
+    revisions = [line.split(" ") for line in rctx.read("revisions").splitlines() if line]
+    builds = {}
+    modules = []
+    for _, key, mods in revisions:
+        builds[key] = mods
+        if mods not in modules:
+            modules.append(mods)
     rctx.file("manifest.json", json.encode_indent({
         "base": environment.get("LEGION_BASE_SHA", "") if state == "base" else "",
-        "builds": {commit: commit for commit in revisions},
+        "builds": {commit: key for commit, key, _ in revisions},
         "state": state,
     }) + "\n", executable = False)
     build = [
@@ -57,29 +66,30 @@ def _dispatch_readme_revisions_impl(rctx):
         'load("@@//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_revision_build")',
         "",
     ]
-    for commit in revisions:
+    for mods in modules:
         build.append("""go_module_proxy(
-    name = "proxy_{c}",
+    name = "proxy_{m}",
     srcs = [
-        "mods/{c}/packages/envoy/go.mod",
-        "mods/{c}/packages/envoy/go.sum",
+        "mods/{m}/packages/envoy/go.mod",
+        "mods/{m}/packages/envoy/go.sum",
     ],
 )
-
-dispatch_revision_build(
-    name = "build_{c}",
-    commit = "{c}",
-    proxy = ":proxy_{c}",
-    tree = "trees/{c}.tar",
+""".format(m = mods))
+    for key, mods in builds.items():
+        build.append("""dispatch_revision_build(
+    name = "build_{k}",
+    key = "{k}",
+    proxy = ":proxy_{m}",
+    tree = "trees/{k}.tar",
 )
-""".format(c = commit))
+""".format(k = key, m = mods))
     build.append("""filegroup(
     name = "builds",
     srcs = ["manifest.json"],
     data = [{data}],
     visibility = ["//visibility:public"],
 )
-""".format(data = ", ".join(['":build_%s"' % commit for commit in revisions])))
+""".format(data = ", ".join(['":build_%s"' % key for key in builds])))
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
 dispatch_readme_revisions = repository_rule(
@@ -94,7 +104,7 @@ dispatch_readme_revisions = repository_rule(
 
 def _dispatch_revision_build_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    binary = ctx.actions.declare_file(ctx.attr.commit)
+    binary = ctx.actions.declare_file(ctx.attr.key)
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [sdk.go.path, ctx.file.proxy.path, ctx.file.tree.path, binary.path],
@@ -107,16 +117,16 @@ def _dispatch_revision_build_impl(ctx):
         # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchRevisionBuild",
-        progress_message = "Building envoy-dispatch at %s for %%{label}" % ctx.attr.commit,
+        progress_message = "Building envoy-dispatch from tree %s for %%{label}" % ctx.attr.key[:12],
     )
     return [DefaultInfo(files = depset([binary]), runfiles = ctx.runfiles(files = [binary]))]
 
 dispatch_revision_build = rule(
     implementation = _dispatch_revision_build_impl,
     attrs = {
-        "commit": attr.string(mandatory = True, doc = "The commit the tree is of, which names the binary."),
+        "key": attr.string(mandatory = True, doc = "The sha256 of the tree's tar, which names the binary, so no commit id is in the action's key."),
         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The tree's module tree, a go_module_proxy."),
-        "tree": attr.label(mandatory = True, allow_single_file = [".tar"], doc = "The commit's packages/envoy, as revisions.sh writes it."),
+        "tree": attr.label(mandatory = True, allow_single_file = [".tar"], doc = "A packages/envoy, as revisions.sh writes it."),
         "_build": attr.label(
             default = Label("//packages/envoy/cmd/dispatch-readme-guard:revision-build.sh"),
             executable = True,

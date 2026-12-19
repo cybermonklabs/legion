@@ -11,12 +11,14 @@
 # Go builds the module alone (GOWORK=off), with a HOME, a build cache and a module cache of the
 # action's own, and reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum
 # pins each): no step reaches the network. The build takes -trimpath, so the scratch path is not in
-# the binary, and runs without cgo, so no undeclared host compiler or libc takes part.
+# the binary, -buildvcs=false, as the tree holds no repository, and runs without cgo, so no
+# undeclared host compiler or libc takes part. Each path is the action's own, under its working
+# directory, with no link resolved, so every file go reads is one the action declares.
 set -euo pipefail
 
-go=$(readlink -f "$1")
-proxy=$(readlink -f "$2")
-tree=$(readlink -f "$3")
+go=$PWD/$1
+proxy=$PWD/$2
+tree=$PWD/$3
 output=$PWD/$4
 
 work=$(mktemp -d "$PWD/revision-build.XXXXXX")
@@ -39,4 +41,4 @@ export GOPROXY=file://$proxy
 export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE='' GOENV=off
 
-"$go" -C "$work/envoy" build -trimpath -o "$output" ./cmd/dispatch
+"$go" -C "$work/envoy" build -trimpath -buildvcs=false -o "$output" ./cmd/dispatch

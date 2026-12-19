@@ -98,8 +98,8 @@ func report(stdout io.Writer, refused []refusal) int {
 }
 
 // A manifest is what revisions.bzl writes of the declared builds: the repository's state (base,
-// none or unset), the change base it was fetched for, and each build by its commit, as a file name
-// beside the manifest.
+// none or unset), the change base it was fetched for, and each commit's build, as the file name
+// beside the manifest, which is the build's key: commits of the same files name one build.
 type manifest struct {
 	State  string            `json:"state"`
 	Base   string            `json:"base"`

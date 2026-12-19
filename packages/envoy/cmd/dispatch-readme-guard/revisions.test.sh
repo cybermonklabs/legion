@@ -31,7 +31,7 @@ commit() {
 }
 
 # run <checkout> <out> [<variable>=<value>...]: the tool, with only those of its variables set; its
-# status in $status, its stderr in $err and the revisions it wrote in $revisions.
+# status in $status, its stderr in $err, the commits it wrote in $revisions and their keys in $keys.
 run() {
   local checkout=$1 out=$2
   shift 2
@@ -39,8 +39,18 @@ run() {
   env -u LEGION_BASE_SHA -u CI_COMPARISON_KIND -u REGISTRY_MODE "$@" bash "$tool" "$checkout" "$out" \
     > "$work/stdout" 2> "$work/stderr" || status=$?
   err=$(cat "$work/stderr")
-  revisions=$(paste -sd ' ' "$out/revisions" 2> /dev/null || true)
+  revisions=$(cut -d ' ' -f 1 "$out/revisions" 2> /dev/null | paste -sd ' ' || true)
+  keys=$(cut -d ' ' -f 2 "$out/revisions" 2> /dev/null | paste -sd ' ' || true)
 }
+
+# key_of <out> <commit>: the key the run into out wrote for the commit.
+key_of() { awk -v c="$2" '$1 == c {print $2}' "$1/revisions"; }
+
+# tar_of <out> <commit>: the tree the run into out wrote for the commit.
+tar_of() { echo "$1/trees/$(key_of "$1" "$2").tar"; }
+
+# mods_of <out> <commit>: the module key the run into out wrote for the commit.
+mods_of() { awk -v c="$2" '$1 == c {print $3}' "$1/revisions"; }
 
 # listing <tar>: the tar's members with their modes, one a line.
 listing() { tar -tvf "$1" | awk '{print $1, $NF}'; }
@@ -91,19 +101,24 @@ out=$work/one
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the base alone" "$(is "$revisions" "$base")"
-tar=$out/trees/$base.tar
+tar=$(tar_of "$out" "$base")
+check "the base's key is a sha256" "$([[ $(key_of "$out" "$base") =~ ^[0-9a-f]{64}$ ]] && echo true || echo false)"
+check "and is the sha256 of its tree's bytes" \
+  "$(is "$(key_of "$out" "$base")" "$(sha256sum "$tar" | cut -d ' ' -f 1)")"
+check "no tree is named by a commit" "$(is "$(find "$out" -name "$base*" | wc -l)" 0)"
 check "the tree holds the base's packages/envoy and no symbolic link" \
   "$(is "$(tar -tf "$tar" | grep -v '/$' | sort | paste -sd ' ')" "./cmd/dispatch/README.md ./cmd/dispatch/main.go ./go.mod ./go.sum ./run.sh")"
 check "a file holds the base's bytes" "$(is "$(tar -xOf "$tar" ./cmd/dispatch/main.go)" "package main")"
 check "the executable file keeps its executable bit" "$(contains "$(listing "$tar")" '^-rwxr-xr-x ./run.sh$')"
-check "the module files are beside it" \
-  "$(cmp -s "$out/mods/$base/packages/envoy/go.mod" "$repo/packages/envoy/go.mod" && echo true || echo false)"
+check "its module key is a sha256" "$([[ $(mods_of "$out" "$base") =~ ^[0-9a-f]{64}$ ]] && echo true || echo false)"
+check "and its module files are under that key" \
+  "$(cmp -s "$out/mods/$(mods_of "$out" "$base")/packages/envoy/go.mod" "$repo/packages/envoy/go.mod" && echo true || echo false)"
 check "the checkout's index and work tree are as they were" "$(is "$(git -C "$repo" status --porcelain)" "")"
 check "no scratch tree is left" "$(is "$(find "$out" -maxdepth 1 -name '.tree.*' | wc -l)" 0)"
 again=$work/one-again
 run "$repo" "$again" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
-check "another run writes the same tree bytes" \
-  "$(cmp -s "$tar" "$again/trees/$base.tar" && echo true || echo false)"
+check "another run writes the same tree bytes under the same key" \
+  "$(cmp -s "$tar" "$(tar_of "$again" "$base")" && echo true || echo false)"
 out=$work/no-mode
 run "$repo" "$out" LEGION_BASE_SHA="$base"
 check "a run with no REGISTRY_MODE is one change too" "$(is "$revisions" "$base")"
@@ -116,8 +131,10 @@ printf '# Dispatch\n\nEdited.\n' > "$repo/$readme"
 out=$work/outside
 run "$repo" "$out" LEGION_BASE_SHA="$outside"
 check "it writes that commit" "$(is "$revisions" "$outside")"
+check "its key and tree's name are the base's: the same files are one build" \
+  "$(is "$(key_of "$out" "$outside")" "$(key_of "$work/one" "$base")")"
 check "its tree is the base's bytes" \
-  "$(cmp -s "$work/one/trees/$base.tar" "$out/trees/$outside.tar" && echo true || echo false)"
+  "$(cmp -s "$(tar_of "$work/one" "$base")" "$(tar_of "$out" "$outside")" && echo true || echo false)"
 git -C "$repo" checkout -q -- "$readme"
 git -C "$repo" checkout -q "$readme_commit"
 
@@ -145,9 +162,9 @@ commit "entry 2: outside" > /dev/null
 out=$work/first-entry
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it writes the base and the first entry" "$(is "$revisions" "$base $first")"
-check "each has its tree" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 2)"
+check "each has its own key and tree" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 2)"
 check "the entry's tree holds the entry's bytes" \
-  "$(is "$(tar -xOf "$out/trees/$first.tar" ./cmd/dispatch/main.go)" "package main // first")"
+  "$(is "$(tar -xOf "$(tar_of "$out" "$first")" ./cmd/dispatch/main.go)" "package main // first")"
 
 echo "case: a merged range whose last entry edits the README beside code"
 git -C "$repo" checkout -q "$route"
@@ -167,6 +184,38 @@ run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it writes the base" "$(is "$revisions" "$base")"
 git -C "$repo" checkout -q -- "$readme"
 
+echo "case: a merged range whose revisions hold the same files at two commits"
+# Entry 1 edits the README beside code (the base and entry 1 are built), entry 2 changes only a
+# file outside packages/envoy, entry 3 edits the README beside code (entries 2 and 3 are built),
+# and entry 4, the last, changes nothing the README step reads. Entries 1 and 2 hold the same
+# packages/envoy.
+git -C "$repo" checkout -q "$base"
+printf 'package main // one\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
+printf '# Dispatch\n\nOne.\n' > "$repo/$readme"
+one=$(commit "entry 1: README and code")
+printf 'outside, two\n' > "$repo/other/x.txt"
+two=$(commit "entry 2: outside packages/envoy")
+printf 'package main // three\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
+printf '# Dispatch\n\nThree.\n' > "$repo/$readme"
+printf 'example.invalid/three v0.0.1 h1:three\n' > "$repo/packages/envoy/go.sum"
+three=$(commit "entry 3: README, code and go.sum")
+printf 'outside, four\n' > "$repo/other/x.txt"
+commit "entry 4: outside packages/envoy" > /dev/null
+out=$work/shared
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+check "it exits 0" "$(is "$status" 0)"
+check "it writes the four revisions in the guard's order" "$(is "$revisions" "$base $one $two $three")"
+check "the two commits of the same files share one key" \
+  "$([[ $(key_of "$out" "$one") =~ ^[0-9a-f]{64}$ ]] && [ "$(key_of "$out" "$one")" = "$(key_of "$out" "$two")" ] && echo true || echo false)"
+check "which names one tree" "$([ -f "$(tar_of "$out" "$one")" ] && echo true || echo false)"
+check "so the four revisions write three trees" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 3)"
+check "a change to a file the build reads makes another key" \
+  "$(is "$(printf '%s\n' $keys | sort -u | wc -l)" 3)"
+check "the three revisions of the same go.mod and go.sum share one module key" \
+  "$([ "$(mods_of "$out" "$base")" = "$(mods_of "$out" "$one")" ] && [ "$(mods_of "$out" "$one")" = "$(mods_of "$out" "$two")" ] && echo true || echo false)"
+check "a change to go.sum makes another module key, so two module trees" \
+  "$([ "$(mods_of "$out" "$three")" != "$(mods_of "$out" "$two")" ] && [ "$(find "$out/mods" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 2 ] && echo true || echo false)"
+
 echo "case: a blobless clone"
 git -C "$repo" config uploadpack.allowFilter true
 git -C "$repo" config uploadpack.allowAnySHA1InWant true
@@ -178,8 +227,8 @@ check "the clone lacks a blob of the base's tree" \
 out=$work/blobless
 run "$clone" "$out" LEGION_BASE_SHA="$base"
 check "it exits 0" "$(is "$status" 0)"
-check "its tree is the full checkout's bytes" \
-  "$(cmp -s "$work/one/trees/$base.tar" "$out/trees/$base.tar" && echo true || echo false)"
+check "its tree is the full checkout's bytes, under the same key" \
+  "$(cmp -s "$(tar_of "$work/one" "$base")" "$(tar_of "$out" "$base")" && echo true || echo false)"
 
 echo "case: refusals"
 out=$work/absent

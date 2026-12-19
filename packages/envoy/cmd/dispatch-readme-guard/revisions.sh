@@ -3,13 +3,16 @@
 # repository of declared builds (revisions.bzl). It writes:
 #   <out>/state                one line: base, none (CI_COMPARISON_KIND=none) or unset (no
 #                              LEGION_BASE_SHA, as in the targets job or a local run with no base);
-#   <out>/revisions            the commits whose server the guard builds below the working tree,
-#                              one a line, in the order the guard asks for them; empty where the
-#                              guard builds none;
-#   <out>/trees/<commit>.tar   each such commit's packages/envoy, as a tar whose bytes depend on
-#                              the files alone (names, contents and executable bits), so an
-#                              identical tree at another commit keeps its build's cache key;
-#   <out>/mods/<commit>/packages/envoy/go.mod and go.sum, the files its module tree is read from.
+#   <out>/revisions            one line for each commit whose server the guard builds below the
+#                              working tree, in the order the guard asks for them: the commit, its
+#                              key (the sha256 of its tree's tar) and its module key (a sha256 of
+#                              its go.mod and go.sum); empty where the guard builds none;
+#   <out>/trees/<key>.tar      the packages/envoy of each key, as a tar whose bytes depend on the
+#                              files alone (names, contents and executable bits): commits whose
+#                              packages/envoy holds the same files share one key, one tar and so
+#                              one build, which no commit id names;
+#   <out>/mods/<module key>/packages/envoy/go.mod and go.sum, the files a module tree is read from:
+#                              trees whose go.mod and go.sum are the same share one module tree.
 #
 # It picks the revisions as the guard does (main.go, check and changeSteps): none where the README
 # is unchanged between the change base, LEGION_BASE_SHA, and the working tree; on a run that checks
@@ -22,6 +25,8 @@
 # Each tree is read from the checkout's objects with a read-tree of an index of its own into a
 # scratch work tree: git fetches the blobs a blobless checkout lacks in one batch, as a checkout
 # does, and writes nothing to the checkout's index, work tree or refs.
+#
+# It needs GNU tar (--sort, --mtime and --mode), as CI's runners and the Linux dev boxes have.
 #
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
@@ -103,6 +108,7 @@ else
 fi
 
 declare -A seen=()
+mkdir -p "$out/trees"
 for commit in "${revisions[@]}"; do
   [ -z "${seen[$commit]:-}" ] || continue
   seen[$commit]=1
@@ -113,11 +119,21 @@ for commit in "${revisions[@]}"; do
     fail "could not read packages/envoy at $commit"
   # A symbolic link is no file go build reads (go:embed refuses one), and its target is not keyed.
   find "$tree" -type l -delete
-  mkdir -p "$out/trees" "$out/mods/$commit/packages/envoy"
-  cp "$tree/go.mod" "$tree/go.sum" "$out/mods/$commit/packages/envoy/"
   tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu --mode=a=rX,u+w \
-    -C "$tree" -cf "$out/trees/$commit.tar" . ||
+    -C "$tree" -cf "$scratch/tree.tar" . ||
     fail "could not write the tree of $commit"
+  key=$(sha256sum "$scratch/tree.tar") || fail "could not hash the tree of $commit"
+  key=${key%% *}
+  if [ ! -e "$out/trees/$key.tar" ]; then
+    mv "$scratch/tree.tar" "$out/trees/$key.tar"
+  fi
+  mods=$({ sha256sum < "$tree/go.mod" && sha256sum < "$tree/go.sum"; } | sha256sum) ||
+    fail "could not hash the module files of $commit"
+  mods=${mods%% *}
+  if [ ! -e "$out/mods/$mods" ]; then
+    mkdir -p "$out/mods/$mods/packages/envoy"
+    cp "$tree/go.mod" "$tree/go.sum" "$out/mods/$mods/packages/envoy/"
+  fi
   rm -rf -- "$scratch"
-  echo "$commit" >> "$out/revisions"
+  echo "$commit $key $mods" >> "$out/revisions"
 done
