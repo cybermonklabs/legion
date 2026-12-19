@@ -1092,9 +1092,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
             takes the pointer. A socket Dispatch refuses carries no status the page can read, so
             nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            offers a reload, and the page keeps trying underneath. The corner stands at the right
+            edge of the page's column and no wider than it (`--column-start`, `--column-end`:
+            `hooks/useColumnEdges.ts`), beside the margin or its collapsed rail rather than over
+            them, and never nearer the window's edges than 1rem, where the page's column reaches
+            them, as the new issue page's frame's does. */}
         <div
-          className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[max(1rem,var(--column-end,1rem))] bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_max(1rem,var(--column-start,1rem))_-_max(1rem,var(--column-end,1rem))))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />

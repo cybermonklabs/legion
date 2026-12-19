@@ -33,6 +33,7 @@ import {
   resolveComment,
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { expectNoneOf } from "./none-of";
@@ -796,6 +797,58 @@ test("Jump to latest stands inside the Conversation's column, clear of the margi
         ["the Review sheet"]
       ))
     );
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The shell's status corner stands at the right edge of the page's column too: Pending changes,
+// holding a change Dispatch refused, with the update banner up, beside the margin's column or its
+// collapsed rail from `xl`, over neither, and never meeting Jump to latest, which stands above it.
+// SLOW(>=2s): forty messages seeded one at a time, a change refused on the issues table, and the
+// Conversation read at five widths and a phone's with the margin shown and hidden.
+test("Pending changes stands inside the page's column, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
+  browser,
+}) => {
+  const refused = await seedRefusedMove();
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const corner: ColumnAsk = {
+      beside: {
+        ...BESIDE_THE_PAGE,
+        "Jump to latest": '[data-testid="jump-to-latest"]',
+        "the update banner": '[role="status"][aria-label="A new version is available"]',
+      },
+      column: "#main-content",
+      float: '[data-testid="pending-writes"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+        await resizeTo(page, size);
+        await toConversationEnd(page);
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(page, `${size.width}x${size.height}, margin ${margin}`, corner, [
+            "Jump to latest",
+            "the update banner",
+            ...(size.width >= 1280 ? [beside] : []),
+          ]))
+        );
+      }
+    }
     expect(problems).toEqual([]);
   } finally {
     await alice.close();
