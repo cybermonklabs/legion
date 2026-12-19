@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
-const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
 // template1, takes at most the bound in this race-built test binary. Its log prints the binary's
 // build information, the count of migrations, the time and the bound, so a reader of the log can
@@ -23,9 +20,12 @@ func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	// templates from one cold migration on this runner class: a migration over a third of that
 	// leaves them less than 40 s.
 	const bound = 20 * time.Second
-	server := os.Getenv(databaseURLEnv)
-	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server to time a cold migration on, as the target's postgres service does", databaseURLEnv)
+	server, set, err := testdb.Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set {
+		testdb.SkipOutsideCI(t, "set %s to the server to time a cold migration on, as the target's postgres service does", testdb.ServerVariable())
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
