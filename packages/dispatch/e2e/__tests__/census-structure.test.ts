@@ -48,14 +48,18 @@ function directory(groups: Readonly<Record<string, CensusResult>>): {
   return { groups: groupsDirectory, root: join(dir, "repo") };
 }
 
-/** The runner over `groups` with the flags `names`: its exit status and the lines it printed, the
- *  repository's path in them written `<repo>`. */
+/** The runner over `groups` with the flags `names` and the `--skip` flags `skip`: its exit status
+ *  and the lines it printed, the repository's path in them written `<repo>`. */
 async function census(
   { groups, root }: { groups: string; root: string },
-  names: readonly string[]
+  names: readonly string[],
+  skip: readonly string[] = []
 ): Promise<{ code: number; lines: string[] }> {
   const lines: string[] = [];
-  const code = await runCensus(groups, root, names, { print: (line) => lines.push(line) });
+  const code = await runCensus(groups, root, names, {
+    print: (line) => lines.push(line),
+    skip,
+  });
   return { code, lines: lines.map((line) => line.replaceAll(root, "<repo>")) };
 }
 
@@ -269,7 +273,7 @@ test(
     const malformed = (fault: string) => ({
       code: 2,
       lines: [
-        `UNKNOWN: ${fault}; each argument is --group <name> or --paths <prefix>, and the groups are: ${groups}`,
+        `UNKNOWN: ${fault}; each argument is --group <name>, --skip <name> or --paths <prefix>, and the groups are: ${groups}`,
       ],
     });
     expect(await command(repo, ["--group", "names", "--group"])).toEqual(
@@ -279,8 +283,11 @@ test(
       malformed("Option '--group <value>' argument is empty")
     );
     expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
+    expect(await command(repo, ["--skip="])).toEqual(
+      malformed("Option '--skip <value>' argument is empty")
+    );
   },
-  rowLimit("short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short")
 );
 
 test("CS8: a group file added after a run runs in the next run, in the order of the names", async () => {
@@ -328,10 +335,51 @@ test(
   rowLimit("short", "short")
 );
 
-// The `shims` group, run as the census_structure target runs it (`bun run census:structure
-// --group shims` in `packages/dispatch`), over a repository each row writes and stages: the group
-// reads the tracked TypeScript files of the two packages, so a row can stage a file, or leave one
-// untracked, between two runs.
+// CI's census_structure target runs `census:structure --skip design`, since census_design runs the
+// design group. A group file added later runs there with no edit to the target, and its hit fails.
+test("CS12: --skip runs every group file but the skipped ones, a group file added later among them", async () => {
+  const groups = directory({ design: clean(4, "designs"), beta: clean(2, "bees") });
+  expect(await census(groups, [], ["design"])).toEqual({
+    code: 0,
+    lines: cleanLines("beta", 2, "bees"),
+  });
+  const hit = { path: "web/src/zz.ts", detail: "zz-probe hit" };
+  writeFileSync(
+    join(groups.groups, "zz-probe.ts"),
+    group("zz-probe", { filesRead: 1, hits: [hit], counts: {} })
+  );
+  expect(await census(groups, [], ["design"])).toEqual({
+    code: 1,
+    lines: [
+      ...cleanLines("beta", 2, "bees"),
+      "group zz-probe",
+      "files read: 1",
+      "hit web/src/zz.ts: zz-probe hit",
+      "count root <repo>: 1",
+    ],
+  });
+});
+
+test("CS13: a --skip name with no group file fails, --skip with --group exits 2, and a --skip of every group fails", async () => {
+  const groups = directory({ alpha: clean(1, "apples"), beta: clean(2, "bees") });
+  expect(await census(groups, [], ["nope"])).toEqual({
+    code: 1,
+    lines: ["UNKNOWN: no census group named nope; the groups are: alpha, beta"],
+  });
+  expect(await census(groups, ["alpha"], ["beta"])).toEqual({
+    code: 2,
+    lines: ["UNKNOWN: --skip takes no --group; it names 1"],
+  });
+  expect(await census(groups, [], ["alpha", "beta"])).toEqual({
+    code: 1,
+    lines: ["UNKNOWN: no census group runs: the directory holds 2 group files, and --skip names 2"],
+  });
+});
+
+// The `shims` group, run as `bun run census:structure --group shims` in `packages/dispatch` (the
+// census_structure target runs it with the other groups), over a repository each row writes and
+// stages: the group reads the tracked TypeScript files of the two packages, so a row can stage a
+// file, or leave one untracked, between two runs.
 
 const git = hostTool("git");
 const dispatch = "packages/dispatch";

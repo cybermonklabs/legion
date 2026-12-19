@@ -362,6 +362,38 @@ test(
 );
 
 test(
+  "keys an npm import by its written name, so a version move keeps its known entry",
+  async () => {
+    const f = fixtureRepository(scratch);
+    const component = `${web}/components/live.ts`;
+    const link = join(f.root, "node_modules/@tanstack/react-query");
+    // Bun installs a package under node_modules/.bun/<name>@<version>+<peer hash>/ and links it.
+    const install = (version: string) => {
+      const store = `.bun/@tanstack+react-query@${version}/node_modules/@tanstack/react-query`;
+      f.write(`node_modules/${store}/package.json`, '{"name":"@tanstack/react-query"}');
+      f.write(`node_modules/${store}/index.js`, "module.exports = {};\n");
+      rmSync(link, { force: true });
+      mkdirSync(join(f.root, "node_modules/@tanstack"), { recursive: true });
+      symlinkSync(`../${store}`, link, "dir");
+    };
+    f.configure();
+    f.write(component, 'import "@tanstack/react-query";\n');
+    install("1.0.0+0f58469d");
+    await f.stage();
+    const before = await f.capture(); // The UI import, resolved under @1.0.0.
+    const breaches = collectBreaches(before, f.rules()).modules;
+    expect(breaches.map(({ rule }) => rule.name)).toEqual([uiRule]);
+    f.known(breaches.map(owned));
+    install("2.0.0+9a1c22e7");
+    const moved = await f.gate(); // The same import, resolved under @2.0.0.
+    expect(moved.lines).toContain(`${uiRule}: 1 entries, 0 new, 0 stale`);
+    expect(moved.status).toBe(0);
+    expect(breaches.map(({ to }) => to)).toEqual(["@tanstack/react-query"]);
+  },
+  rowLimit("short", "short", "short", "short")
+);
+
+test(
   "dependency-cruiser accepts the committed baseline without owners and an empty baseline",
   async () => {
     const f = fixtureRepository(scratch);
