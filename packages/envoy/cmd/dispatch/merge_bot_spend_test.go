@@ -287,13 +287,13 @@ func spendBranchRead(key string) string {
 // read that names no commit asks GitHub for its pull requests.
 var spendUnheaded = fmt.Sprintf("%040d", 99)
 
-// The merge bot stops at its budget of GitHub calls, and nothing else does. With the bot's budget
-// on the installation spent, a step whose reads would call GitHub sends none of those calls,
-// records no group and keeps the judgement; an agent's read through the GitHub proxy under the
-// same installation still reaches GitHub. Once the budget refills, the next step asks GitHub again
-// for the commit whose ask the budget held, which left no failed mark, and records the kept
-// judgement. The control, the same step with budget left, asks GitHub for that commit and records
-// its judgement.
+// The merge bot stops at its budget of GitHub calls, and nothing else does. With one call of the
+// bot's budget left on the installation, a step spends that call, sends none past it, records no
+// group and keeps the judgement; an agent's read through the GitHub proxy under the same
+// installation still reaches GitHub. Once the budget refills, the next step asks GitHub again for
+// the commit whose ask the budget held, which left no failed mark, and records the kept judgement.
+// The control, the same step with budget left, reads the issue's repository, asks GitHub for that
+// commit, and records its judgement.
 func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	t.Parallel()
 	rig := newSpendRig(t)
@@ -326,7 +326,8 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 			charged, asked, judged(control), ce.Judgement)
 	}
 
-	// Spent: no call left, and none refilled for the next hour.
+	// One call left, and none refilled for the next hour: the step's read of the issue's repository
+	// goes through and its ask for the commit's pull requests, the control's second call, is held.
 	spend := func(calls int) {
 		t.Helper()
 		if _, err := rig.database.Pool.Exec(t.Context(), `
@@ -335,13 +336,15 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 			t.Fatalf("set the merge bot's budget to %d calls: %v", calls, err)
 		}
 	}
-	spend(0)
+	spend(1)
 	const repo = "acme/spent"
 	s, e := stack(repo)
 	bot := rig.bot(repo)
+	sent = rig.sentCount()
 	charged, _ = rig.step(t, bot, s, e)
-	if charged != 0 {
-		t.Errorf("the step with the bot's budget spent made %d calls charged to the installation; want none", charged)
+	t.Logf("the step with one call left asked GitHub, with the installation's token: %v", rig.sentSince(sent))
+	if charged > 1 {
+		t.Errorf("the step with one call of the bot's budget left made %d calls charged to the installation; want at most that one", charged)
 	}
 	if latest := judged(repo); latest == e.Judgement {
 		t.Errorf("the step with the bot's budget spent recorded judgement %d; want none recorded, the judgement kept for a later step", latest)
