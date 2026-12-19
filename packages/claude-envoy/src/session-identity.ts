@@ -139,9 +139,8 @@ export function processExists(pid: number): boolean {
  *  is the same text (macOS's `ps` formats it by the locale and the time zone). */
 const PS_ENV = { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" } as const
 
-/** The time a synchronous `ps` gets from a caller that gives it none: the bound every such read
- *  had before the hooks gave `ps` what their own deadline leaves (`processStarted`). */
-const PS_TIMEOUT_MS = 1_000
+/** The time a synchronous `ps` gets from a caller that gives it none. */
+export const PS_TIMEOUT_MS = 1_000
 
 /** What `psLater` needs of a `ps` it started. */
 interface PsProcess {

@@ -26,6 +26,7 @@ import { version as codexPackageVersion } from "../codex/package.json" with { ty
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory } from "../src/codex/codex-owner"
 import {
+  type CodexSessionRecord,
   codexEndedFile,
   codexExecutable,
   codexHome,
@@ -47,7 +48,13 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
-import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { threadIdShape } from "../src/codex/codex-thread-id"
+import {
+  PS_TIMEOUT_MS,
+  processStarted,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
@@ -98,17 +105,29 @@ async function sessionEnd(raw: unknown): Promise<void> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) return
   const pid = codexProcessId()
-  // Codex ends this hook at its timeout; each read of the codex process gets what that leaves,
-  // less the marker's writes.
+  // The session's record is the process's own file or, in a shared app server, its thread's, and
+  // each names the start of the process that wrote it. So the start alone tells which is this
+  // process's, and the hook's one read of the codex process, its start, gets all that Codex's
+  // timeout leaves, less the marker's write, and never less than `PS_TIMEOUT_MS`. A slow start of
+  // Bun's own can leave less; the read may then run past this hook's deadline, and Codex's kill at
+  // its 3 s is the bound that holds. One read of `PS_TIMEOUT_MS` and the marker's write end before
+  // two such reads would, so an end that two reads of that bound would have marked is marked.
   const deadline = hookDeadline(SESSION_END_HOOK_TIMEOUT_MS)
-  const shared = sharedAppServer(pid, timeLeft(deadline) - HOOK_WRITES_MS)
-  const file = shared
-    ? sharedCodexRecordFile(pluginData, pid, input.session_id)
-    : codexSessionRecordFile(pluginData, pid)
-  const record = await readCodexSessionRecord(file)
-  if (record === undefined || record.session_id !== input.session_id) return
+  const files = [
+    { file: codexSessionRecordFile(pluginData, pid), shared: false },
+    ...(threadIdShape(input.session_id)
+      ? [{ file: sharedCodexRecordFile(pluginData, pid, input.session_id), shared: true }]
+      : []),
+  ]
+  const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
+  for (const { file, shared } of files) {
+    const record = await readCodexSessionRecord(file)
+    if (record?.session_id === input.session_id) records.push({ file, shared, record })
+  }
+  if (records.length === 0) return
   let failure = ""
-  const started = processStarted(pid, timeLeft(deadline) - HOOK_WRITES_MS, (why) => {
+  const readMs = Math.max(PS_TIMEOUT_MS, timeLeft(deadline) - HOOK_WRITES_MS)
+  const started = processStarted(pid, readMs, (why) => {
     failure = why
   })
   if (started === undefined) {
@@ -117,10 +136,12 @@ async function sessionEnd(raw: unknown): Promise<void> {
     )
     return
   }
-  if (!recordOfProcess(record, started)) return
-  if (shared) {
-    if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
-  } else await markSessionEnded(pluginData, pid, input.session_id)
+  for (const { file, shared, record } of records) {
+    if (!recordOfProcess(record, started)) continue
+    if (shared) {
+      if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
+    } else await markSessionEnded(pluginData, pid, input.session_id)
+  }
 }
 
 async function sessionStart(raw: unknown): Promise<void> {
