@@ -94,7 +94,7 @@ done
 
 begin build-services
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
+CGO_ENABLED=0 go -C "$source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.4 "$work/bin/nats-server"

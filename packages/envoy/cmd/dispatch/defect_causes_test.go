@@ -11,7 +11,7 @@ package main
 // passes only for a binary in which all three are gone. It passes only for a build of the commit
 // this checkout stands on, too, which reports that commit on /healthz:
 //
-//	go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
+//	go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
 //
 // A binary whose /healthz names another commit, the base release among them, still has all three
 // defects checked, and then fails the run.
