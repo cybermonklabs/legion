@@ -520,7 +520,9 @@ func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T
 	}
 }
 
-func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
+// A claim launching with no process, as the boot restores an unfinished launch, is shown with its
+// state and no locator.
+func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	token := claim.Token("legion-208-architect")
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "todo", Rank: "00042U"}},
@@ -536,10 +538,10 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 	}
 	view := got.Issues["LEGION-208"].Architect
 	if view == nil {
-		t.Fatal("launch_uncertain architect is absent from the projected state")
+		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
 	if view.State != string(supervise.StateLaunching) || view.Locator != nil {
-		t.Fatalf("launch_uncertain architect = %#v, want its state with no locator", view)
+		t.Fatalf("the architect launching with no process = %#v, want its state with no locator", view)
 	}
 }
 

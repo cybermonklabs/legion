@@ -780,9 +780,9 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	// A claim the boot restored with no process of its own is launch_uncertain until its release
-	// settles it, which is what the daemon's own unfinished-launch path does before it launches
-	// (releaseUnfinishedClaim, launchUnfinished).
+	// A claim the boot restored with no process of its own is an unfinished launch, launching with
+	// no process, until its release settles it, which is what the daemon's own unfinished-launch
+	// path does before it launches (releaseUnfinishedClaim, launchUnfinished).
 	if r.claimOf(role).State == supervise.StateLaunching {
 		if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)

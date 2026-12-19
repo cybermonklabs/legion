@@ -230,17 +230,14 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 // pause stopped it. The row is owed under the pause of the claim's newest stop that ended
 // `stopped`, whichever pause held the row, while the claim is not gone and, where it runs nothing,
 // its issue stands in the workflow. The rows of the claim's states are every state supervise
-// declares (supervise.States), each owed unless it is gone (supervise.IsGone),
-// launch_uncertain among the owed. A later stop
+// declares (supervise.States), each owed unless it is gone (supervise.IsGone). A later stop
 // of the claim that ended `cancelled`, `taken_over` or `failed`, or is still open, is passed over,
 // and the row stays owed under the first pause's stop; a later stop that ended `stopped` carries
 // the debt under its own pause. It is not owed for a queued claim whose issue has left the
 // workflow, or for a row no pause held.
 //
-// The negative controls are heldMessageOwed's hand list of the states a role comes back from, put
-// back without launch_uncertain, where the launch_uncertain case answers 0; and
-// store.StoppedByAPause reading the claim's stops oldest first or in no order, where the claim
-// stopped again answers the first pause.
+// The negative control is store.StoppedByAPause reading the claim's stops oldest first or in no
+// order, where the claim stopped again answers the first pause.
 func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

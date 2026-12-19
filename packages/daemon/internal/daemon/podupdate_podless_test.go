@@ -144,7 +144,7 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
 	// heldAsk is a member that holds the round's ask: its process went while it held the ask, and
-	// no launch has run since, so the boot restored it as launch_uncertain.
+	// no launch has run since, so the boot restored it as an unfinished launch, launching with no process.
 	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	for _, tc := range []struct {
 		name  string
@@ -461,7 +461,7 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		// passes over it, so its ask holds nothing.
 		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
 		// heldAsk is a member that holds the round's ask: its process went while it held the ask,
-		// and no launch has run since, so the boot restored it as launch_uncertain. Before the
+		// and no launch has run since, so the boot restored it as an unfinished launch. Before the
 		// bound it keeps the pod.
 		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	)

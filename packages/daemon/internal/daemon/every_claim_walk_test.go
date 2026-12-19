@@ -31,8 +31,8 @@ import (
 // hold one role (each the claim of the runs it works, record.Run.Claim), a numbered agent
 // `…-<role>-2` of it beside the role's own claim. Each row seeds two claims of a role — its own
 // token and a numbered agent's — drives the walk, and asserts the walk acts on the second claim: it
-// stops, suspends or retires it, names it in the row it builds, or, for the workspace removal and
-// the other guards of what a removal deletes, waits while it is not retired or may still run.
+// stops it or ends its session, names it in the row it builds, or, for the workspace removal and
+// the other guards of what a removal deletes, waits while it may still run.
 //
 // The walks are split by the package that owns each, and each package's walks are the rows of a
 // table of this name in that package's every_claim_walk_test.go:
@@ -56,7 +56,7 @@ import (
 //     holders' read (HolderClaims), a project pause's stops (Pause, AskPauseStops and
 //     AskLivePauseStops, over liveClaimsOf and askPauseStopsTx), a close's wait for each stored
 //     claim of its issue that may still run (IssueSuspension, over issueStopFences), and the
-//     reserved cleanup's wait for each claim of the tree that has not retired
+//     reserved cleanup's wait for each claim of the tree that is not over and may still run
 //     (CleanupReservedTree, over pendingTreeClaims).
 //   - internal/admit: admission's promotion of a re-admitted tree's mid-phase member
 //     (startMidPhaseMembers, over workflow.OpenStepWorkers and record.Store.IssueClaims), and the
@@ -373,7 +373,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 // implementer: the role's own, queued and holding no delivery, and a numbered agent's, started on
 // the branch of task b by a start that names its claim, so its pending
 // delivery is on that branch. The removal of b's working copy (removeTaskCopy) waits while any
-// claim of the issue that is not retired holds a pending delivery on the branch, so it waits on
+// claim of the issue holds a pending delivery on the branch, so it waits on
 // the second claim and removes nothing. A guard narrowed to the role's own token sees only the own
 // claim, which holds no delivery there, and removes the copy the second claim's turn works in.
 func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
