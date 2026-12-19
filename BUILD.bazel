@@ -1143,6 +1143,7 @@ filegroup(
         "//packages/envoy/internal/lint/keyedwrite:all_files",
         "//packages/envoy/internal/lint/livecommits:all_files",
         "//packages/envoy/internal/lint/lockorderdoc:all_files",
+        "//packages/envoy/internal/lint/lockwaits:all_files",
         "//packages/envoy/internal/lint/newestreview:all_files",
         "//packages/envoy/internal/lint/ownerlocks:all_files",
         "//packages/envoy/internal/lint/projectionwrites:all_files",
