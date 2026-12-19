@@ -8,9 +8,9 @@ const helper = join(import.meta.dir, "held-port.py");
 const work = temporaryDirectory("held-port");
 
 // The interpreter python3 reports as sys.executable (pythonInterpreter), resolved once, at the
-// first row that starts it, with the caller's environment, and run directly: the first python3 on
-// PATH can be a version manager's shim (mise's), which runs the helper with a PATH of its own.
-// Without python3 a row fails naming it (requireHostTools).
+// first row that starts it, and run directly: the --pass row reads back the PATH the helper gives
+// its command, which a shim of python3 would replace with its own. Without python3 a row fails
+// naming it (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
   if (resolvedPython === undefined) {

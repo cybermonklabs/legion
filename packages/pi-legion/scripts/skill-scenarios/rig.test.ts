@@ -3898,8 +3898,8 @@ interface FakeOmpPlan {
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** A link to jq itself, first on the pane's PATH: FAKE_OMP runs jq under the pane's HOME and its
- * lines alone, where a version manager's shim of jq finds no version. */
+/** A link to jq itself (hostTool), first on the pane's PATH: FAKE_OMP runs jq under the pane's HOME
+ * and its lines alone. */
 const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
 
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its

@@ -105,27 +105,21 @@ const PREBUILT_PROGRAMS = [
  * nothing removes.
  *
  * The children's environment: the caller's PATH, a HOME of the file's own, and the caller's mise
- * configuration: its data and config directories, the global config, system config and trusted
- * paths it names, and the children's own mise state directory, as mise resolves them
- * (`callerMiseEnvironment`). A tool on PATH can be a mise shim (bun, jq and jj are, on a devbox).
- * Under a fresh HOME such a shim finds neither its installs nor its global config, so it fails, and
- * a project config loads only where the caller's trust records or trusted paths reach. They are
- * passed whatever the caller sets, since a caller that sets no XDG_CONFIG_HOME still has a config in
- * its own ~/.config/mise. make_omp_home keeps the operator's mise data directory and
- * XDG_CONFIG_HOME for the processes it starts for the same reason, and base_env passes
- * MISE_DATA_DIR to every agent. XDG_CONFIG_HOME itself is not passed, so no other tool's
- * configuration of the caller's reaches a child, whether the caller sets it or not. The state
- * directory is the work directory's own, which callerMiseEnvironment fills with copies of the
- * caller's trust and ignore records, so whatever mise writes as the children run stays there. A
- * Bun process started under that HOME keeps no transpiler cache there (`bunCacheOff`). Each
- * owner-cases case a child reads is of the tests' case list (owner-cases-fixture.ts). The caller's
- * Go settings (GO_SETTINGS) reach each child as the caller names them, for the same reason: a child
- * that runs go (daemon-pane.ts's `go run`) under a fresh HOME without them takes go's defaults, a
- * module cache under that HOME and proxy.golang.org, so it downloads every module again, and under
- * bazel test, whose tests reach no network, it fails; with them it reads the modules bazel/tools'
- * go tool declares (GOPROXY=file://…) into the test's own caches. The programs a run takes Bazel's
- * build of (PREBUILT_PROGRAMS) reach each child for the same reason: a child that lost one links
- * its own, compiling the daemon or envoy module from the test's empty cache.
+ * configuration with a state directory of the work directory's own (`callerMiseEnvironment` says
+ * what it holds and why), since a tool on PATH can be a mise shim (bun, jq and jj are, on a
+ * devbox). make_omp_home keeps the operator's mise data directory and XDG_CONFIG_HOME for the
+ * processes it starts for the same reason, and base_env passes MISE_DATA_DIR to every agent.
+ * XDG_CONFIG_HOME itself is not passed, so no other tool's configuration of the caller's reaches a
+ * child, whether the caller sets it or not. A Bun process started under that HOME keeps no
+ * transpiler cache there (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case
+ * list (owner-cases-fixture.ts). The caller's Go settings (GO_SETTINGS) reach each child as the
+ * caller names them, for the same reason: a child that runs go (daemon-pane.ts's `go run`) under a
+ * fresh HOME without them takes go's defaults, a module cache under that HOME and proxy.golang.org,
+ * so it downloads every module again, and under bazel test, whose tests reach no network, it fails;
+ * with them it reads the modules bazel/tools' go tool declares (GOPROXY=file://…) into the test's
+ * own caches. The programs a run takes Bazel's build of (PREBUILT_PROGRAMS) reach each child for
+ * the same reason: a child that lost one links its own, compiling the daemon or envoy module from
+ * the test's empty cache.
  */
 export function useRigChildren(file: string): RigChildren {
   const memory = memoryRoot({ need: 256 * 1024 * 1024 });

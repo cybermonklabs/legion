@@ -48,8 +48,7 @@ const {
   PATH = "",
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
-// tmux by its path: its server and every command of it run under each home's own HOME, where a
-// version manager's shim of tmux finds no version (hostTool).
+// tmux by its path (hostTool): its server and every command of it run under each home's own HOME.
 const tmuxBinary = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()

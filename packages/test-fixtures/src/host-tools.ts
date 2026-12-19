@@ -93,15 +93,9 @@ export function hostToolsBin(
 
 /**
  * The interpreter `python3` names in this process's own environment (`sys.executable`), by its
- * absolute path, for a test that starts Python under an environment of its own.
- *
- * `python3` looked up on a child's PATH can be a version manager's shim, and a shim finds its tool
- * through the caller's HOME. On a devbox it is mise's: under a test's own HOME it has no version
- * for python3, and where no other python3 is on the PATH behind it, it fails ("python3 is not a
- * valid shim"); where one is, it runs that one, with every mise install directory taken off the
- * PATH of what it runs. Run by its own path, the interpreter is the one the caller runs, and the
- * child gets exactly the environment the test gives it. Call it once, where the test starts:
- * it runs python3, and it throws, naming what python3 answered, when that is no absolute path.
+ * absolute path, for a test that starts Python under an environment of its own
+ * (docs/testing/bun-tests.md). Call it once, where the test starts: it runs python3, and it throws,
+ * naming what python3 answered, when that is no absolute path.
  */
 export function pythonInterpreter(): string {
   const answer = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"], {

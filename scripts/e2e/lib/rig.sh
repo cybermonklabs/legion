@@ -105,10 +105,8 @@ legion_path() {
 
 # pinned_bun REASON prints, by its absolute path, the binary the first `bun` on PATH runs (its
 # process.execPath), once that bun has said it is the release $root/.bun-version pins; REASON says
-# what the caller runs on that release, and the refusal of any other release names it. The first
-# `bun` on PATH can be a version manager's shim, which runs a Bun only where it finds its own
-# configuration: mise's says "No version is set for shim: bun" under a HOME whose ~/.config/mise
-# names no version. So a caller asks once, here, and starts the binary this prints by its path.
+# what the caller runs on that release, and the refusal of any other release names it. A caller asks
+# once, here, and starts the binary this prints by its path (scripts/e2e/docs/lib/rig.md says why).
 # The Claude Code backend proof starts `bun` by name in two places: check_github_apps
 # (lib/github-apps.sh, through read_app_logins), whose tests stand a `bun` of their own in by that
 # name, and the reading of its step records (read_step_models), under a PATH whose first `bun` is
