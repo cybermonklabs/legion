@@ -177,9 +177,10 @@ func (e *openAPIEmitter) fail(format string, args ...any) {
 
 // defName decides the schema name of every Go type the document declares: the type's own name with
 // its first letter upper-cased (model.Issue to Issue, api.issueCheckResults to IssueCheckResults),
-// or the name schemaNames gives it. A name two distinct types want fails the emit, naming both.
+// or the name schemaNames gives it (documentSchemaName). A name two distinct types want fails the
+// emit, naming both.
 func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
-	name := openAPISchemaName(t)
+	name := documentSchemaName(t)
 	if name == "" {
 		return defaultDefName
 	}
@@ -188,39 +189,47 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
 		e.schemaOwners[name] = t
 	case owner != t:
 		e.fail("schema name %s is wanted by both %s and %s: name one of them in schemaNames",
-			name, openAPIGoTypeName(owner), openAPIGoTypeName(t))
+			name, GoTypeName(owner), GoTypeName(t))
 	}
 	return name
 }
 
-// openAPISchemaName is the schema name of one Go type, which is the name its TypeScript export
-// carries. An instance of a generic type is named for the type and its arguments, since its Go
-// name is no identifier (openAPIGenericName).
-func openAPISchemaName(t reflect.Type) string {
+// documentSchemaName is the schema name the document declares one Go type under: the name
+// schemaNames gives it, else its own (SchemaName).
+func documentSchemaName(t reflect.Type) string {
 	if name, overridden := schemaNames[t]; overridden {
 		return name
 	}
+	return SchemaName(t)
+}
+
+// SchemaName is the schema name of one Go type, which is the name its TypeScript export carries.
+// An instance of a generic type is named for the type and its arguments, since its Go name is no
+// identifier (GenericName).
+func SchemaName(t reflect.Type) string {
 	name := t.Name()
 	if name == "" {
 		return ""
 	}
 	if strings.Contains(name, "[") {
-		return openAPIGenericName(name)
+		return GenericName(name)
 	}
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
 // openAPIQualifier matches a type argument's import path and the dot after it, in the name reflect
 // gives an instance of a generic type: page[github.com/sjawhar/envoy/internal/dispatch/api.askV2].
-var openAPIQualifier = regexp.MustCompile(`[\w./-]*\.(\w+)`)
+func openAPIQualifier() *regexp.Regexp {
+	return regexp.MustCompile(`[\w./-]*\.(\w+)`)
+}
 
-// openAPIGenericName names an instance of a generic type from the name reflect gives it: the
+// GenericName names an instance of a generic type from the name reflect gives it: the
 // type's own name, `Of`, and each type argument's name without its package, each word
 // upper-cased and every other character dropped, so page[api.askV2] is PageOfAskV2 and
 // page[[]string] PageOfString.
-func openAPIGenericName(name string) string {
+func GenericName(name string) string {
 	base, arguments, _ := strings.Cut(name, "[")
-	arguments = openAPIQualifier.ReplaceAllString(arguments, "$1")
+	arguments = openAPIQualifier().ReplaceAllString(arguments, "$1")
 	var named strings.Builder
 	named.WriteString(Camel(base))
 	named.WriteString("Of")
@@ -228,8 +237,8 @@ func openAPIGenericName(name string) string {
 	return named.String()
 }
 
-// openAPIGoTypeName names a Go type as its package writes it, for a refusal a reader must act on.
-func openAPIGoTypeName(t reflect.Type) string {
+// GoTypeName names a Go type as its package writes it, for a refusal a reader must act on.
+func GoTypeName(t reflect.Type) string {
 	if path := t.PkgPath(); path != "" {
 		return path[strings.LastIndexByte(path, '/')+1:] + "." + t.Name()
 	}
@@ -287,7 +296,7 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		if route.decoded() {
 			// The decoder's refusal of an undeclared query key, which every such route answers
 			// (responses).
-			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
+			openAPIReach(reflect.TypeFor[QueryKeyUnknownBody](), response, nil)
 		}
 	}
 	// The default answer every refusal richer than it rides on (responses).
@@ -810,8 +819,8 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 			}
 		}
 	}
-	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
-		simple["description"] = writeRecipientAnswerDescription
+	if name == documentSchemaName(reflect.TypeFor[model.WriteRecipients]()) {
+		simple["description"] = WriteRecipientAnswerDescription
 	}
 	components.WithSchemasItem(name, simple)
 }
@@ -1616,18 +1625,18 @@ func (arms openAPIArms) keyedMembers(key string) []any {
 func (e *openAPIEmitter) writeItemUnions() error {
 	schemas := e.reflector.SpecEns().ComponentsEns().Schemas
 	for _, goType := range itemUnionTypes() {
-		name := openAPISchemaName(goType)
+		name := documentSchemaName(goType)
 		own, declared := schemas[name]
 		if !declared || e.schemaOwners[name] != goType {
 			continue
 		}
 		union := itemUnions[goType]
 		if properties, _ := own["properties"].(map[string]any); properties[union.Key] == nil {
-			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", openAPIGoTypeName(goType), union.Key)
+			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", GoTypeName(goType), union.Key)
 		}
 		arms, err := e.unionArms(union.Arms)
 		if err != nil {
-			return fmt.Errorf("%s: %w", openAPIGoTypeName(goType), err)
+			return fmt.Errorf("%s: %w", GoTypeName(goType), err)
 		}
 		own["oneOf"] = arms.keyedMembers(union.Key)
 		own["x-discriminator"] = map[string]any{"propertyName": union.Key, "mapping": arms.mapping}
@@ -1640,7 +1649,7 @@ func (e *openAPIEmitter) writeItemUnions() error {
 func itemUnionTypes() []reflect.Type {
 	types := slices.Collect(maps.Keys(itemUnions))
 	slices.SortFunc(types, func(left, right reflect.Type) int {
-		return strings.Compare(openAPISchemaName(left), openAPISchemaName(right))
+		return strings.Compare(documentSchemaName(left), documentSchemaName(right))
 	})
 	return types
 }
@@ -1767,7 +1776,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// appended to a clipped copy so that the shape's own slice is never written.
 	refusals := shape.Refusals
 	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
 	}
 	for _, refusal := range refusals {
 		if err := add(refusal.Status, refusal.Body); err != nil {
@@ -1948,7 +1957,7 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 		name += map[bool]string{true: "With", false: "Or"}[index == 0] + adviceName
 	}
 	if owner, taken := e.schemaOwners[name]; taken {
-		return nil, fmt.Errorf("the advised answer %s is a name %s already takes", name, openAPIGoTypeName(owner))
+		return nil, fmt.Errorf("the advised answer %s is a name %s already takes", name, GoTypeName(owner))
 	}
 	components := e.reflector.SpecEns().ComponentsEns()
 	if _, declared := components.Schemas[name]; !declared {

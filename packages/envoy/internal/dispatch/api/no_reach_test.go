@@ -665,7 +665,7 @@ func threeBadRequests(t *testing.T, table []apiRoute) {
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal queryKeyUnknownBody
+			var refusal QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := declaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {

@@ -367,7 +367,7 @@ func decodeV2Request(r *http.Request, route apiRoute) (*http.Request, error) {
 }
 
 // queryKeyUnknownError is a query key the route does not declare (R4), which writeV2DecodeError
-// answers 400 QUERY_KEY_UNKNOWN with queryKeyUnknownBody.
+// answers 400 QUERY_KEY_UNKNOWN with QueryKeyUnknownBody.
 type queryKeyUnknownError struct {
 	key      string
 	declared []string
@@ -377,9 +377,9 @@ func (e *queryKeyUnknownError) Error() string {
 	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.key, strings.Join(e.declared, ", "))
 }
 
-// queryKeyUnknownBody is the body of 400 QUERY_KEY_UNKNOWN: errorBody's members, the key the
+// QueryKeyUnknownBody is the body of 400 QUERY_KEY_UNKNOWN: errorBody's members, the key the
 // route does not declare, and every key it declares, sorted, `session` among them (R4).
-type queryKeyUnknownBody struct {
+type QueryKeyUnknownBody struct {
 	Code     string   `json:"code"`
 	Error    string   `json:"error"`
 	Key      string   `json:"key"`
@@ -392,7 +392,7 @@ func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
 		name, status := refusalPair(r, apicode.QueryKeyUnknown)
-		WriteJSON(w, status, queryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		WriteJSON(w, status, QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
 		return
 	}
 	s.writeHandlerError(w, r, err)

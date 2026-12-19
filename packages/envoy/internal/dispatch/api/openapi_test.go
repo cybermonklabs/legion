@@ -302,7 +302,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 }
 
 // A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
-// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusal of an undeclared query key at 400 (QueryKeyUnknownBody), and its handler answers plain
 // refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
@@ -486,7 +486,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 		}
 		held := 0
 		for _, body := range sortedOpenAPITypes(bodies) {
-			name := openAPISchemaName(body)
+			name := documentSchemaName(body)
 			if name == "" {
 				// An unnamed struct is written where it stands, and is held against its tags by
 				// the walk of the named body that holds it.
@@ -495,7 +495,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 			declared, inDocument := document.Components.Schemas[name]
 			if !inDocument {
 				t.Errorf("%s is a request body and the document declares no schema %s for it",
-					openAPIGoTypeName(body), name)
+					GoTypeName(body), name)
 				continue
 			}
 			var schema map[string]any
@@ -510,7 +510,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 		}
 		for _, body := range bothDirections {
 			t.Errorf("%s is reflected both as a request body and as a response, and one schema "+
-				"cannot answer for both directions", openAPIGoTypeName(body))
+				"cannot answer for both directions", GoTypeName(body))
 		}
 	})
 }
@@ -615,7 +615,7 @@ func openAPITypeHolds(declared any, want string) bool {
 // nothing cannot pass for a walk that found everything right.
 func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[string]any) int {
 	t.Helper()
-	name := openAPIGoTypeName(body)
+	name := GoTypeName(body)
 	got, want := openAPIRequiredOf(t, name, schema), openAPITaggedRequired(body)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s requires %v and its fields tag %v: what a caller must send is the "+
@@ -663,7 +663,7 @@ func sortedOpenAPITypes(types map[reflect.Type]bool) []reflect.Type {
 		ordered = append(ordered, goType)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
-		return openAPIGoTypeName(ordered[i]) < openAPIGoTypeName(ordered[j])
+		return GoTypeName(ordered[i]) < GoTypeName(ordered[j])
 	})
 	return ordered
 }
@@ -754,7 +754,7 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 			continue
 		}
 		if _, declared := document.Components.Schemas[name]; !declared {
-			t.Errorf("%s answers an object and the document declares no schema %s for it", openAPIGoTypeName(goType), name)
+			t.Errorf("%s answers an object and the document declares no schema %s for it", GoTypeName(goType), name)
 			continue
 		}
 		schema := schemaOf(name)
@@ -859,7 +859,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	t.Helper()
 	if open, isBool := schema["additionalProperties"].(bool); !isBool || open {
 		t.Errorf("%s (%s) is not closed: an answer holds no member its type does not declare, so its schema "+
-			"says additionalProperties false", name, openAPIGoTypeName(goType))
+			"says additionalProperties false", name, GoTypeName(goType))
 	}
 	properties, _ := schema["properties"].(map[string]any)
 	required, _ := schema["required"].([]any)
@@ -869,7 +869,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 		declared[field.name] = true
 		property, holds := properties[field.name]
 		if !holds {
-			t.Errorf("%s declares no property %s, which %s.%s writes", name, field.name, openAPIGoTypeName(goType), field.field.Name)
+			t.Errorf("%s declares no property %s, which %s.%s writes", name, field.name, GoTypeName(goType), field.field.Name)
 			continue
 		}
 		// A field an embedded pointer carries is left out while that pointer is nil, so it is
@@ -877,7 +877,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 		always := !openAPIOmitsEmpty(field.field.Tag.Get("json")) && !field.throughPointer
 		if always != slices.Contains(required, any(field.name)) {
 			t.Errorf("%s: %s.%s is tagged %q, so %s is %s, and the document says otherwise", name,
-				openAPIGoTypeName(goType), field.field.Name, field.field.Tag.Get("json"), field.name,
+				GoTypeName(goType), field.field.Name, field.field.Tag.Get("json"), field.name,
 				map[bool]string{true: "required (the marshaller always writes it)", false: "optional (the marshaller leaves it out when empty)"}[always])
 		}
 		if !always {
@@ -897,7 +897,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	}
 	for _, property := range slices.Sorted(maps.Keys(properties)) {
 		if !declared[property] {
-			t.Errorf("%s declares %s, which no field of %s writes", name, property, openAPIGoTypeName(goType))
+			t.Errorf("%s declares %s, which no field of %s writes", name, property, GoTypeName(goType))
 		}
 	}
 }

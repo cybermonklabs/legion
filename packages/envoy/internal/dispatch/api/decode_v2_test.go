@@ -127,7 +127,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	request(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?zz_undeclared=1", nil))
-	body := decodeBody[queryKeyUnknownBody](t, response)
+	body := decodeBody[QueryKeyUnknownBody](t, response)
 	if response.Code != http.StatusBadRequest || body.Code != "QUERY_KEY_UNKNOWN" || body.Key != "zz_undeclared" ||
 		!slices.Equal(body.Declared, widgetQueryDeclares) || body.Error == "" {
 		t.Fatalf("answered %d %s, want 400 {code: QUERY_KEY_UNKNOWN, error, key, declared}", response.Code, response.Body.String())
@@ -572,7 +572,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 
 		before := runs.Load()
 		unknown := tokenRequest(t, mux, http.MethodPatch, path+"?zz_undeclared=1", map[string]any{"title": "Renamed"}, scopeless, "")
-		refusal := decodeBody[queryKeyUnknownBody](t, unknown)
+		refusal := decodeBody[QueryKeyUnknownBody](t, unknown)
 		if unknown.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || refusal.Key != "zz_undeclared" ||
 			!slices.Equal(refusal.Declared, widgetQueryDeclares) {
 			t.Errorf("%s: a query key the row does not declare was answered %d %s, want 400 QUERY_KEY_UNKNOWN naming it and %v",

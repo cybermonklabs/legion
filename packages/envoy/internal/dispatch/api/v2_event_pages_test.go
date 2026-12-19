@@ -386,7 +386,7 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 				separator = "&"
 			}
 			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
-			refusal := decodeBody[queryKeyUnknownBody](t, response)
+			refusal := decodeBody[QueryKeyUnknownBody](t, response)
 			// Native decoded v2 no-history routes reject as_of as an undeclared key; neither
 			// route may answer the present instead of the requested cut.
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
