@@ -438,7 +438,10 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		return
 	}
 	inFlight := make(map[uint64]time.Time, len(batch)+len(alone))
-	for _, msg := range append(batch[:len(batch):len(batch)], alone...) {
+	for _, msg := range batch {
+		inFlight[msg.StreamSeq] = msg.Published
+	}
+	for _, msg := range alone {
 		inFlight[msg.StreamSeq] = msg.Published
 	}
 	c.open.fetched(inFlight)

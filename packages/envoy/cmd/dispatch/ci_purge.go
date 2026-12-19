@@ -48,9 +48,8 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	if err != nil { fmt.Fprintf(errOut, "ci-purge: begin gap transaction: %v\n", err); return 1 }
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, gap := range plan.Ranges {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-			values ($1, $2, $3, $4, $5) on conflict (stream_epoch, first_seq, last_seq)
-			do update set gap_from = least(ci_event_gaps.gap_from, excluded.gap_from), gap_to = greatest(ci_event_gaps.gap_to, excluded.gap_to)`,
+		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
+			values ($1, $2, $3, $4, $5, $5)`,
 			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
 		if err != nil { fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err); return 1 }
 	}

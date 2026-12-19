@@ -110,6 +110,8 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
 		case response.Error != nil:
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
+		case response.Message == nil || response.Message.Time.IsZero():
+			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
 		case response.Message != nil && (!found || response.Message.Time.Before(published)):
 			published, found = response.Message.Time, true
 		}

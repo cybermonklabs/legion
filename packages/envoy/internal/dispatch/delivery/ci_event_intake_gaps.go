@@ -43,7 +43,6 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
-	openGapSeq             uint64
 }
 
 // ciGap is one gap the watch records in ci_event_gaps: the sequences of epoch that left the stream
@@ -95,9 +94,6 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && now.Sub(stored.behindSince) >= reading.maxAge-reading.fetchWait
 	if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
-		if !createdChanged && stored.openGapSeq != 0 {
-			seq = stored.openGapSeq
-		}
 		from, to := stored.behindSince, now.Add(-reading.maxAge)
 		if createdChanged {
 			from, to = stored.lastAppliedPublishedAt, now
@@ -107,12 +103,10 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		}
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
 			count: 1, from: from, to: to})
-		finding.position.openGapSeq = seq
 	}
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {
 		finding.position.behindSince = now
-		finding.position.openGapSeq = 0
 	} else if reading.oldestFound {
 		finding.position.behindSince = reading.oldest
 	}
@@ -150,23 +144,31 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
+	if reading.quiet {
+		closedAt := reading.now
+		if closedAt.IsZero() {
+			closedAt = now
+		}
+		if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1 where closed_at is null`, closedAt); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	}
 	if finding.first {
 		_, err = tx.Exec(ctx, `insert into ci_event_positions
-				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since, open_gap_seq)
-			values ($1, 0, $2, $3, now(), $2, $4, $5, $6, nullif($7, 0))`,
+				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since)
+			values ($1, 0, $2, $3, now(), $2, $4, $5, $6)`,
 			durable, int64(finding.position.lastAppliedSeq), finding.position.lastAppliedPublishedAt, finding.position.epoch,
-			finding.position.consumerCreated, finding.position.behindSince, int64(finding.position.openGapSeq))
+			finding.position.consumerCreated, finding.position.behindSince)
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6, open_gap_seq = nullif($7, 0),
-			last_applied_published_at = case when $9 then $8 else last_applied_published_at end,
-			fetched_published_at = case when $9 then $8 else fetched_published_at end,
-			oldest_open_published_at = case when $9 then null else oldest_open_published_at end,
-			last_commit_at = case when $9 then $8 else last_commit_at end
+			consumer_created = $5, behind_since = $6,
+			last_applied_published_at = case when $8 then $7 else last_applied_published_at end,
+			fetched_published_at = case when $8 then $7 else fetched_published_at end,
+			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
+			last_commit_at = case when $8 then $7 else last_commit_at end
 			where durable = $1 and worker = 0`,
 			durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
-			finding.position.consumerCreated, finding.position.behindSince, int64(finding.position.openGapSeq),
-			finding.position.lastAppliedPublishedAt, finding.recreated)
+			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -174,23 +176,26 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	return finding, fresh, tx.Commit(ctx)
 }
 
-// storeCIGaps inserts each new gap once and extends its time bounds while it remains open.
+// storeCIGaps extends an open episode, or inserts and counts a new one.
 func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) ([]ciGap, error) {
 	var fresh []ciGap
 	for _, gap := range finding.gaps {
-		tag, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-			values ($1, $2, $3, $4, $5) on conflict (stream_epoch, first_seq, last_seq) do nothing`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to)
+		var id int64
+		err := tx.QueryRow(ctx, `update ci_event_gaps set
+			first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
+			gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+			where id = (select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
+				order by id desc limit 1 for update) returning id`,
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+				values ($1, $2, $3, $4, $5)`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to)
+			if err == nil {
+				fresh = append(fresh, gap)
+			}
+		}
 		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() == 1 {
-			fresh = append(fresh, gap)
-			continue
-		}
-		if _, err := tx.Exec(ctx, `update ci_event_gaps set gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where stream_epoch = $1 and first_seq = $2 and last_seq = $3`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to); err != nil {
 			return nil, err
 		}
 	}
@@ -200,15 +205,15 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) ([]ciGap,
 // readCIPosition reads durable's stored position, for update where forUpdate.
 func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
 	query := `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
-		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at), coalesce(open_gap_seq, 0)
+		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
 		from ci_event_positions where durable = $1 and worker = 0`
 	if forUpdate {
 		query += ` for update`
 	}
 	var position ciPosition
-	var fetched, applied, openGap int64
+	var fetched, applied int64
 	err := q.QueryRow(ctx, query, durable).Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
-		&position.consumerCreated, &position.behindSince, &openGap)
+		&position.consumerCreated, &position.behindSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil
 	}
@@ -216,7 +221,6 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 		return ciPosition{}, err
 	}
 	position.stored, position.fetchedSeq, position.lastAppliedSeq = true, uint64(fetched), uint64(applied)
-	position.openGapSeq = uint64(openGap)
 	return position, nil
 }
 

@@ -122,7 +122,6 @@ create table ci_event_positions (
     stream_epoch bigint,
     consumer_created bigint,
     behind_since timestamptz,
-    open_gap_seq bigint,
     primary key (durable, worker)
 );
 
@@ -165,14 +164,16 @@ create index ci_event_parked_retried on ci_event_parked (kind, attempts)
 create index ci_event_parked_delivery on ci_event_parked (delivery);
 
 create table ci_event_gaps (
+    id bigint generated always as identity primary key,
     stream_epoch bigint not null,
     first_seq bigint not null,
     last_seq bigint not null,
     gap_from timestamptz not null,
     gap_to timestamptz not null,
     detected_at timestamptz not null default now(),
-    primary key (stream_epoch, first_seq, last_seq)
+    closed_at timestamptz
 );
+create index ci_event_gaps_open on ci_event_gaps (stream_epoch, closed_at);
 
 -- A held claim pending its holder's acknowledgement (cievents.applyHandlers): written with the claim
 -- in the batch's transaction when a handler holds a message, deleted when the work acknowledges it or
