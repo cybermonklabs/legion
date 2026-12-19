@@ -201,7 +201,8 @@ func TestAWorkflowPathWithALoneCRStaysOutOfFailureOutputs(t *testing.T) {
 // A completed run whose jobs listing GitHub answers 404 is marked unfetchable with GitHub's text
 // cut as before and each lone carriage return in it shown as a line feed, including one the cut
 // splits from its line feed, and the pass still counts the run as no failure. A pull request
-// whose completing fetch answers 404 keeps its unfetchable reason, which names no body.
+// whose completing fetch answers 404 is marked unfetchable with that fetch's error, GitHub's text
+// in it shown the same way.
 func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -254,42 +255,68 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		})
 	}
 
-	// The pull request's reason is the tested main's to word: the change refuses no part of it and
-	// prepares none of it, so the row keeps the fetch error's text byte for byte, a lone carriage
-	// return in GitHub's body included.
-	t.Run("pull-request-reason-is-the-fetch-error-byte-for-byte", func(t *testing.T) {
+	// GitHub's text in a gone pull request's reason is shown as the jobs reason shows it: each lone
+	// carriage return in the body a line feed, one the cut splits from its line feed included, and
+	// every other byte as the fetch's error holds it, so a body with no lone carriage return is
+	// stored as that error's text.
+	t.Run("pull-request-reason-shows-github-text-with-line-feeds", func(t *testing.T) {
 		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedDeliverySettings(t, ctx, pool)
-		merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-			Repo: "acme/widgets", Number: 71, Title: "feat: gone", URL: "https://github.com/acme/widgets/pull/71",
-			Author: "octocat", CreatedAt: &merged, Partial: true,
-		}); err != nil {
-			t.Fatalf("seed partial pull request: %v", err)
-		}
-		fake := newFakeGitHub(t)
-		fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"message":"Not` + "\r" + `Found"}`))
-		})
-		reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-		_, fetchErr := FetchPullRequest(ctx, reconcile.clock, reconcile.github, "acme", "widgets", 71)
-		if !errors.Is(fetchErr, ErrPullRequestNotFound) || !strings.Contains(fetchErr.Error(), "Not\rFound") {
-			t.Fatalf("FetchPullRequest = %v, want ErrPullRequestNotFound carrying GitHub's body", fetchErr)
-		}
-		if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
-			t.Fatalf("complete the partial rows: %v", err)
-		}
-		pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 71))
-		if err != nil {
-			t.Fatalf("read the pull request: %v", err)
-		}
-		switch {
-		case pr.UnfetchableReason == nil:
-			t.Errorf("unfetchable_reason is null, want the fetch error's text %q", fetchErr.Error())
-		case *pr.UnfetchableReason != fetchErr.Error():
-			t.Errorf("unfetchable_reason = %q, want the fetch error's text %q", *pr.UnfetchableReason, fetchErr.Error())
+		const head = "fetch acme/widgets PR #71: pull request not found or gone: status 404: "
+		cut := strings.Repeat("a", 511)
+		for _, row := range []struct {
+			name, body string
+			// stored is what the reason holds after head where it is not the fetch's own text.
+			stored string
+		}{
+			{"interior", `{"message":"Not` + "\r" + `Found"}`, `{"message":"Not` + "\n" + `Found"}`},
+			{"crlf-split-by-the-cut", cut + "\r\ntail", cut + "\n… (517 bytes)"},
+			{"beside-crlf-and-literal-backslash-r", `{"message":"Not` + "\r" + `Found` + "\r\n" + `gone \r"}`,
+				`{"message":"Not` + "\n" + `Found` + "\r\n" + `gone \r"}`},
+			{"ordinary", `{"message":"Not Found"}`, ""},
+			{"lf", "Not\nFound", ""},
+			{"crlf", "Not\r\nFound", ""},
+			{"mixed", "Not\nFound\r\ngone", ""},
+			{"literal-backslash-r", `{"message":"Not \r Found"}`, ""},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				seedDeliverySettings(t, ctx, pool)
+				merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: "acme/widgets", Number: 71, Title: "feat: gone", URL: "https://github.com/acme/widgets/pull/71",
+					Author: "octocat", CreatedAt: &merged, Partial: true,
+				}); err != nil {
+					t.Fatalf("seed partial pull request: %v", err)
+				}
+				fake := newFakeGitHub(t)
+				fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(row.body))
+				})
+				reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+				_, fetchErr := FetchPullRequest(ctx, reconcile.clock, reconcile.github, "acme", "widgets", 71)
+				if !errors.Is(fetchErr, ErrPullRequestNotFound) || fetchErr.Error() != head+githubapp.ShownBody(row.body) {
+					t.Fatalf("FetchPullRequest = %q, want ErrPullRequestNotFound carrying GitHub's body as githubapp.ShownBody shows it", fetchErr)
+				}
+				if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+					t.Fatalf("complete the partial rows: %v", err)
+				}
+				pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 71))
+				if err != nil {
+					t.Fatalf("read the pull request: %v", err)
+				}
+				want := fetchErr.Error()
+				if row.stored != "" {
+					want = head + row.stored
+				}
+				switch {
+				case pr.UnfetchableReason == nil:
+					t.Errorf("unfetchable_reason is null, want %q", want)
+				case *pr.UnfetchableReason != want:
+					t.Errorf("unfetchable_reason = %q, want %q", *pr.UnfetchableReason, want)
+				}
+			})
 		}
 	})
 }

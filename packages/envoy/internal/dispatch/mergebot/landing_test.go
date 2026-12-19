@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -243,9 +244,14 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 // editTitle edits the pull request's title, its head unchanged, so that pr-title no longer passes
 // at that head: GitHub refuses its merge, as it refuses any merge whose required check fails.
 func (g *landingGitHub) editTitle(number int) {
+	g.refuseWith(number, `Required status check "pr-title" is failing.`)
+}
+
+// refuseWith answers a merge of the pull request with GitHub's refusal, saying reason.
+func (g *landingGitHub) refuseWith(number int, reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.refuse[number] = `Required status check "pr-title" is failing.`
+	g.refuse[number] = reason
 }
 
 // mergeOutside merges the pull request at its head as another token does, on main as it stands.
@@ -455,6 +461,85 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 	return failure
 }
 
+func discardReason(t *testing.T, r *stagingRig) string {
+	t.Helper()
+	var reason string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(discard_reason,'') from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	return reason
+}
+
+// refusedReason is the refusal the journal holds for the unit whose lowest layer is number.
+func refusedReason(t *testing.T, r *stagingRig, number int) string {
+	t.Helper()
+	merges, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range merges {
+		if len(a.Layers) > 0 && a.Layers[0].Number == number {
+			return a.Refused
+		}
+	}
+	t.Fatalf("the journal holds no unit of #%d: %+v", number, merges)
+	return ""
+}
+
+// gitHubText is a form of GitHub's text that a landing stores, and the text it stores.
+type gitHubText struct {
+	name, text, stored string
+}
+
+// gitHubTexts are the forms of GitHub's text a landing stores: each lone carriage return is stored
+// as a line feed, and every other form as GitHub gave it. Where status is not 0, the text also
+// comes as the body of an answer at that status, as the App client words it (githubapp.StatusText,
+// a *githubapp.StatusError's text): a CRLF pair at the body's 512-rune cut leaves a lone carriage
+// return right before the cut's marker.
+func gitHubTexts(status int) []gitHubText {
+	texts := []gitHubText{
+		{"interior lone CR", "Required status check \"pr-title\"\ris failing.", "Required status check \"pr-title\"\nis failing."},
+		{"lone CR among CRLF and LF", "Required status check \"pr-title\"\r\nis failing.\rRead its run.\n", "Required status check \"pr-title\"\r\nis failing.\nRead its run.\n"},
+		{"ordinary", `Required status check "pr-title" is failing.`, `Required status check "pr-title" is failing.`},
+		{"LF", "Required status check \"pr-title\"\nis failing.", "Required status check \"pr-title\"\nis failing."},
+		{"CRLF", "Required status check \"pr-title\"\r\nis failing.", "Required status check \"pr-title\"\r\nis failing."},
+		{"mixed LF and CRLF", "Required status check \"pr-title\"\r\nis failing.\nRead its run.", "Required status check \"pr-title\"\r\nis failing.\nRead its run."},
+		{"literal backslash r", `Required status check "pr-title"\ris failing.`, `Required status check "pr-title"\ris failing.`},
+	}
+	if status != 0 {
+		body := strings.Repeat("a", 511) + "\r\nb"
+		texts = append(texts, gitHubText{"CRLF split by the cut", githubapp.StatusText(status, body),
+			fmt.Sprintf("status %d: %s\n… (%d bytes)", status, strings.Repeat("a", 511), len(body))})
+	}
+	return texts
+}
+
+// requireFailureStored checks what a landing stopped by GitHub's text stored: refused, the refusal
+// in the journal row of the unit whose lowest layer is number, and failure, the landing's failure,
+// which the staging's discard holds too.
+func requireFailureStored(t *testing.T, r *stagingRig, number int, refused, failure string) {
+	t.Helper()
+	if got := refusedReason(t, r, number); got != refused {
+		t.Errorf("refused_reason = %q, want %q", got, refused)
+	}
+	if got := landingFailure(t, r); got != failure {
+		t.Errorf("landing_failure = %q, want %q", got, failure)
+	}
+	if got := discardReason(t, r); got != failure {
+		t.Errorf("discard_reason = %q, want %q", got, failure)
+	}
+}
+
+// requirePostedAsGiven checks that merge-bot failure on head says reason, in its title and its
+// summary, with GitHub's text in it as GitHub gave it: a check run is posted to GitHub, not stored.
+func requirePostedAsGiven(t *testing.T, g *landingGitHub, head, reason string) {
+	t.Helper()
+	posted := "not merged: " + strings.TrimSuffix(reason, ".")
+	if got := g.text(head); !strings.HasPrefix(got, posted+"\n"+posted+". ") {
+		t.Errorf("merge-bot on %s says %q, want a title and a summary saying %q", head, got, posted)
+	}
+}
+
 // Each member merges once, squashed, pinned to the head its staging tested, one at a time in the
 // staging's order; main's tree after the last merge is the tested tree, and the staging lands
 // (merge-queue-spike arms b and c).
@@ -562,25 +647,33 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 
 // A member's title is edited after its group passed, its head unchanged, so pr-title no longer
 // passes at that head and GitHub refuses the member's merge. The bot posts merge-bot failure on it,
-// stops the group and merges nothing more of it, so the rest go back for another test.
+// stops the group and merges nothing more of it, so the rest go back for another test. In each form
+// GitHub's refusal takes, the journal row, the landing's failure and the staging's discard store it
+// with each lone carriage return a line feed, and merge-bot failure says it as GitHub gave it.
 func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
-	r, g := newLandingRig(t)
-	g.editTitle(2)
-	r.step(t)
-	holdNewStagings(r)
-	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
-		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
-	}
-	if g.check("head-2") != "failure" || g.check("head-3") != "" || g.check("head-4") != "" {
-		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
-	}
-	var discarded bool
-	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
-		t.Fatal(err)
-	}
-	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
-		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
+	for _, text := range gitHubTexts(http.StatusMethodNotAllowed) {
+		t.Run(text.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.refuseWith(2, text.text)
+			r.step(t)
+			holdNewStagings(r)
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
+				t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
+			}
+			if g.check("head-2") != "failure" || g.check("head-3") != "" || g.check("head-4") != "" {
+				t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
+			}
+			var discarded bool
+			if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
+				t.Fatal(err)
+			}
+			if landed(t, r) || !discarded {
+				t.Fatalf("the group was not stopped: staging=%+v discarded=%t", r.first(t), discarded)
+			}
+			requireFailureStored(t, r, 2, text.stored, "GitHub refused the merge of #2: "+text.stored)
+			requirePostedAsGiven(t, g, "head-2", "GitHub refused the merge: "+text.text)
+		})
 	}
 }
 
@@ -695,7 +788,9 @@ func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
 	}
 }
 
-// Print and off leave a landing as it is; stage ends it and merges nothing.
+// Print and off leave a landing as it is; stage ends it and merges nothing. A failure the landing
+// stored earlier, with a lone carriage return, and the discard stored with it stay byte for byte
+// through stage's stop, which records the landing's failure again.
 func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
@@ -710,6 +805,24 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stage over a failure stored earlier", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		const earlier = "GitHub failed the stack merge of #3: Required status check \"pr-title\"\ris failing."
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set landing_failure=$3,discarded_at=now(),discard_reason=$3 where repo=$1 and id=$2`, stagingRepo, r.first(t).ID, earlier); err != nil {
+			t.Fatal(err)
+		}
+		r.b.Modes[stagingRepo] = mergebot.ModeStage
+		r.step(t)
+		if len(g.merges()) != 0 || r.first(t).EndedAt.IsZero() {
+			t.Fatalf("stage over a failure stored earlier: merges=%v staging=%+v", g.merges(), r.first(t))
+		}
+		if got := landingFailure(t, r); got != earlier {
+			t.Errorf("landing_failure = %q, want %q as stored", got, earlier)
+		}
+		if got := discardReason(t, r); got != earlier {
+			t.Errorf("discard_reason = %q, want %q as stored", got, earlier)
+		}
+	})
 }
 
 // A member whose head moved, that closed, or that merged outside the landing, and one no longer

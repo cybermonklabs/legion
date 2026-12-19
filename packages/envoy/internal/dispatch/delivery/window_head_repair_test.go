@@ -1,12 +1,14 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -634,18 +636,33 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 // the refusal's reason in every version of the facts row a later pass commits, so a reader
 // between that pass's writes, the evaluator its writes wake, never sees the state without it. And
 // a pass that leaves the repair to the read an issue link owes the row, which GitHub refuses too,
-// keeps the reason the last repair gave.
+// keeps the reason the last repair gave. GitHub's text in the reason is kept with each lone
+// carriage return a line feed, and the window judges #44 on the reason as kept. A reason stored
+// with GitHub's lone carriage return is the same failure's reason but not the text kept for it:
+// the next refusal writes the line feed once, and that write is the one change of what the
+// evaluator loads. A reason stored with the line feed is that text, and the next refusal writes
+// no mark.
 func testWindowHeadRepairReasons(t *testing.T) {
 	const refused = "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: {\"message\":\"Resource not accessible by integration\"}\n"
-	start := func(t *testing.T) *WindowReconcile {
+	start := func(t *testing.T, refuse func(*windowTestGitHub)) *WindowReconcile {
 		t.Helper()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		seedRankedWindowPair(t, t.Context(), r.pool, 44, 45, "main")
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
-		fake.restForbidden = true
+		refuse(fake)
 		fake.mu.Unlock()
 		return r
+	}
+	forbidden := func(fake *windowTestGitHub) { fake.restForbidden = true }
+	// refusedWith has GitHub answer the REST read of #44 at status with body.
+	refusedWith := func(status int, body string) func(*windowTestGitHub) {
+		return func(fake *windowTestGitHub) {
+			fake.app.handle("GET /repos/acme/widgets/pulls/44", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			})
+		}
 	}
 	apart := func(t *testing.T, r *WindowReconcile, step string) {
 		t.Helper()
@@ -655,7 +672,7 @@ func testWindowHeadRepairReasons(t *testing.T) {
 	}
 	t.Run("a refused head repair's reason stands in each version of the facts a later pass commits", func(t *testing.T) {
 		t.Parallel()
-		r := start(t)
+		r := start(t, forbidden)
 		ctx := t.Context()
 		_ = r.Pass(ctx)
 		apart(t, r, "after the first pass")
@@ -705,7 +722,7 @@ func testWindowHeadRepairReasons(t *testing.T) {
 	})
 	t.Run("a refused head repair's reason stands while an issue link owes the row a read", func(t *testing.T) {
 		t.Parallel()
-		r := start(t)
+		r := start(t, forbidden)
 		ctx := t.Context()
 		// A refused repair of a row with no issue owes the row the read of an issue link
 		// (stampRefusedWindowHead), which the next pass makes in place of the repair.
@@ -727,5 +744,173 @@ func testWindowHeadRepairReasons(t *testing.T) {
 				t.Errorf("%s: #44's state reason = %v, want %q", step, windowValue(cause), refused)
 			}
 		}
+	})
+	t.Run("a refused head repair's reason shows GitHub's text with line feeds", func(t *testing.T) {
+		t.Parallel()
+		refusals := map[int]string{
+			http.StatusForbidden: "the GitHub App cannot read the repository: acme/widgets: ",
+			http.StatusNotFound:  "pull request not found or gone: ",
+			http.StatusGone:      "pull request not found or gone: ",
+		}
+		cut := strings.Repeat("a", 511)
+		for _, row := range []struct {
+			name   string
+			status int
+			body   string
+			// stored is the body as the reason keeps it, where that is not the body itself.
+			stored string
+		}{
+			{"403-interior", http.StatusForbidden, `{"message":"Resource not` + "\r" + `accessible"}`, `{"message":"Resource not` + "\n" + `accessible"}`},
+			{"404-interior", http.StatusNotFound, `{"message":"Not` + "\r" + `Found"}`, `{"message":"Not` + "\n" + `Found"}`},
+			{"410-interior", http.StatusGone, `{"message":"Gone` + "\r" + `away"}`, `{"message":"Gone` + "\n" + `away"}`},
+			{"410-crlf-split-by-the-cut", http.StatusGone, cut + "\r\ntail", cut + "\n… (517 bytes)"},
+			{"404-ordinary", http.StatusNotFound, `{"message":"Not Found"}`, ""},
+			{"404-lf", http.StatusNotFound, "Not\nFound", ""},
+			{"403-crlf", http.StatusForbidden, "Resource not\r\naccessible", ""},
+			{"410-mixed", http.StatusGone, "Gone\nfor\r\ngood", ""},
+			{"403-literal-backslash-r", http.StatusForbidden, `{"message":"Resource \r not accessible"}`, ""},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				r := start(t, refusedWith(row.status, row.body))
+				_ = r.Pass(t.Context())
+				apart(t, r, "after the pass")
+				want := fmt.Sprintf("the read of its head row failed: fetch acme/widgets PR #44: %sstatus %d: %s",
+					refusals[row.status], row.status, cmp.Or(row.stored, row.body))
+				if cause := storedUnreadCause(t, r, 44, mergewindow.UnreadState); cause == nil || *cause != want {
+					t.Errorf("#44's state reason = %q, want %q", windowValue(cause), want)
+				}
+				requireJudgedOn(t, r, 44, "the state of #44", want)
+			})
+		}
+	})
+
+	// factsVersion is one transaction's last update of #44's facts: its state reason, and whether
+	// the transaction woke the window.
+	type factsVersion struct {
+		cause string
+		woke  bool
+	}
+	// recordVersions has each later update of #44's facts record its state reason, and notify the
+	// window's channel as the update begins and as its transaction commits: the window's own wake
+	// carries no payload, so only these markers tell the update's wake from another transaction's.
+	recordVersions := func(t *testing.T, r *WindowReconcile) {
+		t.Helper()
+		notify := func(word string) string {
+			return fmt.Sprintf(`perform pg_notify('%s', '%s ' || txid_current());`, mergewindow.MergeWindowChannel, word)
+		}
+		for _, statement := range []string{
+			`create table facts_versions (seq bigserial, xid bigint, cause text)`,
+			`create function facts_began() returns trigger language plpgsql as $$ begin ` + notify("began") + ` return new; end $$`,
+			`create trigger facts_began before update on pull_request_window_facts
+				for each row when (new.number = 44) execute function facts_began()`,
+			`create function facts_version() returns trigger language plpgsql as $$
+			begin
+				insert into facts_versions (xid, cause) values (txid_current(), new.unread_causes->>'state');
+				return null;
+			end $$`,
+			`create trigger facts_version after update on pull_request_window_facts
+				for each row when (new.number = 44) execute function facts_version()`,
+			`create function facts_committed() returns trigger language plpgsql as $$ begin ` + notify("committed") + ` return null; end $$`,
+			`create constraint trigger facts_committed after update on pull_request_window_facts deferrable initially deferred
+				for each row when (new.number = 44) execute function facts_committed()`,
+		} {
+			if _, err := r.pool.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// passVersions runs a pass and answers each transaction of it that updated #44's facts, in the
+	// order they began.
+	passVersions := func(t *testing.T, r *WindowReconcile) []factsVersion {
+		t.Helper()
+		ctx := t.Context()
+		var from int64
+		if err := r.pool.QueryRow(ctx, `select coalesce(max(seq), 0) from facts_versions`).Scan(&from); err != nil {
+			t.Fatal(err)
+		}
+		conn := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
+		_ = r.Pass(ctx)
+		woke := map[string]bool{}
+		open := ""
+		for _, n := range notificationsBeforeMarker(t, ctx, r.pool, conn, mergewindow.MergeWindowChannel) {
+			switch word, xid, _ := strings.Cut(n.Payload, " "); {
+			case word == "began":
+				open = xid
+			case word == "committed":
+				open = ""
+			case n.Payload == "" && open != "":
+				woke[open] = true
+			}
+		}
+		rows, err := r.pool.Query(ctx, `
+			select distinct on (xid) xid, coalesce(cause, '') from facts_versions where seq > $1 order by xid, seq desc`, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var versions []factsVersion
+		var xid int64
+		var cause string
+		if _, err := pgx.ForEachRow(rows, []any{&xid, &cause}, func() error {
+			versions = append(versions, factsVersion{cause: cause, woke: woke[strconv.FormatInt(xid, 10)]})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return versions
+	}
+	refusal := `{"message":"Resource not` + "\r" + `accessible"}`
+	raw := "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: " + refusal
+	kept := strings.ReplaceAll(raw, "\r", "\n")
+	// A reason stored with GitHub's lone carriage return is written once with the line feed whether
+	// GitHub's refusal still holds the lone carriage return or now holds the line feed: either way
+	// the reason kept differs from the one stored.
+	t.Run("a refused head repair's reason stored with a lone carriage return is written again with a line feed once", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct{ name, body string }{
+			{"github-answers-the-lone-cr", refusal},
+			{"github-answers-a-line-feed", strings.ReplaceAll(refusal, "\r", "\n")},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				r := start(t, refusedWith(http.StatusForbidden, row.body))
+				_ = r.Pass(t.Context())
+				apart(t, r, "after the first pass")
+				storeWindowCause(t, r, 44, mergewindow.UnreadState, raw)
+				recordVersions(t, r)
+				before := windowSnapshotOf(t, r)
+				versions := passVersions(t, r)
+				var rewrites []factsVersion
+				for _, v := range versions {
+					if v.cause == kept {
+						rewrites = append(rewrites, v)
+					}
+				}
+				if len(rewrites) != 1 || versions[len(versions)-1] != rewrites[0] || !rewrites[0].woke {
+					t.Errorf("the pass that met the refusal again committed #44's facts as %#v; want its last version alone to hold the reason with a line feed, waking the window", versions)
+				}
+				requireWindowInput(t, "after the pass that met the refusal again", before, windowSnapshotOf(t, r), 44, mergewindow.UnreadState, kept)
+				requireJudgedOn(t, r, 44, "the state of #44", kept)
+				before = windowSnapshotOf(t, r)
+				if again := passVersions(t, r); len(again) != 1 || again[0].cause != kept {
+					t.Errorf("the pass after it committed #44's facts as %#v; want its own write alone, keeping the reason with a line feed", again)
+				}
+				requireWindowInput(t, "after the pass after it", before, windowSnapshotOf(t, r), 44, "", "")
+			})
+		}
+	})
+	t.Run("a refused head repair's reason stored with a line feed is the reason of GitHub's lone carriage return", func(t *testing.T) {
+		t.Parallel()
+		r := start(t, refusedWith(http.StatusForbidden, refusal))
+		_ = r.Pass(t.Context())
+		apart(t, r, "after the first pass")
+		storeWindowCause(t, r, 44, mergewindow.UnreadState, kept)
+		recordVersions(t, r)
+		before := windowSnapshotOf(t, r)
+		if versions := passVersions(t, r); len(versions) != 1 || versions[0].cause != kept {
+			t.Errorf("the pass that met the refusal again committed #44's facts as %#v; want its own write alone, keeping the reason with a line feed", versions)
+		}
+		requireWindowInput(t, "after the pass that met the refusal again", before, windowSnapshotOf(t, r), 44, "", "")
+		requireJudgedOn(t, r, 44, "the state of #44", kept)
 	})
 }

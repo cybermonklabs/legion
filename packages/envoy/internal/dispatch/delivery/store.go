@@ -603,13 +603,14 @@ func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, numbe
 // failed fetch and this UPDATE running, and marking it unfetchable after that would silently
 // throw the completion away. A complete row with stored inputs is never marked: where GitHub
 // answers it gone, the backfill stores those inputs back instead (readAttributionInputs,
-// StoreAttributionInputs).
+// StoreAttributionInputs). The reason holds GitHub's text, so it is stored with each lone carriage
+// return a line feed, as every other store of GitHub's text is.
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set unfetchable_at = now(), unfetchable_reason = $3
 		where repo = $1 and number = $2 and (partial or attribution_title_keys is null)
-	`, repo, number, reason)
+	`, repo, number, lonecr.LoneCRLineFeeds(reason))
 	return err
 }
 
