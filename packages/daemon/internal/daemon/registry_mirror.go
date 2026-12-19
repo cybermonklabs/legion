@@ -21,9 +21,10 @@ import (
 // was: Dispatch holds a send to a stopped session by its id to the reach of the agent the registry
 // names. So the mirror runs whether or not an answer loop does, and its heartbeat says none does,
 // so the listener hands nothing off to this daemon. With no envoy_url there is no listener to write
-// to, and the recorder keeps the table alone. Each conversation is recorded on the harness its role
+// to, and the recorder keeps the table alone. A registration is recorded on the harness its role
 // runs on for its issue (backends, roleBackends), or, where the read of the issue's plan fails, on
-// the harness the deployment names for the role.
+// the harness the deployment names for the role; the boot's restore records the deployment's
+// (cfg.BackendFor), which reads nothing.
 func registryRecorder(cfg config.Config, p plan, st *store.Store, backends roleBackend, log *slog.Logger) agenthistory.Recorder {
 	harness := func(ctx context.Context, issue string, role claim.Role) runtime.Backend {
 		backend, err := backends(ctx, issue, role)
@@ -34,7 +35,7 @@ func registryRecorder(cfg config.Config, p plan, st *store.Store, backends roleB
 		}
 		return backend
 	}
-	recorder := agenthistory.Recorder{Store: st, Harness: harness, Roles: cfg.IssueRoles(), Now: time.Now, Log: log}
+	recorder := agenthistory.Recorder{Store: st, Harness: harness, RoleHarness: cfg.BackendFor, Roles: cfg.IssueRoles(), Now: time.Now, Log: log}
 	if cfg.EnvoyURL == "" {
 		return recorder
 	}

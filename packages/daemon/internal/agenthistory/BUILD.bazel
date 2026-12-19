@@ -4,6 +4,7 @@ go_library(
     name = "agenthistory",
     srcs = [
         "agenthistory.go",
+        "backfill.go",
         "mirror.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agenthistory",
@@ -11,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/registrywrite",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
@@ -22,8 +24,11 @@ go_library(
 go_test(
     name = "agenthistory_test",
     srcs = [
+        "backfill_parts_test.go",
+        "backfill_seance_moved_test.go",
+        "backfill_seance_test.go",
+        "backfill_test.go",
         "listener_contract_test.go",
-        "main_test.go",
         "mirror_test.go",
         "restored_test.go",
     ],
@@ -36,6 +41,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/registrywrite",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
@@ -44,5 +50,6 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -1,10 +1,11 @@
 // Package agenthistory is the daemon's record of the conversations its agents have had
 // (agent_conversations) and that record's mirror in the Envoy listener's Legion agent registry:
 // every claim registration recorded as it happens (Recorder), the sessions the daemon's records
-// held before it recorded registrations, restored at boot (Recorder.Restore), and, whenever the
-// daemon has an `envoy_url`, every record written to the registry (Mirror), beside the project's
-// `answering` heartbeat, which says whether the loop runs. The registry is how Envoy and Dispatch
-// learn that a stopped session was a Legion agent whose daemon answers for it.
+// held before it recorded registrations, restored at boot (Recorder.Restore), the conversations of
+// earlier releases found by their titles (Backfill), and, whenever the daemon has an `envoy_url`,
+// every record written to the registry (Mirror), beside the project's `answering` heartbeat, which
+// says whether the loop runs. The registry is how Envoy and Dispatch learn that a stopped session
+// was a Legion agent whose daemon answers for it.
 package agenthistory
 
 import (
@@ -43,9 +44,12 @@ func Title(role claim.Role, issue string) string {
 // daemon has an `envoy_url`.
 type Recorder struct {
 	Store Store
-	// Harness is the harness a role runs on for a claim of issue (internal/daemon's roleBackends):
-	// the registering process runs on it.
+	// Harness is the harness a role runs on for a claim of issue (internal/daemon's roleBackends),
+	// which may read the issue's plan: the registering process runs on it.
 	Harness func(ctx context.Context, issue string, role claim.Role) runtime.Backend
+	// RoleHarness is the harness the deployment names for role (config.Config.BackendFor), which
+	// Restore records: it reads nothing, so the boot's cost does not grow with the project's issues.
+	RoleHarness func(claim.Role) runtime.Backend
 	// Roles are the deployment's issue roles (config.Config.IssueRoles): a numbered agent's name
 	// (implementer-2) is read back to the role it is of among them (claim.NumberedAgentRole).
 	Roles []claim.Role
@@ -85,17 +89,20 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 // each other session claim_sessions holds for a claim of project (store.HeldSessions), whether or
 // not its claim's row is still there: a hold whose claim row an operator deleted is the claim its
 // token names (claimOfToken). Those are the agents the daemon ran before it recorded
-// registrations, stopped ones included. A session a claim records now started when the claim was
+// registrations, stopped ones included. Only a claim of an issue role or the project's controller
+// has its sessions recorded (agentRole). A session a claim records now started when the claim was
 // last ready, else now. Any other session of the claim started no later than the earliest record of
 // it: when the table took its hold, when the claim abandoned it, and a millisecond, the registry's
 // resolution, before the session the claim records now started, so it never reads as its role's
 // newest. A session claim_sessions holds for one claim is that claim's, whichever claim records it;
 // any other session several claims record is recorded under the claim that records it now, else the
-// one that abandoned it. It reads the project's history and its held sessions once each and writes
-// every session the history lacks in one statement (store.ScanConversations), so its cost does not
-// grow with the project, and a boot after the first writes nothing. A session the table holds
-// already keeps its row. A failed read or write is logged, as Registered's is: a failure does not
-// stop the boot, and a failed read of the held sessions leaves the claims' own sessions to restore.
+// one that abandoned it. Each is recorded on the harness the deployment names for its role
+// (RoleHarness), not the one its issue's plan names, which would cost a read per issue. It reads
+// the project's history and its held sessions once each and writes every session the history lacks
+// in one statement (store.ScanConversations), so its cost does not grow with the project, and a
+// boot after the first writes nothing. A session the table holds already keeps its row. A failed
+// read or write is logged, as Registered's is: a failure does not stop the boot, and a failed read
+// of the held sessions leaves the claims' own sessions to restore.
 func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) {
 	rows, err := r.Store.AgentConversations(ctx, project)
 	if err != nil {
@@ -110,45 +117,34 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 	for _, row := range rows {
 		started[row.Session] = row.StartedAt
 	}
-	heldBy := make(map[string]claim.Token, len(held))
+	heldOf := make(map[string]store.HeldSession, len(held))
 	for _, h := range held {
-		heldBy[h.Session] = h.Claim
+		heldOf[h.Session] = h
 	}
 	now := r.Now().UTC()
-	type roleOfIssue struct {
-		issue string
-		role  claim.Role
-	}
-	harnesses := map[roleOfIssue]runtime.Backend{}
 	var restored []store.AgentConversation
 	restore := func(c supervise.Claim, session, file string, at time.Time) {
+		if !agentRole(c.Role) {
+			return
+		}
 		if _, recorded := started[session]; recorded {
 			return
 		}
 		started[session] = at
-		of := roleOfIssue{c.Issue, c.Role}
-		harness, read := harnesses[of]
-		if !read {
-			harness = r.Harness(ctx, c.Issue, c.Role)
-			harnesses[of] = harness
-		}
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: harness, Location: file, StartedAt: at, RecordedAt: now,
+			Harness: r.RoleHarness(c.Role), Location: file, StartedAt: at, RecordedAt: now,
 		})
 	}
 	// heldElsewhere says whether claim_sessions holds session for another claim than c's.
 	heldElsewhere := func(c supervise.Claim, session string) bool {
-		holder, ok := heldBy[session]
-		return ok && holder != c.Token
+		h, ok := heldOf[session]
+		return ok && h.Claim != c.Token
 	}
-	agents := make(map[claim.Token]supervise.Claim, len(claims))
+	loaded := make(map[claim.Token]supervise.Claim, len(claims))
 	for _, c := range claims {
-		if !agentRole(c.Role) {
-			continue
-		}
-		if _, loaded := agents[c.Token]; !loaded {
-			agents[c.Token] = c
+		if _, ok := loaded[c.Token]; !ok {
+			loaded[c.Token] = c
 		}
 		if c.Session != "" && !heldElsewhere(c, c.Session) {
 			at := now
@@ -165,26 +161,22 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		}
 		return now
 	}
-	heldAt := make(map[string]time.Time, len(held))
-	for _, h := range held {
-		heldAt[h.Session] = h.RecordedAt
-	}
 	for _, c := range claims {
 		a := c.Abandoned
-		if !agentRole(c.Role) || a.Session == "" || heldElsewhere(c, a.Session) {
+		if a.Session == "" || heldElsewhere(c, a.Session) {
 			continue
 		}
 		at := before(c)
 		if !a.At.IsZero() {
 			at = earliest(at, a.At)
 		}
-		if recordedAt, ok := heldAt[a.Session]; ok {
-			at = earliest(at, recordedAt)
+		if h, ok := heldOf[a.Session]; ok {
+			at = earliest(at, h.RecordedAt)
 		}
 		restore(c, a.Session, a.SessionFile, at.UTC())
 	}
 	for _, h := range held {
-		c, ok := agents[h.Claim]
+		c, ok := loaded[h.Claim]
 		if !ok {
 			c, ok = claimOfToken(project, h.Claim, r.Roles)
 		}

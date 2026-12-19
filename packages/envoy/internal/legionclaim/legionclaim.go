@@ -104,16 +104,6 @@ func CutControllerToken(token string) (project string, ok bool) {
 	return match[1], true
 }
 
-// notProjectTokenRune is every character a Legion project token drops.
-var notProjectTokenRune = regexp.MustCompile(`[^a-z0-9]`)
-
-// ProjectToken is the Legion project token of the Dispatch project project, as the daemon's
-// claim.ProjectToken spells it: project lower-cased, every character but a-z and 0-9 dropped
-// (INFRA is infra). It is "" for a project that holds no letter or digit, which no daemon serves.
-func ProjectToken(project string) string {
-	return notProjectTokenRune.ReplaceAllString(strings.ToLower(project), "")
-}
-
 // RoleToken is the token of role on issue under the Legion project token project,
 // legion-<project>-<issue lower-cased>-<role>, the shape CutClaimToken reads back. It is the one
 // builder of a role token in Envoy, which the Legion agent registry's entries and Dispatch's

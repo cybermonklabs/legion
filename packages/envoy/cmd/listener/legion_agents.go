@@ -314,7 +314,7 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 // the write must be of: a Legion daemon's own broker token writes its project's alone, and project
 // is "" for every other credential, which may write any project's. The edge refuses every such
 // write 403 (edgeLegionWriteRefusal); elsewhere a caller whose credential names a session that is
-// no daemon's is refused 403 (registryWriteBySession), which logs that refusal to logger. The
+// no daemon's is refused 403 (registryWriteRule), which logs that refusal to logger. The
 // edge's rule is read first, so a broker token at the edge gets the edge's answer. Each handler
 // that writes the registry calls it before it reads the body, so a refused write writes nothing,
 // and holds what it writes to project (refuseOtherProject) before it writes.
@@ -323,7 +323,7 @@ func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging
 		refusal.write(w)
 		return "", true
 	}
-	refusal, project := registryWriteBySession(r, logger)
+	refusal, project := registryWriteRule(r, logger)
 	if refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
 		return "", true
