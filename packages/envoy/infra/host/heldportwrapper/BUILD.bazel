@@ -78,8 +78,13 @@ go_test(
 # it in their data, so a change to an input of the image reaches them). ci-shared-image: as with
 # //packages/envoy:smoke_image, no route selects it as a test of its own, so that leg builds it
 # once, where a part that held it would build it again in its ordinary run. Its data are the
-# Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree) and the smoke
-# image it builds on.
+# Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree), the smoke
+# image it builds on, and the module tree the wrapper's build reads as its go-modules context
+# (@go_module_proxy_envoy_infra, MODULE.bazel), with GOPROXY=off, so that build reads no module
+# proxy; go.sum keeps it off the checksum database in readonly mode, and GOSUMDB=off keeps any
+# later go command off it too. The tree is a Bazel action, cached remotely; on a cache miss it
+# downloads its modules from proxy.golang.org, with no direct fallback, as every @go_module_proxy
+# tree does. The base images still come from the network: requires-network.
 # keep
 step_test(
     name = "heldport_image",
@@ -92,6 +97,12 @@ step_test(
         "--provenance=false",
         "--build-arg",
         "BASE=$${ENVOY_SMOKE_IMAGE}",
+        "--build-arg",
+        "GOPROXY=off",
+        "--build-arg",
+        "GOSUMDB=off",
+        "--build-context",
+        "go-modules=$${TEST_SRCDIR}/$${HELD_PORT_GO_MODULES}",
         "--tag",
         "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
         "--file",
@@ -103,8 +114,10 @@ step_test(
         "Dockerfile.dockerignore",
         "//packages/envoy:smoke_image",
         "//packages/envoy:tree",
+        "@go_module_proxy_envoy_infra//:proxy",
     ],
     deadline = 900,
+    env = {"HELD_PORT_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)"},
     env_inherit = [
         "ENVOY_SMOKE_HELD_PORT_IMAGE",
         "ENVOY_SMOKE_IMAGE",

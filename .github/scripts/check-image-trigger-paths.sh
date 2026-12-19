@@ -35,7 +35,9 @@
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
-#     listed but also read, since `type=local,src=…` is a local tree.
+#     listed but also read, since `type=local,src=…` is a local tree. A `build-contexts` value
+#     is admitted only as DATA (NAMED_BUILD_CONTEXTS), by its workflow, job and exact text, for a
+#     context whose files of this tree COMPUTED_BUILD_INPUTS lists for that job.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
 #     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
 #     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
@@ -92,16 +94,21 @@
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), and neither is the data of another image target in its data: that is a build on
+#     deadline), nor the check and the downloader that the action making a declared module tree
+#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
 #     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
 #     reaches that target's data, and the image leg builds the image for it, so the two directions
 #     are what make a pull request build the image a change to its inputs changes, and build it for
 #     nothing else. The worker image's target runs by its merge-group-placement tag on merge
-#     groups, trains, the daily run and dispatches of main, whatever the change. A target whose
-#     args this check cannot read, a query that fails, and no image target at all are refused,
-#     naming them.
+#     groups, trains, the daily run and dispatches of main, whatever the change. A named build
+#     context in its args (`--build-context <name>=<source>`) must read from the target's runfiles
+#     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
+#     data declare, as a build action's `build-contexts:` key would be, and is refused. A target
+#     whose args this check cannot read, a query that fails, and no image target at all are
+#     refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -171,8 +178,9 @@
 #      a suite against it is a job doing more whether its steps are in its own file or in the
 #      file it calls;
 #   7. an image target whose data miss a file its build reads, or hold a file it does not (the
-#      IMAGE TARGET paragraph above), one whose args this check cannot read, a query of them
-#      that fails, and no image target at all.
+#      IMAGE TARGET paragraph above), one that names a build context from outside its runfiles,
+#      one whose args this check cannot read, a query of them that fails, and no image target at
+#      all.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -224,9 +232,14 @@ WORKFLOWS = Path(".github/workflows")
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
-# context.
+# context. A declared module tree in its data (//packages/envoy:merge_window_image's
+# @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
+# downloader of the action that makes the tree (module-proxy.sh) and the check that action runs
+# over its download: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
+MODULE_TREE_DOWNLOADER = "//bazel/go:module-proxy.sh"
+MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -250,16 +263,25 @@ def source_paths(labels: list[str]) -> set[str]:
 IMAGE_TARGETS_QUERY = """attr(args, "'?--file'?, ", tests(//...))"""
 
 
-def image_build(args: list[str]) -> tuple[str, str] | str:
-    """(the Dockerfile, the context) an image target's step_test args build, both repository
-    paths under the step's directory, or why they cannot be read."""
+def step_words(args: list[str]) -> tuple[str, list[str]] | str:
+    """(the step's directory, the words of its command) of an image target's step_test args, or
+    why they cannot be read."""
     try:
         words = [" ".join(shlex.split(arg)) for arg in args]
     except ValueError as error:
         return f"its args do not read as a shell's words ({error})"
-    directory = "."
     if len(words) > 2 and words[0] == "--in" and words[2] == "--":
-        directory, words = words[1], words[3:]
+        return words[1], words[3:]
+    return ".", words
+
+
+def image_build(args: list[str]) -> tuple[str, str] | str:
+    """(the Dockerfile, the context) an image target's step_test args build, both repository
+    paths under the step's directory, or why they cannot be read."""
+    read = step_words(args)
+    if isinstance(read, str):
+        return read
+    directory, words = read
     dockerfile = None
     for index, word in enumerate(words):
         if word == "--file" and index + 1 < len(words):
@@ -275,10 +297,41 @@ def image_build(args: list[str]) -> tuple[str, str] | str:
             posixpath.normpath(posixpath.join(directory, context)))
 
 
+# A named build context, `--build-context <name>=<source>`, is a tree the build reads beside its
+# context. One read from the target's runfiles, `$${TEST_SRCDIR}/<path>` (Bazel writes the `$$`,
+# checkout.sh expands the variable), is a file or tree the target's data or deps hold, which Bazel
+# keys, such as //packages/envoy:merge_window_image's module tree. Any other source (a directory of
+# the checkout, an image, a URL) is a tree no data of the target declare, so a change to it would
+# start no build of the image: the image target's form of a build action's `build-contexts:` key,
+# which BUILD_ACTION_INPUTS leaves out for that reason.
+RUNFILES_CONTEXT = "$${TEST_SRCDIR}/"
+
+
+def named_context_refusal(args: list[str]) -> str | None:
+    """The first `--build-context` value of an image target's args whose source is no runfile of
+    the target, or None. Args step_words cannot read are image_build's refusal, not this one's."""
+    read = step_words(args)
+    if isinstance(read, str):
+        return None
+    _, words = read
+    for index, word in enumerate(words):
+        if word == "--build-context" and index + 1 < len(words):
+            value = words[index + 1]
+        elif word.startswith("--build-context="):
+            value = word.split("=", 1)[1]
+        else:
+            continue
+        name, equals, source = value.partition("=")
+        if not (name and equals and source.startswith(RUNFILES_CONTEXT)) or ".." in source.split("/"):
+            return value
+    return None
+
+
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner and the data of each other image target among them."""
+    Bazel pins, the step's runner, a module tree's check and the data of each other image target
+    among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -301,10 +354,20 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         if isinstance(build, str):
             refusals.append(f"::error::{label} names --file in its args, and {build}, so this check cannot say what it builds")
             continue
+        context = named_context_refusal(args)
+        if context is not None:
+            refusals.append(
+                f"::error::{label} passes `--build-context {context}`, a tree its build reads that is no "
+                f"runfile of the target, so no data of the target declare it and a change to it starts "
+                f"no build of the image; name a context only as <name>={RUNFILES_CONTEXT}<a runfile of "
+                f"the target's data>"
+            )
+            continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER})))'
+            f'kind("source file", deps({data})) except '
+            f'kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_DOWNLOADER} {MODULE_TREE_CHECK})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -736,8 +799,52 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
         "leaves out the .git it reads.",
     ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        ".github/scripts/apt-install-locked.sh",
+        "the build step's named context image-inputs carries this file from the build job's own "
+        "checkout, and a recipe with locks runs it in the RUN that installs the locked "
+        "archives; .github/scripts/ci_images.py's PREPARATION lists it, so the recipe hash "
+        "folds it in.",
+    ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        ".github/scripts/apt-lock-lib.sh",
+        "the build step's named context image-inputs carries this library of the installer from "
+        "the build job's own checkout, and the inputs job's Bazel reads the locks' rows with it; "
+        ".github/scripts/ci_images.py's PREPARATION lists it, so the recipe hash folds it in.",
+    ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        "bazel/deb/apt_archives.bzl",
+        "the inputs job, which the build job needs, fetches with this repository rule the files "
+        "the build's named context image-inputs carries; their bytes are bound by the locks of "
+        "the context, and .github/scripts/ci_images.py's PREPARATION lists this rule, so the "
+        "recipe hash folds it in.",
+    ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
+
+# A docker/build-push-action `build-contexts:` value one build step passes, admitted as DATA by
+# (workflow file, job id, the value's exact text, the argument for it): a named context is a tree
+# the build reads, so a value admitted here must name no tree of this repository whose files
+# COMPUTED_BUILD_INPUTS does not list for that job. An entry that admits no step of a tree that
+# holds its workflow fails rather than rotting.
+NAMED_BUILD_CONTEXTS: list[tuple[str, str, str, str]] = [
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        "image-inputs=${{ runner.temp }}/image-inputs",
+        "a directory of the runner's own: the files the inputs job fetched, which the build job's "
+        "check step holds to the context's locks before the build, and the installer and its "
+        "library, which that step copies from the build job's checkout and COMPUTED_BUILD_INPUTS "
+        "lists for this job.",
+    ),
+]
+named_context_matches: dict[tuple[str, str, str, str], bool] = {}
 
 
 def excused_gate_terms(workflow: Path, job_name: str) -> dict[str, tuple[str, str, str, str]]:
@@ -1418,6 +1525,17 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
     if action == "docker/build-push-action":
         options = step.get("with") or {}
         unknown = sorted(set(map(str, options)) - BUILD_ACTION_INPUTS)
+        if "build-contexts" in unknown:
+            entry = next(
+                (
+                    e for e in NAMED_BUILD_CONTEXTS
+                    if (e[0], e[1], e[2]) == (str(workflow), job_name, str(options["build-contexts"]).strip())
+                ),
+                None,
+            )
+            if entry is not None:
+                named_context_matches[entry] = True
+                unknown.remove("build-contexts")
         if unknown:
             problems.append(
                 f"::error file={workflow}::{place} passes {unknown[0]} to "
@@ -2010,6 +2128,18 @@ for entry in PINNED_IMAGE_GATES:
         f"{entry[2]!r}, which gates no image build there: no `if:` of that job, and none of a "
         f"step of it, has that term as a whole &&-joined conjunct. Correct the term, or remove "
         f"the entry"
+    )
+
+for entry in NAMED_BUILD_CONTEXTS:
+    if named_context_matches.get(entry):
+        print(f"listed in NAMED_BUILD_CONTEXTS: {entry[0]}: jobs.{entry[1]} passes {entry[2]} - {entry[3]}")
+        continue
+    if Path(entry[0]) not in documents:
+        continue
+    problems.append(
+        f"::error file={entry[0]}::NAMED_BUILD_CONTEXTS names {entry[0]} job {entry[1]} "
+        f"build-contexts {entry[2]!r}, which no build step of that job passes; correct the value, "
+        f"or remove the entry"
     )
 
 # Every file this run read into a build because a reviewer wrote it down is printed with the

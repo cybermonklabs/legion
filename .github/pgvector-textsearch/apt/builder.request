@@ -1,0 +1,13 @@
+# The builder stage's one apt transaction (pgvector-textsearch.Dockerfile): the C toolchain and the
+# server headers at the base's own PostgreSQL 18, its ENV PG_VERSION, which pg_textsearch is
+# compiled against: a module built against an older minor release works on a newer server, not
+# the reverse. PGDG's archive suite keeps that version after PGDG's live suite drops it. A move of
+# the base row moves this version with it, and the lock is captured again.
+base: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+distribution: debian
+suite: bookworm
+snapshot: 20261218T000000Z
+architectures: amd64 arm64
+packages: build-essential postgresql-server-dev-18=18.6-1.pgdg12+2
+pgdg_suite: bookworm-pgdg-archive
+pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc .github/docker/browser.Dockerfile

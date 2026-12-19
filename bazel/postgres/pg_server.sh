@@ -5,7 +5,9 @@
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
-# synchronous commit, 1055 connections, 10 prepared transactions, pg_textsearch preloaded and
+# synchronous commit, 1055 connections with a superuser reserve of 3 (internal/dispatch/testlimits'
+# TestEveryLocalDispatchPostgresAllowsAFullSizeServer holds them to the Dispatch lanes' need), 10
+# prepared transactions, pg_textsearch preloaded and
 # pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
 # verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
 # every connection still authenticates by SCRAM, and a wrong password is still refused, but a
@@ -142,6 +144,6 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1

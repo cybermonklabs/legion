@@ -1,0 +1,47 @@
+# The final stage's one apt transaction (browser.Dockerfile), on its Playwright base. noble carries
+# PostgreSQL 16, and the harness's migration 0072 needs a `vector` extension built against the
+# server it runs (packages/dispatch/e2e/harness-postgres.ts), so PostgreSQL 18 and pgvector come
+# from PGDG's archive suite, with postgresql-18-pgvector at the pgvector of CI's Postgres service
+# (packages/envoy/internal/testpg/testpg.go).
+#
+# python3-yaml: .github/scripts/ci-tools.sh imports yaml to read a row of .github/ci-tools.yaml (its
+# functions ci_tools__row and ci_tools_rows). GitHub's ubuntu-24.04 runner carries PyYAML in its
+# system python, so the second source every tool install reads was written against an interpreter
+# that has it; this base's python3 has it not. Without this package ./.github/actions/setup-bun
+# dies with `ModuleNotFoundError: No module named 'yaml'` in its second-source step, which runs
+# before any browser step of the jobs this image serves, as in runs 42564330394 and 42564284422,
+# where all seven container legs of each died there.
+#
+# fontconfig and fonts-dejavu-core: fc-list and fc-match, and the font the runner image resolves
+# `sans-serif` to. On ubuntu-24.04 `fc-match sans-serif` answers the system's DejaVuSans.ttf,
+# family "DejaVu Sans", style "Book", and in this base, which carries Playwright's `tools` fonts and
+# no DejaVu at all, it answers wqy-zenhei.ttc, family "WenQuanYi Zen Hei", style "Regular", a CJK
+# face with different metrics. Every layout row of the suite measures text, and one of them, the
+# reasoning link's padded box (`packages/dispatch/e2e/agent-view.e2e.ts#on a phone the live view
+# keeps a reasoning link's padded box off the line above`), failed by 0.8 px in runs 42338254048,
+# 42339402235 and 42340825955 for that reason. fonts-dejavu-core is 1.1 MB and makes the two
+# machines resolve the same family; the Dockerfile's assertion block holds the answer.
+#
+# unzip: oven-sh/setup-bun extracts Bun's release zip with @actions/tool-cache, whose extractZip
+# execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it ./.github/actions/setup-bun
+# fails in a container before anything else runs.
+#
+# build-essential: C and C++ tools for Bazel's `rules_cc` toolchain, which the `shard` and `alone`
+# jobs of .github/workflows/dispatch-browser.yaml build and test with. Their `bun install` steps use
+# --ignore-scripts, so installs build no dependency from source. The metapackage and not a
+# hand-picked `make gcc g++`: gcc pulls libc6-dev and g++ pulls libstdc++-13-dev either way, so the
+# trio is 41 new packages and 236 MiB installed where the metapackage is 48 and 240 MiB, 4.4 MiB for
+# the name the runner itself carries (summed from noble's own package indexes against this base's
+# dpkg status).
+#
+# gstreamer1.0-tools: gst-inspect-1.0, which Playwright's own dependency list does not install: it
+# ships the GStreamer libraries and plugins WebKit links and loads, not the command-line tools. The
+# Dockerfile's registry assertion needs it.
+base: ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+distribution: ubuntu
+suite: noble
+snapshot: 20261218T000000Z
+architectures: amd64
+packages: postgresql-18 postgresql-client-18 postgresql-18-pgvector=0.8.7-2.pgdg24.04+1 python3 python3-yaml util-linux jq fontconfig fonts-dejavu-core unzip build-essential gstreamer1.0-tools
+pgdg_suite: noble-pgdg-archive
+pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc .github/docker/browser.Dockerfile

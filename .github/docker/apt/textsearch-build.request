@@ -1,0 +1,11 @@
+# The textsearch-build stage's one apt transaction (browser.Dockerfile): the C toolchain and the
+# server headers of PGDG's PostgreSQL 18, the server the final stage installs, which pg_textsearch
+# is compiled against.
+base: ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+distribution: ubuntu
+suite: noble
+snapshot: 20261218T000000Z
+architectures: amd64
+packages: build-essential postgresql-server-dev-18
+pgdg_suite: noble-pgdg-archive
+pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc .github/docker/browser.Dockerfile
