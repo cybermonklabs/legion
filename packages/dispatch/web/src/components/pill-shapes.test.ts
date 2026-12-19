@@ -7,7 +7,7 @@ import { classTokens, utilityOf } from "../__tests__/pill-shape-utilities";
 import { stripComments } from "../__tests__/strip-comments";
 
 /**
- * One shape for every pill, defined under `components/` (F-dispatch-web-133).
+ * One shape for every pill, defined under `components/`.
  *
  * A pill is the full-radius shape with its words inside it: a label, a status, a count, a mark, a
  * toggle. `components/Pill.tsx` and `components/Chip.tsx` define its shapes once, so every pill

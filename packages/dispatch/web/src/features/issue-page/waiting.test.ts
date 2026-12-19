@@ -732,6 +732,34 @@ test("a Change of a decision with no reading is placed under no decision until t
   }
 });
 
+// R3, R7 and R13, and `decision-review.ts`'s rule for a decision not read yet: once the
+// stored-text reader's chunk has failed to load, which is kept for the life of the page, a
+// decision the read sent no reading of is never read. It stays unread: a Change of it is placed
+// under no decision, and neither the tree nor the count counts the decision waiting.
+test("a decision with no reading stays unread after the stored-text reader failed to load", async () => {
+  forgetStoredTextReader();
+  const changed = waitingDecision("changed", ["r1"]);
+  const read = decisionsRead([changed]);
+  const reads = { comments: [change], coverage, decisions: read, issue, viewer: "alice" };
+  try {
+    await loadStoredTextReader(() => Promise.reject(new Error("the reader chunk did not load")));
+    const review = decisionChangeComments(read, [change], issue, undefined);
+    expect(review.placed).toEqual(new Map());
+    expect([...review.unread]).toEqual([changed.ref]);
+    const root = buildIssueTree(reads);
+    expect(parentsOf(root, change.id)).toEqual([root.id]);
+    expect(specDecisions(waitingIn(root))).toEqual([]);
+    expect(
+      waitingOf("alice", issue, read, coverage, [change]).filter((one) =>
+        one.startsWith("decision:")
+      )
+    ).toEqual([]);
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
+  }
+});
+
 // R7, R13 and R35: a statement is a requirement the coverage read holds, as the header's count is
 // handed the statements. A decision tied only to a `requirement` block of the plan, which no
 // coverage row holds, is on no review list; nor is one tied to the spec's `r1` while the coverage

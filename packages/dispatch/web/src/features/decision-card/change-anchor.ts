@@ -13,7 +13,7 @@ import type {
 } from "../../api/types";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
-import { storedTextReaderState, storedTextReading } from "../refs/display-reading";
+import { storedTextReading } from "../refs/display-reading";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
@@ -385,14 +385,13 @@ function before(node: DisplayTree, path: readonly number[]): DisplayTree {
 }
 
 /** A decision's whole words, as a Change's quote is matched against them: the words of its
- *  reading (`readingOf`), which `anchorQuote` reads its first block from too. Where there is no
- *  reading, the stored-text reader's load state (`storedTextReaderState`) says why: `""` after
- *  its load failed, so no Change is matched to a decision it could not read, never to its
- *  characters; undefined otherwise, while the reader loads, so the decision is not read yet. */
+ *  reading (`readingOf`), which `anchorQuote` reads its first block from too. Undefined where
+ *  there is no reading, while the stored-text reader loads and after its load failed alike: a
+ *  decision with no reading stays unread, counted neither waiting nor reviewed, and no Change is
+ *  matched to it (`issue-page/decision-review.ts`). */
 export function decisionWords(row: Pick<DecisionEntry, "text" | "text_tree">): string | undefined {
   const reading = readingOf(row);
-  if (reading !== undefined) return wordsOf(reading);
-  return storedTextReaderState() === "failed" ? "" : undefined;
+  return reading === undefined ? undefined : wordsOf(reading);
 }
 
 /** The reading a decision is read by, the one rule this module reads a decision by, which the

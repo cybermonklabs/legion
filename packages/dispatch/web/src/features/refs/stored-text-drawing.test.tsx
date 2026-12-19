@@ -8,11 +8,7 @@ import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
-import {
-  forgetStoredTextReader,
-  useMarkdownHeadline,
-  useStoredTextReader,
-} from "./display-reading";
+import { forgetStoredTextReader, useStoredTextReader } from "./display-reading";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import {
@@ -21,6 +17,7 @@ import {
   setParseWorkerFactory,
   warmMarkdownRenderer,
 } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { formTree, withoutFormComments } from "./task-form-drawing-fixture";

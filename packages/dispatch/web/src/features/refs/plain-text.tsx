@@ -3,7 +3,6 @@ import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { useMarkdownHeadline } from "./display-reading";
 import {
   citedReferences,
   type MarkdownHeadline,
@@ -11,6 +10,7 @@ import {
   type ReferenceNameLookup,
   type ReferenceNaming,
 } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { isPartyRoute } from "./party-references";
 import { citesPost } from "./post-citation";
 import { useProjectKeys } from "./project-keys";

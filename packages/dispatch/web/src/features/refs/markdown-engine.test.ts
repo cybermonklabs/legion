@@ -5,7 +5,6 @@ import { renderHook } from "@testing-library/react";
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
 import type { DisplayTree } from "../../api/types";
-import { useMarkdownHeadline } from "./display-reading";
 import {
   type MarkdownRendering,
   parsesInTheWorker,
@@ -13,6 +12,7 @@ import {
   renderWithEngine,
   warmMarkdownRenderer,
 } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";

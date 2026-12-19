@@ -1,8 +1,6 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
-import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
-import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
@@ -40,19 +38,12 @@ import {
   useAgentText,
 } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { EMPTY_READING, storedTextChoice } from "../refs/display-reading";
-import {
-  linkMarkOf,
-  linkWordsAt,
-  type MarkdownRendering,
-  renderWithEngine,
-} from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
+import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -83,6 +74,7 @@ import {
   resendable,
   withGuidance,
 } from "./delivery";
+import { useStoredMentionTitles } from "./mention-titles";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
@@ -537,32 +529,6 @@ function commentReplyTarget(
   };
 }
 
-/** The titles the stored text put in session mentions. Read the same grouped link words and
- *  formatting as the renderer, not Markdown syntax or a cached registry title. A link's text
- *  nodes occupy `words.length` document positions, so the next part of that link is not read
- *  again as a new mention where its author formatted only part of its words. */
-function storedMentionTitles(
-  parsed: MarkdownRendering["parsed"]
-): ReadonlyMap<string, string> | undefined {
-  if (parsed === undefined) return undefined;
-  const titles = new Map<string, string>();
-  let readTo = 0;
-  parsed.descendants((node, position, parent, index) => {
-    if (position < readTo || node.type.spec.code === true) return false;
-    const link = linkMarkOf(node);
-    const href = link?.attrs.href;
-    if (link === undefined || typeof href !== "string" || parent === null) return;
-    const written = linkWordsAt(parent, index, link);
-    readTo = position + written.words.length;
-    const route = nodeRouteFromHref(href);
-    if (route?.kind !== "agent-session" || !isMentionWords(written.words, written.formatting))
-      return;
-    const title = written.words.slice(MENTION_SIGN.length).trim();
-    if (title !== "" && !titles.has(route.session)) titles.set(route.session, title);
-  });
-  return titles.size === 0 ? undefined : titles;
-}
-
 /** A comment's mention deliveries, at least one, each with its Retry while `isSafeRetry` holds
  *  for it. While a retry's write is out (`retrying`), every Retry of the list is held
  *  (`heldPress`), as the targeted-message card's retry row is held (`DeliveryRetry`), not
@@ -584,24 +550,7 @@ function CommentDeliveryList({
   retrying: boolean;
 }): ReactNode {
   const agents = useTabAgents();
-  const [mentionTitles, setMentionTitles] = useState<ReadonlyMap<string, string>>();
-  useLayoutEffect(() => {
-    const choice = storedTextChoice(comment.body, comment.body_tree);
-    // An empty text holds no mention, so it loads no engine and reads no title.
-    if ("none" in choice || ("tree" in choice && choice.tree === EMPTY_READING)) {
-      setMentionTitles(undefined);
-      return;
-    }
-    return renderWithEngine(
-      "markdown" in choice ? choice.markdown : comment.body,
-      "tree" in choice ? choice.tree : undefined,
-      "space",
-      "text",
-      ({ parsed, pending }) => {
-        setMentionTitles(pending ? undefined : storedMentionTitles(parsed));
-      }
-    );
-  }, [comment.body, comment.body_tree]);
+  const mentionTitles = useStoredMentionTitles(comment);
   // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
   // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
   const offered = resendable(deleted);

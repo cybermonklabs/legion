@@ -53,9 +53,9 @@ import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
-import { useMarkdownHeadline } from "./display-reading";
 import { knownSessionQuery } from "./known-sessions";
 import type { ReferenceNaming } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
@@ -1405,9 +1405,10 @@ export function useReferenceTarget(
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
-  // markdown. `useMarkdownHeadline` (`features/refs/display-reading.ts`) owns the tree-or-
-  // markdown choice and any missing-tree fallback, so a stored text that came with its tree is
-  // parsed nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so
+  // markdown. `useMarkdownHeadline` (`features/refs/markdown-headline.ts`) takes the
+  // tree-or-markdown choice from `features/refs/display-reading.ts` and parses a text that came
+  // with no tree itself, with the engine, so a stored text that came with its tree is parsed
+  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so
   // each `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(
     authoredTree,

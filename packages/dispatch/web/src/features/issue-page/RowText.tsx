@@ -49,10 +49,11 @@ import { titleReading } from "./statement-rules";
  * the renderer every other surface draws a stored text with (`MarkdownBody`): a heading, bold
  * words, a list and a code span are drawn as what they are, never as the `#`, `**`, `-` and
  * backticks the author typed, and the browser parses nothing to draw them. A text whose read
- * sent no reading is handled by `features/refs/display-reading.ts` (`useDrawnStoredText`), which
- * parses it once on the shared engine when needed, draws nothing while the engine loads, and
- * falls back to the text's characters when the engine refuses it or fails to load, so a row
- * reads the same whether or not its read sent a reading.
+ * sent no reading is parsed once on the shared engine by `features/refs/display-reading.ts`
+ * (`useDrawnStoredText`), and nothing is drawn while the engine loads. Where that module answers
+ * `refused` (the engine refuses the text) or `failed` (the engine fails to load), RowText draws
+ * the text's characters itself (`titleReading`), so a row reads the same whether or not its read
+ * sent a reading.
  *
  * Either way a reference in the words - a `dispatch://` reference, a dashboard address, the key
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
