@@ -1041,6 +1041,19 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
+	// other name of a configured rename is written once through putPullRequest, as every other fact's
+	// write of the row is: it moves the row to the name the issue's record keeps and names it on the
+	// issue's runs, which is where the core's loader reads the task's own pull request from
+	// (workflowcore's pullRequestRow). The row is otherwise unchanged, so the write marks nothing.
+	if to, err := e.issueSpelling(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	} else if to != "" {
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return intake.Result{}, err
+		}
+		pr.Repo = to
+	}
 	submitted := submission(fact)
 	review := coreworkflow.Review{Repo: pr.Repo, Number: int64(pr.Number), ID: fact.ID, State: strings.ToLower(fact.State),
 		Head: e.reviewHead(fact), Base: pr.Base, Author: fact.Author, CanWrite: fact.AuthorCanWrite, ByApp: e.byReviewApp(fact.Author),
