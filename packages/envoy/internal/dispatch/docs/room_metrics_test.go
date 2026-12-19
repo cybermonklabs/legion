@@ -547,10 +547,9 @@ func roundTripSum(t *testing.T, registry *metrics.Registry, outcome string) floa
 // The room round trip runs from the document socket's receipt of a browser's update (the
 // awareness filter's stamp, connectionState.received) to the return of the hook that applies it
 // (onPeerUpdate), observed once per update by ygo's verdict on it.
-//
-// Not parallel: it reads every goroutine's stack in the process to find a browser's read loop
-// waiting in ygo, and holds spans of 600 ms of the wall clock that a loaded machine stretches.
 func TestRoomRoundTripEndsWhenTheEditorIsAnswered(t *testing.T) {
+	// Not parallel: it reads every goroutine's stack in the process to find a browser's read loop
+	// waiting in ygo, and holds spans of 600 ms of the wall clock that a loaded machine stretches.
 	// holdPastTheBuffer holds room's appends on its document's lock with a browser's first edit
 	// waiting on it, and commits a full persistence buffer and one more behind it, so the room's
 	// read loops wait in ygo's awaitPersistence before they apply the next update. It answers what
