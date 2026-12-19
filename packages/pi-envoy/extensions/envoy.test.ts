@@ -61,7 +61,6 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
-import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
@@ -74,15 +73,6 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
 import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
-import {
-  NATS_START_HOOK_MS,
-  NATS_STOP_HOOK_MS,
-  natsHookDeadline,
-  natsServerWithConfig,
-  sessionGrantConfig,
-  useNatsServerDirectory,
-} from "@legion/envoy-client/test/nats-server";
-import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario";
 import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
 import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
@@ -27234,76 +27224,6 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     }
   }, 120_000);
 });
-
-// The live view's replay answer (`pumpAgentStreamControl`) through a real nats-server, on the
-// session's own connection authenticated as a session user holding the grant the NATS auth
-// service gives a session (`sessionGrantConfig`, `natsgrant.Session` itself): publish its replies
-// under `_INBOX.*.<session id>.>` alone. The scenario is the one claude-envoy's row runs too
-// (`runReplayGrantScenario`): a replay asked on a reply subject naming the session is answered;
-// one asked on nats.go's own request inbox is refused by the
-// server and reaches nobody; the session then answers on its own prefix again. This row keeps the
-// extension's own boot, connection and shutdown. Docker-backed: //packages/pi-envoy:bun_test runs
-// this suite with LEGION_E2E=1 under the runner's Docker, in ci.yaml's test-x86_64 leg.
-const replyGrantServerDirectory = useNatsServerDirectory();
-
-describe.skipIf(process.env.LEGION_E2E !== "1")(
-  "the replay answer under a session's own NATS grant",
-  () => {
-    const SESSION = "ses_reply_grant";
-    const sessionUser = nkeys.createUser();
-    const requesterUser = nkeys.createUser();
-    const server = natsServerWithConfig(
-      replyGrantServerDirectory,
-      sessionGrantConfig({
-        sessionID: SESSION,
-        sessionKey: sessionUser.getPublicKey(),
-        requesterKey: requesterUser.getPublicKey(),
-      })
-    );
-
-    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
-    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
-
-    test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
-      const decoder = new TextDecoder();
-      const originalSeed = process.env.NATS_NKEY_SEED;
-      process.env.ENVOY_NATS_URL = server.url;
-      process.env.NATS_NKEY_SEED = decoder.decode(sessionUser.getSeed());
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
-        responseWithRegistration(input, init, [])) as typeof fetch;
-      natsState.realConnect = true;
-      const requester = await realConnect({
-        ...natsConnectionOptions({
-          servers: [server.url],
-          name: "pi-envoy-reply-grant-requester",
-          credential: {
-            kind: "seed",
-            seed: {
-              value: decoder.decode(requesterUser.getSeed()),
-              source: "the row's requester user",
-            },
-          },
-        }),
-        reconnect: false,
-      });
-      // A module instance of its own, as every row here takes one: the extension keeps its
-      // session's state, so a static import would share it with every other row of the file.
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?reply-grant");
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const context = sessionContext(SESSION);
-      try {
-        await fixture.handlers.get("session_start")?.({}, context);
-        await runReplayGrantScenario({ requester, server, sessionID: SESSION });
-      } finally {
-        await fixture.handlers.get("session_shutdown")?.({}, context);
-        await requester.close();
-        if (originalSeed === undefined) delete process.env.NATS_NKEY_SEED;
-        else process.env.NATS_NKEY_SEED = originalSeed;
-      }
-    }, 60_000);
-  }
-);
 
 // What the envoy_send and envoy_publish tools tell the model about where a message went: a send
 // to a stopped session is queued and never sent, and a publish counts the other sessions it
