@@ -111,6 +111,9 @@ var subcommands = []subcommand{
 	{"key-census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyCensus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"merge-window-tail", mergeWindowTail},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {

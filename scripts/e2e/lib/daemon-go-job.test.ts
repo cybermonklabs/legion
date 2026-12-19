@@ -300,6 +300,41 @@ test("verdicts require top-level events and retain each package's worst result",
   );
 });
 
+test("a step's verdicts come out whole when its names pass the 128 KiB argument limit", () => {
+  const dir = scratch();
+  const log = join(dir, "step.log");
+  const names = Array.from(
+    { length: 3200 },
+    (_, index) => `TestANameListLongerThanOneArgument${String(index).padStart(5, "0")}`
+  );
+  const namesJSON = JSON.stringify(names);
+  expect(namesJSON.length).toBeGreaterThan(128 * 1024);
+  writeFileSync(
+    log,
+    `${names.map((Test) => JSON.stringify({ Action: "pass", Package: "example.test/fixture/a", Test })).join("\n")}\n`
+  );
+  const namesFile = join(dir, "names.json");
+  writeFileSync(namesFile, namesJSON);
+  // The names are read inside bash, as the runner holds them, since as an argument of bash they
+  // would meet the same limit before the runner did.
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'source "$1"; daemon_go_results "$2" "$(cat "$3")" "$4"',
+      "_",
+      runner,
+      log,
+      namesFile,
+      "example.test/fixture",
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\n`).join(""));
+});
+
 test("Go JSON events distinguish NUL output, printed pass lines and package results", () => {
   const dir = scratch();
   mkdirSync(join(dir, "a"));
@@ -1124,11 +1159,13 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { name: "LEGION_EXAMPLE", value: callerEnv.LEGION_EXAMPLE },
     { name: "LEGION_COMPLEX", value: callerEnv.LEGION_COMPLEX },
   ]);
-  const encoded = parsed.spec.template.spec.containers[0]?.env.find(
-    (entry) => entry.name === "CONFIG"
-  )?.value;
-  if (encoded === undefined) throw new Error("the Job has no configuration");
-  const config = JSON.parse(Buffer.from(encoded, "base64").toString());
+  const env = parsed.spec.template.spec.containers[0]?.env ?? [];
+  const configText = readFileSync(join(out, "config.json"), "utf8");
+  expect(env.find((entry) => entry.name === "CONFIG_SHA256")?.value).toBe(
+    new Bun.CryptoHasher("sha256").update(configText).digest("hex")
+  );
+  expect(env.find((entry) => entry.name === "CONFIG")).toBeUndefined();
+  const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
   expect(config.steps).toEqual([
@@ -1153,13 +1190,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
   );
   expect(second.exitCode).toBe(0);
-  const secondManifest = readFileSync(join(secondOut, "job.yaml"), "utf8");
-  const secondParsed = Bun.YAML.parse(secondManifest) as typeof parsed;
-  const secondEncoded = secondParsed.spec.template.spec.containers[0]?.env.find(
-    (entry) => entry.name === "CONFIG"
-  )?.value;
-  if (secondEncoded === undefined) throw new Error("the second Job has no configuration");
-  const secondConfig = JSON.parse(Buffer.from(secondEncoded, "base64").toString());
+  const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
 });
 
@@ -1264,6 +1295,47 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
   expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
 });
+test("a step list past the 128 KiB argument limit reaches the Job's configuration whole", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  // Each step stays under the limit, as one argument must; together they pass it.
+  const steps = Array.from({ length: 5 }, (_, step) =>
+    Array.from(
+      { length: 800 },
+      (_, index) => `TestAStepListLongerThanOneArgumentMayBe_${step}_${index}`
+    )
+  );
+  const listed = steps.flat();
+  expect(listed.join(",").length).toBeGreaterThan(128 * 1024);
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      ...steps.flatMap((tests) => [
+        "--step",
+        `packages/daemon:./internal/admit:${tests.join(",")}`,
+      ]),
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+  expect(config.steps.flatMap((step: { tests: string[] }) => step.tests)).toEqual(listed);
+  // The client checks each of the 4,000 names in bash, which takes seconds on a busy runner.
+}, 60_000);
 
 test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
@@ -1296,7 +1368,7 @@ exec sleep 30`
     "go",
     `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-test -z "\${OUTPUT+x}\${INPUT+x}\${CONFIG+x}"
+test -z "\${OUTPUT+x}\${INPUT+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
 printf '%s' "$LEGION_COMPLEX" > "$LEGION_GO_JOB_ARTIFACTS/complex.txt"
 printf '%s\\n' "$CGO_ENABLED" >> "$LEGION_GO_JOB_ARTIFACTS/cgo.txt"
@@ -1339,7 +1411,6 @@ esac`
         LEGION_COMPLEX: complexEnv,
         OUTPUT: "private-output",
         INPUT: "private-input",
-        CONFIG: "private-config",
         CGO_ENABLED: "0",
         CI_TOOLS_MANIFEST: manifest,
         CI_TOOLS_GITHUB_BASE: `file://${release}`,
