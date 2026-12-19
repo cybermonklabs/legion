@@ -234,17 +234,22 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 // writes a graph or protocol table. It names what refuses the file, its statements read as a later
 // graph-writing file's are (graphStatementSafety, callOfHiddenWriter), each with its rule and
 // table, or, for a statement no rule names, the table it writes (graphWriteTable), as a graph_nodes
-// update by its primary key, which only the protocol admits. Then the fix: a version after the
-// foundation and the protocol, or, for protocol-table DDL, that it is forbidden in any version.
+// update by its primary key, which only the protocol admits. A statement the reader reads as
+// schema (graphSchemaForms) is read with that form admitted, so rowless DDL on a graph data table
+// is no reason: only what makes the file a graph writer is named. Then the fix: a version after
+// the foundation and the protocol, or, for protocol-table DDL, that it is forbidden in any version.
 func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []sqlStatement, hidden map[string]bool, scope graphSafetyScope) string {
 	scope.graphWriting = true
 	var reasons []string
 	protocolDDL, trigger := false, false
 	for i, s := range statements {
 		named := len(reasons)
+		schemaForm := graphSchemaForms(s, scope.schema) != nil
 		for _, why := range graphStatementSafety(s, i == 0 && migrationFileMarker(s, m.Name), false, scope) {
 			table, ddl := strings.CutPrefix(why, "S3: graph/protocol table DDL is forbidden: ")
 			switch {
+			case ddl && schemaForm && (table == "graph_nodes" || table == "graph_tuples"):
+				continue
 			case ddl && table != "graph_nodes" && table != "graph_tuples":
 				protocolDDL = true
 			case ddl && s.node == "CreateTrigStmt":
@@ -257,7 +262,7 @@ func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []s
 			reasons = append(reasons, fmt.Sprintf("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name))
 		}
 		table := graphWriteTable(s)
-		if len(reasons) != named || table == "" || graphSchemaForms(s, scope.schema) != nil {
+		if len(reasons) != named || table == "" || schemaForm {
 			continue
 		}
 		if s.node == "CreateTrigStmt" {

@@ -33,6 +33,24 @@ func guardRefusals(sql string) (below, above []string) {
 	return below, above
 }
 
+// A file below the foundation with no receipt that writes graph data is refused for that write
+// alone: its rowless DDL on a graph data table, which the reader reads as schema in a file that
+// writes no graph data, is no reason of its refusal (#10107's round-3 deep audit). The control
+// is the same DDL alone, which is admitted below the foundation.
+func TestAnUnlistedWritersRefusalNamesOnlyWhatMakesItAGraphWriter(t *testing.T) {
+	t.Parallel()
+	const file = "20261217103956_guard.up.sql"
+	const ddl = "alter table graph_nodes add column owner text;\n"
+	below, _ := guardRefusals(ddl + "insert into graph_nodes (kind, id) values ('person', 'p');")
+	want := []string{unlistedWriterMessage(file, guardFoundation, "statement 2 writes graph_nodes outside the graph transaction protocol")}
+	if !slices.Equal(below, want) {
+		t.Fatalf("refusals = %q; want %q", below, want)
+	}
+	if below, _ := guardRefusals(ddl); len(below) != 0 {
+		t.Fatalf("control: the rowless DDL alone below the foundation: refusals = %q; want none", below)
+	}
+}
+
 // A GRANT of USAGE on schema public adds access and takes none from the migration file helper, so
 // it is no graph write: the row-security pull requests grant it to their roles (#9974's
 // 20261216193500_dispatch_app_role, #9824's 20261216054103). A REVOKE on schema public, and a GRANT
