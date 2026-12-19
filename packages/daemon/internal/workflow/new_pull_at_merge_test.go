@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -89,11 +90,13 @@ func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 }
 
 // The same task at its merge as TestANewPullRequestOfATaskAtItsMergeStartsItsMerger, but its
-// merger's run has ended before #60 opens. No path of the engine ends that run while M stands at
-// its merge (the merged handler and the merger's report end none), so the test ends it with the
-// record's own end of a run (record.Store.EndRun), the state a run that ended there leaves. With no
-// merger run open, the open of #60 starts the merger on #60: one merger start of M queued, which
-// names #60, and at most one open merger run.
+// merger reports, as its role says (prompts/roles/merger.md, steps 2 and 8 and "Working with
+// Legion"): it calls handoff_complete before the merge, naming #45 and the head it merges, with no
+// report and no verdict (merging writes no handoff, phase.Handoff), and then merges #45, here into
+// LEGION-209's branch, after which it only tells the architect. The merger's report at the merge
+// ends its merge run in that same step (LEGION 2026-12-18 23:57Z). So after the report no merger
+// run is open, and the open of #60 then starts the merger on #60: one merger start of M queued,
+// which names #60, and at most one open merger run.
 func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *testing.T) {
 	t.Parallel()
 	f := mergeTaskAtItsMerge(t)
@@ -105,16 +108,17 @@ func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *t
 	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
 		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
 	apply := applyFactsRaw(t, f.pool, f.engine)
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
+	report := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "m", "")
+	report.Claim, report.Entry, report.Commit = run.Claim, run.Entry.Entry, own.HeadSHA
+	report.HandoffRecord, report.HandoffVersion = "", 0
+	report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
+	mustTake(t, "M's merger's report before its merge", apply("merger-report", report))
+	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 0 {
+		t.Fatalf("M's merger's report at the merge ended no run: merger runs open %v (M = %+v)", runs, tasksOf(t, f.pool, f.engine, f.issue.Key)["m"])
+	}
 	mustTake(t, "M's pull request merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 		HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
-	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		_, _, err := record.NewStore().EndRun(t.Context(), tx, run.Ref, own.HeadSHA)
-		return err
-	})
-	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 0 {
-		t.Fatalf("M's merger runs still open after the end: %v", runs)
-	}
 	queuedBefore := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
 	mustTake(t, "a new pull request of M's branch onto main", apply("opened-new", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
 		Base: "main", HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
