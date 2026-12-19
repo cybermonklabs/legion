@@ -594,7 +594,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // listener reports a failed forward only after that finish.
 //
 // The re-hold a run makes from its own answer (reported.leased) writes on that row's behalf only
-// under the lease that ran it: the stopped tree's relay and end, a spent catch-up's hand-over and
+// under the lease that ran it: the stopped tree's relay and end, with the release of what a
+// catch-up whose key no publish told claims (the release its row's deletion would make, so the
+// row run again after a lost finish holds nothing to hand over), a spent catch-up's hand-over and
 // end, and the copy, the claims it takes over and a superseded catch-up's end and hand-over each
 // commit in one transaction that holds the row for update under that lease, in the settlement's
 // lock order (leasedSettle, lockSettlement), so where its row is gone or another run holds its

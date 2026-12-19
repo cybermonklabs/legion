@@ -13,6 +13,7 @@ body: |-
   This covers settling a catch-up's kept decisions or handing them over to a fresh catch-up.
   It also covers a parked decision or disk-notice copy for the controller when no architect will hear the notice.
   For an older listener's 504 `receipt_timeout` rehold, it covers the copy, moved claims and logical end.
+  When that 504 finds the architect stopped with its finished tree and the catch-up's decisions not yet told, the catch-up's end now frees them in the same write, so a catch-up that runs again after its finish was lost no longer writes a second catch-up or owner-step for them.
 
   A run is stale if another run has taken its lease or its row is gone.
   A stale run writes no leased settlement, kept decision, moved claim or logical end.

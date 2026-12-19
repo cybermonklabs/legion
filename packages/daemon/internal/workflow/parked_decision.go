@@ -436,21 +436,26 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // at once. A row that holds nothing returns at once, so a row whose settle committed and whose
 // finish did not writes no second catch-up when it runs again.
 //
-// Four finishes hand over, and only four: an architect start whose task reached no claim (the
+// Five finishes hand over, and only five: an architect start whose task reached no claim (the
 // outbox's settleKept), a catch-up a newer one supersedes (catchUpSuperseded, the outbox's
 // notice), a receipt timeout on a catch-up the re-hold finds superseded, which queues no copy
-// to carry its claims on (the daemon's reholdNotice, through the same supersededKeptIn), and a
+// to carry its claims on (the daemon's reholdNotice, through the same supersededKeptIn), a
 // receipt timeout on a catch-up whose re-holds are spent, which queues no copy either while its
-// architect still holds its launch (reholdNotice, through spentKeptIn). Every other
+// architect still holds its launch (reholdNotice, through spentKeptIn), and the finish of a
+// catch-up that observed its logical notice already ended, a surviving continuation of a telling
+// whose source ended (the outbox's finishEndedNotice, through supersededKeptIn). Every other
 // undelivered finish keeps the older rule — the row's deletion releases what it claimed, and the
 // architect's next ready names every unclaimed decision in its catch-up. Each of those endings is
 // one where the architect can take no notice at all now — it is unroutable, its architect stopped
-// with its finished tree or will not hold its role again, its holder refused the delivery or the
-// listener's grant denied it — so a fresh catch-up would reach nobody either, and what the ending
-// releases waits for that architect's next launch, whose ready names every unclaimed decision. A
-// receipt timeout that draws a copy neither tells nor hands over: the re-held copy carries the
-// claims on (Store.MoveKeptClaims). It runs in the caller's transaction, over the engine's store
-// and design-gate steps.
+// with its finished tree or will not hold its role again, its holder refused the delivery, the
+// listener's grant denied it or the listener refused the message itself — so a fresh catch-up
+// would reach nobody either, and what the ending releases waits for that architect's next launch,
+// whose ready names every unclaimed decision. A receipt timeout on a catch-up whose architect
+// stopped with its finished tree, and whose key no publish told, releases its claims with its end
+// and hands nothing over, as the row's deletion would: the row, run again after a lost finish,
+// then holds nothing to hand over here. A receipt timeout that draws a copy neither tells nor
+// hands over: the re-held copy carries the claims on (Store.MoveKeptClaims). It runs in the
+// caller's transaction, over the engine's store and design-gate steps.
 func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now time.Time) error {
 	trees, err := e.store.ReleaseKeptClaims(ctx, tx, from)
 	if err != nil || len(trees) == 0 {

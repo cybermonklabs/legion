@@ -642,7 +642,10 @@ type Store interface {
 	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
 	// step of the settle of a catch-up whose key is marked as withholding the kept approval
 	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
-	// approval, which the release leaves KEPT (the daemon's settleTold).
+	// approval, which the release leaves KEPT (the daemon's settleTold). And it is the release a
+	// catch-up's re-hold makes with its end when its architect stopped with its finished tree and no
+	// publish told its key, the release its row's deletion would make, so the row, run again after
+	// a lost finish, holds nothing to hand over (the daemon's reholdNotice).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
 	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
@@ -1731,7 +1734,9 @@ type Store interface {
 	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
 	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
 	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
-	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
+	// (workflow.Engine.HandOverKept), a re-hold that finds its architect stopped with its finished
+	// tree and its key told by no publish releases them with its end, as the row's deletion would
+	// (the daemon's reholdNotice), and every other ending leaves them to the row's deletion, for the
 	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
 	// commits before the drop reads the tokens, and is seen, or it waits for the drop and claims

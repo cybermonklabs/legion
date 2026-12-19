@@ -2861,9 +2861,12 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // approval that the told standing alone withheld from a text published under its key before that
 // telling, which the delivery marks before each such publish (withheldKept), and whose row it
 // leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
-// (supersededKeptIn), since the newer one was composed without them; one that finishes any other
-// way leaves them claimed until its row's deletion releases them, for the architect's next ready
-// to name. However the row ends, a catch-up that told its decisions in any run forgets them here
+// (supersededKeptIn), since the newer one was composed without them; one whose re-hold finds its
+// architect stopped with its finished tree and its key told by no publish releases them with its
+// end, in the re-hold's own transaction (reholdNotice), as its row's deletion would, so that the
+// row, run again after a lost finish, holds nothing to hand over; one that finishes any other way
+// leaves them claimed until its row's deletion releases them, for the architect's next ready to
+// name. However the row ends, a catch-up that told its decisions in any run forgets them here
 // rather than let its ending release what the architect has already heard.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
