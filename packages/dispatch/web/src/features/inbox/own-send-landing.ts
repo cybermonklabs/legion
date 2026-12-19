@@ -290,12 +290,18 @@ export function useInboxOwnSend({
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
-    // Done can show the same ask under its own id or its dismissed thread's id.
+    // Done's answered row can change its id while this send is out, so its landing must reach
+    // both the ask's id and its dismissed thread's id, including one not listed at the press.
     const answered = (row: InboxListRow | undefined) =>
-      row?.kind === "answered" && row.answered.id === id ? rowId(row) : undefined;
-    for (const row of [subject, ...threads]) {
-      const rowKey = answered(row);
-      if (rowKey !== undefined && !rows.includes(rowKey)) rows.push(rowKey);
+      row?.kind === "answered" && row.answered.id === id;
+    if (
+      answered(subject) ||
+      threads.some(answered) ||
+      presented.current.some(({ row }) => answered(row))
+    ) {
+      if (!rows.includes(id)) rows.push(id);
+      const reply = askReplyRow(id);
+      if (!rows.includes(reply)) rows.push(reply);
     }
     if (rows.length === 0) return;
     // The earlier pending press this one replaces no longer reaches its rows when it answers.

@@ -11,14 +11,16 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   answerAgreements,
   answerAskAnswers,
   answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -1725,3 +1727,114 @@ test("in Done, an answered row with a reply in flight stays when the answers rea
     width();
   }
 });
+
+// Done names an answered ask by its dismissed thread while it has one, else by the ask. Both
+// names must receive the landing even if the row changes its name while a reply is out.
+test.each([
+  ["thread to ask, success", "reply:ask-1", "ask-1", true, false, "succeeds"],
+  ["ask to thread, success", "ask-1", "reply:ask-1", false, true, "succeeds"],
+  ["thread to ask, refusal", "reply:ask-1", "ask-1", true, false, "is refused"],
+  ["ask to thread, refusal", "ask-1", "reply:ask-1", false, true, "is refused"],
+] as const)(
+  "in Done, %s when the row changes identity during a reply",
+  async (_case, before, after, startsDismissed, endsDismissed, outcome) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    let dismissed: MyReplyRow[] = startsDismissed
+      ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")]
+      : [];
+    let answers = [answerEntry()];
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(
+      spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
+        dismissedPage(asked.state === "dismissed" ? dismissed : [])
+      )
+    );
+    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+    restores.push(mockIssueReads());
+    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const response = Promise.withResolvers<Comment>();
+    const send = answerIssueComments().mockReturnValue(response.promise);
+    restores.push(send);
+    const reply: Comment = {
+      ...commentDeliveryFields(),
+      anchor: null,
+      ask_id: "ask-1",
+      author: { id: "alice", kind: "user" },
+      body: "Alias-spanning reply",
+      created_at: "2026-10-12T03:00:00Z",
+      edited_at: null,
+      id: "comment-alias",
+      issue_key: "CORE-1",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    };
+    const { queryClient, unmount } = renderInbox(`/?show=done&item=${encodeURIComponent(before)}`);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Alias-spanning reply");
+      await user.click(within(pane).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+      dismissed = endsDismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(rowIds()).toEqual([after]));
+      await user.click(row(after));
+      await waitFor(() =>
+        expect(new URL(address(), "http://localhost").searchParams.get("item")).toBe(after)
+      );
+      const shown = screen.getByTestId("inbox-pane");
+      expect(within(shown).getByRole("button", { name: "Replying…" })).toBeTruthy();
+
+      answers = [];
+      dismissed = [];
+      act(() => {
+        (document.activeElement as HTMLElement | null)?.blur();
+      });
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect(shown.isConnected).toBe(true);
+      expect(within(shown).getByRole("button", { name: "Replying…" })).toBeTruthy();
+
+      if (outcome === "succeeds") {
+        await act(async () => {
+          response.resolve(reply);
+          await response.promise;
+        });
+        await waitFor(() => expect(screen.queryByTestId("inbox-pane")).toBeNull(), {
+          timeout: 3000,
+        });
+        expect(address()).toBe("/?show=done");
+      } else {
+        await act(async () => {
+          response.reject(new ApiError(400, { error: "The reply was refused." }));
+          await response.promise.catch(() => {});
+        });
+        expect(shown.isConnected).toBe(true);
+        expect(within(shown).getByRole("textbox", { name: "Reply" })).toHaveValue(
+          "Alias-spanning reply"
+        );
+        expect(await within(shown).findByRole("alert")).toBeTruthy();
+      }
+    } finally {
+      response.resolve(reply);
+      await response.promise.catch(() => {});
+      unmount();
+      width();
+    }
+  }
+);
