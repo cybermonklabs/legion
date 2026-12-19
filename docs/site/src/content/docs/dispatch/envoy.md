@@ -9,8 +9,9 @@ sidebar:
 Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions. It has two parts:
 
 - **NATS JetStream** holds the events. Events are messages on subjects under `notifications.`;
-  the `ENVOY_NOTIFICATIONS` stream keeps those of GitHub, Slack, Dispatch, Legion and each
-  session's inbox for 72 hours, and team topics (`notifications.team.<name>`) with them. Role
+  the `ENVOY_NOTIFICATIONS` stream keeps non-CI messages from GitHub, Slack, Dispatch, Legion,
+  session inboxes and team topics (`notifications.team.<name>`) for up to 72 hours. With interest
+  retention enabled, CI copies can leave earlier once every covering consumer acknowledges them. Role
   messages travel over core NATS and are not kept for a later subscriber, but the listener's
   forward of a role message to its current holder is kept on that holder's inbox, and a role
   message no live session can take is kept for one hour for the next session that holds the

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 go_library(
     name = "bus",
     srcs = [
+        "addressed_durable.go",
         "adoption.go",
         "async.go",
         "bucket_grant.go",
@@ -246,6 +247,7 @@ go_test(
         "request_while_down_test.go",
         "resend_order_test.go",
         "restart_test.go",
+        "retention_keeper_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
         "rooms_connection_test.go",
