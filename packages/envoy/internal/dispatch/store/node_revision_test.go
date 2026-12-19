@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A graph transaction's commit tail records its identity and the time on the head of every node
@@ -23,7 +22,7 @@ import (
 func TestASealKeepsTheHeadOfEveryNodeItChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	revisions := revisionReader(t, db)
 	first := revisionTransaction(t, db, true, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{revisionPerson("kept"), revisionPerson("revised")}, nil)
@@ -65,7 +64,7 @@ func TestASealKeepsTheHeadOfEveryNodeItChanged(t *testing.T) {
 func TestALaterChangeStampsALaterTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	revisionTransaction(t, db, true, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{revisionPerson("stamped")}, nil)
 	})

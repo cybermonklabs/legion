@@ -704,11 +704,19 @@ func graphBatch(ctx context.Context, node string, writes ...string) WriteBatch {
 	return batch
 }
 
+// tupleFromPerson appends a value tuple from the person node named, so the transaction changes
+// that node and its head moves (graphHeadsStatement).
+func tupleFromPerson(node string) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('person', ` + QuoteLiteral(node) + `, 'last_batch_test', 'value', 'changed', now(), '{}'::jsonb, 0, true)`
+}
+
 // TestTheLastWriteBatchCarriesTheCommitTail traces the real driver through a writer's last write
 // batch (WriteBatch.SendLast): the batch carries the commit tail after its own statements - the
 // head update, the flush, the seal - and the commit sends COMMIT alone, so the write phase holds
 // its transaction id for that batch and the COMMIT (INFRA-636's window). Deferred work fires before
-// the seal and the node's head names the transaction. A transaction with a BeforeCommit step gets
+// the seal, the node the batch changed has its head moved to the transaction, and a node it only
+// held keeps its revision. A transaction with a BeforeCommit step gets
 // its tail at the commit, after the step; a batch after the last is refused; a transaction that is
 // not enabled sends no tail.
 func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
@@ -729,16 +737,17 @@ func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
 		}
 		from := len(trace.statements())
 		write := insertInto("last_batch", "rows")
-		if err := sendLastGraphBatch(ctx, tx, "last-batch", write); err != nil {
+		change := tupleFromPerson("last-batch")
+		if err := sendLastGraphBatch(ctx, tx, "last-batch", write, change); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		statements := trace.statements()[from:]
-		want := []string{graphOpenStatement, write, graphHeadsStatement, graphFlushStatement}
-		if len(statements) != 6 || !slices.Equal(statements[:4], want) || !isGraphSeal(statements[4]) || statements[5] != "commit" {
-			t.Fatalf("the last batch and its commit sent %q; want the open, the write, the head update, the flush and the seal in the batch, then COMMIT alone: %q", statements, want)
+		want := []string{graphOpenStatement, write, change, graphHeadsStatement, graphFlushStatement}
+		if len(statements) != 7 || !slices.Equal(statements[:5], want) || !isGraphSeal(statements[5]) || statements[6] != "commit" {
+			t.Fatalf("the last batch and its commit sent %q; want the open, the writes, the head update, the flush and the seal in the batch, then COMMIT alone: %q", statements, want)
 		}
 		requireFiredBeforeTheSeal(t, db, "last_batch.last_group")
 		requireIdentities(t, db, "last-batch", 1)
@@ -755,14 +764,14 @@ func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
 		db := flushStore(t, trace)
 		tx := openFlushTransaction(t, ctx, db, "last-later")
 		from := len(trace.statements())
-		if err := sendLastGraphBatch(ctx, tx, "last-later"); err != nil {
+		if err := sendLastGraphBatch(ctx, tx, "last-later", tupleFromPerson("last-later")); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		statements := trace.statements()[from:]
-		want := []string{graphLockStatement, "select 1", graphHeadsStatement, graphFlushStatement}
+		want := []string{graphLockStatement, tupleFromPerson("last-later"), graphHeadsStatement, graphFlushStatement}
 		if len(statements) != 6 || !slices.Equal(statements[:4], want) || !isGraphSeal(statements[4]) || statements[5] != "commit" {
 			t.Fatalf("the later last batch and its commit sent %q; want %q", statements, want)
 		}
