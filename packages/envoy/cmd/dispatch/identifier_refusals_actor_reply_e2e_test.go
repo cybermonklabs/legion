@@ -113,12 +113,16 @@ type actorReplySeed struct {
 }
 
 // actorReplyObs is one compared step's request on one stack, what the stack answered and when, and
-// the observation a comparison of two builds takes of it (actorObserve).
+// the observation a comparison of two builds takes of it (actorObserve). repeats is the same
+// stack's observation of the earlier step whose idempotency key the step sends again
+// (actorRepeatedStep), nil where the step's key is its own: the stack answers such a step from the
+// row it stored for that earlier step.
 type actorReplyObs struct {
 	req      identifierBuiltRequest
 	ans      httpAnswer
 	win      identifierTimeWindow
 	observed identifierObservedAnswer
+	repeats  *actorReplyObs
 }
 
 // actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
@@ -190,22 +194,83 @@ func actorCompareBuilds(t *testing.T, h *identifierRefusalsHarness, mode identif
 // actorCompareStep is the comparison actorCompareBuilds makes once the step's binder has run, built
 // holding right's request with the paths the binder declared: B-to-H as refusal-build compares a
 // form (identifierRefusalBuildBToH), under the request's R4 permissions and no compatibility rule,
-// and W-to-B under the compatibility list's entries for caseID (identifierWarningComparison), each
-// answer with the request effects its own request's capture collected.
+// and W-to-B under the compatibility list's entries for caseID, each answer with the request
+// effects its own request's capture collected. W-to-B compares a step under a key of its own as
+// refusal-build compares a form (identifierWarningComparison), and a step that sends again an
+// earlier step's key as a repeat of a key B created (actorCompareRepeat).
 func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig, entries map[string]identifierInventoryEntry) identifierComparisonResult {
 	if mode == compareBToH {
 		return identifierRefusalBuildBToH(lo.observed, ro.observed, lo.req, built, binder, effects)
 	}
-	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built,
-		identifierRequestLoneCRValues(ro.req, entries), identifierWToBFixture{}, binder, nil, effects)
+	loneCR := identifierRequestLoneCRValues(ro.req, entries)
+	if ro.repeats != nil {
+		return actorCompareRepeat(mode, caseID, lo, ro, built, loneCR, binder, effects)
+	}
+	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built, loneCR, identifierWToBFixture{}, binder, nil, effects)
+}
+
+// actorCompareRepeat is the W-to-B comparison of ro, a step that sends again the key of the earlier
+// step ro.repeats, which each build answers from the row it stored for that step: the list reads
+// it as a repeat of a key B created, whose refreshed write_recipients follows the audience B's
+// write of the earlier step stored, as the case's fixture recipients, since the repeat's own window
+// appends no event. An audience that write's capture does not give fails the comparison, named.
+func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, loneCR []string, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
+	request := identifierRefusalBuildWToBRequest(ro.req, ro.observed.Sent, loneCR)
+	request.Replay, request.KeyOrigin = wtobReplayBCreated, wtobReplayBCreated
+	c := &identifierWToBCase{CaseID: caseID, Request: request}
+	audience, err := actorStoredAudience(*ro.repeats)
+	if err == nil {
+		c.Fixture.Recipients = &audience
+	}
+	cfg := identifierRefusalBuildWToBConfig(lo.observed, ro.observed, identifierRefusalBuildWToB{
+		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag,
+		WToB: c, Effects: effects,
+	})
+	if err != nil {
+		cfg.CompatErrors = append(cfg.CompatErrors, "compat list fixture: the audience B's write of the step whose key this step repeats stored: "+err.Error())
+	}
+	return compareIdentifierAnswers(lo.observed, ro.observed, cfg)
+}
+
+// actorStoredAudience is the audience B's write of first stored: the write_recipients value of the
+// positive contract, which that write's own comparison reads from the rows its window appended and
+// B's after snapshot of that window (wtobContractWant), never from an answer.
+func actorStoredAudience(first actorReplyObs) (expectedWriteRecipients, error) {
+	c := identifierWToBCase{Mode: compareWToB, B: first.observed, RightAfter: identifierWToBAfterRows(first.observed),
+		Request: identifierRefusalBuildWToBRequest(first.req, first.observed.Sent, nil)}
+	want, _, err := wtobContractWant(&c, wtobCensus10Patterns)
+	return want, err
+}
+
+// actorRepeatedStep is the observation, among a stack's observations of the steps earlier, of the
+// step whose Idempotency-Key obs went with too, nil where obs went with no key or a key no earlier
+// step went with.
+func actorRepeatedStep(observed map[string]actorReplyObs, earlier []string, obs actorReplyObs) *actorReplyObs {
+	key := func(o actorReplyObs) string {
+		if o.observed.Sent == nil {
+			return ""
+		}
+		return o.observed.Sent.IdempotencyKey
+	}
+	if key(obs) == "" {
+		return nil
+	}
+	for _, step := range earlier {
+		if prior, ok := observed[step]; ok && key(prior) == key(obs) {
+			return &prior
+		}
+	}
+	return nil
 }
 
 // actorCompareSteps compares each of steps W-to-B and B-to-H from the observation each stack made
 // of it (observed), each in a subtest of its own (compare-w-to-b/<step>, compare-b-to-h/<step>),
-// under the list case <caseID>/<step>. A step a stack did not observe fails its subtest.
+// under the list case <caseID>/<step>. A step that sends again the key of a step before it in steps
+// is compared as a repeat of that step (actorRepeatedStep). A step a stack did not observe fails its
+// subtest.
 func actorCompareSteps(t *testing.T, h *identifierRefusalsHarness, caseID string, steps []string, w, b, hs *identifierRoleStack, observed map[*identifierRoleStack]map[string]actorReplyObs) {
 	t.Helper()
-	for _, step := range steps {
+	for i, step := range steps {
 		for _, pair := range []struct {
 			mode        identifierComparisonMode
 			left, right *identifierRoleStack
@@ -217,6 +282,7 @@ func actorCompareSteps(t *testing.T, h *identifierRefusalsHarness, caseID string
 				if !lok || !rok {
 					t.Fatalf("%s: missing the %s or the %s observation", caseID+"/"+step, roles[0], roles[1])
 				}
+				ro.repeats = actorRepeatedStep(observed[pair.right], steps[:i], ro)
 				actorCompareBuilds(t, h, pair.mode, caseID+"/"+step, pair.left, pair.right, lo, ro)
 			})
 		}
@@ -1054,5 +1120,54 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 	}
 	if res := compareIdentifierAnswers(before(step(lWin, wtobVaryMergedPrefer, nil)), before(step(rWin, wtobVaryMergedPrefer, row)), identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
 		t.Fatalf("control: the observation without its capture cannot see the row, so it must compare equal: %v", res.Differences)
+	}
+}
+
+// TestActorFamiliesCompareARepeatedKeyAsBsOwnRow holds a control family's comparison of a step that
+// sends again the key of an earlier step, which each build answers from the row it stored for that
+// step, as the delivery-acceptance family's replay of the owner's accept: the step is found as a
+// repeat of the earlier step, and W-to-B B's refreshed write_recipients passes against the audience
+// B's earlier write appended, read from that write's capture. A step under a key of its own is no
+// repeat, and an earlier write whose capture gives no audience fails the comparison, named. The
+// control is the repeat compared as a step under a key of its own, which WB-1 holds to the events
+// the repeat's own window appended, none.
+func TestActorFamiliesCompareARepeatedKeyAsBsOwnRow(t *testing.T) {
+	t.Parallel()
+	const event = 57
+	r, w, b := wtobTestAcceptReplay(event)
+	step := func(key string, answer identifierObservedAnswer) actorReplyObs {
+		req := identifierBuiltRequest{Method: r.method, Path: r.path, Body: r.body, IdempotencyKey: key, Credential: r.cred, inventoryEffects: answer.RequestEffects}
+		answer.Method = r.method
+		answer.Sent = &identifierSentRequest{Method: r.method, Pattern: r.pattern, Path: r.path, ContentType: "application/json", Body: []byte(r.body), IdempotencyKey: key, Credential: r.cred}
+		return actorReplyObs{req: req, win: answer.Window, observed: answer}
+	}
+	first := b
+	first.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {wtobTestEvent(event, "message.accepted", map[string]any{"message_id": "m-1"})}}, nil)
+	observed := map[string]actorReplyObs{"first": step(r.key, first), "replay": step(r.key, b), "repeat": step(r.key+"-repeat", b)}
+	repeated := actorRepeatedStep(observed, []string{"first"}, observed["replay"])
+	if repeated == nil || repeated.observed.RequestEffects != first.RequestEffects {
+		t.Fatalf("the replay sends the first step's key, so it must be found as a repeat of that step (found a step: %t)", repeated != nil)
+	}
+	if got := actorRepeatedStep(observed, []string{"first", "replay"}, observed["repeat"]); got != nil {
+		t.Fatalf("a step under a key of its own must be no repeat, got a repeat of the step sent with %q", got.observed.Sent.IdempotencyKey)
+	}
+	compare := func(ro actorReplyObs) identifierComparisonResult {
+		return actorCompareStep(compareWToB, "delivery-acceptance-controls/accept-v1/replay", step(r.key, w), ro, ro.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+	}
+	replay := observed["replay"]
+	replay.repeats = repeated
+	if res := compare(replay); !res.Equal {
+		t.Fatalf("a repeat of a key B created, under the audience its earlier write appended, must pass: %v", res.Differences)
+	}
+	uncaptured := *repeated
+	uncaptured.observed.RequestEffects = nil
+	replay.repeats = &uncaptured
+	const unread = "compat list fixture: the audience B's write of the step whose key this step repeats stored: B's request effects were not observed"
+	if res := compare(replay); res.Equal || !slices.Contains(res.Differences, unread) {
+		t.Fatalf("an earlier write whose capture gives no audience must fail with %q: %v", unread, res.Differences)
+	}
+	const want = "WB-1 positive contract at $.write_recipients: event_ids len=1 want=0"
+	if res := compare(observed["replay"]); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, want) }) {
+		t.Fatalf("control: the repeat compared as a step under a key of its own must fail WB-1 with %q: %v", want, res.Differences)
 	}
 }

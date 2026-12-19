@@ -2383,3 +2383,58 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		})
 	})
 }
+
+// wtobTestAcceptReplay is a v1 delivery accept's request, under its key, and W's and B's answers to
+// a repeat of that key, each build answering from the row it stored for the accept: W's object, and
+// B's with write_recipients refreshed from event, the one event its accept appended, both marked
+// replayed and each with the Vary its build writes, in windows that append nothing.
+func wtobTestAcceptReplay(event int64) (wtobTestRequest, identifierObservedAnswer, identifierObservedAnswer) {
+	r := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v1/messages/m-1/deliveries/1/accept", "ar1-ac-accept-v1-1-first")
+	r.cred, r.body = credSharedAgent, `{"actor":{"kind":"session","id":"ac-owner"}}`
+	accepted := `{"message_id":"m-1","attempt":1,"delivery":"aside","session_id":"ac-owner","state":"sent","accepted_as":"user_turn","body":"A direct message its session accepts as its turn."`
+	w := wtobTestAnswer(0, http.StatusOK, accepted+"}\n", wtobTestHeaders("Vary", wtobVaryLines, "Idempotency-Replayed", wtobReplayedLine))
+	b := wtobTestAnswer(1, http.StatusOK, accepted+fmt.Sprintf(`,"write_recipients":{"known":true,"items":[],"event_ids":[%d]}}`, event)+"\n",
+		wtobTestHeaders("Vary", wtobVaryMerged, "Idempotency-Replayed", wtobReplayedLine))
+	w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+	return r, w, b
+}
+
+// TestIdentifierWToBSameKeyReplayIsABCreatedRepeat holds the list's reading of a step that sends
+// again an earlier step's key, which each build answers from the row it stored for that step, as
+// the delivery-acceptance and reply families' replays do. As a repeat of a key B created whose
+// fixture recipients are the audience B's earlier write stored, B's refreshed write_recipients, the
+// replay header on both builds and B's merged Vary pass (WB-5, WB-4b). The controls: read as a
+// fresh write, WB-1 holds B's member to the events the repeat's own window appended, none, and
+// fails it; and a fixture whose audience is not the one B refreshed fails WB-5.
+func TestIdentifierWToBSameKeyReplayIsABCreatedRepeat(t *testing.T) {
+	t.Parallel()
+	const event = 57
+	r, w, b := wtobTestAcceptReplay(event)
+	audience := func(events ...int64) identifierWToBFixture {
+		return identifierWToBFixture{Recipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: events}}
+	}
+	compare := func(replay identifierWToBReplay, fixture identifierWToBFixture) identifierComparisonResult {
+		c := wtobTestCase(r.with(func(r *wtobTestRequest) { r.replay, r.origin = replay, replay }), w, b, fixture)
+		c.CaseID = "delivery-acceptance-controls/accept-v1/replay"
+		return compareIdentifierAnswers(c.W, c.B, identifierRefusalBuildWToBConfig(c.W, c.B, identifierRefusalBuildWToB{Mode: compareWToB, WToB: &c}))
+	}
+	if res := compare(wtobReplayBCreated, audience(event)); !res.Equal {
+		t.Fatalf("a repeat of a key B created, under the audience its earlier write stored, must pass: %v", res.Differences)
+	}
+	for _, tc := range []struct {
+		name    string
+		replay  identifierWToBReplay
+		fixture identifierWToBFixture
+		want    string
+	}{
+		{"read-as-a-fresh-write", wtobReplayFresh, identifierWToBFixture{}, "compat rule WB-1 body unwrap failed: WB-1 positive contract at $.write_recipients: event_ids len=1 want=0"},
+		{"another-audience", wtobReplayBCreated, audience(event + 1), "compat rule WB-5 body unwrap failed: WB-5 positive contract at $.write_recipients: event_ids[0]=57 want=58"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := compare(tc.replay, tc.fixture)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.want) }) {
+				t.Fatalf("the control must fail with %q: %v", tc.want, res.Differences)
+			}
+		})
+	}
+}

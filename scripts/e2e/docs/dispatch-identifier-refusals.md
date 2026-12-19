@@ -450,7 +450,7 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
   The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
-- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)), the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)) and, where the watchdog ended the run, its `goroutines-<unix seconds>.txt` ([Storage a case compares](#storage-a-case-compares)).
+- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, `run-summary.json`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)), the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)) and, where the watchdog ended the run, its `goroutines-<unix seconds>.txt` ([Storage a case compares](#storage-a-case-compares)).
   Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
 
 - `RT_STORE` — the store command `legion-remote-test.sh` gives a run with `--artifacts` or `--store-key`; the wrapper only reads it.
@@ -471,6 +471,12 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
   The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
 
 - Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` (in union mode, `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`) prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
+  Outside union mode the wrapper also fails a run that started no case, and names its selector: the development selector, or the shard and the `-run` pattern.
+  A case is a leaf subtest two or more levels below `TestIdentifierRefusalsLive`: a `=== RUN` name that no other `=== RUN` name extends with `/`.
+  A family's own subtest, such as `r4` or `reads`, is one level below and never a case.
+  A subtest named `w-seed` is no case either: the harness seeds a case before it runs, in a subtest named along the case's own path (`keyed/legacy-refusal-replay/<template>/<variant>/w-seed`), so the seed's parent counts as the case, with that parent's own result, where that parent ran as a subtest of its own.
+  The run fails where its log holds `testing: warning: no tests to run` or `[no tests to run]`, or where no case started.
+  `go test` exits 0 and prints `--- PASS` for a pattern whose levels match no case: `-run` splits a pattern into levels only at slashes outside parentheses, so `^TestIdentifierRefusalsLive$/^r4$/^(target-read/(registry|x))` matches no name at its third level.
 
 Each HEAD is paired with a GET on the same stack.
 The HEAD body must be empty, its status must match the paired GET's status, and its `Content-Length` presence must equal the paired GET's `Content-Length` presence.
@@ -737,6 +743,19 @@ Each run writes `manifest.json` holding:
 
 - `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive/tree, package, executable and `go version -m` identities, plus their native listener and CLI identities.
 
+Each run but the union also writes `run-summary.json` into the evidence directory (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`) once `go test` has ended, before the wrapper's verdict, holding:
+
+- `go_test_run`, `non_proof_dev_selector`, `shard`
+
+- `cases_started`: the cases the run started, as the verdict counts them ([Inputs and verdict contract](#inputs-and-verdict-contract))
+
+- `families.G2` to `families.G9`: each coverage closure's `prefixes`, the subtest paths below `TestIdentifierRefusalsLive/` that run its cases, and the cases `started` under them, with those of them that `passed` and that `failed`.
+  `G2` is `refusal-build/`; `G3` is `mixed-build/`; `G4` is `keyed/legacy-refusal-replay/`; `G5` is `reads/`; `G6` is `delivery-acceptance-controls/`, `own-session-subscriber-controls/` and `reply-controls/`; `G7` is `r4/target-read/` and `r4/github/`; `G8` is `r4/outputs/`; `G9` is `r4/refusal/not-removable/`.
+
+A case counts as started from its `=== RUN` line, so a run that `go test` ended at its timeout, which prints no result line, still counts the cases it started.
+The wrapper prints one line for each family and one with the cases started in all.
+It never changes the difference inventory's `summary.json`.
+
 Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
 
 ## Difference inventory records
@@ -802,6 +821,7 @@ The family `reads` reads each form of each read entry on `W`, `B` and the head r
 It compares each read `W`-to-`B` under the compatibility list's entries for the case and `B`-to-`H` under no rule, each with its rows, probes and calls, and in production mode, which runs no `B`, `W`'s read with `P`'s as refusal-build does (`actRowCompareReads`); a route `W` does not mount is not compared with `W`, by that reason (`w-route-absent`).
 The families `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls` send each step they compare, the LF and CRLF spellings, the compat forms and the ordinary writes with their replays, on `W`, `B` and `H` stacks of their own in a request capture of its own that compares the tables its route writes (`actorSendObserved`).
 Each such step is compared `W`-to-`B` under the compatibility list's entries for the case and `B`-to-`H` as refusal-build compares a form, each answer with its rows, probes and calls (`actorCompareSteps`, `actorCompareStep`).
+A step that sends again the key of an earlier step on the same stack is compared `W`-to-`B` as a repeat of a key `B` created, whose fixture recipients are the audience `B`'s write of that earlier step stored, computed from `B`'s capture of that step (`actorRepeatedStep`, `actorCompareRepeat`).
 An actor-row case's binder binds each value its seeds created to the other side's in seed order, and each time a seeded row holds that the case records (`recordSeedTime`) as found before the window, wherever a request effect holds exactly the two.
 Such times are a document's `created_at` that `artifact.removed` carries, a cleared claim's time that `issue.released` carries as `previous_claim.at`, and a comment's `created_at` that `comment.edited` carries, in the event row and in each of its notifications.
 A plain issue patch's seeds, and an accepted suggestion's (`POST /api/v1/comments/{id}/accept`, and `PUT /api/v2/comments/{id}/state` with `accepted`), also record the issue's first event and its spec's head version, which the write's rewrite of the issue's search rows names (`search_text_versions.event_id`, `search_coverage_issues.inputs`, `recordIssueSearchSeeds`).

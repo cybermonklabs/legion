@@ -68,7 +68,7 @@
 #
 # Missing required inputs fail before any test runs; no variable silently substitutes one mode
 # or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
-# lib/run-verdict.sh; refuses any FAIL or SKIP line.
+# lib/run-verdict.sh; refuses any FAIL or SKIP line, and a run that started no case.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -1248,17 +1248,82 @@ PY
 note "build completed in ${build_seconds}s; manifest sha256=$(file_sha256 "$manifest")"
 pass
 
+# summarize_cases LOG SUMMARY RUN SELECTOR SHARD writes to SUMMARY the cases the go test log LOG
+# started, in all and under each closure family's subtest paths, with how many of those passed and
+# failed, and prints one line per family. A case is a leaf subtest two or more levels below
+# TestIdentifierRefusalsLive: a subtest that runs others groups cases, and a family's own subtest
+# (r4, reads) starts even where the selector matches none of its cases. A subtest named w-seed is
+# no case: the harness seeds a case before it runs, in a subtest named along the case's own path,
+# so its parent is the case, with that parent's own result, where that parent ran as a subtest
+# (a seed named "<state>/w-seed" in one t.Run has no such parent). Cases are read from the RUN
+# lines, since a run go test ends at its timeout prints no result line.
+summarize_cases() {
+  python3 - "$@" <<'PY'
+import json, re, sys
+
+log, out, run, selector, shard = sys.argv[1:]
+top = "TestIdentifierRefusalsLive/"
+# The subtest paths below TestIdentifierRefusalsLive/ that run each coverage closure's cases: the
+# harness's refusal-build phase, its family names (registerIdentifierFamily) and its R4 case names
+# (registerR4Case).
+families = (
+    ("G2", ["refusal-build/"]),
+    ("G3", ["mixed-build/"]),
+    ("G4", ["keyed/legacy-refusal-replay/"]),
+    ("G5", ["reads/"]),
+    ("G6", ["delivery-acceptance-controls/", "own-session-subscriber-controls/", "reply-controls/"]),
+    ("G7", ["r4/target-read/", "r4/github/"]),
+    ("G8", ["r4/outputs/"]),
+    ("G9", ["r4/refusal/not-removable/"]),
+)
+started, results = set(), {}
+with open(log, encoding="utf-8", errors="replace") as f:
+    for line in f:
+        if m := re.match(r"=== RUN +(\S+)\s*$", line):
+            started.add(m[1])
+        elif m := re.match(r" *--- (PASS|FAIL|SKIP): (\S+) \(", line):
+            results[m[2]] = m[1]
+seeds = {name for name in started if name.endswith("/w-seed")}
+runs = started - seeds
+parents = {name[:i] for name in runs for i, ch in enumerate(name) if ch == "/"}
+cases = (runs - parents) | ({name[: -len("/w-seed")] for name in seeds} & started)
+cases = [name for name in cases if name.startswith(top) and name.count("/") >= 2]
+summary = dict(
+    go_test_run=run,
+    non_proof_dev_selector=selector or None,
+    shard=shard or None,
+    cases_started=len(cases),
+    families={},
+)
+for family, prefixes in families:
+    mine = [name for name in cases if name[len(top):].startswith(tuple(prefixes))]
+    counts = {
+        "prefixes": prefixes,
+        "started": len(mine),
+        "passed": sum(results.get(name) == "PASS" for name in mine),
+        "failed": sum(results.get(name) == "FAIL" for name in mine),
+    }
+    summary["families"][family] = counts
+    print(f"   {family} {' '.join(prefixes)}: {counts['started']} cases started, {counts['passed']} passed, {counts['failed']} failed")
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(summary, f, indent=2, sort_keys=True)
+    f.write("\n")
+print(f"   {len(cases)} cases started in all; run summary {out}")
+PY
+}
+
 begin tests
 test_start=$SECONDS
 log=$work/go-test.log
+run_summary=${evidence_dir:-$work/evidence}/run-summary.json
 status=0
 if [ -n "$dev_selector" ]; then
   run=$dev_selector
 else
   run="^TestIdentifierRefusalsLive\$"
 fi
-# A record left from an earlier run would take this run's verdict.
-[ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name"
+# A record left from an earlier run would take this run's verdict, and a run summary its counts.
+[ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name" "$run_summary"
 start_progress
 
 (
@@ -1323,6 +1388,9 @@ test_seconds=$((SECONDS - test_start))
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
+mkdir -p "${run_summary%/*}"
+summarize_cases "$log" "$run_summary" "$run" "$dev_selector" "$shard"
+cases_started=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["cases_started"])' "$run_summary")
 
 if [ -n "$difference_inventory" ]; then
   if [ -f "$difference_inventory/summary.json" ]; then
@@ -1367,6 +1435,14 @@ fi
 
 [ -z "$failed" ] || fail "tests failed (go test exited $status)"
 [ -z "$skipped" ] || fail "subtests were skipped, so their steps were not proved"
+selector="-run '$run'"
+[ -z "$dev_selector" ] || selector="the development selector IDENTIFIER_REFUSALS_GO_TEST_RUN '$dev_selector'"
+[ -z "$shard" ] || selector="shard $shard (-run '$run')"
+if grep -Eq '^testing: warning: no tests to run$|\[no tests to run\]$' "$log"; then
+  fail "$selector matched no case: go test printed no tests to run (-run splits a pattern into levels only at slashes outside parentheses)"
+fi
+[ "$cases_started" -gt 0 ] ||
+  fail "$selector started no case: no leaf subtest two or more levels below TestIdentifierRefusalsLive started (go test exited $status)"
 missing=$(go_tests_passed "$log" "${tests[@]}") ||
   fail "$missing printed no --- PASS line (go test exited $status)"
 [ "$status" -eq 0 ] || fail "go test exited $status with no subtest failed"
