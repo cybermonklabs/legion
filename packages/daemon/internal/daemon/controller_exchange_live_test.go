@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -833,14 +834,9 @@ func (r *controllerExchangeRun) ownSession(check string, who controllerExchangeI
 
 func (r *controllerExchangeRun) await(check string, ready func() bool) {
 	r.t.Helper()
-	deadline := time.Now().Add(12 * time.Minute)
-	for time.Now().Before(deadline) {
-		if ready() {
-			return
-		}
-		time.Sleep(500 * time.Millisecond)
+	if !testwait.Holds(12*time.Minute, 500*time.Millisecond, ready) {
+		r.t.Fatalf("FAIL %s: required live behavior was not observed", check)
 	}
-	r.t.Fatalf("FAIL %s: required live behavior was not observed", check)
 }
 
 func (r *controllerExchangeRun) report() {

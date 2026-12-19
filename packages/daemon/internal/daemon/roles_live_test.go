@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rolesLiveSettings is the legion.yaml the driver loads: the smallest file the loader takes, with
@@ -236,16 +237,15 @@ func (l *rolesLive) stepRead(step int, role, typ, model string) {
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+	testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var code int
 		out, code = l.reads.steps()
 		if code != 0 {
 			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
 		}
-		if err = rolesLinesHold(l.key, out, step, role, typ, model); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
+		err = rolesLinesHold(l.key, out, step, role, typ, model)
+		return err == nil
+	})
 	if err != nil {
 		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold step %d %s: %v", l.key, out, step, role, err)
 	}
@@ -333,15 +333,14 @@ func (l *rolesLive) retroRated() {
 	var err error
 	// The close and the rating ride the outbox, so the read by project lists the issue a moment
 	// after its walk ends.
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+	testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var code int
 		if out, code = l.reads.cli("plans", "--project", l.cfg.Project); code != 0 {
 			t.Fatalf("`dispatch plans --project %s` exited %d: %s", l.cfg.Project, code, out)
 		}
-		if err = l.ratedLineHolds(out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
+		err = l.ratedLineHolds(out)
+		return err == nil
+	})
 	if err != nil {
 		t.Fatalf("`dispatch plans --project %s` printed\n%s\nand does not hold %s's rating: %v", l.cfg.Project, out, l.key, err)
 	}

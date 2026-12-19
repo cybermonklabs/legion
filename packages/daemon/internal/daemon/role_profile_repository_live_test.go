@@ -567,7 +567,7 @@ var roleProfileLegionGuidance = []struct {
 	roles      []claim.Role
 }{
 	{kind: "the author-verification commands", text: "go -C packages/daemon test ./internal/<package>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}},
-	{kind: "the CI-lane policy", text: "lane:<output>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
+	{kind: "the CI-lane policy", text: "the merge group runs them, and no label changes that", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 	{kind: "the architecture-record rule", text: ".dispatch/architecture/<id>.md", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 }
 

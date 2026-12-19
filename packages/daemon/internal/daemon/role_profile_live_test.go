@@ -421,12 +421,8 @@ func (r *roleProfileRun) startNATS() string {
 		t.Fatalf("start %s: %v", bin, err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	deadline := time.Now().Add(time.Minute)
-	for !strings.Contains(output.String(), "Server is ready") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the nats-server was not ready within a minute; its log is %s", logPath)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return strings.Contains(output.String(), "Server is ready") }) {
+		t.Fatalf("the nats-server was not ready within a minute; its log is %s", logPath)
 	}
 	port := portIn(t, natsClientPort, output.String(), logPath)
 	address := net.JoinHostPort(r.host, strconv.Itoa(port))
@@ -439,15 +435,14 @@ func (r *roleProfileRun) startNATS() string {
 
 // roleProfileDialable is whether a TCP connection to address opens within the bound.
 func roleProfileDialable(address string, within time.Duration) bool {
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if conn, err := net.DialTimeout("tcp", address, 2*time.Second); err == nil {
-			_ = conn.Close()
-			return true
+	return testwait.Holds(within, 250*time.Millisecond, func() bool {
+		conn, err := net.DialTimeout("tcp", address, 2*time.Second)
+		if err != nil {
+			return false
 		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	return false
+		_ = conn.Close()
+		return true
+	})
 }
 
 // startListener runs the Envoy listener this checkout builds (LEGION_E2E_LISTENER_BIN), the one
@@ -488,23 +483,19 @@ func (r *roleProfileRun) startListener() {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
 	r.listener = "http://" + net.JoinHostPort(r.host, strconv.Itoa(port))
-	deadline := time.Now().Add(90 * time.Second)
-	for {
+	if !testwait.Holds(90*time.Second, 250*time.Millisecond, func() bool {
 		var health struct {
 			Status string `json:"status"`
 		}
 		response, err := pollClient.Get(r.listener + "/healthz")
-		if err == nil {
-			_ = json.NewDecoder(response.Body).Decode(&health)
-			response.Body.Close()
+		if err != nil {
+			return false
 		}
-		if health.Status == "healthy" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener at %s was not healthy within 90s; its log is %s", r.listener, filepath.Join(r.evidence, "listener.log"))
-		}
-		time.Sleep(250 * time.Millisecond)
+		_ = json.NewDecoder(response.Body).Decode(&health)
+		response.Body.Close()
+		return health.Status == "healthy"
+	}) {
+		t.Fatalf("the listener at %s was not healthy within 90s; its log is %s", r.listener, filepath.Join(r.evidence, "listener.log"))
 	}
 	fmt.Printf("   the listener this checkout builds serves at %s, on the run's NATS %s\n", r.listener, r.natsURL)
 }
@@ -1288,27 +1279,28 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 		return
 	}
 	bound := roleProfileFirstRequest[r.runtime]
-	deadline := time.Now().Add(bound)
+	var first *roleProfileRequest
 	var held map[string]any
 	if r.tmux {
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() { defer close(done); l.keepPanes(stop) }()
 		defer func() { close(stop); <-done }()
 	}
-	for time.Now().Before(deadline) {
-		if first := w.first(); first != nil && first.seq > mark {
-			l.misses = 0
-			w.result.Request = first.file
-			w.promptFile = l.keepPromptFile(w)
-			l.checkLaunchProfile(c, w)
-			c.note("%s (%s, %s) sent its first main request #%d: %d system blocks, %d tools, model %s; %s",
-				w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
-			return
+	testwait.Holds(bound, time.Second, func() bool {
+		if first = w.first(); first != nil && first.seq > mark {
+			return true
 		}
-		if held = l.listed(w.token); held != nil && held["state"] == string(supervise.StateFailed) {
-			break
-		}
-		time.Sleep(time.Second)
+		held = l.listed(w.token)
+		return held != nil && held["state"] == string(supervise.StateFailed)
+	})
+	if first != nil && first.seq > mark {
+		l.misses = 0
+		w.result.Request = first.file
+		w.promptFile = l.keepPromptFile(w)
+		l.checkLaunchProfile(c, w)
+		c.note("%s (%s, %s) sent its first main request #%d: %d system blocks, %d tools, model %s; %s",
+			w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
+		return
 	}
 	l.misses++
 	shown, _ := json.Marshal(held)
@@ -1321,31 +1313,22 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 
 // awaitCount waits for c's main requests to number n.
 func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n int) {
-	deadline := time.Now().Add(3 * time.Minute)
-	for w.count() < n {
-		if time.Now().After(deadline) {
-			c.failFor(w, "%s sent %d main requests within 3m, where the proof waits for %d", w.token, w.count(), n)
-			return
-		}
-		time.Sleep(time.Second)
+	if !testwait.Holds(3*time.Minute, testwait.Poll, func() bool { return w.count() >= n }) {
+		c.failFor(w, "%s sent %d main requests within 3m, where the proof waits for %d", w.token, w.count(), n)
 	}
 }
 
 // awaitState waits for the daemon to list c in one of states, and answers whether it did.
 func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...string) bool {
 	bound := roleProfileFirstRequest[l.run.runtime]
-	deadline := time.Now().Add(bound)
 	var held map[string]any
-	for time.Now().Before(deadline) {
+	var state string
+	if testwait.Holds(bound, time.Second, func() bool {
 		held = l.listed(w.token)
-		state, _ := held["state"].(string)
-		if slices.Contains(states, state) {
-			return true
-		}
-		if state == string(supervise.StateFailed) {
-			break
-		}
-		time.Sleep(time.Second)
+		state, _ = held["state"].(string)
+		return slices.Contains(states, state) || state == string(supervise.StateFailed)
+	}) && slices.Contains(states, state) {
+		return true
 	}
 	shown, _ := json.Marshal(held)
 	c.failFor(w, "%s did not reach %s within %s; the daemon lists it %s", w.token, strings.Join(states, " or "), bound, shown)
@@ -1418,16 +1401,15 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 	if !l.operator(c, w, "suspend", nil) {
 		return
 	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for time.Now().Before(deadline) {
-		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == "" {
-			if state != "" {
-				l.releaseCapturedIssue(w)
-			}
-			return
+	var state string
+	if testwait.Holds(3*time.Minute, time.Second, func() bool {
+		state, _ = l.listed(w.token)["state"].(string)
+		return state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == ""
+	}) {
+		if state != "" {
+			l.releaseCapturedIssue(w)
 		}
-		time.Sleep(time.Second)
+		return
 	}
 	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
 }
@@ -1731,9 +1713,8 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 		"person": r.listenerSend(map[string]any{"source": "human", "target_session": target, "message": person, "idempotency_key": person}),
 	}
 	c.note("sent the controller (session %s) a peer message from %s's session %s, then a person's message on the same route: %v", target, source.token, from, sent)
-	deadline := time.Now().Add(4 * time.Minute)
 	var shownPerson, shownPeer *roleProfileRequest
-	for time.Now().Before(deadline) && (shownPerson == nil || shownPeer == nil) {
+	testwait.Holds(4*time.Minute, time.Second, func() bool {
 		for _, request := range r.standin.requestsSince(mark) {
 			r.mu.Lock()
 			isController := request.claim == controller
@@ -1748,8 +1729,8 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 				shownPeer = request
 			}
 		}
-		time.Sleep(time.Second)
-	}
+		return shownPerson != nil && shownPeer != nil
+	})
 	result := map[string]any{"peer": peer, "person": person, "sent": sent, "controllerSession": target, "sourceSession": from}
 	if shownPerson != nil {
 		result["personRequest"] = shownPerson.file
@@ -1892,20 +1873,16 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	evidence["dispatchRequest"], evidence["call"] = dispatch.file, proof.call
 	evidence["briefSHA256"] = textDigest(proof.brief)
 	// A successful dispatch result alone can echo the assignment. Require the child's own request.
-	deadline := time.Now().Add(3 * time.Minute)
 	var resultRequest, child *roleProfileRequest
-	for time.Now().Before(deadline) {
+	testwait.Holds(3*time.Minute, testwait.Poll, func() bool {
 		r.mu.Lock()
+		defer r.mu.Unlock()
 		if len(w.requests) > len(reads)+1 {
 			resultRequest = w.requests[len(reads)+1]
 		}
 		child = w.simplification.child
-		r.mu.Unlock()
-		if resultRequest != nil && child != nil {
-			break
-		}
-		time.Sleep(time.Second)
-	}
+		return resultRequest != nil && child != nil
+	})
 	if resultRequest == nil {
 		c.failFor(w, "the architect sent no actual request carrying the generic task call's result")
 		return
@@ -2444,19 +2421,19 @@ func (r *roleProfileRun) setControl(name string) {
 
 // awaitControl waits for the first turn of the control name after the request numbered mark.
 func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest {
-	deadline := time.Now().Add(3 * time.Minute)
-	for time.Now().Before(deadline) {
+	var found *roleProfileRequest
+	testwait.Holds(3*time.Minute, testwait.Poll, func() bool {
 		r.mu.Lock()
+		defer r.mu.Unlock()
 		for _, request := range r.controlRequests[name] {
 			if request.seq > mark {
-				r.mu.Unlock()
-				return request
+				found = request
+				return true
 			}
 		}
-		r.mu.Unlock()
-		time.Sleep(time.Second)
-	}
-	return nil
+		return false
+	})
+	return found
 }
 
 // ---- the stand-in's attribution and the evidence ----------------------------------------------------

@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // planRolesLive is one run of the proof: the rig over the run's issues and the person's CLI over the
@@ -203,16 +204,15 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+	testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var code int
 		out, code = l.reads.steps()
 		if code != 0 {
 			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
 		}
-		if err = planRoleLinesHold(l.key, out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
+		err = planRoleLinesHold(l.key, out)
+		return err == nil
+	})
 	if err != nil {
 		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
 	}
