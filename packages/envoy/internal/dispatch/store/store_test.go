@@ -228,7 +228,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 
 	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
 	// production's size.
-	const budget = 20
+	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -317,6 +317,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"reference_excerpt_owed",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -1380,7 +1381,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return openTemplateCopy(t, admin, template)
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1520,6 +1521,13 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
 	adminExec(t, admin, testdb.WithoutJIT(name))
 	return databaseOn(admin, name)
+}
+
+// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
+// dispatch_test_<random>.
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
 }
 
 // databaseOn is the server admin names with its path set to database.
