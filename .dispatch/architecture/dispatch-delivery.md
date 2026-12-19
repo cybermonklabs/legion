@@ -11,4 +11,13 @@ paths:
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
   - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go
+  - packages/envoy/internal/dispatch/api/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/testserver_delivery_test.go
+  - packages/envoy/cmd/dispatch/boot_config_delivery.go
+  - packages/envoy/cmd/dispatch/settings_delivery.go
+  - packages/envoy/cmd/dispatch/settings_merge_window.go
+  - packages/envoy/cmd/dispatch/settings_broker.go
+  - packages/envoy/cmd/dispatch/settings_delivery_test.go
+  - packages/envoy/cmd/dispatch/settings_merge_window_test.go
+  - packages/envoy/cmd/dispatch/settings_broker_test.go
 ---

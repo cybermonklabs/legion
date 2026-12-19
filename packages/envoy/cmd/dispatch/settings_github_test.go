@@ -7,9 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,12 +17,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -148,84 +144,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
 	},
-	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-		boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
-		if boot.VerdictAppID != "5341243" {
-			t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
-		}
-		logged := &logtest.Recorder{}
-		logtest.SetDefault(t, logged)
-		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-			start := len(logged.Records())
-			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
-				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
-			}
-			// The default logger also carries records unrelated to this setting.
-			slog.Warn("dispatch: unrelated setting warning", "value", value)
-			records := logged.Records()[start:]
-			// Count every record that names the setting before checking its fields, so a second
-			// diagnostic with a wrong level or value fails rather than being skipped.
-			matches := 0
-			for _, record := range records {
-				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
-					continue
-				}
-				matches++
-				var got slog.Value
-				record.Attrs(func(attribute slog.Attr) bool {
-					if attribute.Key == "value" {
-						got = attribute.Value
-						return false
-					}
-					return true
-				})
-				if record.Level != slog.LevelWarn || !got.Equal(slog.StringValue(value)) {
-					t.Errorf("invalid legacy value %q: record level = %v, value = %v, want %v and %q", value, record.Level, got, slog.LevelWarn, value)
-				}
-			}
-			if matches != 1 {
-				t.Errorf("invalid legacy value %q: got %d matching records in %v, want exactly one", value, matches, records)
-			}
-		}
-		// The former setting supplies the same verdict App ID as the current setting.
-		_, url := testnats.Start(t)
-		_, pemText := githubtest.Key(t)
-		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341243" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
-		}
-	},
-	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-			t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
-			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
-		if boot.VerdictAppID != "5341240" {
-			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
-		}
-		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
-			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-		// Its reader: the pass main starts, which leaves that App's suites out of the record.
-		_, url := testnats.Start(t)
-		_, pemText := githubtest.Key(t)
-		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341240" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341240")
-		}
-	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {
@@ -237,33 +155,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil || app.Name != "Table App" {
 			t.Errorf("app %+v, %v", app, err)
 		}
-	},
-	// The cancel App's three settings reach the client main builds for the merge-group cancel:
-	// its JWT names the client ID and is signed by the key, and its calls carry the App's ID.
-	// TestCancelSettingsRefusePartialCredentials holds their refusals.
-	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": " Iv1.from-the-table "})
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
-		}
-		t.Run("refusals", TestCancelSettingsRefusePartialCredentials)
-	},
-	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_ID": " 4343 "})
-		if _, appID := cancelAppSigns(t, values, &key.PublicKey); appID != 4343 {
-			t.Errorf("the cancel App's calls carry App ID %d, want 4343", appID)
-		}
-	},
-	"DISPATCH_CANCEL_APP_PEM_B64": func(t *testing.T) {
-		// cancelAppSigns checks the JWT's signature against the key, given as its base64 here.
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(base64.StdEncoding.EncodeToString([]byte(pemText)), nil)
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
-		}
-		t.Run("the dev sign-in fence", TestCancelCredentialsRespectDevSignInFence)
 	},
 	"DISPATCH_GITHUB_API_BASE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {
@@ -346,68 +237,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.RedeliveryHook != "" {
-			t.Errorf("unset: RedeliveryHook = %q, want the App hook's empty name", boot.RedeliveryHook)
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET": func(t *testing.T) {
+		const name = "DISPATCH_TEST_RATE_READING_BEFORE_RESET"
+		if boot := resolveWith(t, nil); boot.RateReadingBeforeReset != 0 {
+			t.Errorf("%s unset: RateReadingBeforeReset = %v, want 0 (the default lead)", name, boot.RateReadingBeforeReset)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": " other-app "}); boot.RedeliveryHook != "other-app" {
-			t.Errorf("RedeliveryHook = %q, want other-app", boot.RedeliveryHook)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "60s"}); boot.RateReadingBeforeReset != time.Minute {
+			t.Errorf("%s=60s: RateReadingBeforeReset = %v, want 60s", name, boot.RateReadingBeforeReset)
 		}
-		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid"} {
-			refusedWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": value}, "DISPATCH_REDELIVERY_HOOK")
-			var out bytes.Buffer
-			if code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_REDELIVERY_HOOK": value,
-			}), &out); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
-				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
-			}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
-		// Its readers: the server's sweep, and redeliver-webhooks, which decides only the
-		// deliveries of the hook it names. The bucket holds an open delivery of that hook and one
-		// of the App hook, each due, and GitHub lists neither.
-		_, url := testnats.Start(t)
-		client := connectSettingsBus(t, url)
-		database := storetest.Open(t)
-		key, pemText := githubtest.Key(t)
-		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
-		if err != nil || sweeper.Hook != "other-app" {
-			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
-		}
-		state, err := redeliver.OpenState(t.Context(), client.Conn, client.JS(), 1)
-		if err != nil {
-			t.Fatalf("open the redelivery bucket: %v", err)
-		}
-		// A hook's records are keyed under it (redeliver's Sweeper.key): a change of that layout
-		// leaves guid-other unread and fails this case.
-		for key, guid := range map[string]string{"other-app.guid.guid-other": "guid-other", "guid.guid-app": "guid-app"} {
-			value, err := json.Marshal(map[string]any{"attempts": 0, "refusals": 0, "delivery": map[string]any{
-				"id": 7, "guid": guid, "delivered_at": time.Now().Add(-30 * time.Minute).UTC(), "redelivery": false,
-				"status": "Invalid HTTP Response: 503", "status_code": 503, "event": "check_run", "action": "completed", "repository_id": 1,
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := state.Put(key, value); err != nil {
-				t.Fatalf("write the record of %s: %v", guid, err)
-			}
-		}
-		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
-		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-			"NATS_URLS":                url,
-			"DATABASE_URL":             database.Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME":          t.TempDir(),
-			"DISPATCH_APP_CLIENT_ID":   "Iv1.hooked",
-			"DISPATCH_APP_PEM_B64":     pemText,
-			"DISPATCH_GITHUB_API_BASE": github.URL(),
-			"DISPATCH_REDELIVERY_HOOK": "other-app",
-		}), &stdout, &stderr)
-		if code != 0 || !strings.Contains(stdout.String(), "guid-other") || strings.Contains(stdout.String(), "guid-app") {
-			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, stdout %q, stderr %q; want 0 and guid-other decided alone", code, stdout.String(), stderr.String())
-		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
+			name+`="61s" (expected at most 1m0s`)
+		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 })
 

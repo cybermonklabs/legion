@@ -115,6 +115,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_agents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_agents_state.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
@@ -187,9 +189,39 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_writing.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_broadcast_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_agents.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_agents_state.go'
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_architecture.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_checks.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_results_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_delivery.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_documents.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_documents_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_github.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_github_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_going.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_going_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_graph.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_questions_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_identity.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_issues.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_issue_maps_state.go'
             - '!**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_events_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_source_maps_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_posts.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_comments_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_priorities_state.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_projects.go'
+            - '!**/packages/envoy/internal/dispatch/api/search.go'
+            - '!**/packages/envoy/internal/dispatch/api/deps_search.go'
+            - '!**/packages/envoy/internal/dispatch/api/server_search_state.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
@@ -216,6 +248,48 @@ linters:
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_api.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_api.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_writing.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_architecture.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_architecture.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_checks.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_checks.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_delivery.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_delivery.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_merge_window.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_broker.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_documents.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_documents.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_text_trees.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_docs.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_docs.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_github.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_github.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_going.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_answerer.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_identity.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_identity.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_auth.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_issues.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_issues.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_issue_create.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_legion.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_legion.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_hnsw_freeze.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_hnsw_freeze.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_redeliver.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_redeliver.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_projects.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_projects.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_search.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_search.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_meaning_vectors.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_embedqueue.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_embedqueue.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_embedder.go'
+            - '!**/packages/envoy/cmd/dispatch/boot_config_textversions.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_textversions.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/loadtest$
@@ -229,6 +303,9 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/settings_architecture.go'
             - '!**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '!$test'
           deny:
@@ -399,6 +476,10 @@ linters:
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
             - '**/packages/envoy/dispatchwire/events/checks.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_checks.go'
+            - '**/packages/envoy/internal/dispatch/api/server_results_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_checks.go'
+            - '**/packages/envoy/cmd/dispatch/settings_checks.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -480,6 +561,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
             - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_merge_window.go'
+            - '**/packages/envoy/cmd/dispatch/settings_broker.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -542,7 +628,14 @@ linters:
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_documents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_documents_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_text_trees.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_docs.go'
+            - '**/packages/envoy/cmd/dispatch/settings_docs.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -625,6 +718,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_github.go'
+            - '**/packages/envoy/internal/dispatch/api/server_github_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_github.go'
+            - '**/packages/envoy/cmd/dispatch/settings_github.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -732,6 +829,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_going.go'
+            - '**/packages/envoy/internal/dispatch/api/server_going_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_going.go'
+            - '**/packages/envoy/cmd/dispatch/settings_answerer.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -801,6 +902,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_graph.go'
+            - '**/packages/envoy/internal/dispatch/api/server_questions_state.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
             - '!$test'
           deny:
@@ -903,6 +1006,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_identity.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_auth.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
             - '!$test'
           deny:
@@ -1014,6 +1121,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_issues.go'
+            - '**/packages/envoy/internal/dispatch/api/server_issue_maps_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issue_create.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -1104,6 +1216,8 @@ linters:
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_legion.go'
+            - '**/packages/envoy/cmd/dispatch/settings_legion.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2010,12 +2124,18 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/api/server_events_state.go'
+            - '**/packages/envoy/internal/dispatch/api/server_source_maps_state.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_hnsw_freeze.go'
+            - '**/packages/envoy/cmd/dispatch/settings_hnsw_freeze.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_redeliver.go'
+            - '**/packages/envoy/cmd/dispatch/settings_redeliver.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -2140,6 +2260,8 @@ linters:
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_posts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_comments_state.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2209,12 +2331,103 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+        dispatch-module-order-priorities:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/dispatchwire/priorities/**.go'
+            - '**/packages/envoy/dispatchwire/events/priorities.go'
+            - '**/packages/envoy/internal/dispatch/api/server_priorities_state.go'
+            - '!$test'
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/distinct$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
+            - pkg: github.com/sjawhar/envoy/dispatchblocks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
+            - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/chips$
+            - pkg: github.com/sjawhar/envoy/going/goingtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/steprecord$
+            - pkg: github.com/sjawhar/envoy/dispatchwire/live$
+            - pkg: github.com/sjawhar/envoy/loadtest$
+            - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
+            - pkg: github.com/sjawhar/envoy/dispatchbody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-projects:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/access/**.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_projects.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_projects.go'
+            - '**/packages/envoy/cmd/dispatch/settings_projects.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2327,9 +2540,20 @@ linters:
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
+            - '**/packages/envoy/internal/dispatch/api/search.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_search.go'
+            - '**/packages/envoy/internal/dispatch/api/server_search_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_meaning_vectors.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedder.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_textversions.go'
+            - '**/packages/envoy/cmd/dispatch/settings_textversions.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2443,10 +2667,16 @@ linters:
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_agents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_agents_state.go'
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_writing.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_broadcast_state.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
@@ -2459,6 +2689,9 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/settings_architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
@@ -2470,6 +2703,10 @@ linters:
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
             - '**/packages/envoy/dispatchwire/events/checks.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_checks.go'
+            - '**/packages/envoy/internal/dispatch/api/server_results_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_checks.go'
+            - '**/packages/envoy/cmd/dispatch/settings_checks.go'
             - '**/packages/envoy/internal/dispatch/deliveryaudit/**.go'
             - '**/packages/envoy/internal/cistore/reader.go'
             - '**/packages/envoy/dispatchwire/deploys/**.go'
@@ -2480,23 +2717,43 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
             - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_merge_window.go'
+            - '**/packages/envoy/cmd/dispatch/settings_broker.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_documents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_documents_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_text_trees.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_docs.go'
+            - '**/packages/envoy/cmd/dispatch/settings_docs.go'
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
             - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_github.go'
+            - '**/packages/envoy/internal/dispatch/api/server_github_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_github.go'
+            - '**/packages/envoy/cmd/dispatch/settings_github.go'
             - '**/packages/envoy/going/**.go'
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_going.go'
+            - '**/packages/envoy/internal/dispatch/api/server_going_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_going.go'
+            - '**/packages/envoy/cmd/dispatch/settings_answerer.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
@@ -2505,22 +2762,35 @@ linters:
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_graph.go'
+            - '**/packages/envoy/internal/dispatch/api/server_questions_state.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
             - '**/packages/envoy/internal/dispatch/identity/**.go'
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_identity.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_auth.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
             - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_issues.go'
+            - '**/packages/envoy/internal/dispatch/api/server_issue_maps_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issue_create.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
             - '**/packages/envoy/internal/dispatch/legionfacts/**.go'
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_legion.go'
+            - '**/packages/envoy/cmd/dispatch/settings_legion.go'
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
@@ -2568,12 +2838,18 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/api/server_events_state.go'
+            - '**/packages/envoy/internal/dispatch/api/server_source_maps_state.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_hnsw_freeze.go'
+            - '**/packages/envoy/cmd/dispatch/settings_hnsw_freeze.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_redeliver.go'
+            - '**/packages/envoy/cmd/dispatch/settings_redeliver.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -2586,18 +2862,35 @@ linters:
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_posts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_comments_state.go'
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
+            - '**/packages/envoy/internal/dispatch/api/server_priorities_state.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_projects.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_projects.go'
+            - '**/packages/envoy/cmd/dispatch/settings_projects.go'
             - '**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
+            - '**/packages/envoy/internal/dispatch/api/search.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_search.go'
+            - '**/packages/envoy/internal/dispatch/api/server_search_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_meaning_vectors.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedder.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_textversions.go'
+            - '**/packages/envoy/cmd/dispatch/settings_textversions.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
             - '!$test'
           deny:
@@ -2612,10 +2905,16 @@ linters:
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_agents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_agents_state.go'
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_api.go'
+            - '**/packages/envoy/cmd/dispatch/settings_writing.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_broadcast_state.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
@@ -2628,6 +2927,9 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_architecture.go'
+            - '**/packages/envoy/cmd/dispatch/settings_architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
@@ -2639,6 +2941,10 @@ linters:
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
             - '**/packages/envoy/dispatchwire/events/checks.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_checks.go'
+            - '**/packages/envoy/internal/dispatch/api/server_results_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_checks.go'
+            - '**/packages/envoy/cmd/dispatch/settings_checks.go'
             - '**/packages/envoy/internal/dispatch/deliveryaudit/**.go'
             - '**/packages/envoy/internal/cistore/reader.go'
             - '**/packages/envoy/dispatchwire/deploys/**.go'
@@ -2649,23 +2955,43 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
             - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_delivery.go'
+            - '**/packages/envoy/cmd/dispatch/settings_merge_window.go'
+            - '**/packages/envoy/cmd/dispatch/settings_broker.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_documents.go'
+            - '**/packages/envoy/internal/dispatch/api/server_documents_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_documents.go'
+            - '**/packages/envoy/cmd/dispatch/settings_text_trees.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_docs.go'
+            - '**/packages/envoy/cmd/dispatch/settings_docs.go'
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
             - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_github.go'
+            - '**/packages/envoy/internal/dispatch/api/server_github_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_github.go'
+            - '**/packages/envoy/cmd/dispatch/settings_github.go'
             - '**/packages/envoy/going/**.go'
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_going.go'
+            - '**/packages/envoy/internal/dispatch/api/server_going_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_going.go'
+            - '**/packages/envoy/cmd/dispatch/settings_answerer.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
@@ -2674,22 +3000,35 @@ linters:
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_graph.go'
+            - '**/packages/envoy/internal/dispatch/api/server_questions_state.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
             - '**/packages/envoy/internal/dispatch/identity/**.go'
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_identity.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_identity.go'
+            - '**/packages/envoy/cmd/dispatch/settings_auth.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
             - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_issues.go'
+            - '**/packages/envoy/internal/dispatch/api/server_issue_maps_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issues.go'
+            - '**/packages/envoy/cmd/dispatch/settings_issue_create.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
             - '**/packages/envoy/internal/dispatch/legionfacts/**.go'
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_legion.go'
+            - '**/packages/envoy/cmd/dispatch/settings_legion.go'
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
@@ -2737,12 +3076,18 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/api/server_events_state.go'
+            - '**/packages/envoy/internal/dispatch/api/server_source_maps_state.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_hnsw_freeze.go'
+            - '**/packages/envoy/cmd/dispatch/settings_hnsw_freeze.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_redeliver.go'
+            - '**/packages/envoy/cmd/dispatch/settings_redeliver.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -2755,18 +3100,35 @@ linters:
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_posts.go'
+            - '**/packages/envoy/internal/dispatch/api/server_comments_state.go'
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
+            - '**/packages/envoy/internal/dispatch/api/server_priorities_state.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_projects.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_projects.go'
+            - '**/packages/envoy/cmd/dispatch/settings_projects.go'
             - '**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
+            - '**/packages/envoy/internal/dispatch/api/search.go'
+            - '**/packages/envoy/internal/dispatch/api/deps_search.go'
+            - '**/packages/envoy/internal/dispatch/api/server_search_state.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_search.go'
+            - '**/packages/envoy/cmd/dispatch/settings_meaning_vectors.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedqueue.go'
+            - '**/packages/envoy/cmd/dispatch/settings_embedder.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
+            - '**/packages/envoy/cmd/dispatch/boot_config_textversions.go'
+            - '**/packages/envoy/cmd/dispatch/settings_textversions.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
             - '!**/packages/envoy/internal/dispatch/agentstream/agentstreamtest/**.go'
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'

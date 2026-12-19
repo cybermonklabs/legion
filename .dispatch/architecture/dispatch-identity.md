@@ -7,4 +7,11 @@ paths:
   - packages/envoy/internal/dispatch/cipher
   - packages/envoy/dispatchwire/identity
   - packages/envoy/dispatchwire/events/identity.go
+  - packages/envoy/internal/dispatch/api/deps_identity.go
+  - packages/envoy/internal/dispatch/api/testserver_identity_test.go
+  - packages/envoy/cmd/dispatch/boot_config_identity.go
+  - packages/envoy/cmd/dispatch/settings_identity.go
+  - packages/envoy/cmd/dispatch/settings_auth.go
+  - packages/envoy/cmd/dispatch/settings_identity_test.go
+  - packages/envoy/cmd/dispatch/settings_auth_test.go
 ---

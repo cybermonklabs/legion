@@ -2,5 +2,5 @@
 title: HNSW heap freeze
 parent: dispatch-platform
 depends_on: [dispatch-duty, dispatch-store]
-paths: [packages/envoy/internal/dispatch/hnswfreeze]
+paths: [packages/envoy/internal/dispatch/hnswfreeze, packages/envoy/cmd/dispatch/boot_config_hnsw_freeze.go, packages/envoy/cmd/dispatch/settings_hnsw_freeze.go, packages/envoy/cmd/dispatch/settings_hnsw_freeze_test.go]
 ---

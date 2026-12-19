@@ -6,4 +6,9 @@ paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/dispatchwire/projects
   - packages/envoy/dispatchwire/events/projects.go
+  - packages/envoy/internal/dispatch/api/deps_projects.go
+  - packages/envoy/internal/dispatch/api/testserver_projects_test.go
+  - packages/envoy/cmd/dispatch/boot_config_projects.go
+  - packages/envoy/cmd/dispatch/settings_projects.go
+  - packages/envoy/cmd/dispatch/settings_projects_test.go
 ---

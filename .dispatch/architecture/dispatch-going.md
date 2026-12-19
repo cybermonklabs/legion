@@ -7,4 +7,10 @@ paths:
   - packages/envoy/internal/dispatch/toolspec
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
+  - packages/envoy/internal/dispatch/api/deps_going.go
+  - packages/envoy/internal/dispatch/api/server_going_state.go
+  - packages/envoy/internal/dispatch/api/testserver_going_test.go
+  - packages/envoy/cmd/dispatch/boot_config_going.go
+  - packages/envoy/cmd/dispatch/settings_answerer.go
+  - packages/envoy/cmd/dispatch/settings_answerer_test.go
 ---

@@ -9,4 +9,12 @@ paths:
   - packages/envoy/dispatchblocks
   - packages/envoy/dispatchwire/documents
   - packages/envoy/dispatchwire/events/documents.go
+  - packages/envoy/internal/dispatch/api/deps_documents.go
+  - packages/envoy/internal/dispatch/api/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/testserver_documents_test.go
+  - packages/envoy/cmd/dispatch/boot_config_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents.go
+  - packages/envoy/cmd/dispatch/settings_text_trees.go
+  - packages/envoy/cmd/dispatch/settings_documents_test.go
+  - packages/envoy/cmd/dispatch/settings_text_trees_test.go
 ---

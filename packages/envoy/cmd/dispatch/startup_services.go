@@ -377,6 +377,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	fillIdentityDepsInput(boot, &built.IdentityDepsInput)
 	fillProjectsDepsInput(boot, &built.ProjectsDepsInput)
 	fillSearchDepsInput(boot, &built.SearchDepsInput)
+	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
+	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -384,7 +387,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
-	fillPostsDepsInput(boot, &built.PostsDepsInput)
+	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM

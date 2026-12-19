@@ -14,4 +14,10 @@ paths:
   - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
+  - packages/envoy/internal/dispatch/api/deps_checks.go
+  - packages/envoy/internal/dispatch/api/server_results_state.go
+  - packages/envoy/internal/dispatch/api/testserver_checks_test.go
+  - packages/envoy/cmd/dispatch/boot_config_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks_test.go
 ---

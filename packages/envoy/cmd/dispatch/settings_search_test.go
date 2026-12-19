@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -8,16 +9,6 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_SEARCH_FILL": func(t *testing.T) {
-		for value, off := range map[string]bool{"": false, "on": false, "off": true} {
-			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}); boot.SearchFillOff != off {
-				t.Errorf("DISPATCH_SEARCH_FILL=%q: SearchFillOff = %v, want %v", value, boot.SearchFillOff, off)
-			}
-		}
-		for _, value := range []string{"OFF", "Off", " off", "0", "false", "no", "yes", "1"} {
-			refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
-		}
-	},
 	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
 		// A positive Go duration below the bound on a search statement, whitespace at either
 		// end ignored, handed to the router, which passes it to the API's dependencies
@@ -36,5 +27,38 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
 				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
 		}
+	},
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchIndexBackground {
+			t.Errorf("%s=1: SearchIndexBackground false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.SearchIndexBackground {
+			t.Errorf("%s=true: SearchIndexBackground true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SearchIndexBackground {
+			t.Errorf("%s unset: SearchIndexBackground true", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader, a boot that leaves the search indexes to the background task, is
+		// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes.
+	},
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_INDEX_RETRY"
+		if boot := resolveWith(t, nil); boot.SearchIndexRetry != 0 {
+			t.Errorf("%s unset: SearchIndexRetry = %v, want 0 (api.SearchIndexBuildRetry)", name, boot.SearchIndexRetry)
+		}
+		for _, want := range []time.Duration{200 * time.Millisecond, time.Minute} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()}); boot.SearchIndexRetry != want {
+				t.Errorf("%s=%s: SearchIndexRetry = %v, want %v", name, want, boot.SearchIndexRetry, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
+			name+`="61s" (expected at most 1m0s`)
+		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 })

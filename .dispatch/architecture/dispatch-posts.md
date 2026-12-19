@@ -7,4 +7,7 @@ paths:
   - packages/envoy/dispatchbody
   - packages/envoy/dispatchwire/posts
   - packages/envoy/dispatchwire/events/posts.go
+  - packages/envoy/internal/dispatch/api/deps_posts.go
+  - packages/envoy/internal/dispatch/api/server_comments_state.go
+  - packages/envoy/internal/dispatch/api/testserver_posts_test.go
 ---
