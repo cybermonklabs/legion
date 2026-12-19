@@ -21,8 +21,8 @@
 // file> from packages/envoy over the patterns that patterns prints. It takes golangci-lint from
 // --golangci-lint, else builds the pinned release as build-golangci-lint does, and refuses one
 // whose release is not the pinned one, as prove does. It lints nothing where check gives it no
-// filled file: where check cannot read the notes, the tree or the markers, where the fill fails, or
-// where the notes have an order problem. It fails where check fails or golangci-lint reports a
+// input: where check cannot read the notes, the tree or the markers, where the fill fails, or where
+// the notes have an order problem. It fails where check fails or golangci-lint reports a
 // finding or fails, and writes nothing in the checkout. The committed file holds nothing between
 // its markers.
 //

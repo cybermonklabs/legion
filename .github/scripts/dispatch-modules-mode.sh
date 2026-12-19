@@ -24,8 +24,9 @@
 #     or a package that it adds or empties: a directory that holds a non-test Go file at one end of
 #     the change and none at the other, which go's ... wildcard loads from packages/envoy (no element
 #     of its path starts with . or _ or is testdata, or is vendor but for its last, and no directory
-#     on its way holds a go.mod of its own). check --exact. So a pull request that changes one of
-#     these without running write fails in its own run.
+#     on its way holds a go.mod of its own): check --exact. A build constraint (a //go:build line or
+#     a _GOOS or _GOARCH file name) that empties or fills a package while its directory keeps a
+#     non-test Go file is none of these, and gets check.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
 #   * a run with no base (the no-base fact CI_COMPARISON_KIND=none): check, whatever the event.
@@ -79,8 +80,6 @@ markers=$envoy/internal/dispatch/tables/lint-packages
 baseline=$envoy/cmd/dispatch-modules/baseline.txt
 notes=.dispatch/architecture
 registry_test=tools/moves/registry/registry_test.go
-# inputPaths are the pathspecs of the paths whose change can change write's outputs, in the order of
-# the header's list: the markers, the baseline, the notes, each go.mod and the generator's code.
 inputPaths=("$markers" "$baseline" ":(glob)$notes/*.md" ":(glob)$envoy/**/go.mod"
   ":(glob)$envoy/internal/dispatch/tables/*.go" ":(glob)$envoy/internal/dispatch/architecture/notes/*.go"
   ":(glob)$envoy/cmd/dispatch-modules/*.go" ':(glob,exclude)**/*_test.go')
@@ -143,6 +142,6 @@ elif [ -n "$inputs" ]; then
   echo "dispatch-modules mode: check --exact: $change changes ${inputs//$'\n'/ and }, and $move" >&2
   echo check --exact
 else
-  echo "dispatch-modules mode: check: $change changes no input of write's outputs: no marker of $markers, not $baseline, no module note under $notes, no go.mod under $envoy, no non-test Go file of the code that makes write's outputs, and no package that it adds or empties" >&2
+  echo "dispatch-modules mode: check: $change changes no marker of $markers, not $baseline, no module note under $notes, no go.mod under $envoy, no non-test Go file of the code that makes write's outputs, and no package that it adds or empties" >&2
   echo check
 fi

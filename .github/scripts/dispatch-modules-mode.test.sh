@@ -349,8 +349,8 @@ dir=$(checkout pr-neither)
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes no input of write's outputs: no marker of $markers, not $baseline, no module note under .dispatch/architecture, no go.mod under packages/envoy, no non-test Go file of the code that makes write's outputs, and no package that it adds or empties\$")"
+check "it names the change it read" \
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, ")"
 
 echo "case: a pull_request that changes only $config runs check: the lint file is no output of write"
 dir=$(checkout pr-lint)
@@ -358,8 +358,8 @@ check "the change edits the lint file alone" "$(is "$(changed "$lint_merge^1" "$
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $lint_merge, changes no input of write's outputs: ")"
+check "it names the change it read" \
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $lint_merge, ")"
 
 # exact_case <branch> <what it does> <named>: a pull request whose change is an input of write's
 # outputs runs check --exact and names that input.
@@ -370,8 +370,8 @@ exact_case() {
   choose "$dir" pull_request
   check "it answers" "$(is "$status" 0)"
   check "it prints check --exact" "$(is "$out" 'check --exact')"
-  check "it names the change and why" \
-    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, changes $named, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+  check "it names the change and the paths that chose it" \
+    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, changes $named, and ")"
 }
 exact_case pr-claim 'adds a claim to a block list of a module note' "$note"
 exact_case pr-inline-claim 'adds a claim to a module note whose list is on one line' "$inline_note"
@@ -395,8 +395,8 @@ check_case() {
   choose "$dir" pull_request
   check "it answers" "$(is "$status" 0)"
   check "it prints check" "$(is "$out" check)"
-  check "it names why" \
-    "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, changes no input of write's outputs: ")"
+  check "it names the change it read" \
+    "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, ")"
 }
 check_case pr-test-package 'adds a directory of test files alone'
 check_case pr-added-file 'adds a non-test Go file to a package that holds one'

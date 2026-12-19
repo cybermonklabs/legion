@@ -50,7 +50,7 @@ func runLint(dir string, args []string, stdout io.Writer) error {
 	}
 	input, checked := checkRepository(repo, exact, stdout)
 	if input == nil {
-		return errors.Join(checked, errors.New("golangci-lint did not run: the failures above leave check with no filled lint file to give it"))
+		return errors.Join(checked, errors.New("golangci-lint did not run, for the failures above"))
 	}
 	return errors.Join(checked, golangciRun(repo, input, exeFlag, stdout))
 }
