@@ -19,7 +19,7 @@ import (
 )
 
 // tupleArmAlias matches the alias graph_edges' tuple arm and findings arm give graph_tuples
-// (migration 20261126050007), as EXPLAIN names each scan of the view's arms: tuple, then tuple_1
+// (migration 20261218043224), as EXPLAIN names each scan of the view's arms: tuple, then tuple_1
 // and on. currentInIndex is the index those arms read the tuples into one node through (migration
 // 20261218033500).
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
@@ -42,7 +42,7 @@ const currentInIndex = "graph_tuples_current_in"
 // are the kinds the graph counts links into (refstest.BacklinkKinds), so no kind's read is left
 // out in silence. The index is partial on a list of literals, every kind the graph resolves as
 // the tuple's to_kind, and on the two arms' own tests of kinds word for word (migration
-// 20261126050007): the tuple arm's seven alternatives and the findings arm's one, and the planner
+// 20261218043224): the tuple arm's seven alternatives and the findings arm's one, and the planner
 // proves an OR from a clause that equals one of its alternatives. readEdgeRows writes the kind of
 // the node it reads into its statement as a literal, and each arm writes its test of kinds as
 // literals, so the planner proves the predicate from the statement's text, under the generic plan

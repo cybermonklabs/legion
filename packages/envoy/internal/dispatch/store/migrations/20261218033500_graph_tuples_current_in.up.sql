@@ -6,7 +6,7 @@
 -- on the far end and then the near end, over the tuples the two tuple arms of graph_edges can
 -- answer into a node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
 -- refs.ReferencedBy) reads the edges into one node from graph_edges by to_kind and to_id, and each
--- of the view's tuple arms (20261126050007, the view's last restatement: the tuple arm and the arm
+-- of the view's tuple arms (20261218043224, the view's last restatement: the tuple arm and the arm
 -- of a lens's findings) picks the newest tuple of each relation by
 -- `distinct on (to_kind, to_id, kind, from_kind, from_id) ... order by` those five columns and
 -- `seq desc`, over the tuples whose `to_kind <> 'value'` and whose from_kind and kind it renders.
@@ -28,10 +28,11 @@
 -- kinds leaves the predicate unproven for every edge read through that arm, which then reads
 -- graph_tuples_as_of_in and sorts. api's
 -- TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex holds the in read of
--- a node of every kind the graph resolves to a scan of this index and fails then. A read that
--- names none of the arms' tests, as graphstore's CurrentIn and AsOfIn read every kind into one
--- node and name no from_kind, cannot prove it, and keeps graph_tuples_as_of_in, which tests
--- AsOfIn's cut in the index (graphstore's TestEveryCurrentStoreReadRunsThroughTheTupleIndexes).
+-- a node of every kind the graph resolves to a scan of this index, under each plan-cache mode, and
+-- fails then. A read that names none of the arms' tests, as graphstore's CurrentIn and AsOfIn read
+-- every kind into one node and name no from_kind, cannot prove it, and keeps
+-- graph_tuples_as_of_in, which tests AsOfIn's cut in the index (graphstore's
+-- TestEveryCurrentStoreReadRunsThroughTheTupleIndexes).
 --
 -- `to_kind in (...)` names every kind of node the graph resolves (refs' nodeKinds: the kinds of
 -- its registry that carry a loader), sorted. It stands in place of the arms' `to_kind <> 'value'`,
@@ -72,6 +73,20 @@
 -- no ordinary read or write waits on, at the cost of two passes over the table and a wait for the
 -- transactions already open. A failed build leaves an INVALID index of this name on graph_tuples,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- It builds at boot, before the process listens, as 20261215080457 and its four siblings do:
+-- openDatabase (cmd/dispatch/startup_database.go) runs every migration before the server starts,
+-- inside the app's startup allowance of 30 minutes, and the runner sets no statement timeout for a
+-- concurrent build (store/README.md). graph_tuples held 70,783,377 rows on 2026-12-18, and no
+-- build of this predicate was timed at production's size. To keep that work off the boot, an
+-- operator builds the index before the deploy, running this file's
+-- `create index concurrently if not exists graph_tuples_current_in …` statement by hand, outside a
+-- transaction, against the production database, and then checks that
+-- `select indisvalid from pg_index where indexrelid = 'graph_tuples_current_in'::regclass` answers
+-- true; the `if not exists` then finds a valid index of its name on graph_tuples, builds nothing,
+-- and records its version. A hand build that fails or is stopped leaves the index INVALID, which
+-- the runner would drop and build again at boot, so the operator drops it with the .down.sql's
+-- statement, which drops it `concurrently`, and runs the build again before the deploy.
 create index concurrently if not exists graph_tuples_current_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)
     include (at, legacy_source_seq, asserted)
     where to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'constraint',
