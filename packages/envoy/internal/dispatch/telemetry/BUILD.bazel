@@ -131,7 +131,7 @@ go_test_part(
 
 # The reader's rules (reader/redpanda-connect.yaml): a store for the shipped configuration's cases,
 # one for each rule's control without it, and one for each of the examples' notification cases, one
-# after another (2 min 16 s in all in Job rr4-rules-9dzgr), with the same images as
+# after another, each stopped before the next starts, with the same images as
 # telemetry_containers_test, in a part of their own so neither part's run waits on the other's.
 # keep
 go_test_part(

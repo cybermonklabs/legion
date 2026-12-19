@@ -465,7 +465,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
-			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
+			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+CopiesOf(message))
 			if copies < 2 && time.Now().After(deadline) {
 				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
@@ -498,7 +498,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		}
 	}
 	for _, message := range held {
-		row := strings.Split(s.Query(t, Admin, "SELECT count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE "+copiesOf(message)), "\t")
+		row := strings.Split(s.Query(t, Admin, "SELECT count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE "+CopiesOf(message)), "\t")
 		if len(row) != 3 {
 			t.Fatalf("%s: read the copies of the message on %s: %q", name, message.Subject, row)
 		}
@@ -507,7 +507,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	s.insertTimes(t, views, name, began, held)
 	for _, message := range sent.Messages {
 		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
+			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+CopiesOf(message)); copies != 0 {
 				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
@@ -824,7 +824,7 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 			copies := uint64(0)
 			for _, message := range held {
 				if durableOf(s, message.Subject) == d {
-					copies += uint64(s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)))
+					copies += uint64(s.count(t, "SELECT count() FROM events.bus WHERE "+CopiesOf(message)))
 				}
 			}
 			if copies < after-before[d] {
@@ -884,9 +884,9 @@ func onSubject(messages []Message, subject string) int {
 	return n
 }
 
-// copiesOf is the condition on events.bus of message's copies: the rows of its subject whose body
+// CopiesOf is the condition on events.bus of message's copies: the rows of its subject whose body
 // is its bytes.
-func copiesOf(message Message) string {
+func CopiesOf(message Message) string {
 	return "subject = " + quote(message.Subject) + " AND hex(MD5(body)) = '" + bodyHash(message.Data) + "'"
 }
 

@@ -354,11 +354,7 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 	}
 	sent := Sent{Duplicate: len(messages) > 0}
 	for _, message := range messages {
-		msg := &nats.Msg{Subject: message.Subject, Data: message.Data}
-		if id := testnatsstream.ProducerMsgID(message.Subject, message.Data); id != "" {
-			msg.Header = nats.Header{nats.MsgIdHdr: []string{id}}
-		}
-		ack, err := s.JS.PublishMsg(msg)
+		ack, err := s.JS.Publish(message.Subject, message.Data, nats.MsgId(testnatsstream.ProducerMsgID(message.Subject, message.Data)))
 		if err != nil {
 			t.Fatalf("%s: publish on %s: %v", p.Path, message.Subject, err)
 		}

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -390,8 +391,7 @@ var readerVariables = []string{
 }
 
 // readerRules are the processors each input runs after its tag and its read of the message
-// (read_lane_message), in order: the rules of INFRA-3663's lane plan v32, W1-D D5 on the CI lane
-// and W1-A6's row R7 on the notification lanes, and on the CI lane the kinds the store does not
+// (read_lane_message), in order: the input rules, and on the CI lane the kinds the store does not
 // keep (TestTheReaderTakesOnlyGenuineLaneMessages runs each rule and its control).
 var readerRules = map[string][]string{
 	"ENVOY_NOTIFICATIONS": {"notifications_refuse_direct_get", "notifications_refuse_non_envelope", "notifications_refuse_off_topic",
@@ -405,8 +405,9 @@ var readerRules = map[string][]string{
 // inserts one batch at a time into events.bus_in's three columns, each insert bounded above the
 // 2.5 s a test holds it; it reads exactly the environment variables the deployment sets; and its
 // rules hold Legion's own definitions as Legion writes them: contracts.MintedDedupeKeyPattern, as
-// a Bloblang string quotes it, and the CI lane's and GitHub's lanes' prefixes, so a change of one
-// there fails here before the reader drops the messages it names.
+// a Bloblang string quotes it, the CI lane's and GitHub's lanes' prefixes, and every member of the
+// envelope (contracts.Envelope's JSON names), so a change of one there fails here before the
+// reader drops the messages it names or takes a member it does not check.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 	t.Parallel()
 	var file readerFile
@@ -435,6 +436,16 @@ func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 		`"` + contracts.GithubTopicPrefix + `"`} {
 		if !strings.Contains(string(ReaderConfig), definition) {
 			t.Errorf("the reader's configuration does not hold %s, Legion's definition its rules name", definition)
+		}
+	}
+	envelope := reflect.TypeFor[contracts.Envelope]()
+	for i := range envelope.NumField() {
+		member, _, _ := strings.Cut(envelope.Field(i).Tag.Get("json"), ",")
+		if member == "" || member == "-" {
+			continue
+		}
+		if !regexp.MustCompile(`"` + member + `"|\$env\.` + member + `\b`).Match(ReaderConfig) {
+			t.Errorf("read_lane_message does not check the envelope's member %s", member)
 		}
 	}
 	if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {

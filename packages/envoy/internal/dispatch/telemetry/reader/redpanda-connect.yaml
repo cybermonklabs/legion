@@ -21,8 +21,7 @@
 # each try (line 139); the other input reads on, and the stream is read with no restart once the
 # durable appears.
 #
-# Each input applies a message only if its publisher put it there (INFRA-3663's lane plan v32: W1-D
-# D5 for the CI lane, W1-A6 census row R7 for the notification lanes). Any user that may send a
+# Each input applies a message only if its publisher put it there. Any user that may send a
 # JetStream API request names its reply subject, and the server publishes its answer there, where
 # the stream that captures the subject stores it: a direct get answers with bytes of the
 # requester's choosing, with the four direct-get headers or, asked for {"no_hdr":true}, with no
@@ -38,25 +37,25 @@
 #                      by each field's JSON type) naming its topic; CI: a topic under
 #                      notifications.ci. and a source_event_id;
 #   msg_id             a message whose Nats-Msg-Id is not its publisher's, or that id's republish
-#                      <id>.republish.<stream sequence> (laneaccept.RepublishOf's grammar): CI, the
-#                      envelope's source_event_id (bus.Client.PublishCI); notifications, the
-#                      envelope's laneaccept.MsgID, bus.envelopeMsgID's: its dedupe key where that
-#                      names its event (contracts.DedupeKeyNamesTheUpstreamEvent), else its event
-#                      id, then ":" and its topic;
+#                      <id>.republish.<stream sequence>, the listener's republish form: CI, the
+#                      envelope's source_event_id (bus.Client.PublishCI); notifications,
+#                      bus.envelopeMsgID's: its dedupe key where that names its event
+#                      (contracts.DedupeKeyNamesTheUpstreamEvent), else its event id, then ":" and
+#                      its topic;
 #   duplicate          a message whose publisher's id this reader applied before from another stream
 #                      message (drop_applied): a stored copy of a message it already holds;
 #   replay             CI: a repair of reason replay, Dispatch's copy of a delivery the store holds,
-#                      which events.ci_jobs_mv would count twice (D5, v18).
-# The notification input judges Dispatch's lane, GitHub's lane and the Legion state lane alone
-# (laneaccept.Covers): every other subject it reads has publishers that store copies away from their
-# topic, and the store takes them as they come. Each drop is acknowledged and counted on /metrics as
+#                      which events.ci_jobs_mv would count twice.
+# The notification input judges Dispatch's lane, GitHub's lane and the Legion state lane alone:
+# every other subject it reads has publishers that store copies away from their topic, and the
+# store takes them as they come. Each drop is acknowledged and counted on /metrics as
 # legion_reader_dropped_total{stream, reason}. A message the rules leave is inserted.
 #
-# The CI input also drops, uncounted, the kinds INFRA-3663 puts on the CI lane for Dispatch's CI
-# record and the store does not keep: every check_run, check_suite and status delivery, by the last
-# token of its subject (notifications.ci.<owner>.<repo>.<kind>); and every repair of one of those
-# kinds, which Dispatch publishes on notifications.ci.<owner>.<repo>.repair with the kind it repairs
-# in its payload's "kind", never on the repaired kind's subject.
+# The CI input also drops, uncounted, the kinds the CI lane carries for Dispatch's CI record and the
+# store does not keep: every check_run, check_suite and status delivery, by the last token of its
+# subject (notifications.ci.<owner>.<repo>.<kind>); and every repair of one of those kinds, which
+# Dispatch publishes on notifications.ci.<owner>.<repo>.repair with the kind it repairs in its
+# payload's "kind", never on the repaired kind's subject.
 #
 # A message a processor deletes is acknowledged at once (benthos v4.86.0
 # internal/pipeline/processor.go: a transaction whose processors answer no message is acknowledged),
@@ -176,18 +175,17 @@ processor_resources:
   #   - the envelope is listenerwire.Envelope as encoding/json decodes it: a JSON object whose
   #     members are each of their field's JSON type (a string, an integer, a map of strings, the
   #     sender object, expects_reply's false, "optional", "required" or "none"), or null, with a
-  #     topic that is not empty (laneaccept.Notification); it does not take a member under another
-  #     case of its name, as encoding/json would. The other rules read each member they need as
-  #     encoding/json fills it whatever the rest holds, "" where it is no string, so each rule judges
-  #     one thing;
+  #     topic that is not empty; it does not take a member under another case of its name, as
+  #     encoding/json would. The other rules read each member they need as encoding/json fills it
+  #     whatever the rest holds, "" where it is no string, so each rule judges one thing;
   #   - the republish id is <id>.republish.<n>, n a decimal of no leading zero from 1 to 2^64-1, its
-  #     last ".republish." the one taken (laneaccept.RepublishOf);
-  #   - the notification lanes judged are laneaccept.Covers': notifications.dispatch.>,
-  #     notifications.github.> and notifications.legion.<token>.state, the token one subject token;
-  #   - a notification's id is laneaccept.MsgID, bus.envelopeMsgID's: the dedupe key where the source
-  #     is dispatch, where it matches contracts.MintedDedupeKeyPattern, or where it is the source and
-  #     the source event id joined by "." for a github or slack source, else the event id, and no id
-  #     where that is blank; then ":" and the topic.
+  #     last ".republish." the one taken;
+  #   - the notification lanes judged are notifications.dispatch.>, notifications.github.> and
+  #     notifications.legion.<token>.state, the token one subject token;
+  #   - a notification's id is bus.envelopeMsgID's: the dedupe key where the source is dispatch,
+  #     where it matches contracts.MintedDedupeKeyPattern, or where it is the source and the source
+  #     event id joined by "." for a github or slack source, else the event id, and no id where that
+  #     is blank; then ":" and the topic.
   - label: read_lane_message
     mapping: |
       let subject = @nats_subject
@@ -223,7 +221,7 @@ processor_resources:
       meta legion_ci_id = $ci_id
       meta legion_ci_id_ok = $ci_id != "" && ($header == $ci_id || $republish_of == $ci_id)
 
-  # drop_applied is rule (5): a message whose publisher's id (legion_applied_key) the reader applied
+  # drop_applied: a message whose publisher's id (legion_applied_key) the reader applied
   # from another stream message is a copy of one it holds, and is dropped as duplicate. The first
   # stream message to bring a key leaves its stream sequence in applied under the key; the stream
   # delivering that same message again, after an insert that failed or went unacknowledged, finds

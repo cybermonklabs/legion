@@ -18,7 +18,7 @@ It inserts one batch at a time, of at most 100 messages or 100 ms of them, and a
 An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
 A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
 
-Each input stores a lane message only where its publisher put it there (INFRA-3663's lane plan v32: W1-D D5 on `clickhouse-ci`, W1-A6's census row R7 on `clickhouse-notifications`).
+Each input stores a lane message only where its publisher put it there.
 Any user that may send a JetStream API request names its reply subject, and the stream that captures that subject stores the server's answer: a direct get answers with bytes of the requester's choosing, with the four direct-get headers or, asked for `{"no_hdr":true}`, with no header at all, and a pull request copies a stored message, its subject and headers kept, onto the reply.
 So each input drops, acknowledges at once and counts on `/metrics` as `legion_reader_dropped_total{stream, reason}` a message that breaks one of these rules, in this order (the counter's `reason` in brackets):
 
@@ -26,13 +26,13 @@ So each input drops, acknowledges at once and counts on `/metrics` as `legion_re
 - `clickhouse-ci`: it is stored under `notifications.ci.>` (`subject`; the durable's filter delivers no other subject);
 - its body decodes as the listener's envelope, each member of its field's JSON type, with a topic; on `clickhouse-ci`, a topic under `notifications.ci.` and a `source_event_id` (`not_an_envelope`);
 - `clickhouse-notifications`: it is stored under its envelope's topic (`subject`). Dispatch's outbox publishes an issue event on its legacy subject and on its project's form, `notifications.dispatch.issue.<project>.<key>.<type>`, each copy's topic its own subject, so each copy passes;
-- its `Nats-Msg-Id` is its publisher's, or that id's republish `<id>.republish.<stream sequence>`: on `clickhouse-ci` the envelope's `source_event_id`; on `clickhouse-notifications` the envelope's `laneaccept.MsgID`, which is `bus.envelopeMsgID`'s: the dedupe key where it names its event, else the event id, then `:` and the topic (`msg_id`);
+- its `Nats-Msg-Id` is its publisher's, or that id's republish `<id>.republish.<stream sequence>`: on `clickhouse-ci` the envelope's `source_event_id`; on `clickhouse-notifications` `bus.envelopeMsgID`'s id for the envelope: the dedupe key where it names its event, else the event id, then `:` and the topic (`msg_id`);
 - the reader has not applied that publisher's id from another stream message (`duplicate`): a copy of a message it holds. The stream delivering the same message again, after an insert that failed or went unacknowledged, is inserted again. The reader keeps the ids in memory, the newest 100,000 at most, each for at most 72 hours, so a copy of a message applied before its last start, or past that, is stored again; `events.bus` keeps every row it is given, and each typed table keeps one row of the event under its owner's id;
 - `clickhouse-ci`: it is no repair of reason `replay`, Dispatch's copy of a delivery the store holds, which `events.ci_jobs_mv` would count twice (`replay`).
 
 On `clickhouse-notifications` the rules judge Dispatch's lane, GitHub's lane and the Legion state lane (`notifications.legion.<token>.state`) alone: the other subjects it reads have publishers that store copies away from their topic, and it stores them as they come.
 
-On `clickhouse-ci` the reader also drops, uncounted, the kinds INFRA-3663 puts on the CI lane for Dispatch's CI record and the store keeps none of:
+On `clickhouse-ci` the reader also drops, uncounted, the kinds the CI lane carries for Dispatch's CI record and the store keeps none of:
 
 - every `check_run`, `check_suite` and `status` delivery, by the last token of its subject, `notifications.ci.<owner>.<repo>.<kind>`;
 - every repair whose payload names one of those three kinds as its `kind`. Dispatch publishes every repair on `notifications.ci.<owner>.<repo>.repair`, never on the repaired kind's subject.
