@@ -31,6 +31,11 @@ func boundStatements(body string, count int) string {
 	return document.String()
 }
 
+// boundBrokenStatements is how many boundBroken statements make a document of boundDocumentBytes.
+func boundBrokenStatements() int {
+	return (boundDocumentBytes - len("# Bound\n")) / len(boundStatements(boundBroken, 1))
+}
+
 // heapAllocated is the bytes that the process has allocated on the heap since it started.
 func heapAllocated() uint64 {
 	sample := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}

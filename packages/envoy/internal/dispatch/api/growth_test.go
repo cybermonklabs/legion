@@ -46,6 +46,8 @@ func roomForOneAnswer() string {
 // test makes only the two that show writes adding up: the first still fits beside the text before
 // it, and the second, no bigger, passes the bound only with the first. Each insert costs time in the
 // size of the whole document, and making the earlier ones one at a time took most of a minute.
+// The seven kinds of growth run beside each other: each has a server and a database of its own
+// (newTestHandler), and what they share is the table's rows, which none of them writes.
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
