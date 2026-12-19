@@ -5,16 +5,6 @@ import (
 	"slices"
 )
 
-// referenceAlignment is the upload's alignment worked out the slow way, so alignUpload can be held
-// to the same rules: every equality is a deep read of two subtrees, every count compares a block
-// with every block, and every subsequence comes from an O(n·m) table, with the tie rules
-// alignUpload states. live is the live document as the upload writes it (StripAnchorMarks), next
-// the upload as parsed before any id is given (parseUnstamped), and written the id the upload's
-// markdown names for each block, by path (writtenBlockIDs).
-func referenceAlignment(live, next *Node, written map[string]string) map[*Node]alignedPair {
-	return newAlignRef(live, next, written).align()
-}
-
 // referenceKeysEqual reports whether a and b, two nodes of live or next, hold one content class:
 // one type, text, attributes but for a block's id and a typed block's server state
 // (unchangedContentAttrs), marks with their attributes, children of one class each in order, and
@@ -25,9 +15,12 @@ func referenceKeysEqual(live, next *Node, written map[string]string, a, b *Node)
 	return newAlignRef(live, next, written).sameClass(a, b)
 }
 
-// alignRef is one run of referenceAlignment over two trees. Beside the pairs it records the
-// anchors, gaps and sub-gaps it cut, which the generated test reads back to hold the code's pairs
-// to the places they must keep.
+// alignRef is the upload's alignment worked out the slow way, so alignUpload can be held to the
+// same rules: every equality is a deep read of two subtrees, every count compares a block with
+// every block, and every subsequence comes from an O(n·m) table, with the tie rules alignUpload
+// states. One alignRef is one run over two trees (newAlignRef, then align). Beside the pairs it
+// records the anchors, gaps and sub-gaps it cut, which the generated test reads back to hold the
+// code's pairs to the places they must keep.
 type alignRef struct {
 	liveRoot, nextRoot     *Node
 	written                map[string]string
@@ -74,6 +67,9 @@ type alignRefRun struct {
 // alignRefPlace is a pair of blocks by their indexes in two runs.
 type alignRefPlace struct{ next, live int }
 
+// newAlignRef readies a run over live, the live document as the upload writes it
+// (StripAnchorMarks), next, the upload as parsed before any id is given (parseUnstamped), and
+// written, the id the upload's markdown names for each block, by path (writtenBlockIDs).
 func newAlignRef(live, next *Node, written map[string]string) *alignRef {
 	r := &alignRef{
 		liveRoot: live, nextRoot: next, written: written,

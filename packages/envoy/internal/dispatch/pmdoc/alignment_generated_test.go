@@ -17,7 +17,7 @@ const alignGenSeeds = 3_000
 // The upload's alignment (alignUpload) on drawn documents: each live document is drawn as
 // markdown, written as a room holds it (writeLiveDocument) with the marks and attributes no
 // markdown writes, rendered, edited, and uploaded over itself. The code's pairs must be the
-// reference's (referenceAlignment), and the parse that carries ids over them (ParseForWrite) and
+// reference's (alignRef), and the parse that carries ids over them (ParseForWrite) and
 // the stand-ins (StandInBlocks) must hold the alignment's invariants.
 func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 	t.Parallel()
@@ -496,7 +496,7 @@ func alignGenMove(from alignGenSpot, parent *Node, at int) *Node {
 func (g *alignGen) moveWithin(tree *Node) (string, bool) {
 	var spots []alignGenSpot
 	for _, spot := range alignGenSpots(tree) {
-		if parent := spot.parent; len(parent.Children) > 1 && parent.Type != "ask" && !(alignGenFirstStays(parent) && spot.at == 0) {
+		if parent := spot.parent; len(parent.Children) > 1 && parent.Type != "ask" && (!alignGenFirstStays(parent) || spot.at != 0) {
 			spots = append(spots, spot)
 		}
 	}
@@ -1274,7 +1274,7 @@ func alignGenOrder(ref *alignRef, pairs map[*Node]alignedPair) string {
 			continue
 		}
 		liveParent, nextParent := ref.parent[held], ref.parent[paired.next]
-		if parentPair, ok := pairs[liveParent]; !(liveParent == ref.liveRoot && nextParent == ref.nextRoot) && (!ok || parentPair.next != nextParent) {
+		if parentPair, ok := pairs[liveParent]; (liveParent != ref.liveRoot || nextParent != ref.nextRoot) && (!ok || parentPair.next != nextParent) {
 			return fmt.Sprintf("live %s pairs with uploaded %s, whose parents do not pair", ref.path[held], ref.path[paired.next])
 		}
 		if anchorsBefore(held, true) != anchorsBefore(paired.next, false) {
