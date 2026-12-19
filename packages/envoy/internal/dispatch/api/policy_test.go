@@ -53,6 +53,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"columns":             "which kind of declaration mounted the route",
 		"ref":                 "the declaration's reference",
 		"handlerKey":          "the declaration's handler key, which binds its handler",
+		"DecisionBlockExempt": "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[apiRoute]()) {
@@ -110,6 +111,24 @@ func routeFieldsOf(route reflect.Type) []string {
 		fields = append(fields, field.Name)
 	}
 	return fields
+}
+
+// TestAModuleDefaultSetsNoFactOnlyADeclarationStates: a module's default policy that decides who
+// its routes admit, or whether register keys them, is refused naming the module and the field,
+// one refusal for each such field; a default that sets only facts a default may fill is not.
+func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
+	t.Parallel()
+	refused := defaultRefusals("scratch", Policy{Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1})
+	want := []string{
+		"module scratch: its default policy sets Auth, which only a route's own declaration states",
+		"module scratch: its default policy sets NoRequestKey, which only a route's own declaration states",
+	}
+	if !slices.Equal(refused, want) {
+		t.Errorf("a default setting Auth, NoRequestKey, VariesOnAsks and Freshness is refused %q, want %q", refused, want)
+	}
+	if refused := defaultRefusals("scratch", Policy{VariesOnAsks: true, Freshness: 1}); len(refused) != 0 {
+		t.Errorf("a default setting only VariesOnAsks and Freshness is refused %q, want nothing refused", refused)
+	}
 }
 
 // TestTheStatusChangeAndAnswersLatencyComeFromPolicy: the chain adds the status-change refusal

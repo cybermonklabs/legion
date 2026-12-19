@@ -112,11 +112,11 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 // operationOnlyFields are the fields of a Policy that only a route's own declaration states: no
-// module default may set one, since each decides who a route admits, and the approve-only
-// admission comes from the approve list alone.
+// module default may set one, since each decides who a route admits or, NoRequestKey, whether
+// register keys it, and the approve-only admission comes from the approve list alone.
 var operationOnlyFields = []string{
 	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
-	"ApproveOnly", "ApproveState", "ApproveApprovalAsks",
+	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 }
 
 // defaultRefusals names each field of a module's default Policy that only a route's own
