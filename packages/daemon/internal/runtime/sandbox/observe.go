@@ -567,15 +567,33 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 // repository cache it fills the pod's clone from (fillWaitOf).
 type fillWait struct {
 	// waiting is whether the attempt can only be waiting for the cache still: the cache's pod has
-	// not been ready at any moment since before the attempt began. workspace-init asks the cache
-	// every workspace.CachePoll and goes on at its first ready answer, so an attempt that began
-	// while the cache was ready, or that saw it ready since, may be past it.
+	// not been ready at any moment since before the attempt began, or, for an attempt the kubelet
+	// restarted, since before the pod's first began. workspace-init asks the cache every
+	// workspace.CachePoll and goes on at its first ready answer, so an attempt that began while the
+	// cache was ready, or that saw it ready since, may be past it, and a restarted one may hold the
+	// clone an earlier attempt filled.
 	waiting bool
 	// state is the cache's state from its pod (cachePodState), and since the moment from which
 	// that pod has not been ready: its Ready condition's last change, or its creation where the
-	// kubelet has written no Ready condition yet.
+	// kubelet has written no Ready condition yet or wrote it False at its first status of the pod
+	// and has not changed it since (readyBornFalse).
 	state string
 	since time.Time
+}
+
+// readyBornWithin is how close to a pod's StartTime its Ready condition's last change must be for
+// that condition to be the one the kubelet wrote at its first status of the pod (readyBornFalse):
+// both moments come from the one call that writes that status, a second apart at most.
+const readyBornWithin = 2 * time.Second
+
+// readyBornFalse is whether pod's Ready condition, ready, is False as the kubelet wrote it at its
+// first status of the pod, so the pod has never been ready: the kubelet stamps the condition's
+// transition and the pod's StartTime at that status, and keeps the transition while the condition
+// does not change. A pod that was ready and then was not changed the condition long after it
+// started, its first fill taking minutes at the least.
+func readyBornFalse(pod *corev1.Pod, ready *corev1.PodCondition) bool {
+	return ready.Status != corev1.ConditionTrue && pod.Status.StartTime != nil &&
+		!ready.LastTransitionTime.After(pod.Status.StartTime.Add(readyBornWithin))
 }
 
 // fillWaitOf reads fillWait for pod from the stores alone: its workspace-init's status, the
@@ -591,6 +609,16 @@ func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
 		return fillWait{}
 	}
 	began := status.State.Running.StartedAt.Time
+	if status.RestartCount > 0 {
+		// A workspace-init the kubelet restarted keeps the clone an earlier attempt renamed into
+		// place and uses it without the cache (initRestartGrace, workspace's ensureRepoClone), so
+		// the cache must not have been ready since the pod's first attempt, which began no earlier
+		// than the pod's StartTime; a pod that shows none is no wait.
+		if pod.Status.StartTime == nil {
+			return fillWait{}
+		}
+		began = pod.Status.StartTime.Time
+	}
 	name := CacheSandboxName(r.project, repo)
 	u, err := r.storedObject(name)
 	if err != nil || u == nil || u.GetLabels()[labelCache] == "" {
@@ -608,7 +636,7 @@ func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
 		if ready.Status == corev1.ConditionTrue {
 			return fillWait{}
 		}
-		if !ready.LastTransitionTime.IsZero() {
+		if !ready.LastTransitionTime.IsZero() && !readyBornFalse(cache, ready) {
 			since = ready.LastTransitionTime.Time
 		}
 	}

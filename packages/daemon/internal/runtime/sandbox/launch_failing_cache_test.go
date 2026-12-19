@@ -10,7 +10,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -170,10 +172,12 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	}
 }
 
-// readyCacheSince is the cache's pod ready since at: it passed its readiness probe then.
+// readyCacheSince is the cache's pod ready since at: it passed its readiness probe then, a minute
+// after its node started it.
 func readyCacheSince(at time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
-		p.Status.Phase = corev1.PodRunning
+		started := metav1.NewTime(at.Add(-time.Minute))
+		p.Status.Phase, p.Status.StartTime = corev1.PodRunning, &started
 		p.Status.PodIP = "10.0.0.5"
 		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: cacheContainer, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}
@@ -218,6 +222,97 @@ func TestALaunchKeepsWaitingOnAFillWhoseCacheWasReadyDuringItsAttempt(t *testing
 	select {
 	case err := <-result:
 		t.Fatalf("the launch ended on a pod whose cache was ready while its fill's attempt ran: %v", err)
+	case <-time.After(g.opts.BootTimeout + time.Second):
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.launcher(spec.Claim)
+	if err := testwait.Receive(t, "the launch", result); err != nil {
+		t.Fatalf("Spawn = %v, want the role started once its launcher connected", err)
+	}
+}
+
+// The kubelet writes a pod's first Ready condition, False, at its first status of the pod, with
+// the pod's StartTime, so a cache pod made before the fill's attempt began but first reached by its
+// node a moment after reads not ready only since then, though it has never been ready. A Ready
+// condition born False with the pod's start has never been True, so the wait reads the cache as
+// not ready since the pod's creation, and a crash-looping cache whose node came late still ends
+// the wait at the boot timeout.
+func TestALaunchGivesUpOnANeverReadyCacheWhoseNodeReachedItAfterTheAttemptBegan(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	spec := workerSpec(t)
+	cache := CacheSandboxName(testProject, spec.Repository)
+	began := *g.now.Load()
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	g.pendingPod(SandboxName(spec.Claim), initializingFrom(began))
+	cacheStored(g, spec.Repository)
+	reached := metav1.NewTime(began.Add(time.Second))
+	g.update(g.pod(cache), func(p *corev1.Pod) {
+		p.Status.Phase, p.Status.StartTime = corev1.PodRunning, &reached
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady", LastTransitionTime: reached}}
+		crashLooping(p)
+	})
+	g.eventually("the store to hold the repository cache failing", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.State == cacheFailing
+	})
+
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "; the wait gave the pod no more time once that cache "+cacheSeenFailing) {
+			t.Fatalf("Spawn = %v, want the launcher wait's timeout on a cache seen failing", err)
+		}
+	case <-time.After(3*g.opts.BootTimeout + 5*time.Second):
+		t.Fatal("the launch still waits on a pod whose never-ready cache crash-loops, its node having reached it after the attempt began")
+	}
+}
+
+// A workspace-init the kubelet restarted (initRestartGrace) keeps the clone an earlier attempt
+// renamed into place, and uses it without asking the cache (workspace's ensureRepoClone), so a
+// restarted attempt is read against the pod's first one: here the cache was ready while the first
+// attempt ran and was evicted before the second began, and the launch keeps waiting on the second,
+// as it does on a first attempt the cache was ready during.
+func TestALaunchKeepsWaitingOnARestartedFillWhoseEarlierAttemptTheCacheServed(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	spec := workerSpec(t)
+	cache := CacheSandboxName(testProject, spec.Repository)
+	began := *g.now.Load()
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	name := SandboxName(spec.Claim)
+	g.pendingPod(name, func(p *corev1.Pod) {
+		initializingFrom(began.Add(2 * time.Second))(p)
+		start := metav1.NewTime(began)
+		p.Status.StartTime = &start
+		status := &p.Status.InitContainerStatuses[0]
+		status.RestartCount = 1
+		status.LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 1, Reason: "Error", StartedAt: metav1.NewTime(began), FinishedAt: metav1.NewTime(began.Add(2 * time.Second)),
+		}}
+	})
+	cacheStored(g, spec.Repository)
+	g.update(g.pod(cache), readyCacheSince(began))
+	g.eventually("the store to hold the repository cache ready", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.State == cacheReady
+	})
+	g.update(g.pod(cache), func(p *corev1.Pod) {
+		p.Status.Phase, p.Status.Reason, p.Status.Message = corev1.PodFailed, "Evicted", "The node was low on resource: ephemeral-storage."
+		p.Status.ContainerStatuses[0].Ready = false
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(began.Add(time.Second))}}
+	})
+	g.eventually("the store to hold the repository cache evicted", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.State == cacheFailing
+	})
+
+	select {
+	case err := <-result:
+		t.Fatalf("the launch ended on a restarted fill whose earlier attempt the cache served: %v", err)
 	case <-time.After(g.opts.BootTimeout + time.Second):
 	}
 	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
@@ -372,6 +467,72 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		t.Fatalf("claim after the stop = %s, want retired", got.State)
 	}
 	testwait.Receive(t, "the resume", resumed)
+}
+
+// A stop cancels the start in flight only where it can act once it holds the machine's lock, since
+// a start it cut and then refused would leave the claim launching with no process until the next
+// boot. So these stops cancel nothing, and the launch runs on and starts the role: a stop of a
+// tree's root, which only the tree's close ends; the controller's stop of a claim the operator's
+// suspension holds; a stop nobody asked (Asked false), which is the daemon's own; and a stop whose
+// source is neither the operator nor the controller.
+func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		spec func(*testing.T) runtime.SpawnSpec
+		held bool
+		stop func(claim.Token) supervise.RequestStop
+	}{
+		{name: "a tree's root", spec: rootSpec, stop: func(c claim.Token) supervise.RequestStop {
+			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByOperator, Asked: true}
+		}},
+		{name: "the controller's stop under the operator's hold", spec: workerSpec, held: true, stop: func(c claim.Token) supervise.RequestStop {
+			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByController, Asked: true}
+		}},
+		{name: "a stop nobody asked", spec: workerSpec, stop: func(c claim.Token) supervise.RequestStop {
+			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByOperator}
+		}},
+		{name: "a stop of the daemon's own", spec: workerSpec, stop: func(c claim.Token) supervise.RequestStop {
+			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByDaemon, Asked: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withTestBootTimeout())
+			g.autoStart.Store(false)
+			spec := tc.spec(t)
+			restored := supervise.Claim{
+				Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+			}
+			if tc.held {
+				restored.SuspensionHeld, restored.SuspensionHeldBy = true, supervise.SuspendedByOperator
+			}
+			machine, _, _ := loggedSandboxMachine(t, g, spec, restored, io.Discard)
+			launched := make(chan error, 1)
+			go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+			name := SandboxName(spec.Claim)
+			g.pendingPod(name, initializing)
+			select {
+			case err := <-launched:
+				t.Fatalf("the launch ended while its pod still provisioned: %v", err)
+			case <-time.After(g.opts.BootTimeout + time.Second):
+			}
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- machine.Handle(g.ctx, tc.stop(spec.Claim)) }()
+			select {
+			case err := <-launched:
+				t.Fatalf("the stop cut the launch short: %v", err)
+			case <-time.After(2 * time.Second):
+			}
+			g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+			g.launcher(spec.Claim)
+			if err := testwait.Receive(t, "the launch", launched); err != nil {
+				t.Fatalf("the launch = %v, want the role started in the pod the stop left alone", err)
+			}
+			testwait.Receive(t, "the stop", stopped)
+		})
+	}
 }
 
 // A launch that finds its issue's pod still before its launchers (beforeLaunchers: in

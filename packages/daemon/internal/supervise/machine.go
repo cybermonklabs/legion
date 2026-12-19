@@ -3285,6 +3285,23 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 	}
 }
 
+// askedByHolder is whether ev is a request the operator or the controller asked
+// (SuspendSource.Holds): a stop, a suspension, a resume or a retry of theirs, each answered to a
+// caller waiting on it.
+func askedByHolder(ev Event) bool {
+	switch r := ev.(type) {
+	case RequestStop:
+		return r.By.Holds()
+	case RequestSuspend:
+		return r.By.Holds()
+	case RequestResume:
+		return r.By.Holds()
+	case RequestAskedRetry:
+		return r.By.Holds()
+	}
+	return false
+}
+
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
 // still held, whatever the decision returned. launched is the channel a HandleStart caller waits
 // on for the launch written, nil for every other caller; answered is the early answer of a
@@ -3334,11 +3351,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			}
 		}
 	}
-	// A request that finds the machine deciding another event waits for that decision, which can be
-	// a start that runs for minutes; the line says so, naming both, so a caller that gives up first
-	// can read what its request waited behind and that it acts once that decision ends.
+	// A request of the operator's or the controller's that finds the machine deciding another event
+	// waits for that decision, which can be a start that runs for minutes; the line says so, naming
+	// both, so a caller that gives up first can read what its request waited behind and that it acts
+	// once that decision ends. The agents' own requests and the daemon's events, which wait so in
+	// the ordinary run of a claim, log nothing.
 	if !m.mu.TryLock() {
-		if name, asked := requestName(ev); asked {
+		if name, asked := requestName(ev); asked && askedByHolder(ev) {
 			deciding := "an event"
 			if d := m.Deciding(); d != nil {
 				deciding = fmt.Sprintf("%T", d)

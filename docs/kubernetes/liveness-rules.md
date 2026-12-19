@@ -37,8 +37,9 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   (`cacheWontServe`, `internal/runtime/sandbox/relaunch.go`). That reading applies only to a pod
   whose disk is new, not a kept volume, which may hold an earlier pod's clone that
   `workspace-init` uses without the cache. It also applies only while the cache's pod has not been
-  ready at any moment since the running `workspace-init` attempt began, so that attempt can still
-  be doing nothing but asking the cache. The cache cannot serve once the wait has seen it
+  ready at any moment since the running `workspace-init` attempt began (for an attempt the kubelet
+  restarted, since the pod started, as a restart keeps a clone an earlier attempt filled), so that
+  attempt can still be doing nothing but asking the cache. The cache cannot serve once the wait has seen it
   `failing` (its pod failed, or its container waits on `CrashLoopBackOff` or another failure
   reason of the kubelet's), and stays so through the moments a crash-looping container runs, until
   the cache is ready. It also cannot serve once it has stayed `starting` (its pod not scheduled, or
@@ -53,9 +54,11 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   repository from that repository's cache. The two names of a configured rename count as one
   repository.
   An operator's or the controller's stop of a claim whose start is in flight cancels that start
-  before it waits for the claim's machine, as a suspension does. A request that does wait for a
-  decision in progress logs `supervise: this request waits for the decision the claim's machine is
-  making`, naming the request and the decision.
+  before it waits for the claim's machine, as a suspension does, unless the stop cannot act: the
+  claim is a tree's root, which only its tree's close ends, or the stop is the controller's and the
+  operator's suspension holds the claim. A stop, suspension, resume or
+  retry of theirs that does wait for a decision in progress logs `supervise: this request waits
+  for the decision the claim's machine is making`, naming the request and the decision.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
   only that issue's later lifecycle rows — its stops, suspensions and later starts
