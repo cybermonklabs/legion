@@ -68,7 +68,7 @@ func handFollowedMessage(t *testing.T, client *bus.Client, handler natsgo.MsgHan
 	if err != nil {
 		t.Fatalf("read stored message %d: %v", seq, err)
 	}
-	handler(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
+	handler(&natsgo.Msg{Subject: stored.Subject, Header: stored.Header, Data: stored.Data})
 }
 
 func registerFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID, process string, topics ...string) {

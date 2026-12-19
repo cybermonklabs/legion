@@ -428,6 +428,11 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 Every refusal of a project rule above has the body `listenerwire.EdgeRefusal`, whose comment in `listenerwire/listenerwire.go` names each reason and says how a client reads a refused registration's `refused` list.
 
+Every listener, the edge among them, takes a message on Dispatch's lane (`notifications.dispatch.*`), GitHub's lane (`notifications.github.*`) or a Legion daemon's state lane (`notifications.legion.<token>.state`) only as that lane's own publisher stored it (`laneaccept.Notification`): with no direct-get header, as an envelope stored under its own topic, under the message id that publisher puts on it or that id's republish.
+The session relay acknowledges any other copy without delivering it, and the durable's fan-out acknowledges it with no wake and no delivery exception; each is counted in `envoy_notification_dropped_total{reader,reason}` and logged at WARN with its subject, stream sequence and reason.
+`reason` is `direct_get_header`, `not_an_envelope`, `msg_id` or `subject`, and `reader` names the reader that refused it: `session_delivery` (the session relay) and `listener_fanout` (the durable's fan-out) on the listener's `/metrics`, and `dispatch_delivery`, `dispatch_job` and `dispatch_legion_state` (Dispatch's delivery, job and Legion state intakes) on Dispatch's.
+The Legion daemon counts its own refusals in its intake metrics.
+
 Every listener that checks broker tokens records the registering token's projects on the session's entry in `envoy_sessions` (`session.SessionEntry.Projects`).
 The edge's send and read rules read that record, and no answer of the API carries it.
 

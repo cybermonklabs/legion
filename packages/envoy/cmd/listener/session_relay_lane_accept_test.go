@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -53,38 +54,11 @@ func TestSessionDeliveryTakesOnlyGenuinePublishes(t *testing.T) {
 	forger := newLaneForger(t, rig)
 	var forged []laneForgery
 	for _, subject := range []string{github, dispatch} {
-		forged = append(forged, forger.directGet(t, subject, false), forger.directGet(t, subject, true))
+		forged = append(forged, forger.directGet(t, subject, false, ""), forger.directGet(t, subject, true, ""))
 	}
 
-	guid := id.New()
-	githubEvent := contracts.Envelope{
-		EventID:        id.New(),
-		Source:         "github",
-		SourceEventID:  guid,
-		Topic:          github,
-		DedupeKey:      "github." + guid,
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "octo-org/octo-repo#1 opened",
-		Payload:        `{"kind":"pr","action":"opened","repo":"octo-org/octo-repo"}`,
-		TraceID:        id.New(),
-	}
-	if err := rig.harness.client.PublishEachWithin(testwait.Context(t), githubEvent, nil); err != nil {
-		t.Fatalf("publish the GitHub event as the webhook listener does: %v", err)
-	}
-	dispatchEvent := contracts.Envelope{
-		EventID:        "dispatch-7001",
-		Source:         "dispatch",
-		SourceEventID:  "7001",
-		Topic:          dispatch,
-		DedupeKey:      "dispatch-7001",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "OCTO-1 comment.created",
-		Payload:        `{"type":"comment.created"}`,
-		TraceID:        "dispatch-7001",
-	}
-	if err := testwait.Receive(t, "the outbox publish of the Dispatch event", rig.harness.client.WindowUntil(nil).PublishAsync(dispatchEvent)); err != nil {
-		t.Fatalf("publish the Dispatch event as Dispatch's outbox does: %v", err)
-	}
+	githubEvent, _ := publishGitHubEvent(t, rig.harness.client, github)
+	dispatchEvent, _ := publishDispatchEvent(t, rig.harness.client, dispatch, 7001)
 	// The role message goes to the holder's agent subject as the role lane forwards it
 	// (roleForward), through the stored forward the lane and the publish route both make.
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -136,6 +110,176 @@ func TestSessionDeliveryTakesOnlyGenuinePublishes(t *testing.T) {
 	}
 }
 
+// laneUnreadableMode is a payload whose delivery mode no session can be shown to advertise: the
+// fan-out refuses it for a session on consumer delivery with a delivery_failed exception
+// (TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery).
+const laneUnreadableMode = `{"delivery":{"mode":"bogus"}}`
+
+// The durable's fan-out acts on a message of Dispatch's lane or GitHub's lane only as the lane's
+// own publisher stored it. A session that follows a topic of each lane was released, so a message
+// on either topic owes it a followed-topic wake, and a live session on consumer delivery follows
+// them too, so a message whose delivery mode cannot be read owes an exception. A direct get's
+// answer whose reply subject is the lane subject, stored with the direct get's headers or with
+// no_hdr with none, carries such a mode: the fan-out acknowledges each with no wake and no
+// exception, counts it under the reader listener_fanout and the reason, and logs it once at WARN.
+// The webhook listener's publish of a GitHub event and Dispatch's outbox publish of an issue event
+// still wake the released session.
+func TestListenerFanoutTakesOnlyGenuinePublishes(t *testing.T) {
+	t.Parallel()
+	// Unowned, so no relay runs: the durable bound below is the one path that reads the lanes.
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	const released, live = "ses_lane_released", "ses_lane_live"
+	github := contracts.GithubRepositoryPrefix("octo-org", "octo-repo") + ".pr.2.opened"
+	dispatch := contracts.LegacyDispatchIssueSubject("OCTO-2", "comment.created")
+	releaseFollowedSession(t, rig.sessionConsumerRig, released, github, dispatch)
+	rig.subscribe(t, consumerRegistration(live, "epoch-1", github, dispatch))
+	durable := "listener-lane-" + id.New()
+	bindLaneDurable(t, rig, durable, github, dispatch)
+	conn := rig.harness.client.Conn
+	wakes := subscribeWakes(t, conn)
+	exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
+
+	forger := newLaneForger(t, rig)
+	var forged []laneForgery
+	for _, subject := range []string{github, dispatch} {
+		for _, noHdr := range []bool{false, true} {
+			forgery := forger.directGet(t, subject, noHdr, laneUnreadableMode)
+			awaitFanoutFinished(t, rig, durable, forgery.seq)
+			forged = append(forged, forgery)
+		}
+	}
+	if heard := heardFollowedWakes(t, conn, wakes); len(heard) != 0 {
+		t.Errorf("the direct get's answers raised followed-topic wakes %+v, want none", heard)
+	}
+	for _, subject := range []string{github, dispatch} {
+		if raised := exceptionFramesThroughMarker(t, rig.harness.client, exceptions, subject); len(raised) != 0 {
+			t.Errorf("the direct get's answers on %s raised %d delivery exceptions, want none: %+v", subject, len(raised), raised)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	_, githubSeq := publishGitHubEvent(t, rig.harness.client, github)
+	awaitFanoutFinished(t, rig, durable, githubSeq)
+	_, dispatchSeq := publishDispatchEvent(t, rig.harness.client, dispatch, 7002)
+	awaitFanoutFinished(t, rig, durable, dispatchSeq)
+	var woken []string
+	heard := heardFollowedWakes(t, conn, wakes)
+	for _, wake := range heard {
+		if wake.Session == released {
+			woken = append(woken, wake.Topic)
+		}
+	}
+	slices.Sort(woken)
+	if want := []string{dispatch, github}; !slices.Equal(woken, want) || len(heard) != len(want) {
+		t.Fatalf("the genuine publishes raised followed-topic wakes %+v, want one for %s on each of %v", heard, released, want)
+	}
+
+	body := registryBody(t, rig.harness.metrics)
+	for _, reason := range []laneaccept.Reason{laneaccept.DirectGetHeader, laneaccept.MsgIDMismatch} {
+		series := `envoy_notification_dropped_total{reader="listener_fanout",reason="` + string(reason) + `"}`
+		if got := counterValue(t, body, series); got != 2 {
+			t.Errorf("%s = %d, want 2 (one GitHub-lane and one Dispatch-lane copy)", series, got)
+		}
+	}
+	const refusedLine = "listener durable refused a copy on a lane one publisher owns and acknowledged it with no wake and no exception"
+	for _, forgery := range forged {
+		lines := linesIn(rig.harness.logs.String(), refusedLine, map[string]any{
+			"level":      "WARN",
+			"subject":    forgery.subject,
+			"stream_seq": float64(forgery.seq),
+			"reason":     string(forgery.reason),
+		})
+		if len(lines) != 1 {
+			t.Errorf("the durable logged %d WARN lines %q for the copy on %s at sequence %d (%s), want 1", len(lines), refusedLine, forgery.subject, forgery.seq, forgery.reason)
+		}
+	}
+}
+
+// bindLaneDurable binds a durable of the test's own, filtered on subjects, to the listener's
+// durable handler as bindTestDurable does, on a connection of its own: the rig's client holds one
+// subscription, and this durable reads more than one lane. The handler's deliveries carry their
+// acknowledgement subjects, so it acknowledges and reads metadata as on the listener's own durable.
+func bindLaneDurable(t *testing.T, rig *relayRig, name string, subjects ...string) {
+	t.Helper()
+	conn := testnats.Connect(t, rig.url)
+	inbox := natsgo.NewInbox()
+	subscription, err := conn.Subscribe(inbox, jetStreamDeliveryHandler(rig.harness.config))
+	if err != nil {
+		t.Fatalf("subscribe the durable's deliver subject: %v", err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the durable's subscription: %v", err)
+	}
+	config := natsgo.ConsumerConfig{
+		Durable:        name,
+		DeliverSubject: inbox,
+		FilterSubjects: subjects,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		AckWait:        consumerAckWait,
+		MaxAckPending:  consumerMaxAckPending,
+		MaxDeliver:     consumerMaxDeliver,
+	}
+	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the test's durable on %v: %v", subjects, err)
+	}
+}
+
+// publishGitHubEvent publishes a GitHub event on topic as the webhook listener's route does
+// (bus.Client.PublishEachWithin), and returns it with the sequence the stream stored it at.
+func publishGitHubEvent(t *testing.T, client *bus.Client, topic string) (contracts.Envelope, uint64) {
+	t.Helper()
+	guid := id.New()
+	item := contracts.Envelope{
+		EventID:        id.New(),
+		Source:         "github",
+		SourceEventID:  guid,
+		Topic:          topic,
+		DedupeKey:      "github." + guid,
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "octo-org/octo-repo pull request opened",
+		Payload:        `{"kind":"pr","action":"opened","repo":"octo-org/octo-repo"}`,
+		TraceID:        id.New(),
+	}
+	if err := client.PublishEachWithin(testwait.Context(t), item, nil); err != nil {
+		t.Fatalf("publish the GitHub event as the webhook listener does: %v", err)
+	}
+	stored, err := client.JS().GetLastMsg(bus.Stream, topic)
+	if err != nil {
+		t.Fatalf("read back the GitHub event on %s: %v", topic, err)
+	}
+	return item, stored.Sequence
+}
+
+// publishDispatchEvent publishes Dispatch's event number n on topic as Dispatch's outbox does
+// (bus.Client.WindowUntil, Sender.PublishAsync), with the envelope its outbox builds, and returns
+// it with the sequence the stream stored it at.
+func publishDispatchEvent(t *testing.T, client *bus.Client, topic string, n int) (contracts.Envelope, uint64) {
+	t.Helper()
+	eventID := "dispatch-" + strconv.Itoa(n)
+	item := contracts.Envelope{
+		EventID:        eventID,
+		Source:         "dispatch",
+		SourceEventID:  strconv.Itoa(n),
+		Topic:          topic,
+		DedupeKey:      eventID,
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "comment.created",
+		Payload:        `{"type":"comment.created"}`,
+		TraceID:        eventID,
+	}
+	if err := testwait.Receive(t, "the outbox publish of the Dispatch event", client.WindowUntil(nil).PublishAsync(item)); err != nil {
+		t.Fatalf("publish the Dispatch event as Dispatch's outbox does: %v", err)
+	}
+	stored, err := client.JS().GetLastMsg(bus.Stream, topic)
+	if err != nil {
+		t.Fatalf("read back the Dispatch event on %s: %v", topic, err)
+	}
+	return item, stored.Sequence
+}
+
 // laneForger stores forged envelopes on lane subjects of rig's notification stream as a direct
 // get's answers, from a connection of its own.
 type laneForger struct {
@@ -158,16 +302,19 @@ func newLaneForger(t *testing.T, rig *relayRig) *laneForger {
 	return &laneForger{rig: rig, conn: conn, js: js}
 }
 
-// directGet writes a forged envelope on subject into the forger's stream under the Nats-Msg-Id
-// the lane's publisher would put on it, sends a direct get of it with subject as the reply, and
-// returns the copy once the notification stream holds it on subject: with the direct get's
-// headers, or with none at all for noHdr ({"no_hdr":true}).
-func (f *laneForger) directGet(t *testing.T, subject string, noHdr bool) laneForgery {
+// directGet writes a forged envelope on subject, carrying payload when it is not empty, into the
+// forger's stream under the Nats-Msg-Id the lane's publisher would put on it, sends a direct get of
+// it with subject as the reply, and returns the copy once the notification stream holds it on
+// subject: with the direct get's headers, or with none at all for noHdr ({"no_hdr":true}).
+func (f *laneForger) directGet(t *testing.T, subject string, noHdr bool, payload string) laneForgery {
 	t.Helper()
 	f.next++
 	key := "lane.forge." + strconv.Itoa(f.next)
 	item := listenerTestEnvelope(subject, "forged-"+id.New())
 	item.Source = "dispatch"
+	if payload != "" {
+		item.Payload = payload
+	}
 	msgID := laneaccept.MsgID(item)
 	write := natsgo.NewMsg(key)
 	write.Header.Set(natsgo.MsgIdHdr, msgID)

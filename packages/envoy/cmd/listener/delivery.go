@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // roleForwardDedupePrefix marks an envelope already sent from the role arbiter, or the publish
@@ -139,9 +140,10 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
-	// notificationsDropped counts the messages the session relay acknowledged undelivered as no
-	// publish of their lane's own publisher (notificationDroppedMetric, refusesLaneCopy). main.go
-	// registers it once on the process's registry; nil counts nothing.
+	// notificationsDropped counts the messages the session relay and the durable's fan-out
+	// acknowledged without acting on them as no publish of their lane's own publisher
+	// (notificationDroppedMetric, refusesLaneCopy, refusesFanoutCopy). main.go registers it once on
+	// the process's registry; nil counts nothing.
 	notificationsDropped *metrics.Counter
 	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
@@ -1392,8 +1394,13 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // the topic only through a topic its consumer filter leaves out, an earlier build's row, is no
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
 // read as a session whose own consumer relays the message.
-// Before settling the message it waits for any followed-topic wake reports to be stored.
+// Before settling the message it waits for any followed-topic wake reports to be stored. A copy
+// on a lane one publisher owns that is no publish of that publisher is acknowledged before any of
+// it (refusesFanoutCopy).
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
+	if refusesFanoutCopy(cfg, message) {
+		return
+	}
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if reportFollowedWakes(cfg, message, item, items) {
 		cfg.messagesNAKed.Inc()
@@ -1514,4 +1521,44 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	} else {
 		message.finalize(false)
 	}
+}
+
+// laneCopyFanoutRefusedLine is the WARN line the durable's fan-out writes for each message it
+// refuses on a lane one publisher owns (refusesFanoutCopy).
+const laneCopyFanoutRefusedLine = "listener durable refused a copy on a lane one publisher owns and acknowledged it with no wake and no exception"
+
+// notificationReaderListenerFanout is the reader label of the durable fan-out's refusals
+// (refusesFanoutCopy, notificationDroppedMetric).
+const notificationReaderListenerFanout = "listener_fanout"
+
+// refusesFanoutCopy reports whether message, a stored message the durable delivered on a lane one
+// publisher owns (laneaccept.Covers), is no publish of that publisher (laneaccept.Notification): a
+// direct get's answer another user had the stream store there, or a copy under another message
+// id. Such a message is acknowledged with no followed-topic wake, no delivery exception and no
+// delivery outcome, and once acknowledged it is counted under the reader listener_fanout and its
+// reason (notificationDroppedMetric) and logged at WARN with its subject, its sequence and the
+// reason. One whose acknowledgement failed is logged as that, and is judged again when the
+// durable delivers it again. A core message is no stored copy and carries no stored headers: the
+// core handler serves the role lane alone, which no lane rule covers, so it is not judged.
+func refusesFanoutCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage) bool {
+	if message.mode != durableDelivery || !laneaccept.Covers(message.msg.Subject) {
+		return false
+	}
+	_, reason := laneaccept.Notification(message.msg.Subject, message.msg.Header, message.data)
+	if reason == laneaccept.OK {
+		return false
+	}
+	attrs := []slog.Attr{
+		slog.String("subject", message.msg.Subject),
+		slog.Uint64("stream_seq", message.storedSeq()),
+		slog.String("reason", string(reason)),
+	}
+	if err := message.msg.Ack(); err != nil {
+		cfg.logger.Warn("listener durable could not acknowledge a copy it refuses on a lane one publisher owns; the durable delivers it again",
+			append(attrs, slog.String("error", err.Error()))...)
+		return true
+	}
+	cfg.notificationsDropped.Inc([2]string{"reader", notificationReaderListenerFanout}, [2]string{"reason", string(reason)})
+	cfg.logger.Warn(laneCopyFanoutRefusedLine, attrs...)
+	return true
 }
