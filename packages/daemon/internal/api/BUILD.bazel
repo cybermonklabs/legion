@@ -107,6 +107,7 @@ go_library(
         "contract_20261218082831_wait-id-without-slash.go",
         "contract_20261218082832_completion-core-answers.go",
         "contract_20261218082835_no-round-count.go",
+        "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
