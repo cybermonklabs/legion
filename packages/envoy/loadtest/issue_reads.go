@@ -29,6 +29,8 @@ import (
 // the run is lower. Each request uses its variant's user agent and weighted target draw. It writes
 // the configured rates, applied run floors and actual per-variant and per-cohort request counts
 // to issue-reads-driver.json, and the window to meta.json, which the report reads with dispatch.log.
+// The window ends at -duration, or earlier when the file -until-file names appears: the fill
+// window's length is the backlink count's fill's, which no run knows before it ends.
 
 // issueReadsPerson is the person the stack's header sign-in names for a variant sent under a
 // person's credential.
@@ -437,11 +439,13 @@ type issueReadsSender struct {
 	work     sync.WaitGroup
 }
 
-// send walks one variant's planned arrivals from start, sleeping until each, until ctx ends.
-func (s *issueReadsSender) send(ctx context.Context, start time.Time, i int, plan []plannedArrival) {
+// send walks one variant's planned arrivals from start, sleeping until each, until arrivals ends.
+// Each request it sends runs under requests, which only a signal ends, so a window that ends early
+// (-until-file) lets the requests in flight finish.
+func (s *issueReadsSender) send(arrivals, requests context.Context, start time.Time, i int, plan []plannedArrival) {
 	v := &s.variants[i]
 	for _, a := range plan {
-		if !sleepUntil(ctx, start.Add(a.at)) {
+		if !sleepUntil(arrivals, start.Add(a.at)) {
 			return
 		}
 		cohort := v.cohortOf[a.target]
@@ -455,7 +459,7 @@ func (s *issueReadsSender) send(ctx context.Context, start time.Time, i int, pla
 		s.count(i, cohort, func(c *sendCounts) { c.sent.Add(1) })
 		s.work.Go(func() {
 			defer func() { <-s.inFlight }()
-			status, err := s.request(ctx, v, v.requests[a.target])
+			status, err := s.request(requests, v, v.requests[a.target])
 			if err != nil {
 				s.count(i, cohort, func(c *sendCounts) { c.transport.Add(1) })
 				return
@@ -465,6 +469,28 @@ func (s *issueReadsSender) send(ctx context.Context, start time.Time, i int, pla
 			s.statuses[i][status]++
 			s.statusMu.Unlock()
 		})
+	}
+}
+
+// untilFilePoll is how often the driver looks for its -until-file.
+const untilFilePoll = 100 * time.Millisecond
+
+// endWhenFileAppears looks for path every untilFilePoll until ctx ends, calls end at the first look
+// that finds it and answers that moment; the zero time where ctx ended first.
+func endWhenFileAppears(ctx context.Context, path string, end context.CancelFunc) time.Time {
+	ticker := time.NewTicker(untilFilePoll)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			seen := time.Now()
+			end()
+			return seen
+		}
+		select {
+		case <-ctx.Done():
+			return time.Time{}
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -513,6 +539,7 @@ func runIssueReads(args []string) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "the seed of every variant's schedule and draws")
 	maxInFlight := fs.Int("max-in-flight", 512, "requests in flight at most; an arrival past it is dropped and counted")
 	build := fs.String("build", "", "the build the stack runs, head or base: each caller of the v1 issue read sends the form of referenced_by_count it sends at that build (required)")
+	untilFile := fs.String("until-file", "", "a file whose appearance ends the window early: from the moment the driver sees it (it looks every 100 ms) it sends no arrival, lets each request in flight finish and records that moment as the window's end (the fill window, which ends when the fill does)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -576,15 +603,31 @@ func runIssueReads(args []string) error {
 	for _, p := range plans {
 		planned += len(p)
 	}
+	arrivals, endArrivals := context.WithCancel(ctx)
+	defer endArrivals()
+	var seen time.Time
+	var watcher sync.WaitGroup
+	if *untilFile != "" {
+		watcher.Go(func() { seen = endWhenFileAppears(arrivals, *untilFile, endArrivals) })
+	}
 	start := time.Now().Add(time.Second).Truncate(time.Second)
 	end := start.Add(*duration)
 	fmt.Printf("issue-reads: %d variants, %d requests planned over %s from %s\n", len(variants), planned, *duration, start.UTC().Format(time.RFC3339))
 	var senders sync.WaitGroup
 	for i := range variants {
-		senders.Go(func() { s.send(ctx, start, i, plans[i]) })
+		senders.Go(func() { s.send(arrivals, ctx, start, i, plans[i]) })
 	}
 	senders.Wait()
+	endArrivals()
+	watcher.Wait()
 	s.work.Wait()
+	if !seen.IsZero() && seen.Before(end) {
+		end = seen
+		if end.Before(start) {
+			end = start
+		}
+		fmt.Printf("issue-reads: the window ended at %s, when %s appeared\n", end.UTC().Format(time.RFC3339Nano), *untilFile)
+	}
 	drained := time.Now()
 	rec := driverFile{
 		WindowStart: start.UTC().Format(time.RFC3339Nano), WindowEnd: end.UTC().Format(time.RFC3339Nano),

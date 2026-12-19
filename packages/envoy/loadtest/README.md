@@ -216,6 +216,7 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 | `LOADTEST_SRC` | The checkout that holds the script | The checkout that `stack.sh setup` builds `envoy-listener` and `loadgen` from, and `envoy-dispatch` unless `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT` names another. |
 | `LOADTEST_DISPATCH_SRC` | `LOADTEST_SRC` | The checkout that `stack.sh setup` builds `envoy-dispatch` from. It need not hold this package (Before and after across commits, below). `build-info`, `meta.json` and `seed.meta.json` record its commit. |
 | `LOADTEST_PG_BINDIR` | `stack.json`'s `pg_bindir`, else `/usr/lib/postgresql/18/bin` | A native PostgreSQL 18 bin directory with the server, clients and required extensions. `setup` records its physical path as `pg_bindir` and its server version as `postgres_version`. Later setup/start/reset/replay and shared SQL calls reuse it with the override unset. A conflicting override is refused. No wheel or system-client fallback is used. |
+| `LOADTEST_PG_PRELOAD` | none | More libraries, comma-separated, that every owned Postgres start preloads beside `pg_textsearch`, such as a load run's `pg_stat_statements`; `start` refuses a running server that does not preload each of them. |
 | `LOADTEST_PG_PORT` | `B + 10k` | The Postgres port. |
 | `LOADTEST_PROXY_PORT` | `B + 1 + 10k` | The latency proxy port. |
 | `LOADTEST_PROXY_STATS_PORT` | `B + 8 + 10k` | The latency proxy's wire-count port (`GET /stats`, Document rooms, below). |
@@ -994,9 +995,9 @@ The processes:
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
   It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
-  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
+  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config, with `LOADTEST_PG_PRELOAD`'s libraries after `pg_textsearch`.
   The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
-  A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
+  A running server must include `pg_textsearch` and each library of `LOADTEST_PG_PRELOAD` in its preload list and run with `pg_textsearch.compress_segments` off.
   Other libraries in that list do not cause a refusal.
   If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
   This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
@@ -3953,8 +3954,9 @@ mkdir -p "$LOADTEST_ROOT/issue-reads"
   -census "$LOADTEST_ROOT/issue-reads/census.jsonl" [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] \
   -map "$LOADTEST_ROOT/issue-reads/map.json" -out "$LOADTEST_ROOT/issue-reads/skeletons.json" [-sample 200] [-rng-seed 20261203]
 # One step directory judged: the driver's files, dispatch.log, and the workload, targets.json and
-# forms.json the driver sent (workload.json, targets.json, forms.json in the step, or the flags).
-"$LOADTEST_ROOT/bin/loadgen" issue-reads-report [-workload <f>] [-targets <f>] [-forms <f>] "$LOADTEST_ROOT/runs/<step>"
+# forms.json the driver sent (workload.json, targets.json, forms.json in the step, or the flags);
+# -fill when the step is the fill window.
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-report [-workload <f>] [-targets <f>] [-forms <f>] [-fill] "$LOADTEST_ROOT/runs/<step>"
 # c-v1-same's comparison of the base's and the head's captures.
 "$LOADTEST_ROOT/bin/loadgen" issue-reads-v1same compare -base <base capture dir> -head <head capture dir>
 ```
@@ -3984,10 +3986,11 @@ packages/envoy/loadtest/stack.sh loadgen issue-reads-forms -workload "$PWD/packa
   -targets "$LOADTEST_ROOT/issue-reads/targets.json" -out "$LOADTEST_ROOT/issue-reads/forms.json" \
   [-log "$LOADTEST_ROOT/logs/dispatch.log"] [-parallel N]
 # The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json),
-# each caller of the v1 issue read sending the form of referenced_by_count it sends at -build.
+# each caller of the v1 issue read sending the form of referenced_by_count it sends at -build; the
+# window ends at -duration, or once the file -until-file names appears.
 packages/envoy/loadtest/stack.sh loadgen issue-reads -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
   -targets "$LOADTEST_ROOT/issue-reads/targets.json" -forms "$LOADTEST_ROOT/issue-reads/forms.json" -duration 30m \
-  -build head|base -out "$LOADTEST_ROOT/runs/<step>" [-rng-seed N] [-max-in-flight N]
+  -build head|base -out "$LOADTEST_ROOT/runs/<step>" [-until-file <path>] [-rng-seed N] [-max-in-flight N]
 ```
 
 From `packages/envoy`, the bare binary, on a copy of R7 the seed wrote with `ISSUE_SHAPE_LINKS_READ`
@@ -4053,6 +4056,10 @@ It writes `issue-reads-driver.json` (each variant's original `rate_per_second`, 
 `run_floor_requests` when any, and answer statuses; per variant, and per cohort issue and
 variant, the actual requests offered, sent, answered, dropped at `-max-in-flight` and failed
 on transport) and `meta.json` (`window_start`, `window_end`) into the step directory.
+With `-until-file`, the window ends early once that file appears (the driver looks every 100 ms):
+no arrival after it is offered, each request in flight finishes under the driver's own context
+rather than failing on transport, and `window_end` is the moment it saw the file. The Job's fill
+window, which ends when the backlink count's fill ends, uses it.
 
 `issue-reads-forms` is the dry pass of P10 (the architect's decision,
 dispatch://INFRA-7290/comment/07a8867a-c014-4511-bdea-c13e1398d7e7): for each target of each
@@ -4097,6 +4104,20 @@ rate and its count's window.
 Older driver records without `run_floor_requests` remain readable and are not labelled as floored.
 The floor changes no limit: more than 5% unanswered requests or a sent request missing its
 access line still fails.
+
+At a head that carries the backlink count, the report also reads the count's lines of
+`dispatch.log`: the definition the process holds (its last `dispatch: backlink count definition
+registered` line, none after a later `... unverifiable` one), the passes its fill runs at once
+(`dispatch: backlink count fill passes`) and when that definition's fill ended (`dispatch: backlink
+count fill ended`; another definition's end never counts). With `-fill` the step is the fill
+window, from the server's start with no stored counts until the fill ended: its lines are judged
+by the same limits, the report's `fill` member, `ISSUE-READS.md` and an end line give the
+definition, its passes and the time its fill ended, and the `fill` verdict fails where the fill did
+not end inside the window. The fill window's length is the fill's, which no run chooses, so it asks
+no cohort issue for 30 reads and fails no variant whose rate expected less than one request in
+it; those verdicts pass and still give the count, the minimum or the expected requests. Without
+`-fill`, a step whose log holds the fill's end is a window after the fill, and the
+`fill` verdict fails where that window started before the fill ended.
 
 An answer's skeleton (`skeletonOf`, `skeleton.go`) is its status and type, a download's length (an
 answer whose `Content-Disposition` is `attachment`, a JSON file's among them, on both sides),
@@ -4263,11 +4284,15 @@ take; `TestAnActorsSignatureIsTheOneTheCensusComputes` and
 server stores as `plan-md`, to reading no version back, and
 `TestTheReadbackCountsEveryArtifactTheWritesAdded` the read-back's count of an issue's artifacts to
 every document the writes added to it.
-`TestTheDriverSpreadsEachVariantByItsWeights` holds the driver's draw to the weights.
+`TestTheDriverSpreadsEachVariantByItsWeights` holds the driver's draw to the weights, and
+`TestTheUntilFileEndsTheWindowAndLetsEachRequestFinish` its early end to offering nothing after
+the file appears while the request in flight gets its answer.
 `TestTheFormChoiceTakesTheSlowestMeasuredForm` holds the dry pass's choice to `forms-lines.log`.
 `TestTheAccessReportJudgesEachLimit` holds the report to each limit, each row a step directory of
-`access-stack.log`'s lines judged by the report's exit; `TestTheAccessReportReadsProductionsLines`
-and `TestTheAccessReportReadsTheStacksLines` hold its reading of a line to both fixtures'.
+`access-stack.log`'s lines judged by the report's exit, the fill window's rows among them, with the
+backlink count's lines in the step's log and the end line the report prints;
+`TestTheAccessReportReadsProductionsLines` and `TestTheAccessReportReadsTheStacksLines` hold its
+reading of a line to both fixtures'.
 `TestTheAnswerSkeletonNamesEachDifference` holds the skeleton comparison to
 `skeleton-production.json` and `skeleton-stack.json`, and
 `TestTheV1SameComparisonNamesEachDifferentBody` the c-v1-same comparison, a version's author

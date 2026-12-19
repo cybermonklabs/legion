@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"io"
 	"maps"
@@ -220,11 +221,12 @@ var reportRowTargets = issueReadsTargets{
 	},
 }
 
-// reportStep is one row's step directory: its lines, the variants the driver sent, the cohort
-// and, per variant, counts other than the lines' own (offered, sent and answered each the
-// variant's count of lines).
+// reportStep is one row's step directory: its lines, the backlink count's lines of its log, the
+// variants the driver sent, the cohort and, per variant, counts other than the lines' own
+// (offered, sent and answered each the variant's count of lines).
 type reportStep struct {
 	lines     []accessLine
+	backlink  []string
 	cohort    []string
 	counts    map[string]requestCounts
 	runFloors map[string]int
@@ -288,9 +290,9 @@ func withoutField(l accessLine, key string) accessLine {
 	return c
 }
 
-// write writes the step directory: dispatch.log, meta.json, issue-reads-driver.json, and the
-// workload (the committed one's variants the lines name, its cohort the step's), targets.json and
-// forms.json the driver sent.
+// write writes the step directory: dispatch.log (the backlink count's lines before the access
+// lines), meta.json, issue-reads-driver.json, and the workload (the committed one's variants the
+// lines name, its cohort the step's), targets.json and forms.json the driver sent.
 func (s *reportStep) write(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -301,6 +303,9 @@ func (s *reportStep) write(t *testing.T) string {
 	lines := map[string]int64{}
 	var log strings.Builder
 	log.WriteString(`time=2026-12-03T11:59:59.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:0` + "\n")
+	for _, l := range s.backlink {
+		log.WriteString(l + "\n")
+	}
 	for _, l := range s.lines {
 		lines[variantOfAgent(l.get("user_agent"))]++
 		log.WriteString(l.String() + "\n")
@@ -392,7 +397,13 @@ func checksOn(rep issueReadsReportFile, subject string) (checks, failing []strin
 // the Documents family passes, its rows reported and judged only with the family, and fails the
 // family's p95 among too few; the paged v2 project list and a route outside the family keep their
 // own limits; 2 5xx in 1,000 lines of the family fail and 1 passes; and each row's largest wire
-// bytes is the largest bytes field of its lines. A failing row's report names the check it fails.
+// bytes is the largest bytes field of its lines. The fill window (-fill) gives its fill's passes and
+// the time its fill ended, by the log's lines of the definition the process holds, and its lines
+// are judged by the same limits; it fails where the fill did not end in it or ended before it, and
+// where the definition that ended is not the one the process holds; it asks no cohort issue for 30
+// reads and fails no variant its rate expected less than one request of; a window after the fill
+// passes where the fill ended before its start and fails where it ended after. A failing row's
+// report names the check it fails.
 func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	base, head := reportTemplates(t)
 	const (
@@ -407,10 +418,24 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		legacy   = "/api/v1/projects/PRJA/artifacts"
 		v2list   = "/api/v2/projects/PRJA/artifacts"
 	)
+	// The backlink count's lines of the head's log: the definition registered, the passes of its
+	// fill, and the end of a definition's fill at a time.
+	definition, other := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	registered := func(d string) string {
+		return `time=2026-12-03T11:59:59.000Z level=INFO msg="dispatch: backlink count definition registered" process=p-1 definition=` + d + ` build=b catalog=c`
+	}
+	const passes = `time=2026-12-03T11:59:59.000Z level=INFO msg="dispatch: backlink count fill passes" passes=2 setting=DISPATCH_BACKLINK_COUNT_PASSES value=2 shared_pool=40`
+	ended := func(at, d string) string {
+		return `time=` + at + ` level=INFO msg="dispatch: backlink count fill ended" process=p-1 definition=` + d
+	}
 	type row struct {
 		name string
 		head bool
 		gens []gen
+		// fill is whether the step is the fill window (-fill), and backlink the backlink count's
+		// lines of its log.
+		fill     bool
+		backlink []string
 		// cohort and counts, where the row sets them.
 		cohort    []string
 		counts    map[string]requestCounts
@@ -419,8 +444,9 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		// fails is the check and the subject the report fails, "" for a row that passes.
 		fails, subject string
 		check          func(t *testing.T, rep issueReadsReportFile)
-		// md are texts ISSUE-READS.md holds, where the row names any.
-		md []string
+		// md are texts ISSUE-READS.md holds, and printed texts the report prints, where the row
+		// names any.
+		md, printed []string
 	}
 	// familyPasses holds the Documents family's row to its own p95, p99 and 5xx verdicts, each
 	// passing.
@@ -679,17 +705,85 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 					}
 				}
 			}},
+		{name: "the fill window gives its fill's passes and the time it ended, inside the window", fill: true,
+			backlink: []string{registered(definition), passes, ended("2026-12-03T12:00:00.050Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			md:       []string{"This is the fill window: the backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T12:00:00.05Z."},
+			printed:  []string{"issue-reads-report: This is the fill window: the backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T12:00:00.05Z."},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				want := reportFill{Window: "fill", Definition: definition, Passes: 2, EndedAt: "2026-12-03T12:00:00.05Z"}
+				if rep.Fill == nil || *rep.Fill != want {
+					t.Errorf("the report's fill is %+v, want %+v", rep.Fill, want)
+				}
+				if checks, failing := checksOn(rep, fillSubject); !slices.Equal(checks, []string{"fill"}) || len(failing) > 0 {
+					t.Errorf("the fill's verdicts are %v, %v failing: want one fill verdict, passing", checks, failing)
+				}
+			}},
+		{name: "the fill window's boot read p99 of 51 ms fails", fill: true,
+			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.050Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 98, elapsed: 5}, {variant: "v2-boot-read", path: v2issue, n: 2, elapsed: 51}},
+			fails:    "p99", subject: "variant v2-boot-read"},
+		{name: "a fill window whose fill did not end in it fails", fill: true,
+			backlink: []string{registered(definition), passes},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			fails:    "fill", subject: fillSubject,
+			md: []string{"This is the fill window: the backlink count's fill of definition " + definition + ", 2 passes at once, did not end in it."}},
+		{name: "a fill window whose fill ended before its start fails", fill: true,
+			backlink: []string{registered(definition), ended("2026-12-03T11:59:59.500Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			fails:    "fill", subject: fillSubject},
+		{name: "the end of a definition the process no longer holds is no end of the fill window's fill", fill: true,
+			backlink: []string{registered(other), ended("2026-12-03T12:00:00.020Z", other), registered(definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			fails:    "fill", subject: fillSubject},
+		{name: "the fill window asks no cohort issue for 30 reads and fails no variant its rate expected less than one request of", fill: true,
+			cohort:   []string{"PRJA-1"},
+			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.003Z", definition)},
+			gens:     []gen{{variant: "v1-issue-read", path: issue1, n: 5, elapsed: 10}},
+			counts:   map[string]requestCounts{"v1-issue-steps": {}},
+			rates:    map[string]float64{"v1-issue-steps": 0.0001},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				for _, want := range []struct{ check, subject, detail string }{
+					{"cohort-reads", "cohort PRJA-1", "5 v1 issue reads; the fill window's length is the fill's, so it asks no minimum of 30"},
+					{"rate", "variant v1-issue-steps", "a rate of 0.0001/s expects 0.18 requests in the fill window's 30m0s, and none was offered"},
+				} {
+					if !slices.ContainsFunc(rep.Verdicts, func(v reportVerdict) bool {
+						return v.Pass && v.Check == want.check && v.Subject == want.subject && v.Detail == want.detail
+					}) {
+						t.Errorf("the report holds no passing %s verdict of %s that says %q: %v", want.check, want.subject, want.detail, rep.Verdicts)
+					}
+				}
+			}},
+		{name: "a window after the fill passes where the fill ended before its start",
+			backlink: []string{registered(definition), passes, ended("2026-12-03T11:59:59.500Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			md:       []string{"The backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T11:59:59.5Z, before this window."},
+			printed:  []string{"issue-reads-report: The backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T11:59:59.5Z, before this window."},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if rep.Fill == nil || rep.Fill.Window != "after" {
+					t.Errorf("the report's fill is %+v, want a window after the fill", rep.Fill)
+				}
+			}},
+		{name: "a window that starts before the fill ended fails",
+			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.050Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			fails:    "fill", subject: fillSubject},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			step := reportStep{cohort: r.cohort, counts: r.counts, runFloors: r.runFloors, rates: r.rates}
+			step := reportStep{backlink: r.backlink, cohort: r.cohort, counts: r.counts, runFloors: r.runFloors, rates: r.rates}
 			templates := base
 			if r.head {
 				templates = head
 			}
 			step.add(t, templates, r.head, r.gens...)
 			dir := step.write(t)
-			err := issueReadsReport([]string{dir}, io.Discard)
+			args := []string{dir}
+			if r.fill {
+				args = []string{"-fill", dir}
+			}
+			var printed bytes.Buffer
+			err := issueReadsReport(args, &printed)
 			rep := reportOf(t, dir)
 			for _, rate := range rep.Rates {
 				if rate.RunFloorRequests != r.runFloors[rate.Variant] {
@@ -724,6 +818,11 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			for _, text := range r.md {
 				if !strings.Contains(string(md), text) {
 					t.Errorf("ISSUE-READS.md holds no %q:\n%s", text, md)
+				}
+			}
+			for _, text := range r.printed {
+				if !strings.Contains(printed.String(), text) {
+					t.Errorf("the report printed no %q:\n%s", text, printed.String())
 				}
 			}
 		})

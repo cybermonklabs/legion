@@ -2,17 +2,21 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -768,6 +772,66 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 			t.Error("a run of a build neither head nor base is sent")
 		}
 	})
+}
+
+// TestTheUntilFileEndsTheWindowAndLetsEachRequestFinish holds the driver's early end, the fill
+// window's: once the -until-file appears no arrival is offered, and a request already in flight
+// gets its answer rather than failing on transport, so the window's lines and counts stay whole.
+func TestTheUntilFileEndsTheWindowAndLetsEachRequestFinish(t *testing.T) {
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	var released sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	// A test that stops early releases the held request first, so server.Close can return.
+	releaseHeld := func() { released.Do(func() { close(release) }) }
+	defer releaseHeld()
+	v := driverVariant{workloadVariant: workloadVariant{Name: v1IssueVariant, Method: "GET", Credential: credentialAgent, UserAgent: "loadgen-issue-reads/" + v1IssueVariant},
+		requests: []string{"/api/v1/issues/PRJA-1"}, cumulative: []float64{1}, cohortOf: []int{-1}}
+	s := &issueReadsSender{base: server.URL, token: "token", client: server.Client(), inFlight: make(chan struct{}, 4),
+		variants: []driverVariant{v}, counts: make([]sendCounts, 1), cohort: [][]sendCounts{{}}, statuses: []map[int]int{{}}}
+	until := filepath.Join(t.TempDir(), "fill-ended")
+	arrivals, endArrivals := context.WithCancel(context.Background())
+	defer endArrivals()
+	seen := make(chan time.Time, 1)
+	go func() { seen <- endWhenFileAppears(arrivals, until, endArrivals) }()
+	sent := make(chan struct{})
+	go func() {
+		s.send(arrivals, context.Background(), time.Now(), 0, []plannedArrival{{at: 0}, {at: time.Hour}})
+		close(sent)
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first arrival reached no server")
+	}
+	if err := os.WriteFile(until, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case at := <-seen:
+		if at.IsZero() {
+			t.Fatal("the driver saw no -until-file")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the driver did not see the -until-file within 10 s")
+	}
+	select {
+	case <-sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the driver still waited for the arrival an hour on after the -until-file appeared")
+	}
+	releaseHeld()
+	s.work.Wait()
+	if got, want := s.counts[0].record(), (requestCounts{Offered: 1, Sent: 1, Answered: 1}); got != want {
+		t.Errorf("the counts are %+v, want %+v: the arrival before the file offered, sent and answered, none failed on transport", got, want)
+	}
+	if got := s.statuses[0][http.StatusOK]; got != 1 {
+		t.Errorf("%d answers of 200, want the one in flight when the file appeared", got)
+	}
 }
 
 // TestTheDriverFloorsOnlyVariantsBelowThirtyExpectedRequests checks the expected-count boundary,
