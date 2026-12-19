@@ -8,7 +8,10 @@
 # - The data tars are merged in name order, with ./bin/, ./sbin/, ./lib/, ./lib32/, ./lib64/ and
 #   ./libx32/ rewritten to their ./usr/ counterparts and those top-level directories dropped, the
 #   rewrite rules_distroless's deb_postfix makes for mergedusr: the bases are merged-/usr, and a
-#   data tar's ./bin/ entry would replace the base's /bin link.
+#   data tar's ./bin/ entry would replace the base's /bin link. The merged tar holds each path
+#   once, as a file system does and as docker load requires of a layer: a path whose first entry is
+#   a directory keeps that entry, as dpkg leaves a directory that exists as it is, and any other
+#   path its last entry, as dpkg overwrites a file of a package that a later one Replaces.
 # - <filters>, the base's dpkg path filters (`path-exclude <glob>` and `path-include <glob>`, the
 #   last that matches a path deciding, as dpkg reads them), drop what dpkg would not install; a
 #   directory or symlink they drop stays where a path-include's glob up to its first wildcard
@@ -47,11 +50,69 @@ rewrites=()
 for dir in bin sbin lib lib32 lib64 libx32; do
   rewrites+=(-s "#^\\./$dir/\\(.\\)#./usr/$dir/\\1#")
 done
-if [ "${#tars[@]}" = 0 ]; then
+
+# Each package's data tar copied out uncompressed, and each of its entries, in order, as
+# `<package>\t<type>\t<name>`, the type the first character of bsdtar -tv's line, which lists the
+# tar in the order -t does.
+: > "$work/entries"
+for i in "${!tars[@]}"; do
+  "$bsdtar" -cf "$work/package$i.tar" --format=gnutar "${tars[$i]}"
+  "$bsdtar" -tf "$work/package$i.tar" > "$work/package-names"
+  "$bsdtar" -tvf "$work/package$i.tar" > "$work/package-listing"
+  awk -v package="$i" -v listing="$work/package-listing" '{
+    getline line < listing
+    print package "\t" substr(line, 1, 1) "\t" $0
+  }' "$work/package-names" >> "$work/entries"
+done
+
+# drop<package>: the entries of that package that lose their path to another entry, as patterns
+# bsdtar's -X reads. An entry's path is the name the rewrites give it, which the awk below gives it
+# too, since bsdtar -t applies no -s. The rewrites can give two entries of one package one path
+# (./lib/x/ and ./usr/lib/x/), and bsdtar matches -X before it rewrites, so each pattern is ^, the
+# entry's name in its package's tar with the pattern characters escaped, and $, which ends the match
+# at that name so that a directory's drops nothing under it.
+awk -F '\t' -v drops="$work/drop" '
+  {
+    package[NR] = $1
+    type[NR] = $2
+    name[NR] = $3
+    path = $3
+    sub(/\/$/, "", path)
+    if (path ~ /^\.\/(bin|sbin|lib|lib32|lib64|libx32)\/./) path = "./usr/" substr(path, 3)
+    key[NR] = path
+    if (!(path in first)) first[path] = NR
+    last[path] = NR
+  }
+  END {
+    for (i = 1; i <= NR; i++) {
+      winner = (type[first[key[i]]] == "d") ? first[key[i]] : last[key[i]]
+      if (i == winner) continue
+      pattern = name[i]
+      gsub(/[\\*?[]/, "\\\\&", pattern)
+      if (drops package[i] != file) {
+        if (file != "") close(file)
+        file = drops package[i]
+      }
+      print "^" pattern "$" > file
+    }
+  }
+' "$work/entries"
+packages=()
+for i in "${!tars[@]}"; do
+  if [ -s "$work/drop$i" ]; then
+    "$bsdtar" -cf "$work/kept$i.tar" --format=gnutar -X "$work/drop$i" @"$work/package$i.tar"
+    packages+=("@$work/kept$i.tar")
+  else
+    packages+=("@$work/package$i.tar")
+  fi
+done
+if [ "${#packages[@]}" = 0 ]; then
   "$bsdtar" -cf "$work/merged.tar" --format=gnutar -T /dev/null
 else
-  "$bsdtar" -cf "$work/merged.tar" --format=gnutar "${rewrites[@]}" "${tars[@]}"
+  "$bsdtar" -cf "$work/merged.tar" --format=gnutar "${rewrites[@]}" "${packages[@]}"
 fi
+# Each copy is as large as its package's share of the merged tar.
+rm -f "$work"/package*.tar "$work"/kept*.tar
 
 # Each entry to drop, as a pattern bsdtar's -X reads: ^ and its name with the pattern characters
 # escaped. bsdtar matches an unanchored pattern at the start of any path element (./bin would drop
