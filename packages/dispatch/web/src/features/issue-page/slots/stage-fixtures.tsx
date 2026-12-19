@@ -321,8 +321,7 @@ export function commentGone(): Mock<typeof api.getComment> {
   );
 }
 
-/** Every read the page's tree is built from, answered with nothing, who is reading, and the
- *  issue's steps read, which the Plan view sends (`slots/view-plan.tsx`), with no Legion task. */
+/** Every read the page's tree is built from, answered with nothing, and who is reading. */
 export function stubReads(): { mockRestore(): void }[] {
   return [
     spyOn(api, "getIssueCoverage").mockResolvedValue({
@@ -345,6 +344,5 @@ export function stubReads(): { mockRestore(): void }[] {
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
   ];
 }

@@ -3520,10 +3520,7 @@ test("a dashboard token on an element is no page colour", () => {
 
 // Under forced colours the system draws every colour, so the judge above passes over a
 // `forced-colors:` utility whose value is a CSS system colour, and over no other: a raw colour
-// there is refused as anywhere else, and a system colour outside `forced-colors:` is too. No mount
-// above draws the Plan view's chart, so the judge reads its four classes that set a system colour
-// here (`theme/classes.ts`): each passes as written, and is refused with a raw colour in place of
-// its system colour.
+// there is refused as anywhere else, and a system colour outside `forced-colors:` is too.
 test("the colour judge passes a system colour under forced colours, and refuses any other colour there", () => {
   const drawn = (className: string) => {
     const element = document.createElement("span");
@@ -3540,19 +3537,6 @@ test("the colour judge passes a system colour under forced colours, and refuses 
   ]);
   expect(drawn("outline-[CanvasText]")).toEqual([
     "probe: <span> outline-[CanvasText]: a raw colour",
-  ]);
-  const chart = [
-    classes.pageGanttActual,
-    classes.pageGanttLinkWarning,
-    classes.pageGanttNow,
-    classes.pageGanttOverrun,
-  ];
-  expect(chart.map(drawn)).toEqual([[], [], [], []]);
-  expect(chart.map((className) => drawn(className.replace(/-\[[A-Za-z]+\]/, "-[#000]")))).toEqual([
-    ["probe: <span> forced-colors:bg-[#000]: a raw colour"],
-    ["probe: <span> forced-colors:stroke-[#000]: a raw colour"],
-    ["probe: <span> forced-colors:bg-[#000]: a raw colour"],
-    ["probe: <span> forced-colors:bg-[#000]: a raw colour"],
   ]);
 });
 

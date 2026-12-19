@@ -66,7 +66,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
-import { NamedFailedReadLines } from "../slots/failed-read-line";
+import { FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
@@ -463,7 +463,16 @@ export function VerificationFilterBody({
           tree and never in it: an alert inside a tree would break the tree's own structure of
           rows. Each stands in an element that names its read, so one read's line is found by
           that name. */}
-      <NamedFailedReadLines attribute="data-verification-unreadable" lines={failedLines} />
+      {failedLines.map((line) => (
+        <div data-verification-unreadable={line.key} key={line.key}>
+          <FailedReadLine
+            failure={line.failure}
+            message={line.message}
+            onRetry={line.retry}
+            retrying={line.retrying}
+          />
+        </div>
+      ))}
       {/* The page holds one tree on every address, and it holds everything the view draws: the
           issue's row and the table, or in their place the one line that says the issue holds
           nothing to draw. While a read is out or has failed it holds nothing, and is still the
