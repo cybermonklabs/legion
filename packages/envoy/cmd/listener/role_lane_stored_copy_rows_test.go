@@ -10,10 +10,12 @@ package main
 // stop's branch of the refusal's end (roleForwarder.endRefused).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -578,14 +581,26 @@ func TestARefusedKeepAtTheStopOfAMessageWhoseEarlierForwardMayBeStoredEndsUnderT
 // for that slot, and the lane logs its one ERROR that its slots are full; once the holder
 // registers again the pinned forward ends the first message forwarded, the second takes the slot,
 // and the lane logs that it has room again. Neither message is kept, and no withdrawal mark is
-// stored.
+// stored. The lane writes that room line before the message whose release wrote it counts as ended
+// (roleForwarder.release), so the row reads it once the forwarder has settled; the row's log writer
+// holds the line whenever it comes after that count (lineAfterItsEnd), so the other order fails the
+// row every run.
 func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *testing.T) {
 	t.Parallel()
 	r := newPinRig(t, "pinned-no-record-slot", "ses_pinned_no_record_slot")
 	const other, otherRole = "ses_pinned_no_record_slot_other", "pinned-no-record-slot-other"
 	claimFor(t, r.harness, otherRole, other)
 	var forwards atomic.Int32
+	var forwarder *roleForwarder
+	read := make(chan struct{})
+	logsRead := sync.OnceFunc(func() { close(read) })
+	t.Cleanup(logsRead)
 	cfg := r.harness.config
+	cfg.logger = logging.NewWithWriter("test", lineAfterItsEnd{logs: r.harness.logs, line: []byte(roleLaneRoomLine), read: read, ended: func() bool {
+		now, cancel := context.WithCancel(context.Background())
+		cancel()
+		return forwarder.pending.wait(now)
+	}})
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 		if forwards.Add(1) == 1 {
 			r.deleteSession(t, r.first)
@@ -593,7 +608,7 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 		}
 		return nil
 	})
-	forwarder := newRoleForwarderLimited(cfg, 1)
+	forwarder = newRoleForwarderLimited(cfg, 1)
 	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
@@ -622,6 +637,7 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 	forwarder.settled(t)
 
 	logs := r.harness.logs.String()
+	logsRead()
 	for _, item := range []contracts.Envelope{first, second} {
 		if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 {
 			t.Fatalf("message %s was forwarded %d times, want once:\n%s", item.EventID, got, logs)
@@ -636,4 +652,22 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 	if marks := withdrawalMarks(t, r.streamOf(t), r.role, first.EventID); marks != 0 {
 		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want none: the claim named its holder:\n%s", marks, first.EventID, logs)
 	}
+}
+
+// lineAfterItsEnd is a log writer that holds a write of line while ended reports that no message
+// of the forwarder runs any more, until read is closed: a line a message's release writes after
+// that message already counts as ended is then still unwritten when the row reads its log after
+// settled, on every run rather than only when the scheduler orders it so.
+type lineAfterItsEnd struct {
+	logs  io.Writer
+	line  []byte
+	read  <-chan struct{}
+	ended func() bool
+}
+
+func (w lineAfterItsEnd) Write(p []byte) (int, error) {
+	if bytes.Contains(p, w.line) && w.ended() {
+		<-w.read
+	}
+	return w.logs.Write(p)
 }

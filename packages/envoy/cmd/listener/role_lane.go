@@ -466,13 +466,15 @@ func (f *roleForwarder) stopped() bool {
 // release frees the slot of one role message that has ended. A lane whose slots were full logs
 // roleLaneRoomLine at ERROR once at most half its slots are held again, with how long it was full:
 // half, rather than the first free slot, so a lane that stays at its bound logs one pair of lines
-// for the spell and not one for each slot that frees and is taken again at once.
+// for the spell and not one for each slot that frees and is taken again at once. The message counts
+// as ended (pending) only after that line, as every line of a message's end comes before its count:
+// the drain's wait returns at that count (wait), and the process may exit before a later line.
 func (f *roleForwarder) release() {
 	<-f.slots
-	f.pending.Done()
 	f.fullLock <- struct{}{}
-	defer func() { <-f.fullLock }()
 	f.laneRoom()
+	<-f.fullLock
+	f.pending.Done()
 }
 
 // laneRoom runs with fullLock held, including the re-check after a full line.
