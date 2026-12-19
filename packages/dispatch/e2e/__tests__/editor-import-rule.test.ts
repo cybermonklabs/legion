@@ -240,6 +240,10 @@ test("packages/dispatch/package.json declares no banned editor library", () => {
   expect(declared.filter(isEditorLibrary)).toEqual([]);
 });
 
+// What this row refuses and what it requires both name an identifier whose text is DocumentJSON,
+// and TypeScript spells an identifier with its letters or with \u escapes. A file whose text holds
+// neither "DocumentJSON" nor "\u" holds no such identifier, so the row reads every file but parses
+// only the others: parsing every file of web/ is what made the row slow.
 test("no file under packages/dispatch/web declares DocumentJSON and its consumers import @legion/proof-editor/document-json", () => {
   const web = join(dispatch, "web");
   const declarations: string[] = [];
@@ -249,12 +253,12 @@ test("no file under packages/dispatch/web declares DocumentJSON and its consumer
     if (path.split("/").some((part) => part === "node_modules" || part.startsWith("dist"))) {
       continue;
     }
-    const source = ts.createSourceFile(
-      path,
-      readFileSync(join(web, path), "utf8"),
-      ts.ScriptTarget.Latest
-    );
+    const text = readFileSync(join(web, path), "utf8");
     read += 1;
+    if (!text.includes("DocumentJSON") && !text.includes("\\u")) {
+      continue;
+    }
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
     for (const statement of source.statements) {
       if (
         (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) &&
