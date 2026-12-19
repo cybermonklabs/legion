@@ -905,9 +905,10 @@ func deferMove(ctx context.Context, subject string, l line, from, at int64, stat
 
 // deferRelease leaves the rest of the release of l's task of subject, held before its retro at the
 // core's place at, to the start carrier of that place (Engine.ReleaseHeldStep); false, leaving it
-// to the caller, where ctx holds no queue.
-func deferRelease(ctx context.Context, subject string, l line, at int64) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: workflow.TaskRunning, release: true})
+// to the caller, where ctx holds no queue. state is where the release puts the task: a release into
+// verifying is the take of a merge already made, which runStarts leaves for the take to claim.
+func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
+	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
 }
 
 func deferTask(ctx context.Context, d deferred) bool {
@@ -1049,13 +1050,14 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, f
 
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
 // apply's queue in order and empties both. A move into verifying it leaves in the queue, neither
-// written nor dropped: only the core's take of a merge already made stands a task in verifying at a
-// new place (workflow's takeMerge, core/workflow/step.go:497-501), which emits its take_merge in the
-// same step, and Save leaves that move to the take (saveTasks, save.go:204-206). The take's carrier
-// claims it (queueTakeMerge), however many carriers ahead of the take in the step run the queued
-// starts: a carrier that is not early (Carry), or the end of another step (endStep). Written here
-// before that claim, the move would leave the take no move to enter, and the take fails
-// (Core.takeMerge).
+// written nor dropped: only the core's take of a merge already made stands a task in verifying
+// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move,
+// or the release of a task held for its children that the take enters, to the take (saveTasks,
+// deferMove, deferRelease). The take's carrier claims it (queueTakeMerge), however many carriers
+// ahead of the take in the step run the queued starts: a carrier that is not early (Carry), or the
+// end of a step (endStep, endOverRun). Written here before that claim, the move would leave the take
+// no move to enter, and the take fails (Core.takeMerge); a move no take claims fails the apply
+// (Core.SettleFact).
 func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {

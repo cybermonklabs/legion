@@ -2,6 +2,9 @@ package workflowcore
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -151,11 +154,18 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 
 // SettleFact runs the starts still queued, then starts each task a move past a task's last step
 // made ready (runReady), and then settles the engine's fact where the apply opened it, after its
-// last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that fact.
+// last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that fact. A move
+// runStarts left for the take of a merge that no take claimed fails the apply, naming its task and
+// place: nothing else writes that move.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	q, err := c.runStarts(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if len(q.moves) > 0 {
+		task := slices.Min(slices.Collect(maps.Keys(q.moves)))
+		m := q.moves[task]
+		return fmt.Errorf("settle %s: the step moved task %s into place %d, %s, and no take of a merge claimed that move", m.subject, task, m.at, m.state)
 	}
 	if err := c.runReady(ctx, tx); err != nil || !q.owns {
 		return err
