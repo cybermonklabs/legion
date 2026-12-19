@@ -127,6 +127,12 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	// The process's one cross-process event relay, which a keyed POST of a Force start request
+	// joins after its transaction committed and marked the key, to wait for the daemon's decision
+	// (api's answerForceStart). Joining starts, where none runs, the relay's generation: a LISTEN
+	// on a connection of its own and reads of the events and their posts' corrections, run on the
+	// server's lifetime rather than the request's, and none of it writes.
+	{Function: Function{"internal/dispatch/api/event_stream_relay.go", "eventStreamRelay.subscribe"}, Reason: "joins the shared event relay after the write marked its key; the relay listens and reads, and writes nothing"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},

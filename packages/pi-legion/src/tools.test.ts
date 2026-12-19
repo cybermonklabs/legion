@@ -4051,8 +4051,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "resume_agent",
     "pause",
     "resume",
-    "set_p0_bound",
-    "clear_p0_bound",
     "replay_give_up",
     "discard_give_up",
   ]);

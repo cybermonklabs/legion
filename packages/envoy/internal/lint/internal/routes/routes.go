@@ -106,6 +106,8 @@ var Unmodelled = map[string]map[string]string{
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",
+		"AllCredentialsRead":      "that every credential class reaches its read, which its handler authenticates",
+		"ForceStartPublisher":     "that only the issue's project's daemon session writes it, which a gate checks before the keyed layer, which still keys it",
 		"CLI":                     "the commands that call it",
 		"NoCommand":               "why no command calls it",
 		"DataChecks":              "the checks its handler makes on the data, for clients",

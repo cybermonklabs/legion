@@ -87,6 +87,7 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
   const signedIn = {
     body: {
       event_head: expect.stringMatching(/^\d+$/),
+      force_start: false,
       kind: "user",
       login: oidcSignIn.person,
       origins: [canonical.origin, `${canonical.protocol}//localhost:${canonical.port}`],
