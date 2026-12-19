@@ -22,17 +22,9 @@ def _owner_external(name, external, why, network = False):
     _require(not [tag for tag in tags if tag in SANDBOX_EXITS and not (network and tag == "requires-network")], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
     _require(("requires-network" in tags) == network, "%s %s requires-network, want it %s, got %r" % (name, "has" if "requires-network" in tags else "lacks", "present" if network else "absent", tags))
 
-def _owner_outside(name, why):
-    """The service owner `name`, tagged no-sandbox, keeps it and is external, cacheable or not, with
-    no block-network, which only a sandbox gives (bazel/go/services.bzl's service_test_tags)."""
-    tags = native.existing_rule(name)["tags"]
-    _require("no-sandbox" in tags, "%s lost its no-sandbox: %s, got %r" % (name, why, tags))
-    _require("external" in tags, "%s is cacheable, want external: %s, got %r" % (name, why, tags))
-    _require("block-network" not in tags, "%s has block-network outside the sandbox, got %r" % (name, tags))
-
 def shell_service_contract():
     for name, external, why in [
-        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds, and an exit other than no-sandbox still leaves it in the sandbox"),
+        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds"),
         ("no_exit_service_test", False, "it has no sandbox exit"),
     ]:
         public = native.existing_rule(name)
@@ -210,18 +202,6 @@ def wrapper_contract_tests():
         job_services = ["postgres_pg_stat"],
         tags = [],
     )
-
-    # service_test_tags' one exception: an owner tagged no-sandbox stays outside the sandbox and
-    # external, cacheable or not. An owner tagged with another exit (service_pipeline_test,
-    # cacheable_service_test) still runs in the sandbox, as every owner without no-sandbox does.
-    go_test_part(
-        name = "no_sandbox_service_test",
-        of = "service_pipeline_test",
-        args = ["-test.run", "^TestNoTools$$"],
-        tags = ["no-sandbox"],
-        cacheable = True,
-    )
-    _owner_outside("no_sandbox_service_test", "an owner tagged no-sandbox keeps it, and cacheable does not lift its external")
     go_test_part(
         name = "no_service_part_test",
         of = "service_pipeline_test",
@@ -256,10 +236,10 @@ def wrapper_contract_tests():
         _require([label for label in inner_data if label.endswith(":test_files")], name + " inner lost its package's test_files")
         _require(not [label for label in inner_data if label.endswith(":all_files")], name + " inner holds all_files, which it does not declare")
     for name, external, why in [
-        ("service_pipeline_test", True, "its local says it reads what no key holds, and an owner without no-sandbox still runs in the sandbox"),
+        ("service_pipeline_test", True, "its local says it reads what no key holds"),
         ("service_part_test", True, "a part takes its owner's external"),
         ("network_service_test", True, "cacheable does not lift requires-network's external"),
-        ("cacheable_service_test", False, "cacheable lifts local's external, and an owner without no-sandbox still runs in the sandbox"),
+        ("cacheable_service_test", False, "cacheable lifts local's external"),
         ("tagged_service_test", False, "it has no sandbox exit"),
         ("external_service_test", True, "cacheable does not lift an explicit external"),
         ("job_service_test", True, "it reads a job's server, whose state no key holds"),
