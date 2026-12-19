@@ -511,6 +511,7 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 	case place == graphForeign:
 		return nil, ErrGraphForeignTransaction
 	case !tracked.graph.enabled:
+		auditUnregisteredGraphWrite(tracked)
 		return nil, nil
 	case place == graphSavepoint:
 		return nil, ErrGraphWriteInSavepoint
