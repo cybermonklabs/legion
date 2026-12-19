@@ -15,7 +15,16 @@ carried unmerged; the state it writes keeps `HeadsKept` and `StartsKept`, and `w
 
 namespace Workflow.Faults.ProgressVersionOverEnded
 
-open Workflow Workflow.Progress Workflow.Progress.Heads Workflow.Witnesses.HeadsRoutes
+open Workflow Workflow.Progress Workflow.Progress.Heads
+
+/-- The names of `Witnesses.HeadsRoutes` this plant reads, by their full names (`Workflow` holds names that would hide
+them). -/
+abbrev endedS : State := Witnesses.HeadsRoutes.ended
+abbrev versionT : List Task := Witnesses.HeadsRoutes.versionTasks
+abbrev afterV : State := Witnesses.HeadsRoutes.afterVersion
+abbrev joinedV : State := Witnesses.HeadsRoutes.joined
+abbrev v2 : VersionRules.Version := Witnesses.HeadsRoutes.v2
+abbrev rankW : String → Nat := Witnesses.HeadsRoutes.rankW
 
 /-- `EngineWrite.replan`'s premises before LEGION's rule of 2026-12-19 05:54:34Z: no `VersionAtWork`. -/
 def OldReplan (s : State) (tasks : List Task) (rows : List Row) : Prop :=
@@ -29,8 +38,8 @@ def OldReplan (s : State) (tasks : List Task) (rows : List Row) : Prop :=
 instance (s : State) (tasks : List Task) (rows : List Row) : Decidable (OldReplan s tasks rows) := by
   unfold OldReplan; infer_instance
 
-/-- The next change the copy's version opens over `ended`. -/
-def changed : State := VersionRules.openChange ended (VersionRules.written ended v2)
+/-- The next change the copy's version opens over `endedS`. -/
+def changed : State := VersionRules.openChange endedS (VersionRules.written endedS v2)
 
 /-- `w` started at the change's gate, waiting for its join. -/
 def changedJoined : State := joinStart changed 4
@@ -40,10 +49,10 @@ old `EngineWrite.replan`, leaves a state that keeps `Contract` and is neither `H
 `Heads.factOf_headsKept` fails); the engine's start of `w` leaves a join that never answers. The copy refuses the write
 (`VersionAtWork`). -/
 theorem refutes :
-    EndedState ended ∧ StartsKept ended ∧ OldReplan ended versionTasks ended.rows ∧
-      ¬ VersionAtWork ended versionTasks ∧ Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧
-      ¬ EndedState afterVersion ∧ ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
-      (joinInputs joined.tasks (joined.tasks.getD 4 default)).2 = false := by
+    EndedState endedS ∧ StartsKept endedS ∧ OldReplan endedS versionT endedS.rows ∧
+      ¬ VersionAtWork endedS versionT ∧ Contract afterV ∧ ¬ HeadsKept afterV ∧
+      ¬ EndedState afterV ∧ ReadyAt afterV 4 ∧ (joinedV.tasks.getD 4 default).wait = WaitJoin ∧
+      (joinInputs joinedV.tasks (joinedV.tasks.getD 4 default)).2 = false := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   unfold Contract
@@ -53,10 +62,10 @@ theorem refutes :
 is carried unmerged; the change keeps `HeadsKept` and `StartsKept`, and `w`, started at its gate, joins as nothing,
 ready. -/
 theorem control :
-    EngineWrite ended changed [] [] ∧ (changed.tasks.getD 2 default).endedUnmerged = true ∧ Contract changed ∧
+    EngineWrite endedS changed [] [] ∧ (changed.tasks.getD 2 default).endedUnmerged = true ∧ Contract changed ∧
       HeadsKept changed ∧ StartsKept changed ∧ ReadyAt changed 4 ∧
       joinInputs changedJoined.tasks (changedJoined.tasks.getD 4 default) = ([], true) := by
-  refine ⟨EngineWrite.versionChange ended v2 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨EngineWrite.versionChange endedS v2 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel), by decide +kernel, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   unfold Contract

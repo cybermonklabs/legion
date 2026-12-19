@@ -62,6 +62,7 @@
       "Cores.Workflow.StartAgentWhole",
       "Cores.Workflow.Faults.AttestWaitKeepsOwed",
       "Cores.Workflow.StartRunFrame",
+      "Cores.Workflow.OutOfWorkflowFrame",
       "Cores.Workflow.StartRunOnce",
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
@@ -5328,6 +5329,11 @@
       "name": "Workflow.run_keeps_open_runs_apart",
       "module": "Cores.Workflow.StartRunFrame",
       "test": "TestLean_run_keeps_open_runs_apart"
+    },
+    {
+      "name": "Workflow.step_outOfWorkflow",
+      "module": "Cores.Workflow.OutOfWorkflowFrame",
+      "test": "TestLean_step_outOfWorkflow"
     },
     {
       "name": "Workflow.handoff_opens_one_run",

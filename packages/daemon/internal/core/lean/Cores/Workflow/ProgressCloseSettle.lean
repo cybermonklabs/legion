@@ -516,7 +516,9 @@ theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
 
 theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
-  unfold attestedInputs; rw [ha, implementationInputs_agree h t]
+  have hf : ∀ id, (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged := fun id =>
+    (h.find id).2.2.2.2.2.2.2.2.2.2.2
+  unfold attestedInputs; rw [ha, implementationInputs_agree h t]; simp only [hf]
 
 theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attesterInputs b u = attesterInputs a u := by
@@ -934,12 +936,13 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · have hg := (r3 (movesZ hrun hwt hRd).2).1
       rw [hg.1] at hmt
       exact absurd hmt (by decide)
-    · obtain ⟨id, hid, hbad⟩ : ∃ id ∈ t.needs ++ implementationInputs S.tasks t,
+    · obtain ⟨id, hid, hbad⟩ : ∃ id ∈ joinIds S.tasks t,
           ¬ ((taskOf S.tasks id).2 = true ∧ stepsPassed (taskOf S.tasks id).1 = true ∧
             (taskOf S.tasks id).1.passedHead ≠ "") :=
         Classical.byContradiction fun h => hRd (joinInputs_ready fun id hid =>
           Classical.byContradiction fun hno => h ⟨id, hid, hno⟩)
-      obtain ⟨u, hu, rfl⟩ := hFound id hid
+      have hid' := (List.mem_filter.1 hid).1
+      obtain ⟨u, hu, rfl⟩ := hFound id hid'
       rw [taskOf_mem hN hu] at hbad
       simp only [true_and] at hbad
       cases hsp : stepsPassed u
@@ -948,7 +951,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           · rfl
           · rw [stepsPassed_of_finished h] at hsp; exact absurd hsp (by decide)
         have hnp : u.state ≠ TaskPassed := fun hp => by rw [stepsPassed_of_passed hp] at hsp; exact absurd hsp (by decide)
-        exact hno (Or.inr ⟨u, WaitsFor.input hu hid (Or.inl hsp) hFu, Or.inr (Or.inl ⟨hid, hnp⟩)⟩)
+        exact hno (Or.inr ⟨u, WaitsFor.input hu hid' (Or.inl hsp) hFu, Or.inr (Or.inl ⟨hid', hnp⟩)⟩)
       · exact hbad ⟨hsp, hX.headsRecorded t hOA u hu (Or.inl ⟨hid, hsp⟩)⟩
   -- passed, or waiting at the merge's gate
   have hPM : t.state = TaskPassed ∨ merges t = true := by
@@ -967,9 +970,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · exact (noEdge u (WaitsFor.need hu hn hf) (Or.inr (Or.inl (Or.inl (List.mem_append_left _ hn))))).elim
     · rfl
   have hIn : ∀ u ∈ S.tasks, u.id ∈ t.needs ++ implementationInputs S.tasks t →
-      stepsPassed u = true ∧ u.passedHead ≠ "" := fun u hu hm => by
+      stepsPassed u = true ∧ (u.id ∈ joinIds S.tasks t → u.passedHead ≠ "") := fun u hu hm => by
     by_cases hok : stepsPassed u = true ∧ u.passedHead ≠ ""
-    · exact hok
+    · exact ⟨hok.1, fun _ => hok.2⟩
     · have hbad : stepsPassed u = false ∨ u.passedHead = "" := by
         by_cases h1 : stepsPassed u = true
         · exact Or.inr (Classical.byContradiction fun h2 => hok ⟨h1, h2⟩)
@@ -977,7 +980,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       cases hf : Finished u
       · exact (noEdge u (WaitsFor.input hu hm hbad hf) (Or.inr (Or.inl (Or.inl hm)))).elim
       · have hsp := stepsPassed_of_finished hf
-        exact ⟨hsp, hX.headsRecorded t hOA u hu (Or.inl ⟨hm, hsp⟩)⟩
+        exact ⟨hsp, fun hj => hX.headsRecorded t hOA u hu (Or.inl ⟨hj, hsp⟩)⟩
   have hDone : inputsDone S.tasks t = true := by
     unfold inputsDone
     rw [List.all_eq_true]
@@ -987,9 +990,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     simp only [Bool.true_and]
     exact hNeeds u hu hid
   have hReady : (joinInputs S.tasks t).2 = true := joinInputs_ready fun id hid => by
-    obtain ⟨u, hu, rfl⟩ := hFound id hid
+    have hid' := (List.mem_filter.1 hid).1
+    obtain ⟨u, hu, rfl⟩ := hFound id hid'
     rw [taskOf_mem hN hu]
-    exact ⟨rfl, hIn u hu hid⟩
+    exact ⟨rfl, (hIn u hu hid').1, (hIn u hu hid').2 hid⟩
   -- the join, its currency and the attestation heads read as on the last pass's input
   have hTk : ∀ id ∈ t.needs ++ implementationInputs S.tasks t, taskOf A.tasks id = taskOf S.tasks id := by
     intro id hid
@@ -1091,11 +1095,12 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
                   exact absurd hmw (by decide)
               exact noEdge u hw (Or.inr (Or.inr (Or.inr ⟨w, hWuw, Or.inl hnaw⟩)))
           · -- a need or an input of `u` has not passed: `u` waits for it
-            obtain ⟨id, hid, hbad⟩ : ∃ id ∈ u.needs ++ implementationInputs S.tasks u,
+            obtain ⟨id, hidj, hbad⟩ : ∃ id ∈ joinIds S.tasks u,
                 ¬ ((taskOf S.tasks id).2 = true ∧ stepsPassed (taskOf S.tasks id).1 = true ∧
                   (taskOf S.tasks id).1.passedHead ≠ "") :=
               Classical.byContradiction fun h => hRu (joinInputs_ready fun id hid =>
                 Classical.byContradiction fun hno => h ⟨id, hid, hno⟩)
+            have hid := (List.mem_filter.1 hidj).1
             have hfound : ∃ w ∈ S.tasks, w.id = id := by
               rcases List.mem_append.mp hid with h | h
               · exact hNK u hu id h
@@ -1106,7 +1111,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
             have hsp : stepsPassed w = false := by
               cases h : stepsPassed w
               · rfl
-              · exact absurd ⟨h, hX.headsRecorded u ⟨hu, hFu, hau⟩ w hw' (Or.inl ⟨hid, h⟩)⟩ hbad
+              · exact absurd ⟨h, hX.headsRecorded u ⟨hu, hFu, hau⟩ w hw' (Or.inl ⟨hidj, h⟩)⟩ hbad
             have hFw : Finished w = false := by
               cases h : Finished w
               · rfl

@@ -541,11 +541,11 @@ def RoundFresh (s : State) (task : String) : Prop :=
 done merging task as verifying, `corerun/workflowcore/line.go:213-216`) only a version that adds no task, which is taken
 as today (`VersionRules.at_work_as_today`); one that adds a task opens one next change instead
 (`EngineWrite.versionChange`, `VersionRules.starts_one_change`). An identical version writes nothing
-(`VersionRules.identical_writes_nothing`). Every other version is taken and started as today. **Named gap** (kind G,
-until the heads invariant reads an issue out of the workflow): a version over an issue out of the workflow is written
-and starts nothing (`VersionRules.out_of_workflow_starts_nothing`); this write is not admitted there. -/
+(`VersionRules.identical_writes_nothing`). Out of the workflow a version is written and starts nothing
+(`VersionRules.out_of_workflow_starts_nothing`): the write admits any version there, and no core event takes the issue
+back into the workflow (`step_outOfWorkflow`). Every other version is taken and started as today. -/
 def VersionAtWork (s : State) (tasks : List Task) : Prop :=
-  s.outOfWorkflow = false ∧ (VersionRules.verifying s = true → ∀ t' ∈ tasks, ∃ t ∈ s.tasks, t.id = t'.id)
+  s.outOfWorkflow = false → VersionRules.verifying s = true → ∀ t' ∈ tasks, ∃ t ∈ s.tasks, t.id = t'.id
 
 instance (s : State) (tasks : List Task) : Decidable (VersionAtWork s tasks) := by
   unfold VersionAtWork; infer_instance

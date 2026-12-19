@@ -255,9 +255,10 @@ attestation and stands at its last implementation or implements nothing, keeps `
 theorem TaskOK.headSet {a : State} {i : Nat} {u T : Task} (hF : SelfFrame a) (hT : TaskOK a i u)
     (hid : T.id = u.id) (hl : T.line = u.line) (hn : T.needs = u.needs) (hst : T.state = u.state)
     (hat : T.«at» = u.«at») (hw : T.wait = u.wait) (hj : T.joinedInputs = u.joinedInputs)
+    (he : T.endedUnmerged = u.endedUnmerged)
     (hp : T.passedHead = u.passedHead ∨
       (u.wait ≠ WaitAttestation ∧ (u.«at» = lastImplementation u ∨ implements u = false))) : TaskOK a i T := by
-  have hsh : shape T = shape u := by simp only [shape, hid, hn, hl]
+  have hsh : shape T = shape u := by simp only [shape, hid, hn, hl, he]
   refine ⟨hsh.trans hT.1, hj ▸ hT.2.1, ?_⟩
   rcases hp with hp | ⟨hw', hc⟩
   · exact clause_congr hT.2.2 hl hid hst hat hw hp
@@ -339,13 +340,14 @@ theorem KS.recordGate {a x : Stepping} {ti : Nat} {T : Task} (hF : SelfFrame a.s
     (hn : T.needs = (x.s.tasks.getD ti default).needs) (hst : T.state = (x.s.tasks.getD ti default).state)
     (hat : T.«at» = (x.s.tasks.getD ti default).«at») (hw : T.wait = (x.s.tasks.getD ti default).wait)
     (hj : T.joinedInputs = (x.s.tasks.getD ti default).joinedInputs)
+    (he : T.endedUnmerged = (x.s.tasks.getD ti default).endedUnmerged)
     (hp : T.passedHead = (x.s.tasks.getD ti default).passedHead ∨
       ((x.s.tasks.getD ti default).wait ≠ WaitAttestation ∧
         ((x.s.tasks.getD ti default).«at» = lastImplementation (x.s.tasks.getD ti default) ∨
           implements (x.s.tasks.getD ti default) = false))) :
     PassHead.Opt (KS a)
       (SelfCovStep.emGate { x with s.tasks := putTask x.s.tasks ti T } T (x.s.tasks.getD ti default) ti) := by
-  have hT : TaskOK a.s ti T := TaskOK.headSet hF (h.task ti) hid hl hn hst hat hw hj hp
+  have hT : TaskOK a.s ti T := TaskOK.headSet hF (h.task ti) hid hl hn hst hat hw hj he hp
   have hpT : implements (x.s.tasks.getD ti default) = true →
       AttAt a.s.attests (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» →
       T.passedHead = (x.s.tasks.getD ti default).passedHead := by
@@ -394,8 +396,9 @@ theorem KS.engineMoveOn {a x : Stepping} {ti : Nat} {row : Row} (hF : SelfFrame 
       (have hi' := hi; unfold emImplCond at hi') <;>
       simp only [hi', Bool.false_eq_true, ↓reduceIte]
     all_goals first
-      | exact KS.recordGate hF h hm hnX rfl rfl rfl rfl rfl rfl rfl (Or.inl rfl)
-      | exact KS.recordGate hF h hm hnX rfl rfl rfl rfl rfl rfl rfl (Or.inr ⟨hw, by simpa [emImplCond] using hi⟩)
+      | exact KS.recordGate hF h hm hnX rfl rfl rfl rfl rfl rfl rfl rfl (Or.inl rfl)
+      | exact KS.recordGate hF h hm hnX rfl rfl rfl rfl rfl rfl rfl rfl
+          (Or.inr ⟨hw, by simpa [emImplCond] using hi⟩)
 
 /-! ## The engine's returns -/
 

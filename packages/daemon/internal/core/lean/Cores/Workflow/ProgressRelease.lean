@@ -659,7 +659,7 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
           fun _ _ => hJ himp⟩
     · exfalso
       have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
-        fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) he
+        fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) he
       have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
         (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
           (v := s.tasks.getD i default) rfl).2 hSt
@@ -805,7 +805,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     exact absurd hd (by decide)
   have hrec : s.attests = true → HeadRecordedAt t → t.passedHead ≠ "" := fun ha _ => by
     rcases hhead with h | h
-    · rw [h]; exact hG ha hS hP
+    · rw [h]; exact hG ha hS hP fun hc => hfin (Or.inr hc.1)
     · exact h.1
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
@@ -1054,7 +1054,7 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
   have hV : VersionAtWork s tasks := by
-    refine ⟨hwf, fun hv => ?_⟩
+    intro _ hv
     unfold VersionRules.verifying at hv
     rw [hT] at hv
     exact absurd hv (by simp [noPlanTask, TaskRunning, TaskVerifying])

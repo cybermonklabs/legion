@@ -243,16 +243,15 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hl x List.mem_cons_self, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
+/-- `joinInputs` is ready where every id it joins (`joinIds`: a need or implementation input but one carried from an
+ended change whose work did not merge) names a task that passed at a head. Restated 2026-12-19 (kind: copy change by a
+decided rule, LEGION 06:25:46Z): it read every need and implementation input before the carried case. -/
 theorem joinInputs_ready {tasks : List Task} {t : Task}
-    (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
+    (h : ∀ id ∈ joinIds tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
     (joinInputs tasks t).2 = true := by
   unfold joinInputs
   simp only [Id.run]
-  replace h : ∀ id ∈ joinIds tasks t, (Workflow.taskOf tasks id).2 = true ∧
-      stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "" :=
-    fun id hid => h id (List.mem_filter.1 hid).1
   generalize joinIds tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") →

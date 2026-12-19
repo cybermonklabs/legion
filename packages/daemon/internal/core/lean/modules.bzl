@@ -1307,6 +1307,10 @@ MODULES = {
     "Cores.Workflow.OnMainRerun": [
         "Cores.Workflow.StaleEvidenceRules",
     ],
+    "Cores.Workflow.OutOfWorkflowFrame": [
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.StartRunFrame",
+    ],
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
@@ -1421,6 +1425,7 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.Faults.HeadsUnrecorded",
+        "Cores.Workflow.OutOfWorkflowFrame",
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.InputsOf",
@@ -2003,6 +2008,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.OutOfWorkflowFrame",
             "Cores.Workflow.ProgressCloseActs",
             "Cores.Workflow.ProgressCloseCx",
             "Cores.Workflow.ProgressCloseCx2",

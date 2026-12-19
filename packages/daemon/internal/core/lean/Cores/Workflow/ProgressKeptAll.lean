@@ -8,12 +8,14 @@ import Cores.Workflow.ProgressSelfCoveredStep9
 The guarantee (`ProgressStated.lean`) assumes of its start state, beside the invariant `Inv`, four invariants of the
 evidence and the plan that every fact keeps, and of each fact the contracts of the loader and of the events it reads.
 
-`KeptAll s`: `Kept` (every pass records a read head, no passed task merges; `ProgressKept.lean`), `Heads.HeadsKept`
-(every pass the plan reads records a head) or the ended state `Heads.EndedState` (every task done or verifying,
-waiting for nothing, after an end of every task: the leave, the close on the checks, the end of a change with no pull
-request; `ProgressHeads.lean`), its sibling `Heads.StartsKept` (a started task's needs are started tasks, a task that
-waits for its agent stands at a step; `ProgressHeads.lean`) and `SelfFrame` (a passed task that implements holds its own
-current pass at each of its attesting places, inductively; `ProgressSelfCoveredStep*.lean`).
+`KeptAll s`: `Kept` (every pass records a read head, no passed task merges; `ProgressKept.lean`); the issue out of the
+workflow, or `Heads.HeadsKept` (every pass the plan reads records a head) or the ended state `Heads.EndedState` (every
+task done or verifying, waiting for nothing, after an end of every task: the leave, the close on the checks, the end of
+a change with no pull request; `ProgressHeads.lean`) with its sibling `Heads.StartsKept` (a started task's needs are
+started tasks, a task that waits for its agent stands at a step; `ProgressHeads.lean`), that is `Heads.HeadsInv`; and
+`SelfFrame` (a passed task that implements holds its own current pass at each of its attesting places, inductively;
+`ProgressSelfCoveredStep*.lean`). Out of the workflow a version is written and starts nothing, no core event takes the
+issue back (`step_outOfWorkflow`), and `Progressing` reads no such issue (LEGION 2026-12-19 05:54:34Z).
 
 `FactLoads stepFn s acts at mid`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
 proofs' act contracts, and the shape of the lines the fact leaves:
@@ -34,9 +36,9 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 `FactsLoads` is the same of each fact of a run, from the state the facts before it left.
 
 `factOf_keptAll` and `runFacts_keptAll`: every fact, and every prefix of a run, keeps `KeptAll`. `excluded_of_stated`:
-on a state that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions (`Close.StatedExcluded`)
-give all of `Close.Excluded`: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`, `¬ OwnAttestationStale` and
-`¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`.
+on a state in the workflow that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions
+(`Close.StatedExcluded`) give all of `Close.Excluded`: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`,
+`¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`.
 -/
 
 namespace Workflow
@@ -47,9 +49,21 @@ open Close (Excluded StatedExcluded)
 /-- **The evidence's and the plan's invariants a fact keeps besides `Inv`.** -/
 structure KeptAll (s : State) : Prop where
   kept : Kept s
-  heads : Heads.HeadsKept s ∨ Heads.EndedState s
-  starts : Heads.StartsKept s
+  heads : s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s
+  starts : s.outOfWorkflow = true ∨ Heads.StartsKept s
   frame : SelfFrame s
+
+/-- `KeptAll`'s two heads fields are `Heads.HeadsInv`. -/
+theorem KeptAll.headsInv {s : State} (h : KeptAll s) : Heads.HeadsInv s := by
+  rcases h.heads with ho | hh
+  · exact Or.inl ho
+  · rcases h.starts with ho | hs
+    · exact Or.inl ho
+    · exact Or.inr ⟨hh, hs⟩
+
+theorem heads_of_headsInv {s : State} (h : Heads.HeadsInv s) :
+    (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧ (s.outOfWorkflow = true ∨ Heads.StartsKept s) :=
+  h.elim (fun ho => ⟨Or.inl ho, Or.inl ho⟩) fun ⟨hh, hs⟩ => ⟨Or.inr hh, Or.inr hs⟩
 
 /-- `Heads.ActsHeads` (`ProgressHeads.lean`) over a step function: what the heads' walk reads of a list of acts, from the
 state `s` it is applied to. -/
@@ -85,9 +99,10 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid :
     (hL : FactLoads step s acts «at» mid) : KeptAll (factOf step s acts «at» mid) := by
   have hF := hL.contract.toFactActs
   have hN := h.frame.nodup
-  have hH := Heads.factOf_headsKept h.heads h.starts hN hF (actsHeadsOf_step _ _ hL.heads)
+  have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
     (actsHeadsOf_step _ _ hL.closeHeads)
-  exact ⟨factOf_kept h.kept hN hF, hH.1, hH.2.1, SelfCovStep.factOf_selfFrame h.frame hL.contract⟩
+  exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,
+    SelfCovStep.factOf_selfFrame h.frame hL.contract⟩
 
 /-- **Every prefix of a run of facts keeps `KeptAll`.** -/
 theorem runFacts_keptAll :
@@ -117,15 +132,15 @@ theorem FactsLoads.toFactsOKN :
   | [], _, _ => trivial
   | (_acts, _at, _mid) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
-/-- **The stated exclusions give all of `Close.Excluded`** on a state that keeps `Inv` and `KeptAll` and whose lines
-have the shape: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`),
-`¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
+/-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
+whose lines have the shape: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests,
+`Carried`), `¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
 theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
-    (hX : StatedExcluded s) : Excluded s :=
+    (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s :=
   ⟨hX.mergeAtClosedPull, (SelfCovStep.excludes_of_frame h.frame).1, (SelfCovStep.excludes_of_frame h.frame).2,
     hX.finishedAttesterUncovered, hX.workNotStanding,
-    Heads.headsRecorded_of_keptOrEnded h.heads hS (Close.nodup_of_inv hI) fun t ht hA =>
-      (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
+    Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
+      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
 
 /-! ## Deciding the invariants and the loads on a concrete state
 
@@ -184,7 +199,8 @@ instance (s : State) : Decidable (Kept s) :=
   decidable_of_iff (PassReadHead s ∧ PassedNoMerge s) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 instance (s : State) : Decidable (KeptAll s) :=
-  decidable_of_iff (Kept s ∧ (Heads.HeadsKept s ∨ Heads.EndedState s) ∧ Heads.StartsKept s ∧ SelfFrame s)
+  decidable_of_iff (Kept s ∧ (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧
+      (s.outOfWorkflow = true ∨ Heads.StartsKept s) ∧ SelfFrame s)
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
 
 end Progress

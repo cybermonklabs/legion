@@ -73,15 +73,16 @@ theorem selfCovered_control :
 
 /-! ## What it reads -/
 
-/-- What `SelfCovered` reads of a task. -/
-def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
-  (t.id, t.needs, t.line, t.state, t.passedHead)
+/-- What `SelfCovered` reads of a task: with the mark of a task carried from an ended change whose work did not merge,
+which the attested inputs read (`attestedInputs`, LEGION 2026-12-19 07:25:55Z). -/
+def selfView (t : Task) : String × List String × List LineStep × TaskState × String × Bool :=
+  (t.id, t.needs, t.line, t.state, t.passedHead, t.endedUnmerged)
 
 theorem shape_of_view {a b : List Task} (h : a.map selfView = b.map selfView) :
     a.map DoneOnly.shape = b.map DoneOnly.shape := by
-  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String =>
-    (v.1, v.2.1, v.2.2.1)) h
-  have e : DoneOnly.shape = fun x : Task => (x.id, x.needs, x.line) := rfl
+  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String × Bool =>
+    (v.1, v.2.1, v.2.2.1, v.2.2.2.2.2)) h
+  have e : DoneOnly.shape = fun x : Task => (x.id, x.needs, x.line, x.endedUnmerged) := rfl
   rw [e]
   simpa [List.map_map, Function.comp_def, selfView] using this
 
@@ -102,7 +103,7 @@ theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id 
   · rfl
   · have := getD_view h i
     simp only [selfView, Prod.mk.injEq] at this
-    exact this.2.2.2.2
+    exact this.2.2.2.2.1
 
 /-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
 theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
@@ -116,9 +117,9 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
     simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
   have hsh : DoneOnly.shape s'.tasks[j] = DoneOnly.shape s.tasks[j] := by
     simp only [selfView, Prod.mk.injEq] at hvj
-    simp [DoneOnly.shape, hvj.1, hvj.2.1, hvj.2.2.1]
+    simp [DoneOnly.shape, hvj.1, hvj.2.1, hvj.2.2.1, hvj.2.2.2.2.2]
   simp only [selfView, Prod.mk.injEq] at hvj
-  obtain ⟨hid', -, hline, hst, -⟩ := hvj
+  obtain ⟨hid', -, hline, hst, -, -⟩ := hvj
   have hai := DoneOnly.attestedInputs_shape (s := s') (s' := s) ha (shape_of_view hv) hsh (Int64.ofNat (k + 1))
   rw [hai] at hid
   have himp' : implements s.tasks[j] = true := by rw [← DoneOnly.implements_shape hsh]; exact himp
