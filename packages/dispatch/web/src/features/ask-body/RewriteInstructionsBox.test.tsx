@@ -232,6 +232,8 @@ test("an input method's Enter sends nothing and its Escape closes nothing", asyn
   try {
     await user.keyboard("短く");
     for (const key of ["Enter", "Escape"]) {
+      // An input method's keys, which user-event cannot mark: Safari's after `compositionend`
+      // (keyCode 229) and one inside the composition (`isComposing`).
       fireEvent.keyDown(field(), { isComposing: false, key, keyCode: 229 });
       fireEvent.keyDown(field(), { isComposing: true, key });
     }

@@ -76,24 +76,10 @@ export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
   };
 }
 
-/** An open question with two options, waiting on alice. */
+/** An open question with two options, waiting on alice: `answeredAsk` before its answer. */
 export function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return {
-    anchor: null,
+  return answeredAsk({
     answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
-    id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
     options: [
       { description: "Go out today.", label: "Ship" },
       { description: "Wait a week.", label: "Hold" },
@@ -101,10 +87,9 @@ export function openAsk(overrides: Partial<Ask> = {}): Ask {
     question: "Ship the release today, or hold it a week for the migration?",
     state: "open",
     urgency: "blocking",
-    waiting_on: "human",
     waiting_on_person: "alice",
     ...overrides,
-  };
+  });
 }
 
 /** When the rewrites of `openAsk` happened. */
