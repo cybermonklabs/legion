@@ -588,6 +588,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SiblingHeadsWait",
+        "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
@@ -644,6 +645,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.SignOffRules",
         "Cores.Workflow.StaleEvidenceOnce",
         "Cores.Workflow.StaleEvidenceRules",
         "Cores.Workflow.StaleInputOnMain",
@@ -775,6 +777,7 @@ MODULES = {
         "Cores.Workflow.PullHeadRules",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
+        "Cores.Workflow.VersionRules",
     ],
     "Cores.Workflow.Faults.ApprovalBehindWaits": [
         "Cores.Workflow.Witnesses.PullHead",
@@ -1038,6 +1041,9 @@ MODULES = {
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
     ],
+    "Cores.Workflow.Faults.ProgressVersionOverEnded": [
+        "Cores.Workflow.Witnesses.HeadsRoutes",
+    ],
     "Cores.Workflow.Faults.ProgressWaitingOnMain": [
         "Cores.Workflow.ProgressHeads",
     ],
@@ -1148,6 +1154,9 @@ MODULES = {
     "Cores.Workflow.Faults.SiblingHeadsWait": [
         "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.Witnesses.SiblingTesters",
+    ],
+    "Cores.Workflow.Faults.SignOffRefused": [
+        "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
@@ -1693,6 +1702,9 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterFields",
     ],
+    "Cores.Workflow.SignOffRules": [
+        "Cores.Workflow.HeadsWalk",
+    ],
     "Cores.Workflow.StaleEvidenceOnce": [
         "Cores.Workflow.EvidenceSortedStep",
         "Cores.Workflow.HeadsWalk",
@@ -1984,6 +1996,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressReadmitOwes",
             "Cores.Workflow.Faults.ProgressTreeClearStall",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
+            "Cores.Workflow.Faults.ProgressVersionOverEnded",
             "Cores.Workflow.Faults.ProgressWaitingOnMain",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",

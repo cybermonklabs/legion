@@ -214,6 +214,8 @@ import Cores.Workflow.Faults.VersionStartsEnded
 import Cores.Workflow.Faults.CarriedJoinReadsHead
 import Cores.Workflow.Faults.KeptStartsBare
 import Cores.Workflow.Faults.CarriedAttestListed
+import Cores.Workflow.SignOffRules
+import Cores.Workflow.Faults.SignOffRefused
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

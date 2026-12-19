@@ -913,3 +913,16 @@ func TestLean_Faults_ProgressWaitingOnMain_refutes(t *testing.T) {
 func TestLean_Faults_ProgressWaitingOnMain_control(t *testing.T) {
 	faultsProgressWaitingOnMain.Check(t, "Workflow.Faults.ProgressWaitingOnMain.control")
 }
+
+var faultsProgressVersionOverEnded = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Faults.ProgressVersionOverEnded",
+	"Workflow.Faults.ProgressVersionOverEnded.refutes",
+	"Workflow.Faults.ProgressVersionOverEnded.control")
+
+func TestLean_Faults_ProgressVersionOverEnded_refutes(t *testing.T) {
+	faultsProgressVersionOverEnded.Check(t, "Workflow.Faults.ProgressVersionOverEnded.refutes")
+}
+
+func TestLean_Faults_ProgressVersionOverEnded_control(t *testing.T) {
+	faultsProgressVersionOverEnded.Check(t, "Workflow.Faults.ProgressVersionOverEnded.control")
+}

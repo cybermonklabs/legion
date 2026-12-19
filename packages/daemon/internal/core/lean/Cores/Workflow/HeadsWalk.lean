@@ -6,9 +6,12 @@ import Cores.Workflow.RerunDone
 
 `KeepsHeads a b`: `b` keeps `a`'s task count and, at each index, the task's id and passed head. The copy writes a
 task's passed head in one place only, `passAttested`'s record of a pass (`Attest.lean`), where the task does not wait
-for its attestation. This walk follows `DoneOnlyWalk.lean` (its combinators and its dispatch by the head of the term)
-for every function the settle runs but the settle's pass itself, which `SettleHeads.lean` reads through the settle's
-chain: there a task moves only from a wait for attestation, so the pass it records writes no head.
+for its attestation; the head it writes is `passHead`'s, the joined head at the owner's sign-off of a task that
+implements nothing and the head its step names at every other pass (LEGION, 2026-12-19 06:55:33Z;
+`SignOffRules.pass_records_passHead`). This walk follows `DoneOnlyWalk.lean` (its combinators and its dispatch by the
+head of the term) for every function the settle runs but the settle's pass itself, which `SettleHeads.lean` reads
+through the settle's chain: there a task moves only from a wait for attestation, so the pass it records writes no
+head.
 -/
 
 namespace Workflow
