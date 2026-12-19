@@ -208,12 +208,18 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 	}
 }
 
-// A test hook is a route a deployment may leave out, so each document marks each one and nothing
-// else: a client generated from it keeps the hooks out of the API it offers, and a hook that lost
-// its mark would be offered as an ordinary route. Each version serves each hook testHookNames
-// names, /api/v2 at /api/v2/_test/....
-func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
-	t.Parallel()
+// openAPIDocumentMarksEveryTestHookAndNothingElse is
+// TestOpenAPIDocumentMarksEveryTestHookAndNothingElse's walk of served and hooked, the composed
+// routes without the test hooks and with them, whose difference is the hooks. A test hook is a
+// route a deployment may leave out, so each document marks each one and nothing else: a client
+// generated from it keeps the hooks out of the API it offers, and a hook that lost its mark would
+// be offered as an ordinary route. Each version serves each hook testHookNames names, /api/v2 at
+// /api/v2/_test/....
+func openAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T, served, hooked []apiRoute) {
+	servedNames := map[string]bool{}
+	for _, route := range served {
+		servedNames[route.Method+" "+route.Pattern] = true
+	}
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		_, document := readOpenAPI(t, version)
 		marked := map[string]bool{}
@@ -224,7 +230,12 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 				}
 			}
 		}
-		hooks := openAPIHookRoutes(version)
+		hooks := map[string]bool{}
+		for _, route := range servedAt(version, hooked) {
+			if name := route.Method + " " + route.Pattern; !servedNames[name] {
+				hooks[name] = true
+			}
+		}
 		requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooksEnabled and not without", hooks, testHookNamesAt(version))
 		for name := range hooks {
 			if !marked[name] {
@@ -414,7 +425,7 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 	declaredElsewhere := map[string]string{"GET /api/v1/search": "GET /api/v1/search/results"}
 	asOf := parameter{Name: asOfParameter, In: "query"}
 	answers := 0
-	reads := declaredReads()
+	reads := declaredReads(packageRegistries().declarations())
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		read := get(name)
 		if read == nil {

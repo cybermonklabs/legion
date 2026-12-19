@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
 	Auth:    authAny,

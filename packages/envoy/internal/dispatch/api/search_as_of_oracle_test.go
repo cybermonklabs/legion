@@ -1343,8 +1343,8 @@ func cutRelationSelect(relation, order string) string {
 	return "select to_jsonb(cut_row)::text from " + relation + " cut_row order by " + order
 }
 
-// cutSearchRoute is the route a routed page is served by, the key of asof.AbsentFields that its
-// Dispatch-As-Of-Absent is held to.
+// cutSearchRoute is the route a routed page is served by, whose declared list of absent fields
+// its Dispatch-As-Of-Absent is held to.
 const cutSearchRoute = "GET /api/v1/search/results"
 
 // cutRoutedPage is one page of the routed search at a cut (cutRoutedPages): stage, which names it
@@ -1534,7 +1534,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 // display trees.
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
-	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
+	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, absent: declaredAbsent(cutSearchRoute), cut: cut, misnamed: misnamedAbsent}
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {

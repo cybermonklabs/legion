@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1AsksId = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/asks/{id}",
 	Auth:    authAny,

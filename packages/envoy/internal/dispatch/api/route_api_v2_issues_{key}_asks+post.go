@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Auth: authAny, Versions: onlyV2,
 		Description: "Open a question ask on an issue, a bearer " +

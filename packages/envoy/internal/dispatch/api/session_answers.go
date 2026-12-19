@@ -29,14 +29,6 @@ const (
 	sessionAnswersMaxChars = 100_000
 )
 
-// sessionAnswersRoute and sessionAnswersV2Route are the answers reads of the two versions, whose
-// reads routeHandler times for the keyword fill's pause (Deps.AnswersLatency): both read
-// sessionanswers.List, so a slow read of either is a slow read the fill pauses on.
-const (
-	sessionAnswersRoute   = http.MethodGet + " /api/v1/agents/{session_id}/answers"
-	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
-)
-
 // timedAnswersReads serves handler, recording each request into latency from the moment the
 // handler starts to the moment it returns (sessionanswers.Latency.Begin), a panic included, as
 // the access-log line around it times the request.

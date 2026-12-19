@@ -37,6 +37,12 @@ var queryKeyExceptions = map[string]string{
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 
+// AddQueryKeyExceptions adds entries to queryKeyExceptions (addToMap). A key is no route, so an
+// entry names no module.
+func AddQueryKeyExceptions(entries map[string]string) struct{} {
+	return addToMap("queryKeyExceptions", queryKeyExceptions, entries, servedNowhere)
+}
+
 // queryKeysReadThroughAHelper are the reads this walk cannot resolve, because the helper takes
 // the key as a parameter and the literal is at the call rather than at the read. The list is
 // pinned rather than described: a new unresolvable read changes it and fails, so the hole stays
@@ -159,7 +165,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	// no method (server.bound), so it is read off the declaration: at its /api/v1 path, and for a
 	// test hook at its /api/v2/_test path too. A routeRow's mount carries its method value.
 	declared := map[string]any{}
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
 		if declaration.TestHook {
 			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler

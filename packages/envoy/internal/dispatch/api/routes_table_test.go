@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -97,86 +98,9 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 
 }
 
-// WriteRouteIndex is what `envoy-dispatch routes` prints and the docs site's API reference is
-// generated from: every route of one version, as GET /api/v1 or GET /api/v2 serves it, and no test
-// hook. Each index lists its own version's routes alone, and GET /api/v2 answers them all on one
-// page.
-func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		prefix := versionPrefix(version)
-		t.Run(prefix, func(t *testing.T) {
-			var output bytes.Buffer
-			if err := WriteRouteIndex(&output, int(version)); err != nil {
-				t.Fatal(err)
-			}
-			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
-			}
-			var printed struct {
-				Routes []printedEntry `json:"routes"`
-				Items  []printedEntry `json:"items"`
-				Total  int            `json:"total"`
-				Limit  int            `json:"limit"`
-				Offset int            `json:"offset"`
-			}
-			if err := json.Unmarshal(output.Bytes(), &printed); err != nil {
-				t.Fatalf("decode %q: %v", output.String(), err)
-			}
-			entries := printed.Routes
-			if version == apiV2 {
-				entries = printed.Items
-				if printed.Routes != nil || printed.Total != len(entries) || printed.Limit != len(entries) || printed.Offset != 0 {
-					t.Errorf("GET /api/v2 answers routes %v, total %d, limit %d, offset %d over %d items; want every route on one page",
-						printed.Routes, printed.Total, printed.Limit, printed.Offset, len(entries))
-				}
-			}
-			table := servedAt(version, (&server{}).routes())
-			if len(entries) != len(table) {
-				t.Fatalf("printed %d routes, %s serves %d", len(entries), prefix, len(table))
-			}
-			byKey := make(map[string]printedEntry, len(entries))
-			for _, entry := range entries {
-				byKey[entry.Method+" "+entry.Path] = entry
-			}
-			for _, route := range table {
-				entry, ok := byKey[route.Method+" "+route.Pattern]
-				if !ok {
-					t.Errorf("%s %s missing from the printed index", route.Method, route.Pattern)
-					continue
-				}
-				if entry.Auth != route.Auth || entry.Description != route.Description {
-					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Auth, route.Description)
-				}
-			}
-			for _, entry := range entries {
-				if strings.Contains(entry.Path, "/_test") {
-					t.Errorf("printed index carries test hook %s %s", entry.Method, entry.Path)
-				}
-				if entry.Path != prefix && !strings.HasPrefix(entry.Path, prefix+"/") {
-					t.Errorf("the %s index lists %s %s", prefix, entry.Method, entry.Path)
-				}
-			}
-
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, prefix, nil))
-			if served := response.Body.String(); served != output.String() {
-				t.Fatalf("printed index differs from GET %s:\nprinted %s\nserved  %s", prefix, output.String(), served)
-			}
-		})
-	}
-	if err := WriteRouteIndex(io.Discard, 3); err == nil {
-		t.Error("WriteRouteIndex printed an index of version 3, which the API does not have")
-	}
-}
-
-// The table is the registration: every row is mounted, every row is described, and no row is
-// listed twice.
+// routesTablePinsEveryRegisteredRoute is TestRoutesTablePinsEveryRegisteredRoute's walk of routes,
+// the composed routes, and hooked, the composed routes with the test hooks in. The table is the
+// registration: every row is mounted, every row is described, and no row is listed twice.
 //
 // No count is pinned. A count is one number two branches cannot both be right about: a branch
 // that adds a route updates it, and the base that added one first then makes that branch's
@@ -185,9 +109,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 // records that failure: "routes() has 147 rows, want 146: the base had added a route"). A route
 // added or removed is a file added or removed, which a diff shows by its name, and two branches
 // that each add one merge two new files.
-func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
-	t.Parallel()
-	routes := (&server{}).routes()
+func routesTablePinsEveryRegisteredRoute(t *testing.T, routes, hooked []apiRoute) {
 	seen := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
@@ -210,12 +132,12 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
 	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
 	// both, where a count of its rows would pass.
-	hooked := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		hooked[route.Method+" "+route.Pattern] = true
+	hookedNames := map[string]bool{}
+	for _, route := range hooked {
+		hookedNames[route.Method+" "+route.Pattern] = true
 	}
 	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
-	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
+	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hookedNames, want)
 }
 
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
@@ -266,10 +188,11 @@ func duplicateRoutes(routes []routeDecl) []string {
 // declaration planted a second time names it, and names nothing else.
 func TestNoRouteIsDeclaredTwice(t *testing.T) {
 	t.Parallel()
-	if len(routeRegistry) == 0 {
+	declarations := packageRegistries().declarations()
+	if len(declarations) == 0 {
 		t.Fatal("the registry holds no route, so this walk read nothing")
 	}
-	if duplicates := duplicateRoutes(routeRegistry); len(duplicates) > 0 {
+	if duplicates := duplicateRoutes(declarations); len(duplicates) > 0 {
 		t.Fatalf("routes declared more than once:\n%s", strings.Join(duplicates, "\n"))
 	}
 
@@ -279,7 +202,7 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 			t.Fatal("no route declares POST /api/v1/issues/{key}/comments")
 		}
 		planted.Description = "a second declaration, written in another file"
-		duplicates := duplicateRoutes(append(slices.Clone(routeRegistry), planted))
+		duplicates := duplicateRoutes(append(slices.Clone(declarations), planted))
 		want := []string{"POST /api/v1/issues/{key}/comments is declared 2 times"}
 		if !slices.Equal(duplicates, want) {
 			t.Fatalf("the walk answered %q, want %q", duplicates, want)
@@ -290,21 +213,43 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 // Each route is declared in the file routefile.Name gives its method and pattern, and that file
 // declares that route alone. The name is what makes two branches that add one route meet as one
 // file added twice, which git refuses to merge, rather than as two files that merge cleanly and
-// leave the route declared twice. The walk reads the package's own source, so a file whose name
-// nobody held to the rule fails here rather than at a merge.
+// leave the route declared twice. The walk reads the source of every package the module list
+// names (moduleListPackages), so a file whose name nobody held to the rule fails here rather than
+// at a merge: package api's route files are held to the declarations of its registries, and a route
+// file of another package, whose registry this package cannot read, to the one route it declares.
 func TestEachRouteIsDeclaredInTheFileItsNameNames(t *testing.T) {
 	t.Parallel()
+	this, _ := thisPackageDir(t)
 	declaredIn := map[string][]string{}
-	for _, file := range goFilesOfThisPackage(t) {
-		name := filepath.Base(file)
-		if !routefile.Is(name) {
-			continue
+	for _, dir := range moduleListPackages(t, moduleRoot) {
+		files, err := filepath.Glob(filepath.Join(moduleRoot, dir, "*.go"))
+		if err != nil {
+			t.Fatalf("glob the Go files of %s: %v", dir, err)
 		}
-		for _, route := range routesDeclaredIn(t, file) {
-			declaredIn[name] = append(declaredIn[name], route)
+		read := 0
+		for _, file := range files {
+			name := filepath.Base(file)
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			read++
+			if !routefile.Is(name) {
+				continue
+			}
+			routes := routesDeclaredIn(t, file)
+			if dir == this {
+				declaredIn[name] = append(declaredIn[name], routes...)
+				continue
+			}
+			if len(routes) != 1 || routeFileOf(t, routes[0]) != name {
+				t.Errorf("%s declares %v, want the one route its name names", path.Join(dir, name), routes)
+			}
+		}
+		if read == 0 {
+			t.Fatalf("UNKNOWN: no non-test Go file of %s, a package the module list names, is in the directory the test reads, so the walk would check nothing of it", dir)
 		}
 	}
-	wantFiles := len(routeRegistry) + len(rowRegistry)
+	wantFiles := len(packageRegistries().declarations()) + len(apiRegistry.rowBuilders())
 	if len(declaredIn) != wantFiles {
 		t.Fatalf("%d route files declare routes and the registries hold %d", len(declaredIn), wantFiles)
 	}
@@ -319,12 +264,105 @@ func TestEachRouteIsDeclaredInTheFileItsNameNames(t *testing.T) {
 			t.Errorf("%s %s is declared in %v, want %s alone", method, pattern, declared, want)
 		}
 	}
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		check(route.Method, route.Pattern)
 	}
 	for _, row := range (&server{}).routeRows() {
 		check(row.Method, "/api/v2"+row.Pattern)
 	}
+}
+
+// routeFileOf is the name of the file route, "<method> <pattern>", is declared in (routefile.Name).
+func routeFileOf(t *testing.T, route string) string {
+	t.Helper()
+	method, pattern, _ := strings.Cut(route, " ")
+	name, err := routefile.Name(method, pattern)
+	if err != nil {
+		t.Errorf("%s: %v", route, err)
+	}
+	return name
+}
+
+// moduleListFile is the server's one module list (app.Modules), by its path from the module's
+// root.
+const moduleListFile = "internal/dispatch/app/modules.go"
+
+// moduleListPackages is the directory, from the module's root, of each package the module list
+// names as the code that serves a module (Module.Bindings), each once and sorted: what a reader of
+// the route declarations in source reads, rather than package api alone. It parses the list in the
+// module whose root is root, as the walk that calls it reads that module's source.
+func moduleListPackages(t *testing.T, root string) []string {
+	t.Helper()
+	_, module := thisPackageDir(t)
+	list := filepath.Join(root, moduleListFile)
+	parsed := parseAPIFile(t, list)
+	imported := map[string]string{}
+	for _, spec := range parsed.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			t.Fatalf("%s imports %s: %v", list, spec.Path.Value, err)
+		}
+		name := path.Base(importPath)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		imported[name] = importPath
+	}
+	var dirs []string
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		pair, ok := node.(*ast.KeyValueExpr)
+		if !ok {
+			return true
+		}
+		if key, ok := pair.Key.(*ast.Ident); !ok || key.Name != "Bindings" {
+			return true
+		}
+		selector, ok := pair.Value.(*ast.SelectorExpr)
+		if !ok {
+			t.Fatalf("%s gives a module the Bindings %T, which names no function of a package", list, pair.Value)
+		}
+		pkg, ok := selector.X.(*ast.Ident)
+		if !ok {
+			t.Fatalf("%s gives a module the Bindings %T.%s, which names no function of a package", list, selector.X, selector.Sel.Name)
+		}
+		dir, inModule := strings.CutPrefix(imported[pkg.Name], module+"/")
+		if !inModule {
+			t.Fatalf("%s gives a module the Bindings %s.%s, whose package %q is no package of the module %s", list, pkg.Name, selector.Sel.Name, imported[pkg.Name], module)
+		}
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+		return false
+	})
+	if len(dirs) == 0 {
+		t.Fatalf("UNKNOWN: %s names no package that serves a module, so the walk would read no route", list)
+	}
+	slices.Sort(dirs)
+	return dirs
+}
+
+// thisPackageDir is this package's directory from the module's root (moduleRoot), and the path of
+// the module, which this package's import path is with that directory after it.
+func thisPackageDir(t *testing.T) (dir, module string) {
+	t.Helper()
+	root, err := filepath.Abs(moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(root, here)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.ToSlash(relative)
+	module, found := strings.CutSuffix(reflect.TypeFor[server]().PkgPath(), "/"+dir)
+	if !found {
+		t.Fatalf("this package's import path %s does not end in its directory %s from the module's root", reflect.TypeFor[server]().PkgPath(), dir)
+	}
+	return dir, module
 }
 
 // routesDeclaredIn is every "<method> <pattern>" a file of this package declares, read from its
@@ -948,7 +986,7 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		}
 	}
 	scoped := 0
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		if len(route.OAuthScopes) > 0 {
 			scoped++
 		}

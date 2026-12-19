@@ -220,7 +220,7 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	case "replay":
 		call.As, call.Frame = as, string(frame)
 	case "history":
-		before := soleValue(query["before"])
+		before := SoleValue(query["before"])
 		if !agentstream.ValidHistoryCursor(before) {
 			writeInvalidHistoryCursor(w, r)
 			return

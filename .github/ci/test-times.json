@@ -1284,10 +1284,6 @@
       "uncached_seconds": 71.2,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test": {
-      "uncached_seconds": 9.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/cmd/dispatch:dispatch_alone_test": {
       "uncached_seconds": 23.1,
       "uncached_runs": ["49384048764"]

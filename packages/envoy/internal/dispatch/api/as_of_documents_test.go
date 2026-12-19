@@ -139,7 +139,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			if len(listed) == 0 {
 				t.Fatalf("the answer at the cut lists no block: %s", abbreviateAnswer(asOf.body))
 			}
-			// The header names each pointer once, as asof.AbsentFields writes it.
+			// The header names each pointer once, as the route's declared list holds it.
 			absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
 			for _, member := range []string{"token", "embedding", "references", "id", "table/rows/*/id", "table/rows/*/cells/*/id"} {
 				if pointer := read.blocks + "/*/" + member; !slices.Contains(absent, pointer) {

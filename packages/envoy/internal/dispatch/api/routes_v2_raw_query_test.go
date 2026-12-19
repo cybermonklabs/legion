@@ -37,6 +37,12 @@ var rawQueryReaders = map[string]string{
 		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
 }
 
+// AddRawQueryReaders adds entries to rawQueryReaders (addToMap). A function is no route, so an
+// entry names no module.
+func AddRawQueryReaders(entries map[string]string) struct{} {
+	return addToMap("rawQueryReaders", rawQueryReaders, entries, servedNowhere)
+}
+
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an
 // answer in, each with the one function that builds it and the reason no /api/v2 answer goes
 // through it. The graph resolves a call of an http.ResponseWriter method to the method of every
@@ -51,6 +57,12 @@ var v1OnlyWriters = map[string]struct{ builtBy, reason string }{
 		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link " +
 			"(TestAV1AnswerLinksTheV2RouteThatAnswersForIt)",
 	},
+}
+
+// AddV1OnlyWriters adds entries to v1OnlyWriters (addToMap). A writer is no route, so an entry
+// names no module.
+func AddV1OnlyWriters(entries map[string]struct{ builtBy, reason string }) struct{} {
+	return addToMap("v1OnlyWriters", v1OnlyWriters, entries, servedNowhere)
 }
 
 // v1OnlyWriterMethod reports whether fn is a method of a writer v1OnlyWriters names, or a function
@@ -90,25 +102,27 @@ func declaringFunction(fn *lockFunction) string {
 	return fn.name
 }
 
-// TestNoV2HandlerReadsTheRawQuery holds R4's "no /api/v2 handler reads the raw query" to the
-// package's source. It reads every non-test file of package api through the copy-lock guard's
-// graph (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved), finds every
+// noV2HandlerReadsTheRawQuery is TestNoV2HandlerReadsTheRawQuery's walk of table, the composed
+// routes with their test hooks in, and holds R4's "no /api/v2 handler reads the raw query" to the
+// source of every package the module list names (moduleListPackages). It reads every non-test
+// file of those packages through the copy-lock guard's graph
+// (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved), finds every
 // read of the raw query (rawQueryRead), and follows each row's handler through everything it
 // calls and every function it hands on, as the keyed-write guard does. A handler is a /api/v2
 // handler when the row it is declared on is mounted at a /api/v2 route the rules bind
-// (apiRoute.v2Bound): the table decides, not the file's name, so a handler a /api/v2 row file
-// names and one a /api/v1 route file names are told apart however the files are laid out, and a handler one
-// row serves in both versions is a /api/v2 handler. The walk from a /api/v2 handler stops at the
+// (apiRoute.v2Bound): table decides, not the file's name, so a handler a /api/v2 row file names
+// and one a /api/v1 route file names are told apart however the files are laid out, and a handler
+// one row serves in both versions is a /api/v2 handler. The walk from a /api/v2 handler stops at the
 // methods of a writer only a /api/v1 chain builds (v1OnlyWriters). A read is allowed in a function
 // rawQueryReaders lists with its reason, and in a function no /api/v2 handler reaches that another
 // handler does: a /api/v1 handler, a test hook's, a row of the INFRA-979 tree's. A read in a
 // function no handler reaches at all - a layer of the chain, a helper - is named until it is
 // listed, so every reader of the raw query outside a handler is one the list states a reason for.
-func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
-	t.Parallel()
+func noV2HandlerReadsTheRawQuery(t *testing.T, table []apiRoute) {
 	graph := copyLockGraph(t)
+	packages := moduleListPackages(t, graph.root)
 	bound := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		if route.v2Bound() {
 			bound[route.Method+" "+route.Pattern] = true
 		}
@@ -134,7 +148,7 @@ func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
 	}
 	skipNone := func(*lockFunction) bool { return false }
 	v2Handlers := 0
-	for _, row := range tableRowsInSource(t, graph) {
+	for _, row := range tableRowsInSource(t, graph, table) {
 		handlers := graph.functionValue(row.handler)
 		if slices.ContainsFunc(row.names, func(name string) bool { return bound[name] }) {
 			if len(handlers) == 0 {
@@ -196,7 +210,7 @@ func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
 	listed := map[string]bool{}
 	var offences []string
 	for _, fn := range graph.functions {
-		if fn.pkg != "api" {
+		if !slices.Contains(packages, graph.packageDir(fn.source)) {
 			continue
 		}
 		var reads []string

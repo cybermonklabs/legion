@@ -26,7 +26,7 @@ import (
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
-	for _, declared := range routeRegistry {
+	for _, declared := range packageRegistries().declarations() {
 		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
 			continue
 		}

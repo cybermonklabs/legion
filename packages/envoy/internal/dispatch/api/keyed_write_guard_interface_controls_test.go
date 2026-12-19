@@ -25,7 +25,7 @@ func checkInterfaceStatementControls(t *testing.T, guard *keyedWriteGuard) {
 	if guard.interfaceStatements["api.server.loadMessage"] == 0 {
 		t.Errorf("the guard's own pass reads no statement api.server.loadMessage sends through queryer: %v", guard.interfaceStatements)
 	}
-	planted := newKeyedWriteGuard(t)
+	planted := newKeyedWriteGuard(t, guard.table)
 	planted.planted = map[*ast.CallExpr]ast.Expr{}
 	plant := func(name string) []string {
 		fn := planted.graph.named[name]
@@ -291,7 +291,7 @@ func checkInterfaceStatementControls(t *testing.T, guard *keyedWriteGuard) {
 			lines = append(lines, guard.graph.line(sender.source, call))
 		}
 		run := func(assigned map[*lockFunction]map[int]bool) []keyedWriteOffence {
-			g := newKeyedWriteGuard(t)
+			g := newKeyedWriteGuard(t, guard.table)
 			g.planted, g.assigned = map[*ast.CallExpr]ast.Expr{}, assigned
 			for _, call := range sends {
 				g.planted[call] = sql
