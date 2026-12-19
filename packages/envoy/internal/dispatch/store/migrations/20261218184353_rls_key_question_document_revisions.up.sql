@@ -7,7 +7,8 @@
 -- on (question_document_bump, of this release or the one before) is keyed by its own insert;
 -- store.FillKeys keys the rows stored before it. main gives the table no foreign key
 -- (20261203165018), so a revision can outlive its document; the trigger alone holds its key, and a
--- row written for a document already gone, as a removal's bump is, and its fill a row stored so, is
+-- row a later transaction writes for a document already gone, as a bump that folds a removed
+-- document's revisions does, and its fill a row stored so, is
 -- keyed owner deployment with no parties. A bump folds a key's rows with
 -- `for update skip locked`, so a fill batch that holds some of them makes it fold fewer, and no
 -- row's weight is lost.

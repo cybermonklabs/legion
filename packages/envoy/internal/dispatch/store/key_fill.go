@@ -196,15 +196,15 @@ var keyFills = []keyFill{
 	keyedFromDocument("document_blocks", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
 	keyedFromDocument("document_edit_notices", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("document_indexed_versions", []string{"artifact_id::uuid", "version::integer"}, keyFillBatch),
-	keyedFromDocumentOrDeployment("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
 	// The two revision tables have no primary key. A bump (question_document_bump,
 	// question_version_bump) writes at most one row of a key in a transaction, under that
 	// transaction's xid, so the key and xid make a row unique, and each table's index on them
 	// serves the walk.
-	keyedFromDocumentOrDeployment("question_document_revisions", []string{"artifact_id::uuid", "xid::xid8"}, keyFillBatch),
-	keyedFromDocumentOrDeployment("question_version_revisions", []string{"artifact_id::uuid", "number::integer", "xid::xid8"}, keyFillBatch),
-	keyedFromDocumentOrDeployment("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
-	keyedFromDocumentOrDeployment("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("question_document_revisions", []string{"artifact_id::uuid", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("question_version_revisions", []string{"artifact_id::uuid", "number::integer", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
 	keyedFromIssue("event_write_ids", []string{"write_id::uuid"}, "issue_key", ""),
 	keyedFromIssue("outbox_role_undelivered_notes", []string{"event_id::bigint", "role"}, "issue_key", ""),
@@ -382,16 +382,18 @@ func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn str
 const documentKeySet = `project_key = d.project_key, owner = d.owner, parties = d.parties`
 
 // documentKeyJoin reads each document of a batch's rows once, with the key its own project_key and
-// session_id give, as dispatch_keys_from_artifact reads it. A row whose document is gone joins
-// none, so the fill leaves it unkeyed and the census counts it.
-const documentKeyJoin = `join (select a.id, k.project_key, k.owner, k.parties from public.artifacts a
-			cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
-			where a.id in (select artifact_id from batch)) d on d.id = b.artifact_id`
+// session_id give, as dispatch_keys_from_artifact reads it: a document that is gone reads both
+// null, for which dispatch_document_owner answers owner deployment with no parties.
+const documentKeyJoin = `join (select ids.id, k.project_key, k.owner, k.parties
+			from (select distinct artifact_id as id from batch) ids
+			left join public.artifacts a on a.id = ids.id
+			cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k) d on d.id = b.artifact_id`
 
 // documentKeyCensus compares each row of table with its document's stored key, which the
 // artifacts census compares with the key the document's own columns give, so the two together read
-// every row against its true key. A row whose document is gone counts only where it holds no key:
-// it is keyed owner deployment (keyedFromDocumentOrDeployment).
+// every row against its true key. A row whose document is gone, which only the five tables main
+// gives no foreign key to artifacts can hold, counts only where it holds no key: its fill and its
+// key trigger key it owner deployment.
 func documentKeyCensus(table string) string {
 	return `select count(*) from public.` + table + ` t
 			left join public.artifacts a on a.id = t.artifact_id
@@ -406,25 +408,6 @@ func keyedFromDocument(table string, keyset []string, batch int) keyFill {
 		Table:  table,
 		Batch:  batch,
 		Fill:   keysetFill(table, keyset, []string{"artifact_id"}, documentKeySet, documentKeyJoin, `t.project_key is null and t.owner is null`),
-		Census: documentKeyCensus(table),
-	}
-}
-
-// keyedFromDocumentOrDeployment is keyedFromDocument for the five tables main gives no foreign key
-// to artifacts (document_search, question_document_revisions, question_version_revisions,
-// reference_excerpt_freshness and reference_excerpt_owed), whose rows can outlive their document:
-// a removal bumps the document's revisions after its row is deleted, and a key's revision is the
-// sum of its rows' weights, so they stay (20261203165018). Their fill keys a row whose document is
-// gone owner deployment with no parties, as dispatch_keys_from_artifact keys such a row at its
-// insert.
-func keyedFromDocumentOrDeployment(table string, keyset []string, batch int) keyFill {
-	return keyFill{
-		Table: table,
-		Batch: batch,
-		Fill: keysetFill(table, keyset, []string{"artifact_id"},
-			`project_key = d.project_key, owner = case when d.id is null then 'deployment' else d.owner end,
-			parties = case when d.id is null then '{}'::text[] else d.parties end`,
-			`left `+documentKeyJoin, `t.project_key is null and t.owner is null`),
 		Census: documentKeyCensus(table),
 	}
 }
