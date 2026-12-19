@@ -3,7 +3,7 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
@@ -294,21 +294,28 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
-    # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
-    # install writes into the checkout, and reads every Dockerfile of the tree.
-    harness_test(
+    # Bun build an image stage runs, with the pinned Bun, in the target's own copy of the whole tree
+    # on the declared install (bazel/bun/defs.bzl), whose generated Dispatch API modules the root
+    # manifest's postinstall would write there (GEN_API), and reads every Dockerfile of that copy
+    # with the declared PyYAML.
+    bun_script_test(
         name = "check_image_build_inputs",
         timeout = "long",
-        src = "check-image-build-inputs.sh",
-        checkout = True,
+        before = GEN_API,
+        command = [
+            "bash",
+            ".github/scripts/check-image-build-inputs.sh",
+        ],
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        directory = "",
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
     # how): bun install --lockfile-only with the pinned Bun, in the target's own copy of the
-    # install's inputs, with no node_modules, which it writes none of. It may ask the package
-    # registry to resolve what the lockfile does not hold: requires-network.
+    # install's inputs, with no node_modules, which it writes none of. It reaches no registry
+    # (block-network): a lockfile that agrees needs none, and one that lacks a resolution sends bun
+    # to the registry, which the script refuses as the disagreement it is, naming the dependency.
     bun_script_test(
         name = "check_bun_lock",
         command = [
@@ -321,7 +328,7 @@ def tree_checks_targets():
         ],
         directory = "",
         install = False,
-        tags = ["requires-network"],
+        tags = ["block-network"],
     )
 
     # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry

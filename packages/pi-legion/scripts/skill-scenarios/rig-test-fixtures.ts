@@ -116,7 +116,9 @@ const PREBUILT_PROGRAMS = [
  * whose tests reach no network, it fails; with them it reads the modules bazel/tools' go tool
  * declares (GOPROXY=file://…) into the test's own caches. The programs a run takes Bazel's build of
  * (PREBUILT_PROGRAMS) reach each child for the same reason: a child that lost one links its own,
- * compiling the daemon or envoy module from the test's empty cache.
+ * compiling the daemon or envoy module from the test's empty cache. The caller's DOCKER_HOST reaches
+ * each child too: a requires-docker target's with-tools.sh points it at the Docker CI gives such a
+ * target, and a judge's docker that lost it would reach the default socket, which the sandbox blocks.
  */
 export function useRigChildren(file: string): RigChildren {
   const memory = memoryRoot({ need: 256 * 1024 * 1024 });
@@ -158,6 +160,7 @@ export function useRigChildren(file: string): RigChildren {
         return value === undefined ? [] : [[name, value]];
       })
     ),
+    ...(process.env.DOCKER_HOST === undefined ? {} : { DOCKER_HOST: process.env.DOCKER_HOST }),
     PATH: callerPath,
     HOME: operatorHome,
     SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,

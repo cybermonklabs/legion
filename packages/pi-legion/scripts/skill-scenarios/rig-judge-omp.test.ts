@@ -13,9 +13,10 @@ import {
   rowLimit,
 } from "./test-limit";
 
-// The rows of rig.sh judge-omp that start its Docker container: the Docker daemon is the host's,
-// so //packages/pi-legion:bun_test_external runs this file outside the sandbox, and the rows of
-// judge-omp that start no container (bwrap, the refusals) stay in rig.test.ts. Each row waits for
+// The rows of rig.sh judge-omp that start its Docker container, which
+// //packages/pi-legion:bun_test_external runs as a requires-docker test, on the Docker CI gives such
+// a test, with the judges' image loaded (judgeImage); the rows of judge-omp that start no container
+// (bwrap, the refusals) stay in rig.test.ts. Each row waits for
 // the bounds of a judge (JUDGE_OMP: the row's measured normal work and one Docker call's bound,
 // since a stalled call ends the row at once), and each row's wait ends before that limit
 // (rowWaits).
@@ -29,6 +30,14 @@ const withoutDocker = skipWithout("docker");
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
 const { work, operatorHome, callerPath, childEnv, childSpawn } =
   useRigChildren("rig-judge-omp.test.ts");
+
+// The tag a requires-docker target's Docker holds the judges' image under (its loader's,
+// bazel/images/tags.bzl), which rig.sh starts in place of the image's digest, since that Docker
+// cannot pull; unset outside such a target, where rig.sh pulls the digest.
+const judgeImage =
+  process.env.SKILL_SCENARIOS_JUDGE_IMAGE === undefined
+    ? {}
+    : { SKILL_SCENARIOS_JUDGE_IMAGE: process.env.SKILL_SCENARIOS_JUDGE_IMAGE };
 
 let dirs = 0;
 /** A new directory under the file's work directory. */
@@ -148,6 +157,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
       {
         ...JUDGE_OMP_ENVIRONMENT,
+        ...judgeImage,
         USER: "rig",
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_JUDGE_OMP: omp,
@@ -214,7 +224,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const result = childSpawn(
       JUDGE_IMAGE,
       ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { ...JUDGE_IMAGE_ENVIRONMENT, SKILL_SCENARIOS_WORK: work }
+      { ...JUDGE_IMAGE_ENVIRONMENT, ...judgeImage, SKILL_SCENARIOS_WORK: work }
     );
     console.log(`judge-omp: rig.sh judge-image took ${(performance.now() - start).toFixed(2)} ms`);
     expect(judged(result)).toEqual(judgedCleanly);

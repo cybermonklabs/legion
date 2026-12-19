@@ -88,7 +88,8 @@ oci.pull(
 
 # The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
 # //packages/envoy-client:bun_test and //packages/claude-envoy:bun_test and :bun_test_alone start,
-# and testnats.LegacyImage, which //packages/envoy/internal/bus:bus_natslive_test starts.
+# and testnats.LegacyImage, which //packages/envoy/internal/bus:bus_natslive_test and the daemon's
+# image helper (//packages/daemon/internal/testnats:testnats_container_test) start.
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
@@ -112,10 +113,23 @@ oci.pull(
 )
 
 # The nats-2.15.4-alpine row: testnats.HubImage, the clustered hub's server, which the natslive
-# tests of packages/envoy start.
+# tests of packages/envoy start, and the daemon's image helper for the two daemon targets that start
+# nats-server 2.15.4 (testnats_container_test, daemon_nats_grant_servers_test).
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The ubuntu-534baea6 row: rig.sh's judge_image, the judge container
+# //packages/pi-legion:bun_test_external starts.
+oci.pull(
+    name = "ci_ubuntu_24_04",
+    digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -129,6 +143,7 @@ use_repo(
     "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "ci_ubuntu_24_04",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which

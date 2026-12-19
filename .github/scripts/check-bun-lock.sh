@@ -10,7 +10,14 @@
 # install's inputs (//:bun_install_inputs), which is no git repository. The copy also keeps the
 # rewrite out of the checkout, which the other checks of the tree read while this one runs.
 #
-# Exits 1 when the two differ, printing the difference, and with bun's status when bun fails.
+# Its target reaches no network (block-network). A lockfile that holds every dependency the
+# manifests name needs no registry; one that lacks a dependency, or a resolution of the range a
+# manifest now asks for, sends bun to the registry for that package's manifest, which bun then
+# reports as `error: <name>@<range> failed to resolve`. That lockfile disagrees with the manifests
+# as surely as one bun would rewrite, so it is refused as one, naming each such dependency.
+#
+# Exits 1 when the two differ, printing the difference or the dependencies bun.lock does not
+# resolve, and with bun's status when bun fails otherwise.
 #
 # Run from a copy of the repository's root (it rewrites bun.lock where it runs):
 #   .github/scripts/check-bun-lock.sh
@@ -22,7 +29,17 @@ committed=$(mktemp)
 trap 'rm -f "$committed"' EXIT
 cp bun.lock "$committed"
 
-bun install --lockfile-only --ignore-scripts
+status=0
+output=$(bun install --lockfile-only --ignore-scripts 2>&1) || status=$?
+printf '%s\n' "$output"
+if [ "$status" != 0 ]; then
+  unresolved=$(sed -n 's/^error: \(.*\) failed to resolve$/\1/p' <<<"$output" | paste -sd ' ' -)
+  if [ -n "$unresolved" ]; then
+    echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests: it holds no resolution of $unresolved; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+    exit 1
+  fi
+  exit "$status"
+fi
 if ! diff -u --label 'bun.lock (committed)' --label 'bun.lock (bun install --lockfile-only)' "$committed" bun.lock; then
   echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
   exit 1

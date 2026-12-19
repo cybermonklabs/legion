@@ -322,6 +322,11 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_IMAGE  the Docker judge's image, in place of judge_image's digest: the
+#                             tag a Docker that cannot pull holds it under once a loader put it
+#                             there (//packages/pi-legion:bun_test_external, whose loader's tag
+#                             bazel/images/tags.bzl gives), so judge_image_present finds it and
+#                             pulls nothing
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
@@ -678,6 +683,7 @@ judge_thinking=high
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+[ -z "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ] || judge_image=$SKILL_SCENARIOS_JUDGE_IMAGE
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a

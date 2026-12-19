@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
@@ -432,8 +433,11 @@ bun_test(
     ],
 )
 
-# The rest of `test:main`: _EXTERNAL_TESTS, outside the sandbox, on the runner's Docker, which no
-# sandbox reaches. Its file is in no other lane's copy.
+# The rest of `test:main`: _EXTERNAL_TESTS, the judge rows that start rig.sh judge-omp's container.
+# A requires-docker test (bazel/sh/defs.bzl): it runs in the sandbox on the Docker CI's runner gives
+# such a test and is cached, keyed on the judges' image, which its loader puts in that Docker under
+# the tag rig.sh starts (SKILL_SCENARIOS_JUDGE_IMAGE), so no judge pulls. Its file is in no other
+# lane's copy.
 bun_test(
     name = "bun_test_external",
     srcs = _EXTERNAL_TESTS,
@@ -441,11 +445,12 @@ bun_test(
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
+    env = {"SKILL_SCENARIOS_JUDGE_IMAGE": IMAGE_TAGS["//bazel/images:ci_ubuntu_24_04"]},
     git_index = True,
+    images = ["//bazel/images:ci_ubuntu_24_04"],
     script = None,
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
