@@ -443,30 +443,32 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAhead
 }
 
 // The owner is the tree root's architect, suspended, in a tree that does not linger. Where the
-// telling's own attempt brings it back (claimWake.bringsBack) — its own exit suspended it, a wake
-// reaches its issue and no pause holds its resume — the woken owner takes the telling once:
-// nothing is written on the issue, nothing is alerted and the controller is told nothing. Where the
-// attempt resumes nothing, the claim stays suspended by its source, the telling is written and
-// alerted once with why, and the owner's row keeps waiting for it: an owner its own exit suspended
-// whose root left the workflow while the operator runs a tree under its key, a leave that takes no
-// linger, so that no wake reaches the issue (wakeableIssue); the same owner while a project's pause
-// holds its resume (exitWake); and an owner the controller or the daemon suspended, which the
-// delivery never resumes. The pause stands in the supervisor's Deps.Paused alone: a notice row does
-// not run while an open pause names its project, so the attempt is one leased before the pause. The
-// operator's suspension is
+// telling's own attempt brings it back — its own exit suspended it, a wake reaches its issue, no
+// pause holds its resume (claimWake.bringsBack) and the rule resumes it — the woken owner takes the
+// telling once: nothing is written on the issue, nothing is alerted and the controller is told
+// nothing. Where the attempt resumes nothing, the claim stays suspended by its source, the telling
+// is written and alerted once with why, and the owner's row keeps waiting for it: an owner its own
+// exit suspended whose root left the workflow while the operator runs a tree under its key, a leave
+// that takes no linger, so that no wake reaches the issue (wakeableIssue); the same owner while a
+// project's pause holds its resume; the same owner whose recorded session another claim holds, so
+// that the rule refuses the resume the wake asks (supervise's resumeRefusal); and an owner the
+// controller or the daemon suspended, which the delivery never resumes. The pause stands in the
+// supervisor's Deps.Paused alone: a notice row does not run while an open pause names its project,
+// so the attempt is one leased before the pause. The operator's suspension is
 // TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence's.
 func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                 string
-		by                   supervise.SuspendSource
-		leftWorkflow, paused bool
+		name                               string
+		by                                 supervise.SuspendSource
+		leftWorkflow, paused, sessionTaken bool
 		// resumed is whether the telling's attempt resumes the owner, which then takes it itself.
 		resumed bool
 	}{
 		{name: "its own exit, of an issue a wake reaches", by: supervise.SuspendedByExit, resumed: true},
 		{name: "its own exit, its root out of the workflow under the operator's tree", by: supervise.SuspendedByExit, leftWorkflow: true},
 		{name: "its own exit, while the project is paused", by: supervise.SuspendedByExit, paused: true},
+		{name: "its own exit, its recorded session held by another claim", by: supervise.SuspendedByExit, sessionTaken: true},
 		{name: "the controller", by: supervise.SuspendedByController},
 		{name: "the daemon", by: supervise.SuspendedByDaemon},
 	} {
@@ -480,6 +482,9 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeI
 			r.withClaims([]supervise.Claim{owner})
 			if tc.paused {
 				r.runner.supervisor.deps.Paused = func() (int64, bool) { return 7, true }
+			}
+			if tc.sessionTaken {
+				r.takeSession(owner.Session)
 			}
 			machine, found := r.runner.supervisor.Machine(owner.Token)
 			if !found {

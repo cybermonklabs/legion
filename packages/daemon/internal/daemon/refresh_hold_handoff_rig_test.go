@@ -367,6 +367,18 @@ func (r *unheardRig) leaveUnderOperator() {
 	putOutboxIssue(r.t, r.pool, r.records, left)
 }
 
+// takeSession holds session for another claim, LEGION-943's implementer, as that claim recording it
+// first does, so the rule refuses to resume a claim of the rig's supervisor that records it
+// (supervise's resumeRefusal). The supervisor's claims are made, and hold no session yet.
+func (r *unheardRig) takeSession(session string) {
+	r.t.Helper()
+	holder := mustClaimToken(r.t, "LEGION-943", claim.RoleImplementer)
+	sessions := r.runner.supervisor.deps.Store.(*outboxClaimStore)
+	if _, err := sessions.HoldSessions(r.ctx, "legion", holder, supervise.RecordedHolds(session, "")); err != nil {
+		r.t.Fatalf("hold %s for %s, the claim that recorded it first: %v", session, holder, err)
+	}
+}
+
 // queue enqueues notice on issue, due at the rig's clock, and answers its row with its id.
 func (r *unheardRig) queue(issue string, notice record.Notice) record.OutboxRow {
 	r.t.Helper()

@@ -2514,8 +2514,8 @@ telling its owner architect cannot take: the telling's delivery to that architec
 undelivered, or waits because the architect's claim is suspended other than by the idle release
 and the delivery does not start it again.
 A tree root's architect that its own exit suspended, of an issue a wake reaches, is started again
-by the delivery while the project is not paused, and takes the telling itself, with no message and
-no alert.
+by the delivery and takes the telling itself, with no message and no alert, unless the project is
+paused or the resume is refused, as it is for a claim that records a session another claim holds.
 At each such ending the daemon writes the telling on the held role's issue as a Dispatch message,
 and queues one alert.
 The project's controller gets no copy.

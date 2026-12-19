@@ -2737,7 +2737,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // on its issue and alerted (writeUnheardTelling) at those endings, at every other ending that
 // finishes it undelivered, and while its architect's claim is suspended by anyone but the idle
 // release and this attempt's wake does not bring it back (waitsOnSuspendedOwner,
-// claimWake.bringsBack), where its row keeps waiting for that architect.
+// claimWake.bringsBack, and deliveryWake's answer where that wake is due), where its row keeps
+// waiting for that architect.
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -3012,12 +3013,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
 	// below), so it is written on its issue and alerted here, before the wake and the fence, while
 	// the row keeps waiting for the architect and reaches it once its claim resumes. A claim this
-	// attempt's wake brings back (claimWake.bringsBack: a tree root's architect its own exit
-	// suspended, of an issue a wake reaches, while no pause holds its resume) takes the telling
-	// itself, so nothing is written for it. The check and the wake act on one read of the claim and
-	// the pause, so they cannot disagree; where the wake leaves the claim suspended after all, as an
-	// operator's suspension taken after the read does, the next attempt's read finds that suspension
-	// and writes.
+	// attempt's wake is due to bring back (claimWake.bringsBack: a tree root's architect its own exit
+	// suspended, of an issue a wake reaches, while no pause holds its resume) is written for only
+	// once that wake has left it suspended, below. The check and the wake act on one read of the
+	// claim and the pause, so they cannot disagree.
 	wake, err := r.claimWakeOf(ctx, architect)
 	if err != nil {
 		return err
@@ -3033,7 +3032,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// A launch of the architect the wake pacing holds is waited for until it runs, the claim read
 	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait), and the wait is
 	// a notice held for its architect still (errNoticeWaits).
-	if waits, turn, err := r.deliveryWake(ctx, architect, wake, "a notice of "+row.Issue, row.HeldByPause); err != nil {
+	waits, turn, err := r.deliveryWake(ctx, architect, wake, "a notice of "+row.Issue, row.HeldByPause)
+	// The wake was due and left the owner suspended: the rule refused its resume (the claim records a
+	// session it does not hold), a suspension that outranks the exit took the claim over after the
+	// read, or the wake failed. Every later attempt can read the same claim, so the telling is
+	// written now. A start already queued for the role brings the owner back (routineWait).
+	if waitsOnSuspendedOwner(tree.root.Lingers(), wake.view) && wake.bringsBack() && !waits && !routineWait(err) {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+			return err
+		}
+	}
+	if err != nil {
 		return err
 	} else if !turn.IsZero() {
 		return fmt.Errorf("%w: %w", errNoticeWaits, r.parkedWait(turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
