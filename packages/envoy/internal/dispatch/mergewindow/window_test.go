@@ -430,7 +430,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			{"the upper layer's chain broken", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.BaseRef = "gone" }), mergewindow.Held, "Held by #2", []int{2}},
-			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: the state of #2", nil},
+			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			// LoadWindowSnapshot keeps no HeadRef for a fork's pull request (windowPullRequest).
 			{"a fork's branch of the lower layer's name", pull(1, low, func(p *mergewindow.PullRequest) { p.HeadRef = "" }), upper(high), mergewindow.Held, "Held by #2", []int{2}},
 		} {
