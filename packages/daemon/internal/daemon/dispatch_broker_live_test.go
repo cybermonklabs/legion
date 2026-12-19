@@ -2070,9 +2070,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return holdsReply(ask.Replies, refs.replier, "run's daemon answers on the ask's thread.")
 	})
-	call("ReplyInThread", false, func() error {
-		return client.ReplyInThread(ctx, issueKey, refs.comment, refs.replier, "The "+run+" run's daemon answers in the comment's thread.")
-	})
+	// CONTROL c-k4/one-row: the ReplyInThread row is dropped, so K4's census must fail with "K4: the
+	// daemon's script makes no call of (*dispatch.HTTPClient).ReplyInThread", and the Thread row's
+	// holdsReply must fail too, since the comment's thread then holds no ReplyInThread reply.
 	call("ReplyToMessage", false, func() error {
 		return client.ReplyToMessage(ctx, refs.message, refs.messageAttempt, refs.replier, "The "+run+" run's daemon answers the message's delivery.")
 	})
