@@ -114,6 +114,49 @@ gate() {
   fi
 }
 
+# lane_classes P: the lane classes of the rates file's phase P, by its index, as one JSON array:
+# each class whose lane is not false. A lane class's event is a kind a delivery of the phase may be
+# stored as.
+lane_classes() { r -c --argjson p "$1" '[(.phases[$p].classes // [])[] | select(.lane != false)]'; }
+
+# judge_phase P VERIFY REPLAY STATS RC: load.sh's verdicts on the rates file's phase P, by its
+# index, from cilanehub verify's report VERIFY (the lines verify printed beside it, VERIFY with .txt
+# for .json), and, where the phase replayed sends, cilanehub replay's output REPLAY, cilanehub
+# stats' output STATS and the replay's exit RC (REPLAY empty where it sent nothing): for each lane
+# kind, <kind>-stored-once, github-lane-<kind> and <kind>-taken; then no-5xx, schedule and each lane
+# class's <class>-issued, since an arrival the replay dropped is load the listener never took; then,
+# where the phase put anything on ENVOY_CI_EVENTS, no-stray-or-double, in which a lane class's event
+# is the only kind a delivery may be stored as and a flood's messages may be on its own kind alone,
+# and stream-kept-all.
+judge_phase() {
+  local p=$1 v=$2 replay=$3 stats=$4 rc=$5 phase classes lane floods kind class issued took
+  local lines=${v%.json}.txt
+  phase=$(r --argjson p "$p" '.phases[$p].name')
+  classes=$(lane_classes "$p")
+  lane=$(jq -c 'map(.event) | unique' <<< "$classes")
+  floods=$(r -c --argjson p "$p" '[(.phases[$p].floods // [])[] | .subject | split(".") | last] | unique')
+  for kind in $(jq -r '.[]' <<< "$lane"); do
+    gate "$p" "$kind-stored-once" "$(jq -r --arg k "$kind" '.kinds[$k].verdict // "UNKNOWN"' "$v")" "$(grep "^verify: $kind: " "$lines")"
+    gate "$p" "github-lane-$kind" "$(jq -r --arg k "$kind" '.kinds[$k].github_lane // "UNKNOWN"' "$v")" "$(grep "^verify: $kind github lane: " "$lines")"
+    gate "$p" "$kind-taken" "$(kind_taken "$v" "$kind"; echo $?)" "$(jq -c --arg k "$kind" '.kinds[$k] | {distinct_ids, answered_2xx, not_2xx}' "$v")"
+  done
+  if [ -n "$replay" ]; then
+    gate "$p" no-5xx "$(! grep -qE '^status: .* (5[0-9][0-9]|error) ' "$stats" && grep -q '^status: ' "$stats"; echo $?)" "$(grep -E '^status:' "$stats" | tr '\n' ';')"
+    gate "$p" schedule "$rc" "the replay issued every scheduled send of each class and every answer was 2xx (exit $rc)"
+    for class in $(jq -r '.[].name' <<< "$classes"); do
+      issued=$(class_issued "$replay" "$class")
+      took=$?
+      gate "$p" "$class-issued" "$took" "class $class issued $issued scheduled$(grep "^incomplete: $class " "$replay" | sed 's/^/; /')"
+    done
+  fi
+  if [ "$(jq '.stream.read // 0' "$v")" = 0 ]; then
+    note "$phase-stream-kept-all" UNKNOWN "the phase put nothing on ENVOY_CI_EVENTS: no message to keep"
+  else
+    gate "$p" no-stray-or-double "$(stream_clean "$v" "$lane" "$floods"; echo $?)" "$(jq -c --argjson lane "$lane" --argjson floods "$floods" '{stored_id_not_sent: .stream.stored_id_not_sent, stored_id_not_a_delivery: .stream.stored_id_not_a_delivery, ids_stored_more_than_once: .stream.ids_stored_more_than_once, other_kinds: ([.kinds | to_entries[] | select(.value.msgs - .value.flood_msgs > 0) | .key] - $lane), other_flood_kinds: ([.kinds | to_entries[] | select(.value.flood_msgs > 0) | .key] - $floods)}' "$v")"
+    gate "$p" stream-kept-all "$(jq -e '.stream.first_seq == 1 and .stream.msgs == .stream.last_seq' "$v" > /dev/null; echo $?)" "ENVOY_CI_EVENTS dropped no message: $(jq -c '.stream | {first_seq, last_seq, msgs, bytes, max_bytes}' "$v")"
+  fi
+}
+
 fetch_tools() {
   curl -fsSL -o "$TOOLS/nats.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz || return 1
   # SHA256SUMS of nats-io/nats-server v2.15.4, the release production's hub runs.

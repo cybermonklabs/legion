@@ -13,14 +13,15 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: TestLoadGatesEveryLaneClassAt10x, load.sh's gates of each lane class of
-# rates-w1c.json's 10x phase on every delivery answered 2xx and its whole schedule sent, with
-# their controls (no hub, listener or network).
+# Job test-x86_64: TestLoadGatesEveryLaneClassAt10x, load.sh's verdicts on a phase (common.sh's
+# judge_phase) over crafted files of rates-w1c.json's 10x phase: 99 of 100 deliveries of each lane
+# kind answered non-2xx fail the phase, and the control does not (no hub, listener or network).
 harness_test(
     name = "load_gates_test",
     src = "load-gates.test.sh",
     data = [
         "common.sh",
+        "load.sh",
         "rates.schema.json",
         "rates-w1c.json",
     ],
