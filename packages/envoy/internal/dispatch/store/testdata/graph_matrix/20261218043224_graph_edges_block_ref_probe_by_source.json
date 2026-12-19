@@ -1,0 +1,4 @@
+{
+  "basis": "create or replace view graph_edges … as select …: a view's query only reads the tables it names, so no table is touched or first-locked, and no row is written.",
+  "mode": "transactional"
+}

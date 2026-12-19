@@ -63,7 +63,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	definitions := graphDefinitions(statements, later)
 	added := graphAddedColumns(statements)
 	hidden := hiddenGraphWriters(definitions, added, later)
-	schema := graphSchemaOf(definitions, hidden, added)
+	schema := graphSchemaOf(definitions, hidden, added).withTriggers(statements)
 	graph := writesGraph(statements, hidden, schema, later)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
