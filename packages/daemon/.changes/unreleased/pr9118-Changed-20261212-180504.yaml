@@ -27,10 +27,9 @@ body: |-
   new plan at the root cause, and the implementer, the tester and the reviewer work through it in
   one pass. The reviewer sends the architect one message of comment links, only in a round that
   needs its decision or act. Every role takes a merge queue entry out only right before it pushes
-  a new head that the host refuses while the pull request is queued, to close the pull request,
-  or for an entry GitHub keeps `UNMERGEABLE` with no merge group and no conflict, the one take-out
-  that enters the same head again: a change in Dispatch takes no entry out, and no role takes an
-  entry out to move it. The controller's own prompt holds the project's intake rule.
+  a new head that the host refuses while the pull request is queued, or to close the pull
+  request: a change in Dispatch takes no entry out, and no role takes an entry out to move it.
+  The controller's own prompt holds the project's intake rule.
   A tester's or reviewer's cleanup keeps out each hunk whose
   neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
   procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
