@@ -532,9 +532,14 @@ const heldElsewhere = "dispatch delivery: NATS consumer held by another process;
 // records, and sets d.hold once this intake holds it. When its read finds the hold held live, it
 // answers how long the hold has left on the database's clock, as the read found it, and zero
 // otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
-// token is read first (duty.HoldToken), in the read that says how long the hold has left. The read
-// and the take are bounded together by intakeHoldRenew on the hold's clock (holdClock), the clock
-// the try runs on.
+// token is read first (duty.HoldToken), in the read that says how long the hold has left, and the
+// take is a compare-and-set on it (duty.HoldOptions.CompareToken). Between the read and the take,
+// another process can take the hold, record a take-over's start (takeOver), delete the durable and
+// stop before its create, lapsing the hold with that start still recorded (stop). A take that
+// replaced it with the token read earlier would create the durable after the stream's last
+// message, and the messages from the start on would never be delivered; this take takes nothing
+// instead, and the next try reads the start. The read and the take are bounded together by
+// intakeHoldRenew on the hold's clock (holdClock), the clock the try runs on.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
 	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
@@ -551,7 +556,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return left
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, Logger: d.tuning.log,
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
 		Clock: d.holdClock,
 	})
 	if err != nil {
