@@ -386,6 +386,17 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 		return
 	}
 	version := pmdoc.DisplayTreeVersionNow()
+	// The partition of this build's version is made, and repaired where a newer build's retention
+	// left it detach-pending, before the pass's first store: a store never repairs one
+	// (store.InsertTextTrees), since its FINALIZE waits for every older snapshot in the database.
+	// A repair another process holds the partition key for ends this pass; the next one tries
+	// again.
+	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
+		if ctx.Err() == nil {
+			pace.logger.Error("dispatch: display tree fill could not make the partition of its version", "error", err, "version", version)
+		}
+		return
+	}
 	started := pace.now()
 	done, err := fillVersion(ctx, fill, version, pace)
 	if err != nil {

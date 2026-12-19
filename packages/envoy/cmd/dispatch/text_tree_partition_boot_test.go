@@ -116,6 +116,104 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	}
 }
 
+// textTreePartitionKey is store's textTreePartitionLockKey ("TTREPART"), the advisory key that
+// serializes the partition ensures and repairs. Were the two to differ, the test below would find
+// the boot repairing at once, before the holder lets go, and fail.
+const textTreePartitionKey int64 = 0x5454524550415254
+
+// leaveTextTreePartitionPending starts a concurrent detach of the partition name and ends it while
+// it waits for a transaction that holds a lock on text_trees, after its first step committed: the
+// partition is left pending, as a newer build's retention leaves it when its detach is cut short.
+func leaveTextTreePartitionPending(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	ctx := context.Background()
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	holder, detacher := connect(), connect()
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("hold a lock on text_trees: %v", err)
+	}
+	if _, err := detacher.Exec(ctx, `set statement_timeout = '1s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`); err == nil {
+		t.Fatalf("the detach of %s beside a holder of text_trees finished, want it cut short by its statement timeout", name)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partitions, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range partitions {
+		if p.Name == name && p.DetachPending {
+			return
+		}
+	}
+	t.Fatalf("control: %s is not pending after the interrupted detach: %+v", name, partitions)
+}
+
+// A boot whose version only a detach-pending partition covers, while another process holds the
+// partition key for its own repair, does not give up: it tries again until the key is free - here a
+// second and a half into its window - and then repairs the partition itself. The boot's ensure runs
+// on a goroutine of its own; the key's holder stays on the test goroutine.
+func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
+	leaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, textTreePartitionKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	const held = 1500 * time.Millisecond
+
+	type ensureResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, textTreePartitionKey); err != nil {
+		t.Errorf("let go of the partition key: %v", err)
+	}
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure beside a holder of the partition key answered %v, want it to repair the partition once the key is free", ensured.err)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the key was free at %s", ensured.took, held)
+	}
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no attached partition of version %d after the boot's ensure", version)
+	}
+}
+
 // A process boots over a database whose text_trees holds no partition of its version and makes
 // it before it serves, with the display tree fill off, so nothing but the boot makes it.
 func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {

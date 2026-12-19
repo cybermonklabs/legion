@@ -77,9 +77,11 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	// text_trees is partitioned by display-tree version (migration 20261217203931): make this
-	// version's partition before serving, so no store has to. A lock timeout - a retention's detach
-	// in another process - is tried again for textTreePartitionBootWindow; past that, or on any other
-	// error, the boot logs it and serves, and the first store at this version makes the partition.
+	// version's partition before serving, so no store has to, and repair it where a newer build's
+	// retention left it detach-pending. A lock timeout, or another process's repair, is tried again
+	// for textTreePartitionBootWindow; past that, or on any other error, the boot logs it and
+	// serves: the first store at this version makes a missing partition, and the display tree fill
+	// repairs a pending one before its first store.
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
@@ -266,27 +268,31 @@ func (startup *startupState) openDatabase() {
 }
 
 // textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees
-// for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout. The lock it can
-// meet is a retention's detach or FINALIZE in another process, each bounded at 15 s, so a minute
-// outlasts any one of them.
+// for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout, or while another
+// process holds the partition key for its own repair of a detach-pending partition. What it can meet
+// is a retention's detach or FINALIZE in another process, each bounded at a 15 s statement timeout
+// and a 2 s lock timeout per wait, or another boot's repair, so a minute outlasts any one of them.
 const textTreePartitionBootWindow = time.Minute
 
 // textTreePartitionBootPause is the pause between two of the boot's tries.
 const textTreePartitionBootPause = 250 * time.Millisecond
 
-// textTreePartitionBootFailedLine is the line the boot logs when it could not make the partition of
-// its version, before it serves anyway.
-const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes it"
+// textTreePartitionBootFailedLine is the line the boot logs when it could not make or repair the
+// partition of its version, before it serves anyway.
+const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
 
 // ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition)
-// before the process serves, trying again after each lock timeout (55P03) until within has passed
-// since it began, and answers the error of its last try. The boot logs that error and serves:
-// reads do not need the partition, and the first store at the version makes it.
+// before the process serves, repairing it where a newer build's retention left it detach-pending,
+// and tries again after each lock timeout (55P03) and each repair another process holds the
+// partition key for (store.ErrTextTreePartitionRepairBusy) until within has passed since it began;
+// it answers the error of its last try. The boot logs that error and serves: reads do not need the
+// partition, and the display tree fill makes or repairs it before its first store.
 func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
 	deadline := time.Now().Add(within)
 	for {
 		err := store.EnsureTextTreePartition(ctx, pool, version)
-		if err == nil || !store.IsLockNotAvailable(err) || !time.Now().Before(deadline) {
+		retry := store.IsLockNotAvailable(err) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
+		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
 		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))

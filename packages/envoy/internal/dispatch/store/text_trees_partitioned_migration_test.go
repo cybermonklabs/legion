@@ -414,7 +414,7 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if down := textTreesDown(t); !strings.Contains(down, `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f 20261217203931_text_trees_partitioned.down.sql -c "`+TextTreesRollbackVersionsDelete+`"`) {
+	if down := textTreesDown(t); !strings.Contains(down, `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -c "`+TextTreesRollbackVersionsDelete+`"`) {
 		t.Errorf("down.sql's header does not give the by-hand command with %q", TextTreesRollbackVersionsDelete)
 	}
 	store := openTestStore(t)
@@ -570,40 +570,115 @@ func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 	}
 }
 
+// textTreesLocksHeldAfter runs statements in one transaction of store's pool and answers the modes
+// of the relation locks that transaction holds on text_trees once they have run, before it rolls
+// back.
+func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) []string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("run %.60q: %v", statement, err)
+		}
+	}
+	rows, err := tx.Query(ctx, `select mode from pg_locks
+		where pid = pg_backend_pid() and locktype = 'relation' and relation = 'public.text_trees'::regclass order by mode`)
+	if err != nil {
+		t.Fatalf("read the transaction's locks on text_trees: %v", err)
+	}
+	modes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the transaction's locks on text_trees: %v", err)
+	}
+	return modes
+}
+
 // M3's .down.sql over a plain text_trees without M1's CHECK - a second run by hand, or a revert's
-// migration on a database already taken back - takes no lock on text_trees: with a reader's
-// transaction open on it, the file run under a 1 s lock timeout finishes at once rather than queue
-// for ACCESS EXCLUSIVE behind the reader, where every later read would queue behind it.
+// migration on a database already taken back - takes no lock on text_trees in any mode: its
+// transaction holds none once the file has run. A lock of any mode would queue behind, or hold back,
+// the reads and stores of text_trees. The control takes SHARE, a mode reads do not wait on, and the
+// same check finds it.
 func TestTheSwapsRollbackTakesNoLockOnAPlainTextTreesWithoutM1sCheck(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openTestStore(t)
 	if err := runTextTreesDown(t, store); err != nil {
 		t.Fatalf("run M3's rollback: %v", err)
 	}
-	reader := connectForTest(t, ctx, store)
-	reading, err := reader.Begin(ctx)
+	if held := textTreesLocksHeldAfter(t, store, `lock table public.text_trees in share mode`); !slices.Contains(held, "ShareLock") {
+		t.Fatalf("control: a transaction that locked text_trees in SHARE mode holds %v on it, want ShareLock among them", held)
+	}
+	if held := textTreesLocksHeldAfter(t, store, textTreesDown(t)); len(held) != 0 {
+		t.Errorf("M3's rollback over the plain text_trees holds %v on it, want no lock", held)
+	}
+}
+
+// M3's .down.sql over a partitioned text_trees whose legacy partition retention detached and could
+// not drop, because another session holds it - an anti-wraparound autovacuum, which Postgres never
+// cancels, holds SHARE UPDATE EXCLUSIVE. The file waits on that table before it locks text_trees,
+// so a reader of text_trees answers while it waits, and under the by-hand command's lock_timeout it
+// gives up holding nothing. Once the holder is gone it runs.
+func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 2, "seed")
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_legacy", detachConcurrently); err != nil {
+		t.Fatalf("detach text_trees_legacy: %v", err)
+	}
+	holder := connectForTest(t, ctx, store)
+	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = reading.Rollback(context.Background()) })
-	if _, err := reading.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
-		t.Fatalf("open a reader's transaction on text_trees: %v", err)
+	if _, err := held.Exec(ctx, `lock table public.text_trees_legacy in share update exclusive mode`); err != nil {
+		t.Fatalf("hold text_trees_legacy: %v", err)
 	}
-	// The control: beside the reader, a statement that does take ACCESS EXCLUSIVE on text_trees
-	// waits out the 1 s lock timeout.
-	if err := runInOneTransaction(t, store, `set local lock_timeout = '1s'`, `lock table public.text_trees in access exclusive mode`); !isSQLState(err, "55P03") {
-		t.Fatalf("control: ACCESS EXCLUSIVE on text_trees beside the reader answered %v, want 55P03", err)
+	reader := connectForTest(t, ctx, store)
+	if _, err := reader.Exec(ctx, `set statement_timeout = '1s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Exec(ctx, `select count(*) from public.text_trees`); err != nil {
+		t.Fatalf("control: a read of text_trees before the rollback answered %v", err)
 	}
 
-	began := time.Now()
-	err = runInOneTransaction(t, store, `set local lock_timeout = '1s'`, textTreesDown(t))
-	took := time.Since(began)
-	if err != nil {
-		t.Fatalf("M3's rollback beside a reader of the plain text_trees answered %v, want it to finish taking no lock", err)
+	down := textTreesDown(t)
+	rolledBack := make(chan error, 1)
+	go func() {
+		tx, err := store.Pool.Begin(ctx)
+		if err == nil {
+			if _, err = tx.Exec(ctx, `set local lock_timeout = '3s'`); err == nil {
+				_, err = tx.Exec(ctx, down)
+			}
+			_ = tx.Rollback(context.Background())
+		}
+		rolledBack <- err
+	}()
+	time.Sleep(time.Second)
+	_, readErr := reader.Exec(ctx, `select count(*) from public.text_trees`)
+	rollbackErr := <-rolledBack
+	if readErr != nil {
+		t.Errorf("a read of text_trees while the rollback waited on text_trees_legacy answered %v, want it to answer: the rollback held text_trees", readErr)
 	}
-	if took >= time.Second {
-		t.Errorf("M3's rollback beside a reader took %s, as long as its lock timeout: it waited for a lock", took)
+	if !isSQLState(rollbackErr, "55P03") {
+		t.Errorf("the rollback beside a holder of text_trees_legacy answered %v, want its lock timeout 55P03", rollbackErr)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := runTextTreesDown(t, store); err != nil {
+		t.Fatalf("run M3's rollback once the holder is gone: %v", err)
+	}
+	if kind := textTreesKind(t, store); kind != "r" {
+		t.Errorf("text_trees is of kind %q after the rollback, want the plain table r", kind)
+	}
+	if others := textTreeTablesBesides(t, store); len(others) != 0 {
+		t.Errorf("after the rollback the tables %v are left, want none", others)
 	}
 }
 
