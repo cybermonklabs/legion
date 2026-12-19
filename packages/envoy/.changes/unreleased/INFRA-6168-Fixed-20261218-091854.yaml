@@ -13,6 +13,8 @@ body: |-
   count it as the reader's read of the ask does, and the live stream, which sends one payload to
   every subscriber, carries no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of
   a node of such a project, by `on` or `chain`, answers `404` as the read of a node no row holds.
+  An event's `references_changed` names a record of a private project only in that project's own
+  events, so an event no longer tells its readers that a private key exists.
 time: 2026-12-18T09:18:54Z
 custom:
     Issue: INFRA-6168

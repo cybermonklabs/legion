@@ -110,12 +110,6 @@ func (r *Reader) Origins() text.Origins {
 	return r.origins
 }
 
-// Writer is the author the reader resolves the short ids of its source for: the one whose write
-// the source's changed targets are counted for (CountedChanges).
-func (r *Reader) Writer() model.Actor {
-	return r.writer
-}
-
 // writtenBy is the Reader of the same write for a text of r's source that writer wrote rather
 // than r's own writer - an ask's answer, which its answerer wrote beside the asker's question
 // (askPartPairs). Its short ids resolve for writer, and what does not depend on the writer - the

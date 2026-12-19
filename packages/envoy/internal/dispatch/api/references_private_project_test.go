@@ -6,15 +6,16 @@
 // such a project is no edge of a read of a public record; no backlink count a read answers counts
 // such an edge; the count of an ask in an event's payload is its reader's own, as that reader's
 // read of the ask counts it, where a payload every subscriber shares carries none; and the event of
-// a write names no record of such a project its writer does not read. Each test reads as every
-// kind of reader that does not read the private project (everyDeniedReader). The owner and the
-// person the project's access list names are the control of each. The rig is
+// a write names no record of such a project unless the event is that project's own. Each test
+// reads as every kind of reader that does not read the private project (everyDeniedReader). The
+// owner and the person the project's access list names are the control of each. The rig is
 // private_project_documents_test.go's.
 package api
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -456,45 +457,56 @@ func TestAnEventPayloadsAskCountIsItsReadersOwn(t *testing.T) {
 	}
 }
 
-// TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne: the comment.created event of a comment on
+// TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne: an event names a cited record of a
+// private project only where that project is the event's own (refs.CountedChanges). A comment on
 // the public issue that cites the private project's issue and a key of that project no issue holds
-// names neither in references_changed when the person the private project's list does not name
-// writes it, read in the public issue's event feed: both answer that writer as records no row holds,
-// and the event names no such record. Written by the owner, who reads the private project, the same
-// comment's event names the private issue, the control that the event names a cited issue at all.
+// names neither in references_changed, whoever writes it - the person the private project's list
+// does not name, and the owner, who reads that project - so that person, reading the public issue's
+// feed, finds the private issue answered as the key no issue holds. The owner's own read of the
+// owner's comment's references still carries the private issue, the control that the edge is
+// stored and that a reader of the project resolves it through its own read; and the owner's
+// comment on another issue of the private project, citing the same issue, names it in that
+// issue's event, the control that an event names a cited issue of its own project.
 func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReadersRig(t)
 	missing := privateTestProject + "-999"
-	feed := "/api/v1/issues/" + rig.public.issue + "/events"
-	for _, writer := range []struct {
-		login string
-		names bool
-	}{{unlistedPerson, false}, {brokerTestPerson, true}} {
-		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.public.issue+"/comments",
-			map[string]any{"body": "Cites dispatch://" + rig.private.issue + " and dispatch://" + missing + "."}, writer.login)
-		requireTaken(t, "comment by "+writer.login, written, http.StatusCreated)
-		comment := decodeBody[model.Comment](t, written).ID
-		answer := dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, writer.login)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: %d %s", feed, writer.login, answer.Code, answer.Body.String())
-		}
-		type changesEvent struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID                string                   `json:"id"`
-				ReferencesChanged []model.ChangedReference `json:"references_changed"`
-			} `json:"payload"`
+	sibling := rig.issue(t, privateTestProject, "Another private issue", nil)
+	type changesEvent struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID                string                   `json:"id"`
+			ReferencesChanged []model.ChangedReference `json:"references_changed"`
+		} `json:"payload"`
+	}
+	written := map[string]string{}
+	for _, row := range []struct {
+		name, writer, on, reader string
+		names                    bool
+	}{
+		{"a non-member's comment on the public issue", unlistedPerson, rig.public.issue, unlistedPerson, false},
+		{"the owner's comment on the public issue", brokerTestPerson, rig.public.issue, unlistedPerson, false},
+		{"the owner's comment on the private project's own issue", brokerTestPerson, sibling, brokerTestPerson, true},
+	} {
+		answer := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+row.on+"/comments",
+			map[string]any{"body": "Cites dispatch://" + rig.private.issue + " and dispatch://" + missing + "."}, row.writer)
+		requireTaken(t, row.name, answer, http.StatusCreated)
+		comment := decodeBody[model.Comment](t, answer).ID
+		written[row.name] = comment
+		feed := "/api/v1/issues/" + row.on + "/events"
+		read := dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, row.reader)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", feed, row.reader, read.Code, read.Body.String())
 		}
 		var events []changesEvent
-		if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
-			t.Fatalf("GET %s: decode: %v: %s", feed, err, answer.Body.String())
+		if err := json.Unmarshal(read.Body.Bytes(), &events); err != nil {
+			t.Fatalf("GET %s: decode: %v: %s", feed, err, read.Body.String())
 		}
 		at := slices.IndexFunc(events, func(event changesEvent) bool {
 			return event.Type == "comment.created" && event.Payload.ID == comment
 		})
 		if at < 0 {
-			t.Fatalf("GET %s as %s holds no comment.created of %s: %s", feed, writer.login, comment, answer.Body.String())
+			t.Fatalf("GET %s as %s holds no comment.created of %s: %s", feed, row.reader, comment, read.Body.String())
 		}
 		named := func(key string) bool {
 			return slices.ContainsFunc(events[at].Payload.ReferencesChanged, func(changed model.ChangedReference) bool {
@@ -502,21 +514,28 @@ func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 			})
 		}
 		if named(missing) {
-			t.Errorf("the event of %s's comment names %s, which no issue holds: %+v", writer.login, missing, events[at].Payload.ReferencesChanged)
+			t.Errorf("%s, read by %s: the event names %s, which no issue holds: %+v", row.name, row.reader, missing, events[at].Payload.ReferencesChanged)
 		}
-		if named(rig.private.issue) != writer.names {
-			t.Errorf("the event of %s's comment names %s %t, want %t: %+v", writer.login, rig.private.issue, named(rig.private.issue), writer.names, events[at].Payload.ReferencesChanged)
+		if named(rig.private.issue) != row.names {
+			t.Errorf("%s, read by %s: the event names %s %t, want %t: %+v", row.name, row.reader, rig.private.issue, named(rig.private.issue), row.names, events[at].Payload.ReferencesChanged)
 		}
 	}
+	references := "/api/v1/references?from=" + url.QueryEscape("dispatch://"+rig.public.issue+"/comment/"+written["the owner's comment on the public issue"])
+	testwait.Until(t, "the owner's GET "+references+" to carry "+rig.private.issue, func() (struct{}, bool) {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, references, nil, brokerTestPerson)
+		return struct{}{}, answer.Code == http.StatusOK && strings.Contains(answer.Body.String(), privateIssueTitle)
+	})
 }
 
 // TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate: a full member reads the public
 // issue's feed while a project whose issue's comment mentions the public issue's ask is public, and
 // counts that comment; once the project is private and the member is off its list, the same feed
 // read (whose page the server kept for the first) counts as the member's own read of the ask does,
-// without the comment. The live stream's replay and the relay read the log for no reader
-// (readEventsAfterID with no projects): the ask's payload there carries no count, where the same
-// read for the server's own reader carries one, the control that the read reaches the count.
+// without the comment. The live stream's replay and the relay read the log for every subscriber
+// (withSharedAskPayloads): the ask's payload there carries no count, where the same read for the
+// server's own reader carries one, the control that the read reaches the count; and the same read
+// for a reader that carries no projects, outside that mark, is refused rather than answered
+// without its count (countReads).
 func TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReadersRig(t)
@@ -539,9 +558,9 @@ func TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate(t *testin
 	}
 
 	served := directServer(rig.deps)
-	payloadCount := func(who model.Actor) (int, bool) {
+	payloadCount := func(ctx context.Context, who model.Actor) (int, bool) {
 		t.Helper()
-		events, err := served.readEventsAfterID(context.Background(), who, 0, 1<<62, maxLiveReplay)
+		events, err := served.readEventsAfterID(ctx, who, 0, 1<<62, maxLiveReplay)
 		if err != nil {
 			t.Fatalf("read the event log: %v", err)
 		}
@@ -555,11 +574,14 @@ func TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate(t *testin
 		t.Fatalf("the event log holds no event of the ask %s", ask)
 		return 0, false
 	}
-	if count, carried := payloadCount(model.Actor{}); carried {
-		t.Errorf("the log read for no reader carries the ask's count %d, want none", count)
+	if count, carried := payloadCount(withSharedAskPayloads(context.Background()), model.Actor{}); carried {
+		t.Errorf("the log read for every subscriber carries the ask's count %d, want none", count)
 	}
-	if count, carried := payloadCount(model.ServerReader); !carried || count != 1 {
+	if count, carried := payloadCount(context.Background(), model.ServerReader); !carried || count != 1 {
 		t.Errorf("the log read for the server's reader carries the count %d (carried %t), want 1", count, carried)
+	}
+	if _, err := served.readEventsAfterID(context.Background(), model.Actor{}, 0, 1<<62, maxLiveReplay); !errors.Is(err, errCountWithoutViewer) {
+		t.Errorf("the log read for a reader with no projects, not marked shared, answers %v, want %v", err, errCountWithoutViewer)
 	}
 }
 

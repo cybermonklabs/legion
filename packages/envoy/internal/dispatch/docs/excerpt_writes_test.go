@@ -1154,7 +1154,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefs(ctx, tx, model.Actor{}, candidate, 2, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -1292,7 +1292,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefs(ctx, tx, model.Actor{}, candidate, 3, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1436,7 +1436,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefs(ctx, tx, model.Actor{}, document, version, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true)
 					if err != nil {
 						return err
 					}
@@ -1451,7 +1451,8 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 						}
 						counted = append(counted, moved...)
 					}
-					change, err := refs.CountedChanges(ctx, tx, model.Actor{}, counted)
+					owner := store.ArtifactOwner(document)
+					change, err := refs.CountedChanges(ctx, tx, &owner, counted)
 					if err != nil {
 						return err
 					}

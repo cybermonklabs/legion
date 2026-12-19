@@ -753,7 +753,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, store.OwnerOf(ask.IssueKey, ask.ArtifactID), "ask", ask.ID, previous.Question, ask.Question)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}

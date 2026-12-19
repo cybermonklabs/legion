@@ -661,10 +661,6 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
 			return err
 		})
-		record("CountedChanges", "CountedChanges of CORE-1", func() error {
-			_, err := CountedChanges(ctx, recorder, who, []Target{{Kind: "issue", ID: "CORE-1"}})
-			return err
-		})
 	})
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {

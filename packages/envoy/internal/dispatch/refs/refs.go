@@ -520,10 +520,11 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // among the issues, names none of them and is listed in TruncatedKinds, and the reader falls back
 // to refreshing every read of that kind; the other kinds are still named.
 //
-// A target of a private project that writer, the author the write records, does not read now is
-// not named, nor counted toward the limit (heldToWriter): the event goes to readers who need not
-// read that project, and to such a reader it would tell a private record from one no row holds,
-// which is never named (INFRA-6168).
+// owner is the owner of the event that names the targets, the issue or the document no issue owns
+// whose project the append records on it (store.OwnerOf), and nil for an event of no owner. A
+// target of a private project other than that event's is not named, nor counted toward the limit
+// (eventHides): every reader of the event reads it, and to one who does not read that project it
+// would tell a private record from one no row holds, which is never named (INFRA-6168).
 //
 // A reference the grammar accepts need not address anything: `dispatch://CORE-1/ask/hello`
 // parses and is stored, so every lookup here compares text and a target that resolves to no
@@ -533,7 +534,7 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // targets do not allow, a block no document holds, or a block outside the issues and documents
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
-func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, changed []Target) (model.ReferenceChanges, error) {
+func CountedChanges(ctx context.Context, q store.Queryer, owner *store.Owner, changed []Target) (model.ReferenceChanges, error) {
 	// counted is a target to name and the target it is resolved by: a block is resolved through
 	// its document, the ref_key before the first '#', and any other target as itself.
 	type counted struct{ target, lookup Target }
@@ -560,29 +561,23 @@ func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, ch
 		lookups[lookup.Kind] = append(lookups[lookup.Kind], lookup.ID)
 		ordered = append(ordered, counted{target: target, lookup: lookup})
 	}
-	issueKeys, err := resolveIssueTargets(ctx, q, lookups["issue"])
+	issues, err := resolveChangedIssues(ctx, q, owner, lookups["issue"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	// resolveIssueTargets answers which keys name an issue, the set Reader.Issues reads as well;
-	// an issue is named as itself, and is no issue's content.
-	issues := make(map[string]resolvedTarget, len(issueKeys))
-	for key := range issueKeys {
-		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
-	}
-	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
+	asks, err := resolveAskTargets(ctx, q, owner, lookups["ask"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	artifacts, err := resolveArtifactTargets(ctx, q, lookups["artifact"])
+	artifacts, err := resolveArtifactTargets(ctx, q, owner, lookups["artifact"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	comments, err := resolveItemIssues(ctx, q, ItemComment, lookups["comment"])
+	comments, err := resolveItemIssues(ctx, q, owner, ItemComment, lookups["comment"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	messages, err := resolveItemIssues(ctx, q, owner, ItemMessage, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -596,8 +591,10 @@ func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, ch
 	// its content is changed.
 	owners := make([]string, 0, len(ordered))
 	for _, change := range ordered {
+		// A target the event hides names nothing, nor does the issue whose content it is, which
+		// belongs to the same project.
 		entry, found := resolved[change.lookup.Kind][change.lookup.ID]
-		if !found {
+		if !found || entry.hidden {
 			continue
 		}
 		if change.target.Kind == "block" {
@@ -616,16 +613,12 @@ func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, ch
 			issuesNamed[reference.ID] = struct{}{}
 		}
 	}
-	for _, owner := range owners {
-		if _, named := issuesNamed[owner]; named {
+	for _, issue := range owners {
+		if _, named := issuesNamed[issue]; named {
 			continue
 		}
-		issuesNamed[owner] = struct{}{}
-		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
-	}
-	references, err = heldToWriter(ctx, q, writer, references)
-	if err != nil {
-		return model.ReferenceChanges{}, err
+		issuesNamed[issue] = struct{}{}
+		references = append(references, model.ChangedReference{Kind: "issue", ID: issue})
 	}
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
@@ -649,10 +642,12 @@ func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, ch
 // the entry its readers are keyed by, nil for a target named by its issue alone (a comment, a
 // message), and issue, the key of the issue whose own content the target is, empty for a target
 // that is no issue's content (an issue itself, and content no issue owns) and for a document the
-// reading transaction has only queued.
+// reading transaction has only queued. hidden is whether the event that names it hides it, a
+// target of a private project that is not the event's (eventHides); a row only queued hides nothing.
 type resolvedTarget struct {
 	reference *model.ChangedReference
 	issue     string
+	hidden    bool
 }
 
 // blockTarget is block nodeID of the document resolved as document, as CountedChanges names it:
@@ -744,28 +739,39 @@ func resolveIssueTargets(ctx context.Context, q store.Queryer, keys []string) (m
 // An ask whose row the reading transaction has queued and not written yet is named from what
 // that insert writes (Pending), as the stored ones are: settlement opens the ask of every new
 // question block of an edit in one transaction, so a `#id` naming another new block of that
-// same edit is stored as the edge of an ask no read of the table answers for.
-func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[string]resolvedTarget, error) {
+// same edit is stored as the edge of an ask no read of the table answers for. Beside each stored
+// ask it answers whether the event of owner hides it (eventHides), held to the project of its
+// issue, else of its document, that document's own or its issue's.
+func resolveAskTargets(ctx context.Context, q store.Queryer, owner *store.Owner, ids []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	addressable := uuidsOf(ids)
 	if len(addressable) == 0 {
 		return found, nil
 	}
+	issueOwner, documentOwner := ownerParams(owner)
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
-		from asks
-		where id = any($1)
-	`, addressable)
+		select a.id::text, a.issue_key, a.artifact_id::text, `+eventHides("changed_project", "$2", "$3")+`
+		from asks a
+		left join issues ask_issue on ask_issue.key = a.issue_key
+		left join artifacts ask_document on ask_document.id = a.artifact_id
+		left join issues ask_document_issue on ask_document_issue.key = ask_document.issue_key
+		left join projects changed_project
+			on changed_project.key = coalesce(ask_issue.project_key, ask_document.project_key, ask_document_issue.project_key)
+		where a.id = any($1)
+	`, addressable, issueOwner, documentOwner)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed ask references: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		var hidden bool
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &hidden); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
-		found[reference.ID] = askTarget(reference)
+		target := askTarget(reference)
+		target.hidden = hidden
+		found[reference.ID] = target
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -810,17 +816,23 @@ func uuidsOf(ids []string) []uuid.UUID {
 // (CountedChanges names that issue too), none for an artifact no issue owns (a project's, an
 // agent's). Keyed by ref_key. A document whose artifacts row the reading transaction has queued
 // and not written yet is resolved from what that insert writes (Pending), which names no issue:
-// a new issue's spec citing its own address names a row this transaction has only queued.
-func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []string) (map[string]resolvedTarget, error) {
+// a new issue's spec citing its own address names a row this transaction has only queued. Beside
+// each stored document it answers whether the event of owner hides it (eventHides), held to its
+// own project, else its issue's.
+func resolveArtifactTargets(ctx context.Context, q store.Queryer, owner *store.Owner, refKeys []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	if len(refKeys) == 0 {
 		return found, nil
 	}
+	issueOwner, documentOwner := ownerParams(owner)
 	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
-		from artifacts
-		where ref_key = any($1)
-	`, refKeys)
+		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+			`+eventHides("changed_project", "$2", "$3")+`
+		from artifacts a
+		left join issues document_issue on document_issue.key = a.issue_key
+		left join projects changed_project on changed_project.key = coalesce(a.project_key, document_issue.project_key)
+		where a.ref_key = any($1)
+	`, refKeys, issueOwner, documentOwner)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)
 	}
@@ -828,15 +840,15 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 	for rows.Next() {
 		var id, refKey, project, slug, kind string
 		var issueKey, session *string
-		var primary bool
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary); err != nil {
+		var primary, hidden bool
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary, &hidden); err != nil {
 			return nil, fmt.Errorf("scan changed artifact reference: %w", err)
 		}
 		artifact := resolvedTarget{reference: &model.ChangedReference{
 			Kind: "artifact",
 			ID:   id,
 			Ref:  ArtifactRef(issueKey, project, session, slug, kind, primary),
-		}}
+		}, hidden: hidden}
 		if issueKey != nil {
 			artifact.issue = *issueKey
 		}
@@ -859,8 +871,9 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 // it is on, keyed by id, with no entry of its own (resolvedTarget): nothing counts a comment or a
 // message. It reads the items table by its primary key in one statement. An id that is no uuid
 // (uuidsOf), names no row, or names a row no issue owns - a comment of a project document, a
-// direct message - answers nothing.
-func resolveItemIssues(ctx context.Context, q store.Queryer, kind ItemKind, ids []string) (map[string]resolvedTarget, error) {
+// direct message - answers nothing. Beside each it answers whether the event of owner hides the
+// item's issue (eventHides).
+func resolveItemIssues(ctx context.Context, q store.Queryer, owner *store.Owner, kind ItemKind, ids []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	addressable := uuidsOf(ids)
 	if len(addressable) == 0 {
@@ -870,21 +883,25 @@ func resolveItemIssues(ctx context.Context, q store.Queryer, kind ItemKind, ids 
 	if err != nil {
 		return nil, err
 	}
+	issueOwner, documentOwner := ownerParams(owner)
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key
-		from `+tables.items+`
-		where id = any($1) and issue_key is not null
-	`, addressable)
+		select item.id::text, item.issue_key, `+eventHides("changed_project", "$2", "$3")+`
+		from `+tables.items+` item
+		join issues item_issue on item_issue.key = item.issue_key
+		join projects changed_project on changed_project.key = item_issue.project_key
+		where item.id = any($1) and item.issue_key is not null
+	`, addressable, issueOwner, documentOwner)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issues of changed %s references: %w", kind, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, issueKey string
-		if err := rows.Scan(&id, &issueKey); err != nil {
+		var hidden bool
+		if err := rows.Scan(&id, &issueKey, &hidden); err != nil {
 			return nil, fmt.Errorf("scan the issue of a changed %s reference: %w", kind, err)
 		}
-		found[id] = resolvedTarget{issue: issueKey}
+		found[id] = resolvedTarget{issue: issueKey, hidden: hidden}
 	}
 	return found, rows.Err()
 }

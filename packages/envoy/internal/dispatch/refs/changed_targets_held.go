@@ -3,106 +3,98 @@ package refs
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// heldToWriter is references, the targets CountedChanges names, less each one of a private project
-// that writer, the author the write records, does not read now (access.RecordedViewer, the viewer
-// the author's short ids resolve for). An event names its write's targets to every reader of its
-// feed, whatever project each reads, so a private record the writer cannot read would be named to a
-// reader who does not read it either, where a key no row holds is never named: the event would tell
-// the two apart (INFRA-6168). A writer who reads the project names its record as before, so the
-// project's own members' pages still refresh on it.
+// An event names what its write moved to every reader of its feed (CountedChanges), so it names a
+// target of a private project only where every such reader reads that project: in an event of
+// that project itself. The event's project is its owner's, the row whose project the append
+// records on it (events.lockEventOwner): an issue's, or a document's that no issue owns. A target
+// of another private project is not named, so to a reader who does not read that project the event
+// tells its record from a key no row holds, which is never named, apart in no way (INFRA-6168). A
+// reader who reads more than the event's project resolves the rest through its own read, as every
+// read of a count already holds the count to its reader. A target of a public project, and one of no
+// project, is named as before.
 //
-// An issue is held to its project, a document and a block of one to the document's project (its
-// issue's, for an issue's document), and an ask to its issue's or its document's. One statement
-// reads which of the named issues and documents belong to a private project, and the writer's
-// projects are read only when it answers one, so a deployment with no private project, and a write
-// that names none of a private project's records, reads nothing more. A target the transaction has
-// only queued is no row the statement reads, and stays named: the write that queued it is the
-// writer's own.
-func heldToWriter(ctx context.Context, q store.Queryer, writer model.Actor, references []model.ChangedReference) ([]model.ChangedReference, error) {
-	var issues []string
-	var documents []uuid.UUID
-	for _, reference := range references {
-		kind, id := heldBy(reference)
-		switch kind {
-		case "issue":
-			issues = append(issues, id)
-		case "artifact":
-			if parsed, err := uuid.Parse(id); err == nil {
-				documents = append(documents, parsed)
-			}
+// Each resolver of CountedChanges answers this test beside each row it reads (eventHides), in the
+// statement it already sends, so holding the targets to the event costs no statement of its own.
+
+// eventHides is the SQL test, over the projects row alias project of a target's project, of
+// whether the event of the owner the parameters issueParam and artifactParam name (ownerParams)
+// hides the target: its project is private and is not the event's. A target of no project row
+// (alias null) is never hidden. The event's project is read by a subquery of no row of the
+// statement's, which Postgres reads once: the issue owner's project, else the document owner's,
+// its own or its issue's. An owner the transaction has only queued - a new issue, a new project
+// document - is no row the subquery reads, so its event names no private target: the write is
+// that owner's first, and its readers read the owner's own content through their reads.
+func eventHides(project, issueParam, artifactParam string) string {
+	return `coalesce(` + project + `.visibility = 'private' and ` + project + `.key is distinct from coalesce(
+		(select event_issue.project_key from issues event_issue where event_issue.key = ` + issueParam + `),
+		(select coalesce(event_document.project_key, event_document_issue.project_key)
+		 from artifacts event_document
+		 left join issues event_document_issue on event_document_issue.key = event_document.issue_key
+		 where event_document.id = ` + artifactParam + `)
+	), false)`
+}
+
+// ownerParams is the two parameters eventHides reads owner by: the key of an issue owner and the
+// uuid of a document owner, each nil where owner is not of that kind, and both nil for an event of
+// no owner (a direct message's), whose readers are held to the public projects alone.
+func ownerParams(owner *store.Owner) (issue *string, artifact *uuid.UUID) {
+	if owner == nil {
+		return nil, nil
+	}
+	switch owner.Kind {
+	case store.OwnerIssue:
+		return &owner.Key, nil
+	case store.OwnerArtifact:
+		if id, err := uuid.Parse(owner.Key); err == nil {
+			return nil, &id
 		}
 	}
-	if len(issues) == 0 && len(documents) == 0 {
-		return references, nil
+	return nil, nil
+}
+
+// resolveChangedIssues is resolveIssueTargets for CountedChanges: which of keys names an issue,
+// each with whether the event of owner hides it (eventHides). An issue the reading transaction
+// has only queued (Pending) is the write's own and hides nothing.
+func resolveChangedIssues(ctx context.Context, q store.Queryer, owner *store.Owner, keys []string) (map[string]resolvedTarget, error) {
+	found := map[string]resolvedTarget{}
+	if len(keys) == 0 {
+		return found, nil
 	}
+	issueOwner, documentOwner := ownerParams(owner)
 	rows, err := q.Query(ctx, `
-		select 'issue', i.key, i.project_key
-		from issues i join projects p on p.key = i.project_key
-		where i.key = any($1) and p.visibility = 'private'
-		union all
-		select 'artifact', a.id::text, p.key
-		from artifacts a
-		left join issues i on i.key = a.issue_key
-		join projects p on p.key = coalesce(a.project_key, i.project_key)
-		where a.id = any($2) and p.visibility = 'private'
-	`, issues, documents)
+		select changed_issue.key, `+eventHides("changed_project", "$2", "$3")+`
+		from issues changed_issue
+		join projects changed_project on changed_project.key = changed_issue.project_key
+		where changed_issue.key = any($1)
+	`, keys, issueOwner, documentOwner)
 	if err != nil {
-		return nil, fmt.Errorf("read the private projects of changed references: %w", err)
+		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
-	private := map[[2]string]string{}
 	for rows.Next() {
-		var kind, id, project string
-		if err := rows.Scan(&kind, &id, &project); err != nil {
-			return nil, fmt.Errorf("scan the private project of a changed reference: %w", err)
+		var key string
+		var hidden bool
+		if err := rows.Scan(&key, &hidden); err != nil {
+			return nil, fmt.Errorf("scan changed issue reference: %w", err)
 		}
-		private[[2]string{kind, id}] = project
+		found[key] = changedIssue(key, hidden)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(private) == 0 {
-		return references, nil
-	}
-	viewer, err := access.RecordedViewer(ctx, q, writer)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(references, func(reference model.ChangedReference) bool {
-		kind, id := heldBy(reference)
-		project, hidden := private[[2]string{kind, id}]
-		return hidden && !viewer.All && !slices.Contains(viewer.Sees, project)
-	}), nil
+	mergePending(ctx, found, keys, func(pending Pending, key string) (resolvedTarget, bool) {
+		return changedIssue(key, false), pending.PendingIssue(key)
+	})
+	return found, nil
 }
 
-// heldBy is the row whose project holds reference (heldToWriter): an issue by its key, a document
-// by its uuid, a block by its document's, and an ask by its issue's key or, on a document of no
-// issue, by that document's uuid. A reference of any other shape answers "".
-func heldBy(reference model.ChangedReference) (kind, id string) {
-	switch reference.Kind {
-	case "issue":
-		return "issue", reference.ID
-	case "artifact":
-		return "artifact", reference.ID
-	case "block":
-		if reference.ArtifactID != nil {
-			return "artifact", *reference.ArtifactID
-		}
-	case "ask":
-		if reference.IssueKey != nil {
-			return "issue", *reference.IssueKey
-		}
-		if reference.ArtifactID != nil {
-			return "artifact", *reference.ArtifactID
-		}
-	}
-	return "", ""
+// changedIssue is the issue key names as CountedChanges names it: as itself, no issue's content.
+func changedIssue(key string, hidden bool) resolvedTarget {
+	return resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}, hidden: hidden}
 }
