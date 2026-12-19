@@ -1441,17 +1441,17 @@ var lifecycleKindInList = builtSQL(func() string {
 // embedding the predicates takes: the sequence rule is the state lane's alone.
 var stateKindNames = kindNames(laneKinds[LaneState])
 
-// outboxOnLane is the lane rule of DueRows and NextDue, over the parameters laneArgs supplies as
-// $lane, $kinds and $except: the empty lane is every lane; a row whose writer stored a lane is that
-// lane's; a row with no stored lane is the lane's whose kinds ($kinds) hold its kind, and
-// LaneKindUnknown's where no lane of this build runs its kind (everyKindInList); a kind in $except
-// is no lane's. A lane this build does not run has no kinds, so it lists the rows that store it
-// alone.
-func outboxOnLane(lane, kinds, except int) builtSQL {
-	on, of, out := fmt.Sprintf("$%d::text", lane), fmt.Sprintf("$%d::text[]", kinds), fmt.Sprintf("$%d::text[]", except)
-	return builtSQL(`(` + on + ` = '' or outbox.lane = ` + on + ` or (outbox.lane is null and (outbox.kind = any(` + of + `)
-			or (` + on + ` = ` + sqlText(string(LaneKindUnknown)) + ` and outbox.kind not in ` + string(everyKindInList) + `))))
-		and outbox.kind <> all(` + out + `)`)
+// outboxOnLane is the lane rule of DueRows and NextDue, over the three parameters from $first on
+// that laneArgs supplies, $lane, $kinds and $except: the empty lane is every lane; a row whose
+// writer stored a lane is that lane's; a row with no stored lane is the lane's whose kinds ($kinds)
+// hold its kind, and LaneKindUnknown's where no lane of this build runs its kind
+// (everyKindInList); a kind in $except is no lane's. A lane this build does not run has no kinds,
+// so it lists the rows that store it alone.
+func outboxOnLane(first int) builtSQL {
+	lane, kinds, except := fmt.Sprintf("$%d::text", first), fmt.Sprintf("$%d::text[]", first+1), fmt.Sprintf("$%d::text[]", first+2)
+	return builtSQL(`(` + lane + ` = '' or outbox.lane = ` + lane + ` or (outbox.lane is null and (outbox.kind = any(` + kinds + `)
+			or (` + lane + ` = ` + sqlText(string(LaneKindUnknown)) + ` and outbox.kind not in ` + string(everyKindInList) + `))))
+		and outbox.kind <> all(` + except + `)`)
 }
 
 // everyKindInList is every kind a lane of this build runs, as an SQL IN-list of literals.
@@ -1467,7 +1467,7 @@ var everyKindInList = builtSQL(func() string {
 
 // dueRowsWhere is the project, lane and claimability filter shared by both due-row reads.
 var dueRowsWhere builtSQL = ` where outbox.project = $8
-		and ` + outboxOnLane(9, 10, 11) + `
+		and ` + outboxOnLane(9) + `
 		and ` + outboxClaimable
 
 // dueRowsSQL lists due rows for every issue of the project.
@@ -1481,7 +1481,7 @@ var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
 
 // nextDueSQL is NextDue's read of issue $1's rows of a lane (outboxOnLane) at $5.
 var nextDueSQL = `select min(next_at) from outbox
-		where issue = $1 and ` + outboxOnLane(2, 3, 4) + `
+		where issue = $1 and ` + outboxOnLane(2) + `
 		and next_at > $5 and (lease_until is null or lease_until <= $5)`
 
 // stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the row of the state lane

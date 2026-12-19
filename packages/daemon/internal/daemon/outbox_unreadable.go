@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,9 +28,9 @@ func unreadableListed(row record.OutboxRow) *record.Unreadable {
 	return nil
 }
 
-// listedUnreadable is one row of a lane's list this build cannot read: its place in the list, why,
+// unreadableAt is one row of a lane's list this build cannot read: its place in the list, why,
 // and whether this process sees it for the first time.
-type listedUnreadable struct {
+type unreadableAt struct {
 	at    int
 	why   *record.Unreadable
 	first bool
@@ -47,13 +49,11 @@ type unreadableRows struct {
 
 // remember replaces lane key's unreadable rows with those of rows, the lane's latest list, and
 // answers them in the list's order.
-func (u *unreadableRows) remember(key record.LaneKey, rows []record.OutboxRow) []listedUnreadable {
-	var unread []listedUnreadable
-	kinds := map[int64]record.OutboxKind{}
+func (u *unreadableRows) remember(key record.LaneKey, rows []record.OutboxRow) []unreadableAt {
+	var unread []unreadableAt
 	for i, row := range rows {
 		if why := unreadableListed(row); why != nil {
-			unread = append(unread, listedUnreadable{at: i, why: why})
-			kinds[row.ID] = row.Kind
+			unread = append(unread, unreadableAt{at: i, why: why})
 		}
 	}
 	u.mu.Lock()
@@ -65,15 +65,17 @@ func (u *unreadableRows) remember(key record.LaneKey, rows []record.OutboxRow) [
 		delete(u.latest, key)
 		return nil
 	}
-	u.latest[key] = kinds
+	kinds := make(map[int64]record.OutboxKind, len(unread))
 	if u.logged[key] == nil {
 		u.logged[key] = map[int64]bool{}
 	}
 	for i, listed := range unread {
-		id := rows[listed.at].ID
-		unread[i].first = !u.logged[key][id]
-		u.logged[key][id] = true
+		row := rows[listed.at]
+		kinds[row.ID] = row.Kind
+		unread[i].first = !u.logged[key][row.ID]
+		u.logged[key][row.ID] = true
 	}
+	u.latest[key] = kinds
 	return unread
 }
 
@@ -81,11 +83,7 @@ func (u *unreadableRows) remember(key record.LaneKey, rows []record.OutboxRow) [
 func (u *unreadableRows) lanes() []record.LaneKey {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	keys := make([]record.LaneKey, 0, len(u.latest))
-	for key := range u.latest {
-		keys = append(keys, key)
-	}
-	return keys
+	return slices.Collect(maps.Keys(u.latest))
 }
 
 // forget drops every lane but those of lanes, the lanes the sweep found a row of.
