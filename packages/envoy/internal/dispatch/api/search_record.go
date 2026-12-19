@@ -99,9 +99,11 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
-// (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
-// client gone, an answer run's deadline); every other failure of the embedding (an embedder error,
-// a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
+// (searchEmbedTimeout), or by the search's bound less what it keeps for the page statement
+// (searchEmbedWaitReserve, queryEmbedding.collect); the search's own context ending while it
+// embedded (a person typing on, a client gone, an answer run's deadline); every other failure of
+// the embedding (an embedder error, a wrong number of vectors), the three of searchFallbackReason;
+// and the meaning statement ended by
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
