@@ -40,7 +40,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	}
 	attrs := defaultAttributes(typ)
 	for name, value := range attributes {
-		if name == BlockIDAttr || typ.Attributes.Get(name).Server {
+		if name == BlockIDAttr || !typ.Attributes.Get(name).Server {
 			continue
 		}
 		attrs[name] = decodeBlockValue(typ.Attributes.Get(name), value, true)
