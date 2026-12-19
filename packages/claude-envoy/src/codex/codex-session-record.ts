@@ -550,10 +550,15 @@ export function recordOfProcess(record: CodexSessionRecord, started: string | un
  * Codex 0.170.0's terminal runs every session in a background `codex app-server --managed-daemon`
  * (measured on 0.170.0). Each of those threads has its own session and record. Its arguments come
  * from `/proc/<pid>/cmdline`, or where there is no /proc, from `ps`, which gets `psTimeoutMs`, as
- * `processStarted` gives it.
+ * `processStarted` gives it. Where they cannot be read it answers false, telling `why`: a hook
+ * that is not told cannot tell a process of its own from a shared app server it failed to read.
  */
-export function sharedAppServer(pid: number, psTimeoutMs?: number): boolean {
-  const args = commandLine(pid, psTimeoutMs)
+export function sharedAppServer(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): boolean {
+  const args = commandLine(pid, psTimeoutMs, why)
   return args !== undefined && namesSharedAppServer(args)
 }
 
@@ -595,12 +600,19 @@ export function sharedAppServerExit(
 type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
 
 /** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else, where there is no /proc, the line `ps`
- *  prints, given `psTimeoutMs` (`psNow`); undefined where neither can be read. */
-function commandLine(pid: number, psTimeoutMs?: number): ProcessArguments | undefined {
+ *  prints, given `psTimeoutMs` (`psNow`); undefined where neither can be read, telling `why`. */
+function commandLine(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
   const argv = procArguments(pid)
   if (argv !== undefined) return { argv }
-  if (processReads.hasProc) return undefined
-  return psLine(psNow("args", pid, psTimeoutMs))
+  if (processReads.hasProc) {
+    why(`process ${pid} has no ${processReads.proc} entry`)
+    return undefined
+  }
+  return psLine(psNow("args", pid, psTimeoutMs), why)
 }
 
 /** `commandLine` for a caller with no deadline: `ps` without holding the event loop (`psLater`). */
@@ -620,9 +632,14 @@ function procArguments(pid: number): string[] | undefined {
   }
 }
 
-/** The line `ps -o args=` printed, whole; undefined where it gave none. */
-function psLine(outcome: PsOutcome): ProcessArguments | undefined {
-  return "stdout" in outcome ? { line: outcome.stdout } : undefined
+/** The line `ps -o args=` printed, whole; undefined where it gave none, telling `why`. */
+function psLine(
+  outcome: PsOutcome,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
+  if ("stdout" in outcome) return { line: outcome.stdout }
+  why(outcome.failure)
+  return undefined
 }
 
 /** Whether no process has id `pid`: `kill(pid, 0)` answers ESRCH (EPERM: one runs). */
