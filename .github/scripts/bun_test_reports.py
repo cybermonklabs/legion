@@ -152,7 +152,9 @@ These are every such line:
       than one, or the run's job list holds no job's start to match them by (a store an older
       reader kept): they are printed with a null job_id, job and attempt, and a run directory's
       line names its bep.json;
-    - a required file has no entry in any record (a row of a reused Bazel result is none).
+    - a required file has no entry in any record (a row of a reused Bazel result is none);
+    - the store holds no bun-test-reports-* or bazel-bep-* artifact, and its artifacts.json names
+      none: a read of no artifact says nothing of which bun tests the run ran.
 
 A job with no step of that name runs no bun test under the wrapper (rule 10 of
 check-workflow-files.sh holds every job that does to one), and is not listed; a Bazel leg it ran
@@ -1275,6 +1277,11 @@ def main() -> int:
         run_unknown_line(f"the artifact {name} is named for no job of the run with a step named {UPLOAD_STEP!r}, "
                          "so its reports are not read")
     legs = {n for n in available if n.startswith(BAZEL_PREFIX)}
+    # An empty read is no evidence that the run ran no bun test, so it is unknown, never a pass. A
+    # leg of a validated empty part is an artifact read, and gives no line.
+    if not named and not legs:
+        run_unknown_line(f"the store {store} and its artifacts.json hold no {PREFIX}<job id> or "
+                         f"{BAZEL_PREFIX}<job>-<leg> artifact, so which bun tests the run ran is unknown")
     for name in sorted(legs):
         where = store / name
         why = unpack(name, where)

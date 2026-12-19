@@ -124,7 +124,7 @@ The reader below still reads them.
   A loaded file that the reader cannot look up, read or parse gives no name, and the package's other files still count, so a target that only that file declares stays `unknown`, on a line that names the file and why it was not read.
   Before looking for a BUILD file, the reader accepts only the empty root package or a canonical relative POSIX package: no leading slash, empty component, `.` or `..` component, backslash or NUL.
   A target with an invalid package label stays `unknown`, both during selective extraction and when reading an offline store; a BUILD file cannot hide it as a non-Bun target.
-  The reader reads that report with `.github/scripts/bun_test_record.py`'s `read_report`, as it reads a wrapper's, so a nested test keeps its describe blocks in its name.
+  The reader reads a `bun_test` result's `test.xml` with `.github/scripts/bun_test_record.py`'s `read_report`, as it reads a wrapper's report, so a nested test keeps its describe blocks in its name.
   A test's file is from the directory bun ran in: the `directory` of the target's `bun_test` call in its package's `BUILD.bazel`, else the package.
   The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.
 
@@ -153,6 +153,7 @@ The reader below still reads them.
 - `--require-file PATH`, which may be repeated, names a test file, from the repository's root, whose tests the caller needs (`--require-file packages/contracts/src/dispatch-tools.test.ts`).
   A named file that no record of the run holds an entry of gives an `unknown` line and exit 1, so a missing report, or a report without that file's entries, is never read as a pass.
   Without it, a read that prints no line exits 0, which shows nothing about a file it does not name.
+  A store that holds no `bun-test-reports-*` or `bazel-bep-*` artifact, and whose `artifacts.json` names none, gives a run-level `unknown` line and exit 1, with or without `--require-file`, since a read of no artifact says nothing of which bun tests the run ran; an empty part's leg is an artifact read.
 
 - A run's own tests can write into its artifact, so the reader treats it as untrusted input.
   It matches a `.t` only as a literal substring and refuses a report with more than 100 nested `<testsuite>` levels under clause 2.
