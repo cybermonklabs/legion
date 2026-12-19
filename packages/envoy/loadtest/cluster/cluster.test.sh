@@ -1359,8 +1359,9 @@ cat >"$bin/uv" <<'EOF'
 # The fake uv: each call is a line in FAKE_DIR/uv.log, its arguments and then "stdin=null" when its
 # standard input is /dev/null or "stdin=stream" when it is not. A call without --offline fetches
 # first: FAKE_UV_FETCH=fail fails that fetch as uv does, before it reads any input, and
-# FAKE_UV_FETCH=stall holds it until a signal ends it. Then a python3 -c program that compresses
-# (zstd_compress's) passes its input through, and any other program reads nothing.
+# FAKE_UV_FETCH=stall holds it for 20 s, far past the stalled case's bound, so a fetch with no bound
+# fails that case in seconds. Then a python3 -c program that compresses (zstd_compress's) passes its
+# input through, and any other program reads nothing.
 if [ /dev/stdin -ef /dev/null ]; then stdin=null; else stdin=stream; fi
 printf '%s stdin=%s\n' "$*" "$stdin" >>"$FAKE_DIR/uv.log"
 if [[ " $* " != *" --offline "* ]]; then
@@ -1369,7 +1370,7 @@ if [[ " $* " != *" --offline "* ]]; then
       echo 'error: Failed to fetch: https://pypi.org/simple/zstandard/' >&2
       exit 2
       ;;
-    stall) exec sleep 600 ;;
+    stall) exec sleep 20 ;;
   esac
 fi
 case ${!#} in
@@ -4581,11 +4582,11 @@ pass "stored_order_summary reads a summary line that ends with unchecked=N, and 
 
 # ---- (kk) zstd_compress's fetch of the zstandard wheel ----------------------------------------------
 
-# The fetch's bound is 1 s here, so the stalled fetch costs the part one second.
+# Only the stalled fetch runs under a 1 s bound; the passing and the failing fetch keep cluster.sh's
+# own bound, so a fake uv that starts late cannot fail them.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
-  ZSTD_FETCH_SECONDS=1
   printf 'the tar stream' >"$tmp/zstd-in"
   : >"$fake/uv.log"
   got=$(zstd_compress <"$tmp/zstd-in") || fail "zstd_compress failed with a fetch that passed"
@@ -4597,18 +4598,20 @@ pass "stored_order_summary reads a summary line that ends with unchecked=N, and 
     fail "zstd_compress's uv calls are not the fetch on /dev/null, then the --offline compression of the stream: $(cat "$fake/uv.log")"
   for how in fail stall; do
     case $how in
-      fail) want="fetching zstandard==0.23.0 into uv's cache failed: uv exited 2 (its words above)" ;;
-      stall) want="fetching zstandard==0.23.0 into uv's cache failed: it did not end within 1 s" ;;
+      fail) bound=$ZSTD_FETCH_SECONDS want="fetching zstandard==0.23.0 into uv's cache failed: uv exited 2 (its words above)" ;;
+      stall) bound=1 want="fetching zstandard==0.23.0 into uv's cache failed: it did not end within 1 s" ;;
     esac
     : >"$fake/uv.log"
     rc=0
-    { FAKE_UV_FETCH=$how zstd_compress >"$tmp/zstd-out" 2>"$tmp/zstd-err" || rc=$?; rest=$(cat); } <"$tmp/zstd-in"
+    { ZSTD_FETCH_SECONDS=$bound FAKE_UV_FETCH=$how zstd_compress >"$tmp/zstd-out" 2>"$tmp/zstd-err" || rc=$?; rest=$(cat); } <"$tmp/zstd-in"
     ((rc != 0)) || fail "zstd_compress whose fetch ${how}s exited 0"
     grep -qF -- "$want" "$tmp/zstd-err" || fail "zstd_compress whose fetch ${how}s does not say: $want: $(cat "$tmp/zstd-err")"
     [ ! -s "$tmp/zstd-out" ] || fail "zstd_compress whose fetch ${how}s wrote output: $(cat "$tmp/zstd-out")"
     [ "$rest" = 'the tar stream' ] || fail "zstd_compress whose fetch ${how}s read its stream: the reader after it got '$rest'"
+    # The bound can end a late-starting fake before it logs its call, so the log holds at most the
+    # fetch; what the case refuses is any other call, such as the compression.
     mapfile -t uv_calls <"$fake/uv.log"
-    { ((${#uv_calls[@]} == 1)) && [[ ${uv_calls[0]} != *" --offline "* && ${uv_calls[0]} == *" stdin=null" ]]; } ||
+    { ((${#uv_calls[@]} <= 1)) && [[ ${uv_calls[0]-" stdin=null"} != *" --offline "* && ${uv_calls[0]-" stdin=null"} == *" stdin=null" ]]; } ||
       fail "zstd_compress whose fetch ${how}s made a uv call other than the fetch on /dev/null: $(cat "$fake/uv.log")"
   done
 )
