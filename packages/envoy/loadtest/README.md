@@ -5348,6 +5348,10 @@ leaves half:
   - no delivery latency from commit when its database has the trigger but
     `track_commit_timestamp` is off: `commit_times_missing` counts those events, and the
     committed counts, receipts and the other latencies stay,
+  - no editors' durable latency, store waits or paired markers when its database has
+    `track_commit_timestamp` off: the durable probe does not start, `editors.durable_note` names
+    the setting, and the Hold check reads judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing
+    delivery limits, never `PASS`,
   - no reset per step. `cluster.sh` resets its copy before each step (Running on a cluster copy,
     above).
 - `cluster.sh` runs the 10-minute steps, the hour with its trend, and INFRA-639's replay of

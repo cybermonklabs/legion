@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The load test's browser editors time each marker edit's durable latency from its send to the
+  commit of the `doc_updates` row that holds it, which the probe reads with
+  `pg_xact_commit_timestamp(xmin)`. Before, the latency ended when the probe's look found the row,
+  so it held the wait for that look and the look's own round trip: up to 10 ms and more under load.
+  The commit time is taken just before Postgres flushes the commit to the WAL, so the latency now
+  leaves out that flush. The probe needs `track_commit_timestamp = on`, which the local stack and
+  the cluster copy set; on a Postgres without it the probe does not start, and
+  `editors.durable_note` names the setting.
+time: 2026-12-19T05:49:47Z
+custom:
+    Issue: INFRA-9179
