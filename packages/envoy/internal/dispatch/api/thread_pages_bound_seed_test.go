@@ -146,7 +146,8 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 	fitBoundRows(t, shape, second, "asks", "&thread=1", boundSecondAskBytes, secondAsks)
 	settleBoundItems(t, database)
 	// A freshly loaded table has no all-visible page, so the planner avoids an index-only scan on
-	// it however good its statistics are (cmd/dispatch's README, "A large test database").
+	// it however good its statistics are (docs/site/src/content/docs/dispatch/server/large-test-database.md,
+	// "A large test database").
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum the seed: %v", err)
 	}
