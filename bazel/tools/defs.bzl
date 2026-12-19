@@ -347,6 +347,9 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     public_tags = test_tags(tags, cacheable = cacheable)
     if go_program:
         env_inherit = go_program_inherit("tool_harness_test //%s:%s" % (native.package_name(), name), kwargs.pop("env_inherit", None), not kwargs.get("services") and "external" in public_tags)
+    elif kwargs.get("services"):
+        # A service owner runs in the sandbox, and inherits only what it names.
+        env_inherit = kwargs.pop("env_inherit", [])
     else:
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), public_tags)
     if src.startswith("//"):
