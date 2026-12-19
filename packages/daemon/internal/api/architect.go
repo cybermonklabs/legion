@@ -134,26 +134,6 @@ type PhaseBackwardRequest struct {
 // PhaseBackwardResponse confirms the phase-backward fact committed.
 type PhaseBackwardResponse struct{}
 
-// PhaseRetryRequest records the retry-or-escalate choice of the architect that owns a held issue.
-// Reason is why the architect made it, and both decisions carry it: a retry writes it into the
-// task the restarted role is given and into the daemon's own log line for the release, and an
-// escalation sends it to the controller in the held notice, beside the cause that hold already
-// names (record.Notice.Escalation). A request naming none leaves the daemon's own words in the
-// restarted role's task and the escalation's notice without the field, so it is optional. Task
-// is the held task of the issue's plan the decision is of (intake.RetryOrEscalate.Task), optional
-// too: a request that names none is of the one held task, and the workflow refuses it where two
-// or more are held (TASK_REQUIRED), and a named task that is not held (TASK_NOT_AT_PHASE).
-type PhaseRetryRequest struct {
-	GrantID  string                         `json:"grantId"`
-	Issue    string                         `json:"issue"`
-	Decision intake.RetryOrEscalateDecision `json:"decision"`
-	Reason   string                         `json:"reason,omitempty"`
-	Task     string                         `json:"task,omitempty"`
-}
-
-// PhaseRetryResponse confirms the retry-or-escalate fact committed.
-type PhaseRetryResponse struct{}
-
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
 // of the one task at accepting.
@@ -310,10 +290,9 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //     on to verifying, which is not accepted.
 //   - Held from one of them for its stopped task (record.HoldTaskStopped): a later version of its
 //     plan starts the task again.
-//   - Held from one of them for any other reason, a failed claim or its escalation: no role runs a
-//     held phase (record.Issue.RolesAt reads none at phase.Held), so every move back of it is
-//     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
-//     reaches the role the retry starts again, which then moves it back.
+//   - Held from one of them for another reason, which no role runs a move back from
+//     (record.Issue.RolesAt reads none at phase.Held): the hold ends first, and then the role
+//     that works the phase moves it back.
 //
 // Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
 // closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
@@ -334,7 +313,7 @@ func childUnderAcceptedParent(child string, ancestor record.Issue, operation str
 	case record.HeldFor(ancestor, record.HoldTaskStopped):
 		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan starts the task again, then %[3]s", key, at, operation)
 	default:
-		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
+		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so once that hold ends ask the %[3]s that works %[1]s's %[2]s to move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			key, at, worker, operation)
 	}
 	if !claim.IsTreeRoot(key, ancestor.Tree) {
@@ -1834,29 +1813,16 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
-	var req PhaseRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"decision", string(req.Decision)},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if req.Decision != intake.RetryDecision && req.Decision != intake.EscalateDecision {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
-		return
-	}
-	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+// removedRetryRoute answers an older plugin's retry_or_escalate. No task is held for a failed claim
+// any more, so no task waits for the architect's retry or escalation of it. The route reads no
+// body, applies no fact and answers 410 ROUTE_REMOVED with a reason that says what the architect
+// does instead, as removedChildRoute answers the child route this daemon no longer serves: an older
+// plugin's tool gives its agent the code and the reason of any 4xx as the result of the call.
+func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Legion holds no task for a failed claim any more, so no task waits for retry_or_escalate. "+
+		"The task of a worker whose claim failed stays at its step, and its architect is told in a worker-died notice. "+
+		"To start that worker again, ask the controller with escalate: the controller's retry, or its fresh_session for a new session, "+
+		"starts it, as `legion claims retry` does for an operator.")
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

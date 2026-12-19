@@ -195,9 +195,11 @@ func TableOf(line []phase.Phase) []Row {
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
 // its places, then, for each step of the line whose phase has a return (stepRows: the tester's
 // fail, a review's request for changes, the fail of a step that runs as step), one row of that
-// return to each step before it that TableOf's return to implementing does not reach, in the
-// order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// return to each step before it, and to the step itself, that TableOf's return to implementing
+// does not reach, in the order of the line. So the work of a failed step goes back to whichever
+// earlier step its report or its plan names (returnTarget, returnStep), the step before an
+// implementer included, or, where its report names none and no step before it is of the type
+// implementation, the step runs again itself, as one return (R7; Walk.returnOf).
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
 	type move struct {
@@ -218,7 +220,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 			if step.from != from || step.to == "" {
 				continue
 			}
-			for back := range at {
+			for back := range at + 1 {
 				to := placeAt(line, back)
 				if held[move{fromPlace, to, step.trigger}] {
 					continue

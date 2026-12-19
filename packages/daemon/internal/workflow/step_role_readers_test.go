@@ -25,15 +25,15 @@ import (
 // (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
-// standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
-// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
-// issue as the store reads it.
+// standAtStep writes issue standing at the phase step, or held from it for its stopped task (the
+// stop's hold, which keeps the phase it left), with the plan `implementer checker` of task a,
+// placed at step 2 over that plan (seedAt), so the running role read with the issue is the
+// checker. It answers the issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
 	if held {
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step}
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
 	}
 	seedIssue(t, pool, issue)
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", string(deploymentChecker))
@@ -56,10 +56,10 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
 // repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
 // settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
+// (wakeOnSettlement) each give the checker its work. Held from step for its stopped task, the
+// issue stands in held, which no role works, so none of them gives the checker anything. Stranded
+// reads the phase the hold took the issue from, so it names a failed checker on a held issue as on
+// one at step: only a later version of its plan or a person's todo starts it again.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -156,7 +156,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 		atStep := strandedIssue("LEGION-30", "LEGION-30", phase.Step)
 		atStep.Running = checkerRunning(atStep)
 		heldFromStep := strandedIssue("LEGION-31", "LEGION-31", phase.Held)
-		heldFromStep.Hold = &record.Hold{From: phase.Step}
+		heldFromStep.Hold = &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
 		heldFromStep.Running = checkerRunning(heldFromStep)
 		failedAtStep := strandedClaim(t, "LEGION-30", "LEGION-30", deploymentChecker, supervise.StateFailed)
 		failedHeld := strandedClaim(t, "LEGION-31", "LEGION-31", deploymentChecker, supervise.StateFailed)

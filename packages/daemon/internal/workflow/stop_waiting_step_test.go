@@ -105,7 +105,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := waitingSteps(t)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
-			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldEscalated)
+			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldForChildren)
 		})
 		heldAndWaiting := func(when string) {
 			t.Helper()

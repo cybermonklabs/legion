@@ -26,6 +26,7 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	WorkspaceKeptNotice:       ClassWake,
 	WorkspaceTakenNotice:      ClassWake,
 	WorkspaceNoReaderNotice:   ClassWake,
+	"task-stopped":            ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	// The core obligation controller notice wakes the controller to act on a step whose start the

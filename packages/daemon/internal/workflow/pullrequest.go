@@ -913,7 +913,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the task whose branch it is on (pullRequestScope), so the merge is taken on that task, where it
 // stands (TaskScope.standsAt; closeMerged), which only the task that merges walks to merging: one
 // in merging, where the merger merges and the merge is what ends that phase, and one held from
-// merging, by a failed merger's claim, an escalation, its owner's stop of its task at its merge
+// merging, by its owner's stop of its task at its merge
 // or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
 // before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
 // the merge is taken once the issue reaches merging

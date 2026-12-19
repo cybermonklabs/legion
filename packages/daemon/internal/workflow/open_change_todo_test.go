@@ -105,7 +105,7 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	t.Parallel()
 	t.Run("a held child of an open change re-enters as a new run", func(t *testing.T) {
 		t.Parallel()
-		rig, request, _ := runningChange(t, phase.Held, "in_progress", &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated})
+		rig, request, _ := runningChange(t, phase.Held, "in_progress", &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped})
 		rig.fact(todoBy("controller", rig.issue(waitChild).LastDispatchSeq+1))
 		if got := rig.issue(waitChild); got.Generation != changeGeneration+1 || got.Phase != phase.Admitted || got.NextChange != 0 {
 			t.Fatalf("the held %s after the todo stands at generation %d in %s with change %d, want its re-entry at generation %d at admitted, no change",

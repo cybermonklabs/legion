@@ -52,7 +52,7 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
 // is a tree of its own, which no status write of this architect ends. It names the retro and the
 // implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
+// (PromotedRootHoldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"

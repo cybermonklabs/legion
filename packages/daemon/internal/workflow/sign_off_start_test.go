@@ -136,13 +136,12 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		}
 	})
 
-	t.Run("the retry of a merge held for its failed merger marks nothing", func(t *testing.T) {
+	t.Run("the restart of a failed merger marks nothing", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, _ := signedOffIntoMerging(t)
 		outboxRan(t, pool)
-		holdFrom(t, pool, "LEGION-208", phase.Merging)
-		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision,
-			Reason: "the merger failed"})
+		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleMerger})
+		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleMerger})
 		assertPhase(t, pool, phase.Merging)
 		start := mergerStart(t, pool, "LEGION-208", "after the held merge's retry")
 		if !start.ResendEntry || start.AfterSignOff {
@@ -510,15 +509,13 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				}
 			})
 
-			t.Run("a held merge retry marks nothing", func(t *testing.T) {
+			t.Run("a failed merger's restart marks nothing", func(t *testing.T) {
 				t.Parallel()
 				pool, engine, clock := signedOffLast(t)
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				holdFrom(t, pool, "LEGION-208", phase.Merging)
-				holdTask(t, pool, engine, "LEGION-208", "")
-				applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision,
-					Reason: "the merger failed"})
+				applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleMerger})
+				applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleMerger})
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 				start := mergerStart(t, pool, "LEGION-208", "after the held merge's retry")
 				if !start.ResendEntry || start.AfterSignOff {

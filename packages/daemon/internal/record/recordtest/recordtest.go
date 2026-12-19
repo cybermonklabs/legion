@@ -80,9 +80,10 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     for admitted and awaiting_person; running at the place of at on the task's line
 //     (record.PlaceOn), and at the place of the start the wait holds for awaiting_children
 //     (issue.ChildrenWait.Start, which it requires); at the place of the hold's phase for held
-//     (issue.Hold, which it requires), held there for the hold's reason, or stopped there for a
-//     stop (record.HoldTaskStopped); stopped at no act for a stop held from admitted, the stop of
-//     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
+//     (issue.Hold, which it requires), held there for its children (record.HoldForChildren), or
+//     stopped there for a stop (record.HoldTaskStopped); stopped at no act for a stop held from
+//     admitted, the stop of a task its owner stopped before its first act (workflow's stop of a
+//     waiting task); and done
 //     at its merge for verifying and done. A task it puts at a place takes its branch as its first
 //     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
 //     tasks standing where the test put them, but for verifying and done, where each task that is
@@ -106,10 +107,9 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     where it has no run at the generation; the task's own place has an ended run for a stop,
 //     since the stop ended its running step, and a task stopped at no act has no run, since none
 //     of its steps ran; and it has an open run at a working phase, as the entry into the phase
-//     opens it (workflow's enter and startStep), and under a hold of the task for a failed claim
-//     or its escalation, since a hold keeps the step's one run going and its retry starts none,
-//     where no open run of that place stands. A wait on the children (awaiting_children) and a
-//     hold for them (record.HoldForChildren) hold the start of the place, so the place has no open
+//     opens it (workflow's enter and startStep), where no open run of that place stands. A wait on
+//     the children (awaiting_children) and a hold for them (record.HoldForChildren) hold the start
+//     of the place, so the place has no open
 //     run: a task whose start the wait holds, or that its plan holds, stands in no step, so the
 //     settle of the fact that moved it there ends the run it stood in (workflow's standingStep and
 //     runOver), and the hold before the retro starts no retro. A key that is no issue key
@@ -125,6 +125,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     the one write of that copy: at, with issue.Hold where at is held and no hold elsewhere.
 //
 // It refuses, naming why, a phase and a hold the rows cannot put an issue at: held with no hold,
+// or with a hold whose reason is neither a stop nor the children (a failed claim holds nothing),
 // awaiting_children with no wait on the children, awaiting_person with no wait on a person, a wait
 // on a person at any other phase (the record holds it only in its own phase: issues_awaiting_shape),
 // a wait on the children of a generation with no plan rows, a wait of a plan of one task at any
@@ -337,12 +338,13 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 			// the issue keeps the state of its own its admission wrote.
 			return standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
-		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: openRun, hold: issue.Hold, planned: true}
+		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: noRun, hold: issue.Hold, planned: true}
 		switch issue.Hold.Reason {
 		case record.HoldTaskStopped:
 			s.state, s.reason, s.run = record.TaskStopped, "", endedRun
 		case record.HoldForChildren:
-			s.run = noRun
+		default:
+			return standing{}, fmt.Errorf("its hold's reason %q is no stop and no hold for its children, and a failed claim holds nothing", issue.Hold.Reason)
 		}
 	case phase.AwaitingChildren:
 		if issue.ChildrenWait == nil {

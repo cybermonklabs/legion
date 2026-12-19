@@ -1136,7 +1136,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	until := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
-	hold := Hold{From: phase.Implementing, Reason: HoldEscalated}
+	hold := Hold{From: phase.Implementing, Reason: HoldTaskStopped}
 	lingering := issueFixture("LEGION-210")
 	lingering.LingerUntil = &until
 	lingering.Hold = &hold
@@ -1182,7 +1182,7 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	issue := issueFixture("LEGION-212")
-	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldTaskStopped}
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
 		for _, write := range []string{

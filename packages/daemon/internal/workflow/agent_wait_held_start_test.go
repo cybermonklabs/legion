@@ -71,13 +71,12 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
-// a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
-// deploy of this release: it applies what the binary embeds at or above that stamp.
-func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
+// poolBelow is a database of its own as a daemon of the release before the migration stamped stamp
+// left it: every embedded migration stamped below stamp, applied as the store applies one (the SQL
+// and its schema_version row in one transaction). It answers a pool for the fixtures, with
+// migratedPool's legacy-mode runs, and the store whose Migrate is the deploy of this release: it
+// applies what the binary embeds at or above that stamp.
+func poolBelow(t *testing.T, stamp int) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	url := testdb.Database(t, "legion_workflow_deploy")
@@ -92,7 +91,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
+		if migration.Version >= stamp {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -200,7 +199,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 
 	t.Run("the deploy over a wait the release before wrote", func(t *testing.T) {
 		t.Parallel()
-		pool, st := poolBeforeTheLegacyWaitConversion(t)
+		pool, st := poolBelow(t, legacyWaitConversionStamp)
 		engine, _ := waitEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedKeyed(t, pool, root.Key, root.Generation,

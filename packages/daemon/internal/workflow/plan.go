@@ -440,12 +440,11 @@ func planHold(s TaskScope) bool {
 	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
 }
 
-// planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
-// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
-// (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
-// from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
-// for its children why it still waits (heldParentWait's refusal).
+// planHoldRefusal is the answer to the operator's restart (restartPhase) of the step of s's task
+// where its plan holds it (planHold), and nil for any other task. A restart would start the role of
+// the phase the hold is from, so it is refused with what starts the work again: for a stopped task
+// a later version of its plan (RetryOfStoppedTask), for a parent held for its children why it
+// still waits (heldParentWait's refusal).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
 	if !planHold(s) {

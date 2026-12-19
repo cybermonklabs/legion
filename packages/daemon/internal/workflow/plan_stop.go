@@ -24,10 +24,10 @@ import (
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
 // hold), and the task becomes stopped with why (record.Store.StopTask), which holds it for its stop
-// (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt), as a failed claim's
-// hold is written (claimFailed); the issue is written where its tasks then put it (putScope): held
-// for the stop only while no other task runs, so the stop of one task of several holds the tasks
-// that need it, which wait for it (startReady), and each other task goes on. A stop that puts the
+// (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt); the issue is written
+// where its tasks then put it (putScope): held for the stop only while no other task runs, so the
+// stop of one task of several holds the tasks that need it, which wait for it (startReady), and
+// each other task goes on. A stop that puts the
 // issue in held records the moment its hold began where the issue was not held already
 // (holdBegan). The task keeps its place where that phase is its place's (TaskScope.placedAt). Where
 // it is not, as for a parent held from merging for its children, the task moves first to the place
@@ -110,15 +110,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	issue, w := s.issue, s.walk
 	// The stop takes the issue into held, which is a phase change and so a movement (the rule in
-	// dispatchIssue), as a failed claim's hold is; the stop of one task of several, while another
-	// runs, is a movement of the same kind: that task stopped where it stood.
+	// dispatchIssue); the stop of one task of several, while another runs, is a movement of the same
+	// kind: that task stopped where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return nil, err
 	}
-	// A stop that puts the issue in held is one of the four moves into held, so its hold begins
-	// now (holdBegan), unless the issue stood held already, as one a failed claim holds does: its
-	// hold keeps the moment it began. The stop of one task while another runs holds no issue and
-	// dates none.
+	// A stop that puts the issue in held is one of the moves into held, so its hold begins now
+	// (holdBegan), unless the issue stood held already: its hold keeps the moment it began. The stop
+	// of one task while another runs holds no issue and dates none.
 	if heldAsWritten(written) {
 		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return nil, err
@@ -171,9 +170,10 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 // held for its children): that task's running step there, held or not, else the first of the
 // roles that work s's issue there (workingRoles, read in tx on store: a running step there, or the
 // step s's stopped task's stop ended), and where no step stands there, the role that works that
-// phase on s's walk (Walk.endingRole, the plan's steps). It is the role a held task's notice names
-// (heldNoticeOf) and a retry starts again (retryPhase), which of a plan of several tasks is the
-// role of the held task's own step, whatever other task works a step of the same phase.
+// phase on s's walk (Walk.endingRole, the plan's steps). It is the role a promoted root's hold
+// notice names (PromotedRootHoldNotice) and a restart starts again (retryPhase), which of a plan of
+// several tasks is the role of the task's own step, whatever other task works a step of the same
+// phase.
 func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (claim.Role, error) {
 	at := s.standsAt()
 	for _, step := range s.issue.RunningAt(at) {
@@ -214,27 +214,6 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 			issue.Key, task)).Refusal
 	}
 	return nil
-}
-
-// stopUnreturned stops s's task, whose step standing in the phase s's task stands at failed with
-// no step before it of the type implementation to take its work back (returnTarget), as stop_task
-// stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
-	issue, w, at := s.issue, s.walk, s.at()
-	place, _ := w.placeIn(at)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
-	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
 }
 
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it

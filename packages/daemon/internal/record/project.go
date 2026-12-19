@@ -1571,8 +1571,8 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // (workflow's closeMerged), ends the binding; its close waits there for its checks and for the
 // issues beneath it, and it waits there on no slot.
 //
-// Where the issue stands is StandsAt's reading and not the record's field alone, so an issue a
-// failed claim held keeps exactly the row the phase it was working keeps.
+// Where the issue stands is StandsAt's reading and not the record's field alone, so an issue held
+// for its stopped task keeps exactly the row the phase it was working keeps.
 //
 // It is the one statement of that half, and the two rules that must never disagree read it: the
 // release (NeedsSlot, which admit's releaseSlots asks of every issue holding a row) and the

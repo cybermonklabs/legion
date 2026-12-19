@@ -525,12 +525,13 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 //
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
-// reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
+// reaches the issue's architect only when that is another claim (the daemon's deliverNotice); or
+// by a step whose role the deployment no longer defines, stopped on a move onto it, at the daemon's
+// boot or kept stopped at a person's todo (workflow's lostStop), whose notice names that role and
+// reaches the controller too (workflow's noticeWithController). The task's owner reads which task,
+// and which step, which architect or which role, in its reason. A failed step that no step before
+// it of the type implementation can take the work back from stops nothing: it runs again itself,
+// as one return (R7).
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
@@ -727,11 +728,11 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
-// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
-// hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's
+// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread), or a task stopped at a step whose
+// role or model the deployment no longer defines (`task-stopped`, workflow's stopLostRole and
+// keepLostStop: design row 3, the controller is told). An escalation is an architect's hand-off:
+// its own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
 // (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
@@ -762,6 +763,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
 	MergeUnreadNotice:              ClassWake,
+	"task-stopped":                 ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,

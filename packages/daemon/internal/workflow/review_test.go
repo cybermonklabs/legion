@@ -1065,12 +1065,12 @@ func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
 	}
 }
 
-// A review can be processed while its issue is held from reviewing: the reviewer's launch budget
-// ran out after it posted the review. That review still decides the round, so once the retry puts
-// the issue back in reviewing, the reviewer's completion ends the round on it; and it records the
-// head its footer names as the commit the reviewer read, over the one an earlier review recorded,
-// which a request for changes tells the reviewer's next round.
-func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
+// A review can be processed after the reviewer's claim failed: its launch budget ran out after it
+// posted the review. The failed claim holds nothing, so the issue stays in reviewing, and once the
+// restart starts the reviewer again (intake.RestartPhase), the reviewer's completion ends the round
+// on that review; and it records the head its footer names as the commit the reviewer read, over
+// the one an earlier review recorded, which a request for changes tells the reviewer's next round.
+func TestAReviewAfterTheReviewersClaimFailedDecidesTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		state string
@@ -1089,15 +1089,15 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
+				intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim},
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 			} {
 				if i == 1 {
-					if got := issuePhase(t, pool); got != phase.Held {
-						t.Fatalf("before the review the issue is in %s, want held", got)
+					if got := issuePhase(t, pool); got != phase.Reviewing {
+						t.Fatalf("before the review the issue is in %s, want reviewing: a failed claim holds nothing", got)
 					}
 				}
-				id := fmt.Sprintf("held-%d", i)
+				id := fmt.Sprintf("failed-%d", i)
 				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
@@ -1138,11 +1138,11 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 	}
 }
 
-// The reviewer can complete before its review arrives and before the issue is held from reviewing:
-// the review then lands while held, and the retry that restores reviewing finds both halves of the
-// round already in. It ends the round there rather than starting the reviewer again, whose second
-// completion of the same commit would be refused as not new and leave the issue in reviewing.
-func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
+// The reviewer can complete before its review arrives and before its claim fails. The failed claim
+// holds nothing, so the review lands in reviewing and finds both halves of the round in: it ends the
+// round there, and nothing starts the reviewer again, whose second completion of the same commit
+// would be refused as not new and leave the issue in reviewing.
+func TestAReviewEndsARoundWhoseReviewerCompletedBeforeItsClaimFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		state string
@@ -1161,7 +1161,6 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
 				id := fmt.Sprintf("early-%d", i)
 				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine)
@@ -1178,7 +1177,7 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			if starts != 0 {
-				t.Fatalf("the retry started the reviewer %d times, want none: its round had already ended", starts)
+				t.Fatalf("the reviewer was started %d times, want none: its round had already ended", starts)
 			}
 			if pass := implementerPass(t, pool); pass != tc.pass {
 				t.Fatalf("the implementer's passes = %d, want %d: the round ended once", pass, tc.pass)
@@ -1187,11 +1186,12 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	}
 }
 
-// A round the retry restores to reviewing that its reviewer completed before the hold, and that no
-// review decides, is stuck as it was: the restarted reviewer's task says why, so it submits the
-// decision rather than reviewing afresh. The architect ordered the retry, so it is told nothing new:
-// the one review-stuck notice is the completion's, and a second would read as the reviewer's answer.
-func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
+// A round its reviewer completed, with no review deciding it, is stuck, and the reviewer's claim then
+// fails. The restart (intake.RestartPhase) starts the reviewer again with a task that says why, so it
+// submits the decision rather than reviewing afresh. The controller or the operator asked for the
+// restart, so the architect is told nothing new: the one review-stuck notice is the completion's, and
+// a second would read as the reviewer's answer.
+func TestARestartOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
@@ -1199,7 +1199,7 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	for i, fact := range []intake.Fact{
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
-		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
+		intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim},
 	} {
 		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
 			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
@@ -1210,7 +1210,7 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	}
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion, not at the retry", len(told), told)
+		t.Fatalf("the architect was told %d times (%+v), want once: at the completion, not at the restart", len(told), told)
 	}
 	var task string
 	if err := pool.QueryRow(t.Context(), `select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start'
@@ -1222,12 +1222,12 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	}
 }
 
-// The retry restores the phase the hold came from and starts its worker. It re-decides no CI
-// result: a settlement that reached the issue while it was held moved nothing, as it would have
-// moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec R1), so the
-// restored worker reads the head's checks itself. Nothing goes back to implementing and the
-// architect hears no checks-red, from whatever phase the hold was taken.
-func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
+// The restart of a failed worker starts its phase's worker again. It re-decides no CI result: a
+// settlement that reached the issue after the claim failed moved nothing, as a settlement in the
+// phase does not (dispatch://INFRA-714/spec R1), so the restarted worker reads the head's checks
+// itself. Nothing goes back to implementing and the architect hears no checks-red, from whatever
+// phase the worker failed in.
+func TestARestartWithASettledHeadRestartsThePhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		from   phase.Phase
@@ -1245,22 +1245,24 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			worker := claim.Token("implement-claim")
 			if role != claim.RoleImplementer {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
+				worker = claim.Token(string(role) + "-claim")
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: worker})
 			}
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			for i, fact := range []intake.Fact{
 				intake.ClaimFailed{Issue: "LEGION-208", Role: role},
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
 					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
+				intake.RestartPhase{Issue: "LEGION-208", Role: role, Claim: worker},
 			} {
-				if result := apply(fmt.Sprintf("held-red-%d", i), fact); result.Refusal != nil {
+				if result := apply(fmt.Sprintf("failed-red-%d", i), fact); result.Refusal != nil {
 					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
 				}
 			}
 			if got := issuePhase(t, pool); got != tc.from {
-				t.Fatalf("the issue is in %s, want %s restored: a settlement moves nothing", got, tc.from)
+				t.Fatalf("the issue is in %s, want %s: a settlement moves nothing", got, tc.from)
 			}
 			if got := noticeKinds(t, pool, "LEGION-208"); containsNotice(got, "checks-red") {
 				t.Fatalf("notices %v, want no checks-red", got)

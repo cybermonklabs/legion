@@ -73,7 +73,7 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 // and names nobody.
 //
 // The controls read unclassified, as each reads it today: a hold of any other reason — a failed
-// claim, which is the only hold an issue with no plan rows has, and an escalation — and a
+// claim of an earlier release, which is the only hold an issue with no plan rows had — and a
 // stopped task that keeps its slot but has no slot row, since such an issue should stand in the
 // active set and its absence from it is the gap unclassified reports. A word above the two new
 // ones that is true of the issue still answers first.
@@ -97,7 +97,6 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-52", "LEGION-52", nil, phase.Merging, HoldTaskStopped),
 		// The controls.
 		planHeld("LEGION-60", "LEGION-60", nil, phase.Testing, HoldTaskStopped),
-		planHeld("LEGION-61", "LEGION-61", nil, phase.Retro, HoldEscalated),
 		planHeld("LEGION-62", "LEGION-62", nil, phase.Retro, ""),
 		planHeld("LEGION-63", "LEGION-63", nil, phase.Implementing, ""),
 		// Earlier words: a Dispatch blocker, and a tree a person parked.
@@ -113,7 +112,7 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-82", "LEGION-82", nil, phase.Retro, HoldForChildren),
 	}
 	facts := planHoldFacts([]string{"LEGION-30", "LEGION-40", "LEGION-50", "LEGION-51", "LEGION-52",
-		"LEGION-60", "LEGION-61", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
+		"LEGION-60", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
 	facts.Held = map[string][]string{"LEGION-70": {"LEGION-900"}}
 	facts = withRetroHolds(facts, issues, map[string]ChildWait{
 		"LEGION-81": {Parent: "LEGION-81", Open: []OpenChild{{Key: "LEGION-91", Status: "backlog"}}},
@@ -137,7 +136,6 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		{"a task stopped in its retro", "LEGION-51", HeldTaskStopped, nil},
 		{"a task stopped in its merge", "LEGION-52", HeldTaskStopped, nil},
 		{"control: a stopped task that keeps its slot and holds none", "LEGION-60", HeldUnclassified, nil},
-		{"control: an escalated hold from retro", "LEGION-61", HeldUnclassified, nil},
 		{"control: a failed claim from retro, the hold of an issue with no plan rows", "LEGION-62", HeldUnclassified, nil},
 		{"control: a failed claim from implementing, the hold of an issue with no plan rows", "LEGION-63", HeldUnclassified, nil},
 		{"a Dispatch blocker answers before the hold for children", "LEGION-70", HeldDispatchBlocker, []string{"LEGION-900"}},

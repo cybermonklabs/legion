@@ -63,8 +63,8 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		}{
 			{"MoveTask", func(id record.TaskID) error { return records.MoveTask(ctx, tx, id, step2, record.TaskRunning) },
 				func(row *record.PlanTask) { row.State, row.Place = record.TaskRunning, step2 }},
-			{"HoldTask", func(id record.TaskID) error { return records.HoldTask(ctx, tx, id, record.HoldEscalated) },
-				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
+			{"HoldTask", func(id record.TaskID) error { return records.HoldTask(ctx, tx, id, record.HoldForChildren) },
+				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldForChildren }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
 			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why) },
@@ -264,7 +264,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 			}
 		}
 		noRuns()
-		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
+		must(t, records.HoldTask(ctx, tx, a, record.HoldForChildren))
 		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
 			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
 		}

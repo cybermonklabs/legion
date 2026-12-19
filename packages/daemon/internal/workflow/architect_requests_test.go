@@ -83,17 +83,17 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 	}
 }
 
-// architectsRequest is one of sign_off, request_backward_move and retry_or_escalate as its route
-// builds its fact from its read (api's signOff, phaseBackward and phaseRetry): the issue, the
-// claim of the architect, the generation and, for a request about accepting, the run of accepting.
+// architectsRequest is one of sign_off and request_backward_move as its route builds its fact from
+// its read (api's signOff and phaseBackward): the issue, the claim of the architect, the generation
+// and, for a request about accepting, the run of accepting.
 type architectsRequest struct {
 	name string
 	at   phase.Phase
 	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
 	// moved says whether the request moved the issue from where it stood, on w, the walk of its run
 	// after the request: the sign-off to the phase the pass of the last step enters (Walk.afterSteps:
-	// merging, with the retro beside it, or the retro of a run with no plan rows), the move back to
-	// implementing, the retry out of its hold.
+	// merging, with the retro beside it, or the retro of a run with no plan rows), and the move back
+	// to implementing.
 	moved func(after record.Issue, w Walk) bool
 }
 
@@ -104,9 +104,6 @@ var architectsRequests = []architectsRequest{
 	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
 		return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
 			By: by, Generation: read.Generation, Entry: entry}
-	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
-	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
-		return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 }
 
@@ -119,7 +116,7 @@ type requestWindow struct {
 	want    func(read, now record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal
 }
 
-// The routes of sign_off, request_backward_move and retry_or_escalate judge their requester on
+// The routes of sign_off and request_backward_move judge their requester on
 // reads of the record taken before the fact lock (api's architectForIssue and architectOwns), and
 // read the issue's generation, and for accepting the run of its step. Between that read and the
 // fact an adoption can take the sub-architect's own issue out of the tree, a person can move the

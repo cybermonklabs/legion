@@ -221,7 +221,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		must(t, records.MoveTask(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, TaskRunning))
 		check(reviewer, 1, phase.Reviewing, true)
 		check(reviewer, 1, phase.Testing, false)
-		must(t, records.HoldTask(ctx, tx, task, HoldEscalated))
+		must(t, records.HoldTask(ctx, tx, task, HoldForChildren))
 		check(reviewer, 1, phase.Reviewing, false)
 	})
 }

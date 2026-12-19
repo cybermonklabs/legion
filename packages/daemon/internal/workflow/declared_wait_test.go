@@ -259,7 +259,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						return err
 					}
 				case "held":
-					if err := records.HoldTask(ctx, tx, run.Ref.Task(), record.HoldEscalated); err != nil {
+					if err := records.HoldTask(ctx, tx, run.Ref.Task(), record.HoldForChildren); err != nil {
 						return err
 					}
 				case "phase changed":

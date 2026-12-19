@@ -86,7 +86,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		}},
 		{name: "an issue held", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			held := repairIssue("LEGION-208", "LEGION-208", phase.Held, "in_progress", "todo")
-			held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+			held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 			seedAt(t, pool, held, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},

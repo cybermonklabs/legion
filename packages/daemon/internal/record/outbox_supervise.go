@@ -497,7 +497,7 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
 // claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
 // names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
-// ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
+// ClaimFailed, RestartPhase and SessionLost). project is the project's token.
 //
 // An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
 // its key), so no claim of it is another claim of a role, and its rows name none. Every key

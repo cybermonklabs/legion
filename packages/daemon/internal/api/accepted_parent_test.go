@@ -31,7 +31,7 @@ func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 // merging is accepted still (record.Accepted).
 func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
+	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at, Reason: record.HoldTaskStopped} })
 }
 
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
@@ -152,8 +152,7 @@ func TestTheRefusalUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testi
 // operation that role makes; that role's move back is taken, and the rerun after it is taken too.
 // The root walks a real plan task that stands at its retro or merge place, so the role the
 // workflow takes the move from is the one the task's running step names. A root held from retro
-// stands in a phase no role runs: the implementer's move back of it is refused until the root's
-// architect retries the hold, and taken after.
+// for its stopped task is refused with the stop's own remedy.
 func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T) {
 	steps := []struct {
 		role, key string
@@ -245,21 +244,14 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 		holdFrom(t, h, statusRoot, phase.Retro)
 
 		message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
-		if !strings.Contains(message, "retry_or_escalate") {
-			t.Fatalf("the refusal under a root held from retro says %q, want it to name retry_or_escalate, which the next call needs", message)
+		if !strings.Contains(message, "register_plan") {
+			t.Fatalf("the refusal under a stopped root says %q, want it to name register_plan", message)
 		}
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
-
-		retry := map[string]any{"grantId": architect.grant(t), "issue": statusRoot, "decision": "retry",
-			"reason": "Move " + statusRoot + " back to implementing with request_backward_move, so " + statusChild + " can run again."}
-		if recorder := h.request(http.MethodPost, "/legion/v1/phase/retry", retry, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("the architect's retry of %s's hold = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held {
+			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
 		}
-		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro {
-			t.Fatalf("%s after the retry stands in %s, want retro", statusRoot, got.Phase)
-		}
-		movedBackAndRerun(t, h, architect, claim.RoleImplementer, implementer.grant(t))
 	})
 }
 

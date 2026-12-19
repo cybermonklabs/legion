@@ -62,7 +62,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -2786,11 +2785,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     [
       "escalate",
@@ -5804,20 +5798,13 @@ test("both controller answers read repositorySkills, and an answer without it as
       .success
   ).toBeFalse();
 });
-// The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
-// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
-// no `task` is the request of the release before, and an empty string is refused.
-test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
+// sign_off and request_backward_move accept an optional non-empty task.
+test("sign_off and request_backward_move take an optional non-empty task", () => {
   const cases = [
     [
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
   ] as const;

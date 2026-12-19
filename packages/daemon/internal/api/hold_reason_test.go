@@ -42,7 +42,7 @@ func heldIssues(t *testing.T) State {
 	maps.Copy(issues, state.Issues)
 	issues[taskStoppedIssue] = heldFor(taskStoppedIssue, phase.Testing, record.HoldTaskStopped)
 	issues[childrenIssue] = heldFor(childrenIssue, phase.Retro, record.HoldForChildren)
-	issues[escalatedIssue] = heldFor(escalatedIssue, phase.Implementing, record.HoldEscalated)
+	issues[escalatedIssue] = heldFor(escalatedIssue, phase.Implementing, "escalated")
 	state.Issues = issues
 	return state
 }

@@ -78,8 +78,8 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
 // its close, and where its issue stands in merging or verifying at the retro's own run (StandsIn),
-// the retro beside the merge: in merging, or held from it, as a merger whose claim failed or an
-// escalation holds it, which leaves the retro going on, and in verifying after the merge, whose
+// the retro beside the merge: in merging, or held from it, as its owner's stop of its task at its
+// merge holds it, which leaves the retro going on, and in verifying after the merge, whose
 // close the retro does not hold. Anywhere else in the workflow it is dropped: back in its steps,
 // held from an earlier step, held for its children, or in a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
@@ -93,8 +93,8 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	}
 	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
 	heldForChildren.Hold.Reason = HoldForChildren
-	heldEscalated := heldFrom(phase.Merging, "retro", 2)
-	heldEscalated.Hold.Reason = HoldEscalated
+	heldStopped := heldFrom(phase.Merging, "retro", 2)
+	heldStopped.Hold.Reason = HoldTaskStopped
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -105,8 +105,7 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
 		{"in verifying at the retro's run, after the merge", issue(phase.Verifying, "testing", 2), true},
 		{"in verifying at a later run", issue(phase.Verifying, "testing", 3), false},
-		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
-		{"held from merging for an escalation", heldEscalated, true},
+		{"held from merging for its stopped task", heldStopped, true},
 		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -224,25 +223,16 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
-		apply := applyFacts(t, pool, engine)
-		for _, fact := range []struct {
-			id   string
-			fact intake.Fact
-		}{
-			{"tester-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester}},
-			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}},
-		} {
-			if result := apply(fact.id, fact.fact); result.Refusal != nil {
-				t.Fatalf("%s of %s was refused: %+v", fact.id, root.Key, result.Refusal)
-			}
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "default")); result.Refusal != nil {
+			t.Fatalf("the stop of %s was refused: %+v", root.Key, result.Refusal)
 		}
-		if task := soleTask(t, pool, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated {
-			t.Fatalf("the task of %s after the escalation = %+v, want it held, escalated", root.Key, task)
+		if task := soleTask(t, pool, root.Key); task.State != record.TaskStopped {
+			t.Fatalf("the task of %s after the stop = %+v, want stopped", root.Key, task)
 		}
 
 		leaveStale(t, pool, `update issues set held_from = 'implementing', hold_reason = null where key = $1`, root.Key)
 
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldEscalated})
+		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()

@@ -119,11 +119,10 @@ func heldBeforeItsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, w
 	}
 }
 
-// retryRefusedWith applies the architect's retry of key's hold and fails unless it is refused 409
-// HELD_FOR_CHILDREN with message.
+// retryRefusedWith applies the operator's restart and checks the children's hold refusal.
 func retryRefusedWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, message string) {
 	t.Helper()
-	result := applyFacts(t, pool, engine)("retry-"+key, intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"})
+	result := applyFacts(t, pool, engine)("restart-"+key, intake.RestartPhase{Issue: key, Role: claim.RoleImplementer})
 	if want := (&intake.Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: message}); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the retry of %s = %+v, want %+v", key, result.Refusal, want)
 	}

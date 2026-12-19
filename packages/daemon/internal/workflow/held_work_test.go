@@ -178,16 +178,9 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate,
-// both of its decisions, and the operator's restart of the role (restartPhase; `legion claims
-// retry` sends a held issue's retry as the architect's, api's retryClaim) refuse a stopped task
-// 409 TASK_STOPPED and a parent held for its children 409 HELD_FOR_CHILDREN, each naming why and
-// what starts the work again, and change nothing: the hold stays with its reason, no role starts
-// and no notice is written. An escalation is refused the same way, since it would overwrite the
-// reason. The twin of each is a hold of an issue on today's plan (seedAt), a failed claim's
-// (reason none), which each release resumes as today: the retry and the restart give back the
-// phase and start its role, and the escalation records `escalated` and tells the controller.
-func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
+// A restart of a role refuses a task stopped by its owner or a parent held for its children. The
+// corresponding running issues are the controls: each restart starts its role again.
+func TestARestartOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
 	stopped := intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}
@@ -198,12 +191,6 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 			name string
 			fact func(claim.Role) intake.Fact
 		}{
-			{"retry", func(claim.Role) intake.Fact {
-				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "try again"}
-			}},
-			{"escalate", func(claim.Role) intake.Fact {
-				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
-			}},
 			{"restart", func(role claim.Role) intake.Fact { return intake.RestartPhase{Issue: "LEGION-208", Role: role} }},
 		} {
 			t.Run(h.name+"/"+release.name, func(t *testing.T) {
@@ -218,8 +205,7 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 					h.stand(t, pool, root)
 					want.Reason = h.reason
 				} else {
-					root.Phase, root.Hold = phase.Held, &want
-					seedAt(t, pool, root, phase.Held)
+					h.stand(t, pool, root)
 				}
 
 				result := applyFacts(t, pool, engine)(release.name, release.fact(h.role()))
@@ -240,13 +226,7 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 					return
 				}
 				if result.Refusal != nil {
-					t.Fatalf("the %s of a failed claim's hold was refused: %+v", release.name, result.Refusal)
-				}
-				if release.name == "escalate" {
-					if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated || len(held) != 1 {
-						t.Fatalf("after the escalation %s stands in %s with hold %+v and %d held notices, want escalated and told once", root.Key, issue.Phase, issue.Hold, len(held))
-					}
-					return
+					t.Fatalf("the %s of a running issue was refused: %+v", release.name, result.Refusal)
 				}
 				if issue.Phase != h.from || issue.Hold != nil || len(starts) != 1 || starts[0].Role != h.role() {
 					t.Fatalf("after the %s %s stands in %s with hold %+v and starts %+v, want %s again with its %s started", release.name, root.Key, issue.Phase, issue.Hold, starts, h.from, h.role())

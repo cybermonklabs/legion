@@ -509,12 +509,10 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The merger's claim fails while the retro beside the merge runs: the issue is held from merging,
-// and the retro goes on. The start of its task that the sign-off queued is still deliverable
-// (record.RetroTaskHolds over the issue as stored), and its report is taken and rates the plan,
-// with the issue still held. The architect's retry then starts the merger again and opens no
-// second retro: no start of one, no retro step row and one record of the run, ended by the report.
-func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
+// A merger's claim failure holds no task and does not interrupt the retro beside the merge. The
+// retro's task stays deliverable and its report rates the plan. Restarting the merger opens no
+// second retro.
+func TestARetroBesideTheMergeContinuesAfterTheMergerFails(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
@@ -525,12 +523,12 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	}
 
 	r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
-	held := issueRecord(t, r.pool, key)
-	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
-		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
+	merging := issueRecord(t, r.pool, key)
+	if merging.Phase != phase.Merging || merging.Hold != nil {
+		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want merging without a hold", key, merging.Phase, merging.Hold)
 	}
-	if !record.RetroTaskHolds(*held, 1) {
-		t.Fatal("the retro's task is not deliverable while the merger is held, want it delivered: the retro beside the merge goes on")
+	if !record.RetroTaskHolds(*merging, 1) {
+		t.Fatal("the retro's task is not deliverable after the merger failed")
 	}
 	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
 		t.Fatalf("the run_retros row while the merger is held = %+v, want the retro still open", row)
@@ -547,11 +545,11 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		rated[0].PlanRating.Rating != 4 {
 		t.Fatalf("the retro's step records after the report: ends %+v, ratings %+v; want one end, passed, and the plan rated 4", ends, rated)
 	}
-	issueStandsIn(t, r.pool, key, phase.Held)
+	issueStandsIn(t, r.pool, key, phase.Merging)
 
 	retry := lastOutboxID(t, r.pool)
-	if result := r.apply("retry", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "the merger's pod is back"}); result.Refusal != nil {
-		t.Fatalf("the retry of the held merging was refused: %+v", result.Refusal)
+	if result := r.apply("restart", intake.RestartPhase{Issue: key, Role: claim.RoleMerger}); result.Refusal != nil {
+		t.Fatalf("the restart of the merger was refused: %+v", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, key, phase.Merging)
 	supervises := supervisesSince(t, r.pool, key, retry)

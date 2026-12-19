@@ -166,7 +166,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			},
 		},
 		{
-			name:   "retry",
+			name:   "restart",
 			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
@@ -183,8 +183,8 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
 				apply := applyFacts(t, pool, engine)
 				mustTake(t, "y's reviewer fails", apply("y-reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
-				mustTake(t, "the retry of y settles its review round", apply("retry-y",
-					intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "y", Reason: "try y again"}))
+				mustTake(t, "the restart of y's reviewer settles its review round", apply("restart-y",
+					intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer")}))
 				return root
 			},
 		},

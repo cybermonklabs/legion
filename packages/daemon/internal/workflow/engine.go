@@ -488,8 +488,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
 		return e.controllerMemoryGuardKill(ctx, tx, fact)
-	case intake.RetryOrEscalate:
-		return e.retryOrEscalate(ctx, tx, fact)
 	case intake.RestartPhase:
 		return e.restartPhase(ctx, tx, fact)
 	case intake.BackwardMove:

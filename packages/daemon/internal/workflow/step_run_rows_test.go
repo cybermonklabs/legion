@@ -416,15 +416,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		before := runRows(t, pool, issue.key)
 		if issue.held {
-			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}); result.Refusal != nil {
-				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
-			}
 			if got := issueAt(t, pool, issue.key); got != issue.at {
-				t.Fatalf("%s stands in %s after the retry of its hold, want %s, the phase its hold was from", issue.key, got, issue.at)
-			}
-			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
-				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",
-					issue.key, retried, before)
+				t.Fatalf("%s stands in %s after the deploy, want %s, the phase its hold was from", issue.key, got, issue.at)
 			}
 		}
 		move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})

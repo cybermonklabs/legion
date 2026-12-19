@@ -511,7 +511,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 					StepTask: tc.task, HandoffCommit: "wrong-role-head"}))
 				_, err = tx.Exec(ctx, `update phases set entry = 100 where issue = $1 and role = 'implementer' and step_place = 0`, issue.Key)
 				must(t, err)
-				_, err = tx.Exec(ctx, `update issues set phase = 'held', held_from = 'admitted', hold_reason = 'escalated' where key = $1`, issue.Key)
+				_, err = tx.Exec(ctx, `update issues set phase = 'held', held_from = 'admitted', hold_reason = 'task-stopped' where key = $1`, issue.Key)
 				must(t, err)
 				otherBranch := claim.IssueBranch(issue.Key) + ".former-task"
 				if tc.many {
@@ -543,7 +543,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 				listed("ended run while the task still waits in implementing", &run, "own-head")
-				must(t, records.HoldTask(ctx, tx, task.ID, HoldEscalated))
+				must(t, records.HoldTask(ctx, tx, task.ID, HoldForChildren))
 				listed("authoritative task hold", nil, "")
 				must(t, records.ReleaseTask(ctx, tx, task.ID))
 				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitAgent, &at))

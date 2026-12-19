@@ -137,7 +137,6 @@ function recordingDaemon(options: {
     "gateRegister",
     "waveRelease",
     "phaseBackward",
-    "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
@@ -294,7 +293,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "stop_task",
         "release_children",
         "request_backward_move",
-        "retry_or_escalate",
         "escalate",
         "sign_off",
         "report_defect",
@@ -353,7 +351,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
       ],
     },
     reason: { type: "string" },
-    decision: { type: "string", enum: ["retry", "escalate"] },
     summary: { type: "string" },
     verdict: { type: "string", enum: ["pass", "pending", "fail"] },
     wake_at: { type: "string" },
@@ -419,7 +416,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   reason: [
     "close_root",
     "request_backward_move",
-    "retry_or_escalate",
     "escalate",
     "withdraw_defect",
     "pause",
@@ -740,11 +736,8 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
   await expect(
     run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-  ]);
+  ).resolves.toMatchObject({ isError: true });
+  expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -830,73 +823,8 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-// The release carries why it was made: the architect's retry_or_escalate takes an optional
-// reason, which the daemon writes into the task the restarted role is given and into its own log
-// line for the release. The field has to be declared in three places or the call is refused two
-// layers above the daemon, so this reads the whole way through: the tool accepts it, the request
-// carries it, and a call that names none is the call it was before.
-test("retry_or_escalate takes a reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const architect = claimSession("architect");
-  const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => architect,
-    }).execute("", parameters, undefined, undefined, context());
-
-  await expect(
-    run({
-      op: "retry_or_escalate",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    },
-  ]);
-
-  // The reason is the daemon's own where the call names none: the request carries no key at all,
-  // so nothing below reads an empty one as a reason given.
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate" },
-  ]);
-
-  // An empty reason is no reason: refused before the grant is minted, as every other empty
-  // required field of an operation is.
-  const before = calls.length;
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", reason: "" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "retry_or_escalate requires reason" }],
-  });
-  expect(calls).toHaveLength(before);
-});
-// The owner-acts-task contract entry: the architect names the task with `task` where two or more
-// tasks of the issue's plan stand at the act a call answers (sign_off's and request_backward_move's
-// task at accepting, retry_or_escalate's held task), and for sign_off and request_backward_move
-// also where two or more tasks of the issue each have a step that started and has not ended (entry
-// 20261214162916). The tool carries it to the daemon as given, a call that names none carries no
-// key at all, so the one task at the act is the daemon's to read, and a blank one is refused before
-// the grant is minted.
-test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+// The architect names the task for sign_off and request_backward_move when required.
+test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -916,13 +844,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual([
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
-  ]);
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
   ]);
   await expect(
     run({
@@ -951,10 +872,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   const before = calls.length;
   for (const [parameters, text] of [
     [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
-    [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
-      "retry_or_escalate requires task",
-    ],
   ] as const) {
     await expect(run(parameters)).resolves.toMatchObject({
       isError: true,
@@ -4081,7 +3998,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "retry_or_escalate",
       "escalate",
       "sign_off",
       "report_defect",

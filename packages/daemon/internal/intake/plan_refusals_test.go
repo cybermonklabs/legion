@@ -99,8 +99,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a backward move asked of a run of accepting that is over", BackwardMove{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(record.StepEntry{}), Refusal{Status: http.StatusConflict,
 			Code: "BACKWARD_STALE_ENTRY", Message: "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. " +
 				"Read the run that stands before you move it back. This move changed nothing."}},
-		{"a retry_or_escalate asked at a generation the issue has left", RetryOrEscalate{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "RETRY_STALE_GENERATION",
-			Message: "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.got == nil || !reflect.DeepEqual(*tc.got, tc.want) {

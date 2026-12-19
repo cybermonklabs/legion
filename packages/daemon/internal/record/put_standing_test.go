@@ -28,7 +28,7 @@ func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
-	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldTaskStopped}
 	stands := func(want phase.Phase, why string) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {

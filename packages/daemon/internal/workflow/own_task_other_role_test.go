@@ -309,13 +309,13 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 // task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
 // `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
 // #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
+// claim of b's reviewer fails without holding either task. Restarting that claim starts its reviewer
+// again, told b's #45.
 //
-// The fault it catches is a retry whose task is composed from the issue's pull request (its
+// The fault it catches is a restart whose task is composed from the issue's pull request (its
 // control: scopePullRequest reading the pull request on the issue's own branch, under which the
 // reviewer is told a's #42).
-func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
+func TestARestartOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -342,10 +342,10 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 
 	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "b", stepPlace(1), "")
+	assertRuns(t, tasks, "b", stepPlace(1))
 	assertRuns(t, tasks, "a", stepPlace(1))
 
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
+	mustTake(t, "the restart of b's reviewer", apply("restart-b", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer")}))
 	assertRuns(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1))
 	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "45") {
 		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of b's reviewer, naming b's own pull request #45", root.Key, retries)

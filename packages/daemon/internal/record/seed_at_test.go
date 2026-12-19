@@ -236,6 +236,8 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 			s.state, s.reason, s.run = TaskStopped, "", seedEndedRun
 		case HoldForChildren:
 			s.run = seedNoRun
+		default:
+			return seedStanding{}, fmt.Errorf("its hold's reason %q is no stop and no hold for its children, and a failed claim holds nothing", issue.Hold.Reason)
 		}
 	case phase.AwaitingChildren:
 		if issue.ChildrenWait == nil {

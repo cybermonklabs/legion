@@ -14,14 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
-// each on its own branch with its own pull request, and c, which needs both, waiting: a's step
-// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
-// and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
-// entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
-// role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
-// reviewer's own claim and reviewer-2's.
-func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
+// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each running at its reviewer
+// step, each on its own branch with its own pull request, and c, which needs both, waiting: a's
+// step runs on the reviewer's own claim and b's on its second agent's, reviewer-2
+// (record.PlaceAgents). Each step's open run is on its claim (seedRunAt), a's at the higher entry,
+// so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the role's own
+// token, while b's own run is reviewer-2's. It answers the pool, the engine, the reviewer's own
+// claim and reviewer-2's.
+func twoReviewerClaims(t *testing.T) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -29,7 +29,7 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	steps := []string{"implementer", "reviewer"}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: b, place: stepPlace(2)},
+		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	for _, task := range []struct {
 		id, head string
@@ -48,60 +48,49 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	return pool, engine, first, second
 }
 
-// A failure or a retry that names a claim is of the task whose step that claim runs, and is held to
-// the worker of that task's step. Tasks a and b of LEGION-208 each stand at a reviewer step, a's on
-// the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
-// (twoReviewerClaims). The failure of reviewer-2 holds b and leaves a running (Engine.claimFailed:
-// scopeOfRole goes from the claim to the step of its run, and claimWorksOn holds the claim to the
-// worker of b's step, the claim of b's open run, taskWorker). The owner's retry of held b naming
-// reviewer-2 is taken, and one naming the reviewer's own claim for b is refused
-// PHASE_NOT_RESTARTED, since the worker of b's step is reviewer-2 (stepMovedRefusal over the claim
-// of b's run).
+// A failure or a restart that names a claim is of the task whose step that claim runs, and is held
+// to the worker of that task's step. Tasks a and b of LEGION-208 each stand at a reviewer step, a's
+// on the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
+// (twoReviewerClaims). The failure of reviewer-2 is the worker-died of b's step, and holds nothing:
+// both tasks run on (Engine.claimFailed: scopeOfRole goes from the claim to the step of its run,
+// and claimWorksOn holds the claim to the worker of b's step, the claim of b's open run,
+// taskWorker). The restart naming reviewer-2 (intake.RestartPhase) is taken, and starts the
+// reviewer's step of b again (stepMovedRefusal over the claim of b's run).
 //
 // The faults it catches are a failure read on the role's first running step (its control:
 // scopeOfRole without its read of the claim's step, under which the failure is read on a, whose
-// worker is not reviewer-2, and nothing is held), a failure held to the role's entry now across the
+// worker is not reviewer-2, and nobody is told), a failure held to the role's entry now across the
 // issue (its control: claimWorksOn reading the claim of record.RoleEntryRun, the reviewer's own
-// claim off a's run, under which nothing is held), and a retry held to the same (its control:
-// stepMovedRefusal reading that claim, under which the retry of reviewer-2 is refused and the retry
-// naming the reviewer's own claim is taken).
-func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
+// claim off a's run, under which nobody is told), and a restart held to the same (its control:
+// stepMovedRefusal reading that claim, under which the restart of reviewer-2 is refused).
+func TestAFailureOrARestartNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the failure of the second claim", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, _, second := twoReviewerClaims(t, record.TaskRunning)
+		pool, engine, _, second := twoReviewerClaims(t)
 		failed := failedClaim("LEGION-208", claim.RoleReviewer)
 		failed.Claim = second
 		if result := applyFacts(t, pool, engine)("reviewer-2-failed", failed); result.Refusal != nil || result.Unspent {
 			t.Fatalf("the failure of %s = %+v (refusal %+v), want it spent with no refusal", second, result, result.Refusal)
 		}
 		tasks := tasksOf(t, pool, engine, "LEGION-208")
-		assertTask(t, tasks, "b", record.TaskHeld, stepPlace(2))
-		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+		assertRuns(t, tasks, "b", stepPlace(2))
+		assertRuns(t, tasks, "a", stepPlace(2))
+		if died := noticesOfKind(t, pool, "LEGION-208", "worker-died"); len(died) != 1 || died[0].Role != claim.RoleReviewer || died[0].Phase != phase.Reviewing {
+			t.Fatalf("the worker-died notices = %+v, want the one of b's reviewer in reviewing", died)
+		}
 	})
-	retry := func(t *testing.T, asked func(first, second claim.Token) claim.Token) (claim.Token, intake.Result, map[string]record.PlanTask) {
-		t.Helper()
-		pool, engine, first, second := twoReviewerClaims(t, record.TaskHeld)
-		named := asked(first, second)
-		result := applyFacts(t, pool, engine)("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Task: "b",
-			Claim: named, Reason: "try b again"})
-		return named, result, tasksOf(t, pool, engine, "LEGION-208")
-	}
-	t.Run("a retry of the second claim", func(t *testing.T) {
+	t.Run("a restart of the second claim", func(t *testing.T) {
 		t.Parallel()
-		named, result, tasks := retry(t, func(_, second claim.Token) claim.Token { return second })
+		pool, engine, _, second := twoReviewerClaims(t)
+		result := applyFacts(t, pool, engine)("restart-b", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: second})
 		if result.Refusal != nil {
-			t.Fatalf("the retry of b naming %s = %+v, want it taken: that claim works b's step", named, result.Refusal)
+			t.Fatalf("the restart naming %s = %+v, want it taken: that claim works b's step", second, result.Refusal)
 		}
-		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
-	})
-	t.Run("a retry naming the first claim for the second task", func(t *testing.T) {
-		t.Parallel()
-		named, result, tasks := retry(t, func(first, _ claim.Token) claim.Token { return first })
-		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
-			t.Fatalf("the retry of b naming %s = %+v, want PHASE_NOT_RESTARTED: reviewer-2 works b's step", named, result.Refusal)
+		assertRuns(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2))
+		if starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleReviewer); len(starts) != 1 {
+			t.Fatalf("the reviewer's starts after the restart = %+v, want b's one", starts)
 		}
-		assertTask(t, tasks, "b", record.TaskHeld, stepPlace(2))
 	})
 }
 

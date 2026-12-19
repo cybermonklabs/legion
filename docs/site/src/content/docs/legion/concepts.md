@@ -1349,8 +1349,8 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
 outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
 that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
-`prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
-the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
+`prompt_retire_limit` in the configuration), the daemon stops relaunching that agent. A failed
+phase worker holds no task: its architect is told, and can ask the controller to retry it. A root's
 architect that runs out goes to the controller, which restarts a running tree when it finds no
 cause or the cause is gone, and otherwise asks a person whether to park it. A child's architect
 that runs out holds nothing: the architect above it is told and takes the child's notices, and

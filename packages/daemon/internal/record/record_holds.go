@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -18,10 +17,10 @@ import (
 // an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's four moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
-// parent's hold before its retro and the move of a task that leaves the issue held for another
-// task's hold. PutStanding never writes it: a hold that began before the release that keeps the time,
+// Since is read from issue_holds, which each of the engine's moves into held writes (workflow's
+// holdBegan, Store.MarkHoldBegan): the stop of a task, a parent's hold before its retro and the
+// move of a task that leaves the issue held for another task's hold. PutStanding never writes it: a
+// hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
 // hold's, and the read takes none where the copy names no origin (issueColumns).
@@ -33,9 +32,6 @@ type Hold struct {
 
 // HoldReason is why a held issue is held.
 type HoldReason string
-
-// HoldEscalated is a hold its architect sent to the controller.
-const HoldEscalated HoldReason = "escalated"
 
 // HoldTaskStopped is a hold whose issue's owner stopped the task it ran (workflow's taskStopped):
 // the task keeps its place and the reason it was stopped for (PlanTask.StoppedReason, StopTask).
@@ -102,8 +98,8 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 // A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
 // waits. It is the one rule of where a task stands: the workflow's scope of one task
-// (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
-// position of the completing task (api's handoffPosition) each read it.
+// (workflow's TaskScope.standing) and the completion route's position of the completing task (api's
+// handoffPosition) each read it.
 func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason, task.HoldOriginUnknown)
 	switch {
@@ -117,41 +113,6 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.Verifying, nil
 	}
 	return at, hold
-}
-
-// HeldTask is a task of an issue's plan that stands held (HeldTasks): its id, the phase its
-// hold is from, the reason of that hold (HoldTaskStopped for a stopped task), the role that works
-// the place it stands at (PlaceRole over the plan step there, the role a retry of it starts, which
-// is never the architect's at admitted: no hold is from admitted), and whether it is stopped,
-// whose hold its stop is.
-type HeldTask struct {
-	Task    string
-	From    phase.Phase
-	Reason  HoldReason
-	Role    claim.Role
-	Stopped bool
-}
-
-// HeldTasks is each task of stored, the plan of issue's run, in task id order, that stands held
-// (StandingOfTask, on Line): a held task and a stopped task. It is the one rule of which tasks an
-// owner's decision on a hold is of (the workflow's heldScope) and of which held task a retry of a
-// claim is of (api's heldTaskOfClaim). None where stored is nil.
-func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
-	if stored == nil {
-		return nil
-	}
-	merging, _ := stored.MergingTask()
-	var held []HeldTask
-	for _, task := range stored.Tasks {
-		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
-		if at != phase.Held || hold == nil {
-			continue
-		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
-			Stopped: task.State == TaskStopped})
-	}
-	return held
 }
 
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is

@@ -39,16 +39,14 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 
 // An issue reads the running step its task stands at, from its plan rows, with the issue: the
 // plan `implementer checker` at its second step reads checker at step through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike, and RunningAt(step) answers it. An issue held from
-// that step, its task held, reads it too, held, so RunningAt of the phase its hold left answers
-// checker while RunningAt(held) answers none. An issue on the default plan of today's line reads
-// none at step, and so does one whose rows of that plan are of another generation. An issue at step
-// keeps its slot and is at work.
+// LiveIssues, SlottedIssues and TreeIssues alike, and RunningAt(step) answers it. An issue on the
+// default plan of today's line reads none at step, and so does one whose rows of that plan are of
+// another generation. An issue at step keeps its slot and is at work.
 //
 // Each write of an issue's standing (PutStanding) records in issues.observed_step_role the role of
 // the step it stands at, read from its step-run rows as the write finds them (stepRoleSQL):
-// the issue at step and the one held from it, whose held task's run stays open, record checker, the
-// role of that open run; the one held from it for its stopped task (HoldTaskStopped, its task
+// the issue at step records checker, the role of its open run; the one held from it for its stopped
+// task (HoldTaskStopped, its task
 // TaskStopped) records checker too, the role of the run its stop ended; and the two issues on
 // today's line record none. Dispatch publishes that column as the role of the step an issue runs or
 // is held from, so a stopped task, which is no running step, still gives its issue's step role.
@@ -58,22 +56,16 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	records := NewStore()
 	running := issueFixture("LEGION-208")
 	running.Phase = phase.Step
-	held := issueFixture("LEGION-209")
-	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldEscalated}
 	bare := issueFixture("LEGION-210")
 	earlier := issueFixture("LEGION-211")
 	stopped := issueFixture("LEGION-213")
 	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
-	issues := []Issue{running, held, bare, earlier, stopped}
+	issues := []Issue{running, bare, earlier, stopped}
 	inTx(t, st, func(tx pgx.Tx) {
 		atStep := TaskPlace{Kind: PlaceStep, Position: 2}
 		v, tasks, steps := checkerPlan(running.Key, running.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		stepRun(t, tx, running.Key, running.Generation, "a", atStep, "checker")
-		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskRunning, atStep)
-		putPlan(t, tx, v, tasks, steps)
-		stepRun(t, tx, held.Key, held.Generation, "a", atStep, "checker")
-		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskRunning, atStep)
@@ -89,7 +81,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		}
 	})
 
-	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", stopped.Key: "checker"}
+	recorded := map[string]string{running.Key: "checker", bare.Key: "", earlier.Key: "", stopped.Key: "checker"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for key, wanted := range recorded {
 			var got string
@@ -100,7 +92,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		}
 	})
 
-	want := map[string]claim.Role{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: ""}
+	want := map[string]claim.Role{running.Key: "checker", bare.Key: "", earlier.Key: ""}
 	inTx(t, st, func(tx pgx.Tx) {
 		reads := map[string]func() ([]Issue, error){
 			"Issues":        func() ([]Issue, error) { return records.Issues(ctx, tx) },
@@ -156,17 +148,6 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		}
 		if !KeepsSlot(*read) || !AtWork(*read, TreeGate{}) {
 			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, TreeGate{}))
-		}
-		heldRead, err := records.Issue(ctx, tx, held.Key)
-		must(t, err)
-		if got := heldRead.RunningAt(phase.Held); len(got) != 0 {
-			t.Errorf("RunningAt(held) of %s = %+v, want none: no step runs at a hold", held.Key, got)
-		}
-		if got := heldRead.RunningAt(heldRead.Hold.From); len(got) != 1 || got[0].Role != "checker" {
-			t.Errorf("RunningAt(%s) of %s, held from it, = %+v, want the checker's step, which the issue's hold holds", heldRead.Hold.From, held.Key, got)
-		}
-		if !KeepsSlot(*heldRead) {
-			t.Errorf("an issue held from step keeps no slot, want it to keep the slot of step")
 		}
 	})
 }

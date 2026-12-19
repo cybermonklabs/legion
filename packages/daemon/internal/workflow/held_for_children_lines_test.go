@@ -714,9 +714,9 @@ func heldParentReaders() []heldParentReader {
 				return answers, nil
 			})
 		}},
-		{"workflow HeldNotice", func(t *testing.T, h heldParent) any {
+		{"workflow PromotedRootHoldNotice", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				return HeldNotice(ctx, h.r.engine.store, tx, issue)
+				return PromotedRootHoldNotice(ctx, h.r.engine.store, tx, issue)
 			})
 		}},
 		{"workflow StoppedStepRole, planHold and stopRefusal (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
@@ -758,7 +758,7 @@ func heldParentReaders() []heldParentReader {
 				return observed, err
 			})
 		}},
-		{"workflow restartPhase and retryOrEscalate: the refusal of the operator's restart of each role and of the architect's retry", func(t *testing.T, h heldParent) any {
+		{"workflow restartPhase: the refusal of the operator's restart of each role", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				var answers []string
 				for _, role := range roles {
@@ -768,11 +768,7 @@ func heldParentReaders() []heldParentReader {
 					}
 					answers = append(answers, fmt.Sprintf("restart of the %s: %q", role, refusalCode(result)))
 				}
-				result, err := h.r.engine.retryOrEscalate(ctx, tx, intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision})
-				if err != nil {
-					return nil, err
-				}
-				return append(answers, fmt.Sprintf("the architect's retry: %q", refusalCode(result))), nil
+				return answers, nil
 			})
 		}},
 		{"workflow claimFailed: the notices of the failure of each worker's claim", func(t *testing.T, h heldParent) any {
@@ -881,15 +877,6 @@ func heldParentReaders() []heldParentReader {
 					record.RetroTaskHolds(*stopped, 1), role, notices), nil
 			})
 		}},
-		{"workflow retryOrEscalate: the architect's retry of the hold and its escalation, and where each leaves the held parent", func(t *testing.T, h heldParent) any {
-			by, generation := claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), h.issue(t).Generation
-			var answers []string
-			for _, decision := range []intake.RetryOrEscalateDecision{intake.RetryDecision, intake.EscalateDecision} {
-				answers = append(answers, fmt.Sprintf("%s: %s", decision, h.r.written(t, key, h.r.applying(intake.RetryOrEscalate{Issue: key,
-					Decision: decision, Reason: "the runner is back", By: by, Generation: generation}))))
-			}
-			return answers
-		}},
 		{"workflow restartPhase: the operator's restart of each role, and where it leaves the held parent", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, role := range roles {
@@ -911,7 +898,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow transition: a failed step's move of the held parent, the tester's fail and a review's request for changes, whose task stops where no earlier step takes its work back (stopUnreturned)", func(t *testing.T, h heldParent) any {
+		{"workflow transition: a failed step's move of the held parent, the tester's fail and a review's request for changes, whose step runs again itself where no earlier step takes its work back", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, trigger := range []TriggerKind{TriggerTesterFailed, TriggerReviewRejected} {
 				answers = append(answers, fmt.Sprintf("%s: %s", trigger, h.r.written(t, key, func(ctx context.Context, tx pgx.Tx) (intake.Result, error) {

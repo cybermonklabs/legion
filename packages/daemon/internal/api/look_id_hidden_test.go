@@ -702,7 +702,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/tasks/stop":                   {notRead: "stops a parent's phase task for open children and answers an empty object or refusal"},
 		"POST /legion/v1/waves/release":                {notRead: "releases a wave of child issues and returns only the keys of the children released and started, and of each child held with the issues it waits on"},
 		"POST /legion/v1/phase/backward":               {notRead: "moves an issue backward to an earlier phase and answers an empty object or refusal"},
-		"POST /legion/v1/phase/retry":                  {notRead: "retries a held phase and answers an empty object or refusal"},
+		"POST /legion/v1/phase/retry":                  {notRead: "refuses the removed retry-or-escalate route"},
 		"POST /legion/v1/escalations":                  {notRead: "queues an architect's escalation to the controller and answers an empty object or refusal"},
 		"POST /legion/v1/stall/stopped":                {notRead: "queues a root architect's stopped stall watch as an alert and answers an empty object or refusal"},
 		"POST /legion/v1/signoff":                      {notRead: "records an architect's sign-off and answers an empty object or refusal"},

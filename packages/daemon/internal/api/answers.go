@@ -691,12 +691,14 @@ var heldReasons = []EnumeratedValue{
 }
 
 // holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
-// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
-// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// than the floor: no hold of this daemon carries it, and it stays in the domain because every
+// record below OwnerPlanContract admits it; `children`, a parent whose last step is not the owner's
+// acceptance, waiting before its retro for the issues beneath it, and `task-stopped`, a task its
+// owner stopped, arrived at OwnerPlanContract. Written out value by value, sorted by value, as
+// waitAnswers is.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
-	{Value: string(record.HoldEscalated), Since: ServingFloor},
+	{Value: "escalated", Since: ServingFloor},
 	{Value: string(record.HoldTaskStopped), Since: OwnerPlanContract},
 }
 

@@ -2156,60 +2156,20 @@ type BackwardMove struct {
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetryOrEscalateDecision is the architect's response to a held phase.
-type RetryOrEscalateDecision string
-
-const (
-	RetryDecision    RetryOrEscalateDecision = "retry"
-	EscalateDecision RetryOrEscalateDecision = "escalate"
-)
-
-// RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect
-// answered as it did, which a retry writes into the task the restarted role is given and into
-// the daemon's own log line for the release; it is empty for a response that names none, which
-// leaves the daemon's own words in both. By and Generation are the architect's retry_or_escalate
-// (api's phaseRetry): its claim and the issue's generation its route read, which the workflow
-// judges again under the fact lock (ArchitectRequest). The operator's retry of a held claim
-// (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither; Claim
-// is the claim that operator retries, its token whether or not it is the held role's own, and ""
-// for an architect's response, which names no claim: the workflow refuses a retry asked for one
-// claim where another works the role's step now (workflow's stepMovedRefusal), so the role's own
-// claim and a response that names none must not read alike. The fact is no row, so the token rides
-// it whole.
-//
-// Task is the task of the issue's plan the decision is of, "" where it names none: the held task
-// of a plan whose other tasks may run on (workflow's heldScope). A decision that names none is of
-// the one held task; with two or more held it is refused (TaskRequired), and a named task that is
-// not held is refused too (TaskNotAtPhase). Of a run with no plan rows it is the decision on the
-// issue's hold as before, and a decision that names a task is refused (TaskOfNoPlan).
-type RetryOrEscalate struct {
-	Issue      string
-	Decision   RetryOrEscalateDecision
-	Reason     string
-	By         claim.Token
-	Generation uint64
-	Claim      claim.Token
-	Task       string
-}
-
-func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
-
-// RestartPhase is the operator's retry of one phase worker, from `legion claims retry` of a claim
-// that failed or that an operator stopped (api's retryClaim). The workflow starts Role's phase
-// again, so a worker relaunched with no task — a new session above all, which has read none of the
-// issue's work — is given the task of the phase it is to work. An issue held for Role is restored
-// from its hold first, as the architect's RetryOrEscalate restores it; it is the operator's own
-// fact rather than that one because an operator's stop leaves no hold for an architect to decide.
+// RestartPhase is the retry of one phase worker, from the operator's `legion claims retry` of a
+// claim that failed or that an operator stopped (api's retryClaim), and from the controller's retry
+// and fresh session of one (api's restartWorkedPhase). The workflow starts Role's phase again, so a
+// worker relaunched with no task — a new session above all, which has read none of the issue's work
+// — is given the task of the phase it is to work.
 //
 // FreshSession is `legion claims retry --fresh-session`: the start this fact queues retries the
 // claim in a new session rather than resuming the one it recorded (supervise's RequestRetry). It
 // rides the fact so that the session is forgotten inside the retry decision itself, which means a
 // restart the workflow refuses leaves the claim's session where the operator still has it.
 //
-// Claim is the claim the operator retries, its token whether or not it is Role's own, as
-// RetryOrEscalate's operator retry carries it: the workflow refuses the restart where another claim
-// works Role's step now (workflow's stepMovedRefusal), and a fact that names none, which no writer
-// of this one makes, is never refused there.
+// Claim is the claim the retry is of, its token whether or not it is Role's own: the workflow
+// refuses the restart where another claim works Role's step now (workflow's stepMovedRefusal), and
+// a fact that names none, which no writer of this one makes, is never refused there.
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
@@ -2551,15 +2511,6 @@ func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
 }
 
-// Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
-func (f RetryOrEscalate) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
-}
-
-func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("RETRY_STALE_GENERATION", "the retry_or_escalate", f.Issue, f.Generation, now, "Read the issue again before you decide its hold. This decision changed nothing.")
-}
-
 // Request is the root architect's close_root (api's closeRoot), which only the root's own
 // architect makes (record.ArchitectAbove); a fact that names no claim is none of an architect's
 // request.
@@ -2685,7 +2636,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
-// RestartPhase.Claim, RetryOrEscalate.Claim, SessionLost.Claim): c's token where it is not its
+// RestartPhase.Claim, SessionLost.Claim): c's token where it is not its
 // role's own token, and none where it is (record.SuperviseClaimNamed), so with no plan that names
 // a key no fact names a claim. A claim whose key claim.IsIssueKey refuses names none, as every row
 // of such an issue does; one whose project or role makes no token is named as it is.

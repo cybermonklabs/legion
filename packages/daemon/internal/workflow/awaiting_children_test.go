@@ -634,18 +634,10 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry, the operator's restart and
-// a todo on a held root each move a parent with an open child to awaiting_children, holding the
-// retried phase with the retry's reason, and start nobody; the todo's release writes in_progress
-// over the todo Dispatch shows. An escalation stays as it is today.
-func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
+// A restart is a phase start (R9): the operator's restart moves a parent with an open child to
+// awaiting_children, holding the restarted phase with the restart's reason, and starts nobody.
+func TestARestartWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
-	heldFrom := func(from phase.Phase) func(*record.Issue) {
-		return func(issue *record.Issue) {
-			issue.Hold, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = &record.Hold{From: from}, PhaseStatus(from), PhaseStatus(from), 4
-			issue.HandedOver = true
-		}
-	}
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
@@ -655,19 +647,10 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 		reason string
 		status []record.StatusWrite
 	}{
-		{name: "the architect's retry", at: phase.Held, change: heldFrom(phase.Testing),
-			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
-			start: phase.Testing, reason: "the runner is back",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
 		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
 			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
 			start: phase.Reviewing, reason: "the operator retried this phase's worker",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
-		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
-			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
-				Title: "parent", Rank: "U", HandedOver: true},
-			start: phase.Implementing, reason: releaseReason,
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -684,7 +667,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 				t.Fatalf("the parent = phase %s, hold %+v, held start %+v; want awaiting_children holding %s for %q", got.Phase, got.Hold, got.ChildrenWait, tc.start, tc.reason)
 			}
 			if !strings.Contains(got.ChildrenWait.Task, "Phase: "+string(tc.start)+".") || !strings.Contains(got.ChildrenWait.Task, "Reason: "+tc.reason+".") {
-				t.Fatalf("the held task = %q, want the retry's task of %s", got.ChildrenWait.Task, tc.start)
+				t.Fatalf("the held task = %q, want the restart's task of %s", got.ChildrenWait.Task, tc.start)
 			}
 			if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
 				t.Fatalf("start rows = %+v, want none", starts)
@@ -697,21 +680,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("an escalation", func(t *testing.T) {
-		pool := migratedPool(t)
-		cwSeedParent(t, pool, cwParent, phase.Held, 42, heldFrom(phase.Testing))
-		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("escalate", intake.RetryOrEscalate{Issue: cwParent, Decision: intake.EscalateDecision, Reason: "a person must look"})
-
-		if got := storedIssue(t, pool, cwParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.Reason != record.HoldEscalated || got.ChildrenWait != nil {
-			t.Fatalf("the parent = phase %s, hold %+v, held start %+v; want it held and escalated, as today", got.Phase, got.Hold, got.ChildrenWait)
-		}
-		if told := noticesOfKind(t, pool, cwParent, AwaitingChildrenNoticeKind); len(told) != 0 {
-			t.Fatalf("awaiting-children notices = %+v, want none", told)
-		}
-	})
 }
 
 // cwBackAsTesting is what waitingRefusal says of where a parent holding the start of testing,
@@ -821,13 +789,13 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	}
 }
 
-// A retried start of a task's step is held by an open Dispatch child unless the entry of that
+// A restarted start of a task's step is held by an open Dispatch child unless the entry of that
 // step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
 // whatever entry the role of an earlier step at the same phase stands on. The issue's one task
 // runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
-// linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
-// open child. The architect's retry starts the linter's step again. Where the checker's ended run
-// stands on an entry a move out of retro raised and the linter's on none, the child holds the
+// linter) at the one phase step, and runs at the linter's step 2 under an open child. The
+// restart of the linter (intake.RestartPhase) starts its step again. Where the checker's ended
+// run stands on an entry a move out of retro raised and the linter's on none, the child holds the
 // start: the issue waits in awaiting_children holding step, and no linter is started. Where the
 // linter's run stands on such an entry and the checker's on none, R9 leaves the start alone, and
 // the linter is started again while the child is open. An unbound child holds no start of a plan
@@ -846,7 +814,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		held     bool
 	}{
 		{name: "an earlier step's role stands on an entry out of retro", accepted: "checker", held: true},
-		{name: "the retried step's own role stands on an entry out of retro", accepted: "linter"},
+		{name: "the restarted step's own role stands on an entry out of retro", accepted: "linter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -854,7 +822,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})
+				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskRunning, place: stepPlace(2)})
 			for place, role := range []claim.Role{"checker", "linter"} {
 				token := agentClaim(t, root.Key, claim.Agent(role))
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: token, StepTask: "a", StepPlace: place + 1})
@@ -867,20 +835,20 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			}
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
-			mustTake(t, "the architect's retry", applyFacts(t, pool, engine)("retry",
-				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try the linter again"}))
+			mustTake(t, "the restart of the linter", applyFacts(t, pool, engine)("restart",
+				intake.RestartPhase{Issue: root.Key, Role: "linter", Claim: agentClaim(t, root.Key, "linter")}))
 
 			issue := issueOf(t, pool, engine, root.Key)
 			starts := roleStartsOf(t, pool, root.Key, "linter")
 			if tc.held {
 				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
-					t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+				t.Fatalf("%s after the restart stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
 						root.Key, issue.Phase, issue.ChildrenWait, starts)
 				}
 				return
 			}
 			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 {
-				t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+				t.Fatalf("%s after the restart stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
 					root.Key, issue.Phase, issue.ChildrenWait, starts)
 			}
 		})

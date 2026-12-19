@@ -192,8 +192,6 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 		held   bool
 	}{
 		{"the acceptance of an issue with no plan rows", unplanned(PhaseCopy{Phase: phase.Accepting}), true},
-		{"the acceptance of a held issue with no plan rows",
-			unplanned(PhaseCopy{Phase: phase.Held, Hold: &Hold{From: phase.Accepting, Reason: HoldEscalated}}), false},
 		{"task a's acceptance beside task b's implementer",
 			Issue{Phase: phase.Implementing, Running: []RunningStep{acceptance(false), implementing}}, true},
 		{"task a's acceptance held by its task beside task b's implementer",

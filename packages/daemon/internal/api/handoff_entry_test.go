@@ -297,16 +297,9 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	}
 }
 
-// A held phase's retry is the phase entry the worker is already on, resumed: the issue never left
-// it, and the work is the work it had. The tester's claim fails, the issue is held with that
-// claim still holding the task of its testing entry, and the architect's retry puts the issue
-// back in testing. The outbox hands a relaunched claim no second copy of the task it still works
-// (daemon's outbox, "not delivered again"), so the worker goes on serving the entry the held
-// phase gave it: the retry's start is of that same entry, the row keeps it, and the completion
-// the worker reports is applied. A retry that raised the entry would name one no start ever
-// delivers, and every completion of that phase would be refused HANDOFF_STALE_ENTRY until
-// something outside the workflow moved the issue.
-func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
+// A failed claim holds no task. Restarting the tester keeps the entry its worker already serves,
+// so its in-flight completion is still applied.
+func TestARestartKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -326,16 +319,14 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	testing := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 
-	// The tester's claim fails — a budget ran out — and the issue is held. The claim keeps the task
-	// it was working, and the turn it is in goes on serving that task's entry.
+	// The tester's claim fails; the issue remains in testing.
 	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
 		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
-	assertIssuePhase(t, h, phase.Held)
+	assertIssuePhase(t, h, phase.Testing)
 
-	// The architect retries the hold: testing again, with the same work, so the start is of the
-	// entry the tester's row already names rather than one nothing would deliver.
-	applyEntryFact(t, h, engine, "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision})
+	// The restart sends the same entry, rather than raising one no task delivered.
+	applyEntryFact(t, h, engine, "restart", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester.token})
 	assertIssuePhase(t, h, phase.Testing)
 	_, retry := queuedStart(t, h, "LEGION-208", claim.RoleTester)
 	if retry.Entry != testing {

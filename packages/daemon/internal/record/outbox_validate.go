@@ -706,22 +706,16 @@ func designReview(decision DecisionKind) bool {
 	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
 }
 
-// validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's
-// failure: the hold a phase worker's failed claim puts its issue in and the worker-died that
-// names the death (workflow's claimFailed). Both arms of the switch above call it, because a
-// controller notice of either kind is a converted copy of the architect's (workflow's
-// noticeWithController), and a rule written in one arm alone would take the copy of a notice the
-// other refused.
+// validateNoticeFailure also accepts held notices queued before failed claims stopped holding tasks.
 //
-// A notice of either kind carrying no record is valid and stays valid: the escalation's held
-// notice and the re-admission's report a hold rather than a failure (workflow's retryOrEscalate,
-// HeldNotice), a failure the daemon recorded no cause for names none, and a record Published
-// never drops is a record no re-hold of these kinds can be refused for want of.
+// A worker-died carrying no record is valid and stays valid: a failure the daemon recorded no
+// cause for names none, and a record Published never drops is a record no re-hold can be refused
+// for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
 	}
-	if kind != "held" && kind != "worker-died" {
+	if kind != "worker-died" && kind != "held" {
 		return fmt.Errorf("a %s notice names a claim failure; only a held or a worker-died notice does", kind)
 	}
 	if failure.Cause == "" {
@@ -729,23 +723,14 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	}
 	return nil
 }
-
-// validateNoticeEscalation holds the architect's own words for an escalation to the one notice
-// that carries them: the held notice of that escalation, which names it in reason (workflow's
-// retryOrEscalate). Both arms of the switch above call it, as they call validateNoticeFailure
-// and for the same reason — the controller reads a converted copy of the architect's notice.
-//
-// The rule is positive rather than a list of the kinds that may not carry it: an escalation
-// that named no reason carries none, and every other notice carries none at all.
+// validateNoticeEscalation accepts the words in a queued legacy escalation.
 func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error {
-	if escalation == "" {
-		return nil
-	}
-	if kind != "held" || reason != string(HoldEscalated) {
-		return fmt.Errorf("a %s notice with reason %q carries the architect's words for an escalation; only a held notice of an escalation does", kind, reason)
+	if escalation != "" && (kind != "held" || reason != "escalated") {
+		return fmt.Errorf("a %s notice with reason %q carries escalation text; only a held escalation does", kind, reason)
 	}
 	return nil
 }
+
 
 // validateNoticeGiveUps holds a notice's count and named give-ups to the intake-gave-up notice,
 // which counts one give-up or more, names between one and min(Count, giveUpNoticeNames) of them,

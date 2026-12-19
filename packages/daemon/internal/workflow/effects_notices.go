@@ -99,11 +99,12 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
 // the project's controller: the two publishes retry apart, so a controller's role topic that keeps
 // failing never sends the architect the same notice again. Two notices are told this way, each one
-// the controller acts on: the architect's escalation of a hold, which hands the held issue to the
-// controller, and a claim write the store refused, which the controller files as a defect of the
-// daemon (retryOrEscalate, claimWriteRefused). The tree architect's own failed claim reaches both
-// too while its root is not done, since every notice of the tree that no child's own architect
-// takes reaches that architect, but in two rows that differ, which claimFailed writes itself.
+// the controller acts on: the stop of a task at a step whose role or model the deployment lost
+// (stopLostRole, keepLostStop), which only a change of the deployment or of the plan ends, and a
+// claim write the store refused, which the controller files as a defect of the daemon
+// (claimWriteRefused). The tree architect's own failed claim reaches both too while its root is
+// not done, since every notice of the tree that no child's own architect takes reaches that
+// architect, but in two rows that differ, which claimFailed writes itself.
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -111,13 +112,16 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
 }
 
-// HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
-// escalation, read on the task that stands where the one function puts issue (standingScopeOn,
-// over the plan read in tx on s): heldNoticeOf of that task. Admission tells a carried root's own
-// architect with it, since the hold's first notice was routed in the tree the root was handed over
-// from, where it reached an architect above the root unless the root's own architect held its
-// role then.
-func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
+// PromotedRootHoldNotice is the notice of the hold of issue, a root promoted held, read on the task
+// that stands where the one function puts issue (standingScopeOn, over the plan read in tx on s):
+// the phase that task stands at (TaskScope.standsAt), the role that works it there (heldStepRole,
+// read in tx on s: where its hold is its stop, the step the stop ended, read from the plan rows,
+// since a stopped task's step is no running step; and where no step stands there, the role of that
+// phase on the task's walk), and why it is held (its hold's reason). Admission tells a carried
+// root's own architect with it, since the hold's first notice was routed in the tree the root was
+// handed over from, where it reached an architect above the root unless the root's own architect
+// held its role then.
+func PromotedRootHoldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
 	stored, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return record.Notice{}, err
@@ -126,22 +130,12 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return record.Notice{}, err
 	}
-	return heldNoticeOf(ctx, s, tx, held)
-}
-
-// heldNoticeOf is the notice of the hold of s's task: the phase it stands at (TaskScope.standsAt),
-// the role that works it, and why it is held (its hold's reason). The role is the one the hold
-// keeps at that phase (heldStepRole, read in tx on store: the task's running step held there;
-// where its hold is its stop, the step the stop ended, read from the plan rows, since a stopped
-// task's step is no running step; and where no step stands there, the role of that phase on the
-// task's walk).
-func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (record.Notice, error) {
-	role, err := heldStepRole(ctx, store, tx, s)
+	role, err := heldStepRole(ctx, s, tx, held)
 	var reason record.HoldReason
-	if hold := s.hold(); hold != nil {
+	if hold := held.hold(); hold != nil {
 		reason = hold.Reason
 	}
-	return record.Notice{Kind: "held", Role: role, Phase: s.standsAt(), Reason: string(reason)}, err
+	return record.Notice{Kind: "held", Role: role, Phase: held.standsAt(), Reason: string(reason)}, err
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

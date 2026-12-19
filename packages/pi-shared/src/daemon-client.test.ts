@@ -632,7 +632,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
-    readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
@@ -816,12 +815,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
       "phase-backward.json",
-    ],
-    [
-      "phaseRetry",
-      "/legion/v1/phase/retry",
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      "phase-retry.json",
     ],
     [
       "signOff",
@@ -1288,10 +1281,10 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 // has no line for any of them, so this guards what both releases do with a code they do not know:
 // the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
 // and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
+// move and close_root go to the daemon once, with no retry around them.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1346,14 +1339,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       },
       sentence:
         "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. Read the run that stands before you move it back. This move changed nothing.",
-    },
-    {
-      code: "RETRY_STALE_GENERATION",
-      operation: "phaseRetry",
-      route: "/legion/v1/phase/retry",
-      body: { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      sentence:
-        "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing.",
     },
     {
       code: "CLOSE_STALE_GENERATION",

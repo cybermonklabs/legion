@@ -98,11 +98,11 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 // A closed tree's member that stands held with its task, which a release adopts (AdoptMember),
 // runs that task again where it stands: the adoption writes the member's next generation with no
 // hold and moves no task of the run it leaves (moveIntoTree), so the task held at that run, at its
-// reviewer's step for its owner's escalation, is released there (ReleaseHeldTasks), running at its
-// place with no hold reason, as the end of any hold leaves its task.
+// reviewer's step for its children, is released there (ReleaseHeldTasks), running at its place
+// with no hold reason, as the end of any hold leaves its task.
 //
 // The fault it catches is an adoption that ends the member's hold and leaves its task held (its
-// control: moveIntoTree without ReleaseHeldTasks, which leaves task a held for escalated).
+// control: moveIntoTree without ReleaseHeldTasks, which leaves task a held for its children).
 func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, generation = "LEGION-500", "LEGION-501", 3
@@ -113,13 +113,13 @@ func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	parent := closedRoot
 	adopted := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: closedRoot, Project: "LEGION", Title: "Closed tree's member", Parent: &parent, Phase: phase.Held,
-		Hold: &record.Hold{From: phase.Reviewing, Reason: record.HoldEscalated}, Generation: generation, Status: "in_progress", Rank: "X"}
+		Hold: &record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}, Generation: generation, Status: "in_progress", Rank: "X"}
 	seedIssue(t, pool, adopted)
 	seedTasks(t, pool, member, generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldEscalated)
+		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldForChildren)
 	})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)

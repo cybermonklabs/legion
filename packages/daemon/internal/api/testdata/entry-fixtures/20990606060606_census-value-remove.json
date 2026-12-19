@@ -9,7 +9,7 @@
   ],
   "routes": [
     {
-      "route": "POST /legion/v1/phase/retry",
+      "route": "POST /legion/v1/waves/release",
       "change": "remove"
     }
   ],
