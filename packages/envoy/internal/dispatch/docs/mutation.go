@@ -642,7 +642,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
+			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
