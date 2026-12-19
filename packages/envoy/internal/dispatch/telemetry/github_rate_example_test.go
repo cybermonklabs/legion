@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +16,8 @@ import (
 
 // githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
 // in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 7 (kinds.github_rate, which
-// version 8 leaves as it is), with intake plan v23: its subject, its Nats-Msg-Id, every envelope
-// field and every payload key. The one-record case publishes it as its message 14.
+// version 8 leaves as it is): its subject, its Nats-Msg-Id, every envelope field and every payload
+// key. The one-record case publishes it as its message 14.
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
 
 // githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
@@ -194,5 +195,52 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	delete(envelope, "dedupe_key")
 	if problems := shapeProblems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
 		t.Errorf("control: an envelope with dedupe_key renamed answers %q, want it named", problems)
+	}
+}
+
+// The one-record case publishes the example of the kind as it is: one of its stored publishes
+// carries the example's subject and its envelope, field for field, so the case cannot drift from a
+// new version of the example while the shape test still passes. Control: the example with its
+// event_id taken out matches no publish of the case.
+func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(githubRateExample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var example struct {
+		Subject  string         `json:"subject"`
+		Envelope map[string]any `json:"envelope"`
+	}
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := telemetrytest.LoadCase(githubRateCase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := func(envelope map[string]any) int {
+		n := 0
+		for _, publish := range loaded.Publishes {
+			if publish.Route != "stored" || publish.Subject != example.Subject {
+				continue
+			}
+			var body map[string]any
+			if err := json.Unmarshal(publish.Body, &body); err != nil {
+				t.Fatalf("%s: %v", publish.Path, err)
+			}
+			if reflect.DeepEqual(body, envelope) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := matches(example.Envelope); n != 1 {
+		t.Errorf("%d stored publishes of the case carry the example's subject %s and envelope, want 1", n, example.Subject)
+	}
+	altered := maps.Clone(example.Envelope)
+	delete(altered, "event_id")
+	if n := matches(altered); n != 0 {
+		t.Errorf("control: %d stored publishes match the example without its event_id, want none, so the check can fail", n)
 	}
 }

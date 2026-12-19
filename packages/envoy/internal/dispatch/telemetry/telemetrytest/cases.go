@@ -90,7 +90,7 @@ type Publish struct {
 //     Marker, contracts.GithubCIMarkerEnvelope naming that body's size and the reason, as the
 //     webhook route stores a delivery past the hub's max payload;
 //   - github-rate: a program's GitHub API use message of one scope, as INFRA-3663's intake plan
-//     (section W1-I) defines it and the CI lane's publish carries it (GithubRateMessage);
+//     (section W1-I) defines it and the CI lane's publish carries it (githubRateMessage);
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -165,7 +165,7 @@ func (p Publish) Messages() ([]Message, error) {
 		}
 		return []Message{{Subject: item.Topic, Data: data}}, nil
 	case "github-rate":
-		message, err := p.GithubRateMessage()
+		message, err := p.githubRateMessage()
 		if err != nil {
 			return nil, err
 		}

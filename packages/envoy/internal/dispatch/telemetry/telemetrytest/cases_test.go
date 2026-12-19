@@ -92,13 +92,13 @@ func TestAWorkflowJobPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 	}
 }
 
-// A github-rate publish is the message INFRA-3663's intake plan (section W1-I, at v17) defines: on
+// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on
 // the subject I1 gives each scope, the account made one subject token; source the payload's
 // program; source_event_id and dedupe_key the id I3 builds, with process_started_at in unix
 // nanoseconds; event_id and trace_id 32 lowercase hex; the summary worded as the lane's example of
 // the kind words it, with the calls and holds the payload counts, where a call refused locally
-// under a hold (status class refused, the plan's v23) is no call, as the example's 57 calls leave
-// its 3 refused out; and the payload compact. Each build mints a new event_id, which names no
+// under a hold (status class refused) is no call, as the example's 57 calls leave its 3 refused
+// out; and the payload compact. Each build mints a new event_id, which names no
 // copy: the id stays. Where the publish gives a subject, an id or a source, the message takes it
 // instead.
 func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
