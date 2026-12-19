@@ -104,11 +104,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	built.ParentStatusRule = parentStatusRule
 	// The issue's backlink count kept in the background: the process's count definition, built
 	// here so the API's issue read answers the stored counts of it (api.Deps.BacklinkCounts), and
-	// registered in prepareServer, before the process serves. The test hooks' sweep takes the daily
-	// sweep's lease through that sweep's own reservation (api.Deps.BacklinkSweepLeases).
+	// registered in prepareServer, before the process serves.
 	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
 	built.BacklinkCounts = backlinks
-	built.BacklinkSweepLeases = startup.leases.backlinkSweep
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)

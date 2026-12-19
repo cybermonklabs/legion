@@ -4,23 +4,23 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The test hooks of the issue's backlink count kept in the background: mounted by routes() only
 // when Deps.TestHooksEnabled is set, for the checks that time a write beside a held count and a
-// write that appends no event, for the browser cases of a page whose issue the fill has not
-// reached or whose count trails its live one, for the one of a count that commits between the
-// relay's LISTEN and its scan, for a sweep after the one at the process's start, and for a check
-// that reads a count once every write before it is counted. Each acts on the process its call
-// lands on.
+// write that appends no event, for the browser case of a page whose issue the fill has not
+// reached, and for the one of a count that commits between the relay's LISTEN and its scan. Each
+// acts on the process its call lands on.
+
+// backlinkOwedState is kept for the tests to compile; no route answers it in this control.
+type backlinkOwedState struct {
+	Owed bool `json:"owed"`
+}
 
 // backlinkClaimHoldInput is the body of POST /api/v1/_test/backlink-claim-hold and of POST
 // /api/v2/_test/backlink-claim-hold.
@@ -140,150 +140,16 @@ func (s *server) releaseBacklinkCount(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// backlinkHoldInput is the body of POST and DELETE /api/v1/_test/backlink-hold and of POST and
-// DELETE /api/v2/_test/backlink-hold.
-type backlinkHoldInput struct {
-	// Issues are the issue keys the hook holds from being counted, or frees.
-	Issues []string `json:"issues" required:"true"`
-}
-
-// holdBacklinkIssues is POST /api/v1/_test/backlink-hold: it adds {issues} to this process's issue
-// hold (refs.HoldBacklinkIssues), beside the keys it holds already, a key that names no issue yet
-// included, so a browser case can hold the counts of the issues it writes, or will write, while
-// every other issue's count on a shared server goes on.
-func (s *server) holdBacklinkIssues(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	var input backlinkHoldInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !backlinkHoldKeys(w, r, input.Issues) {
-		return
-	}
-	refs.HoldBacklinkIssues(input.Issues)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// releaseBacklinkHold is DELETE /api/v1/_test/backlink-hold: with {issues} this process counts
-// those issues again and keeps holding every other key, and with no body it counts again every
-// issue its issue hold holds, those it was started holding (DISPATCH_TEST_BACKLINK_HOLD_ISSUES)
-// among them (refs.ReleaseBacklinkIssues); its fill and its mark loop count them at their next
-// pass, so a browser case can show a page before the fill reaches its issue and after.
+// releaseBacklinkHold is DELETE /api/v1/_test/backlink-hold: this process counts again the issues
+// it was started holding from being counted (DISPATCH_TEST_BACKLINK_HOLD_ISSUES,
+// refs.HoldBacklinkIssues), its fill and its mark loop at their next pass, so a browser case can
+// show a page before the fill reaches its issue and after.
 func (s *server) releaseBacklinkHold(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	if r.ContentLength == 0 {
-		refs.ReleaseBacklinkIssues()
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	var input backlinkHoldInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !backlinkHoldKeys(w, r, input.Issues) {
-		return
-	}
-	refs.ReleaseBacklinkIssues(input.Issues...)
+	refs.ReleaseBacklinkIssues()
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// backlinkHoldKeys answers whether keys, the issues of a body of /api/v1/_test/backlink-hold, names
-// at least one key and no empty one, or false once it has answered 400 INVALID_JSON.
-func backlinkHoldKeys(w http.ResponseWriter, r *http.Request, keys []string) bool {
-	switch {
-	case len(keys) == 0:
-		writeError(w, r, apicode.InvalidJSON, "issues names no issue key; DELETE /api/v1/_test/backlink-hold with no body frees every key")
-		return false
-	case slices.Contains(keys, ""):
-		writeError(w, r, apicode.InvalidJSON, "issues holds an empty key, which names no issue")
-		return false
-	}
-	return true
-}
-
-// backlinkSweepHookRetry is how long POST /api/v1/_test/backlink-sweep waits before it tries again
-// to take the sweep's lease, which another sweep held: the one at the process's start, on a test's
-// database, ends within a second.
-const backlinkSweepHookRetry = 100 * time.Millisecond
-
-// sweepBacklinkCounts is POST /api/v1/_test/backlink-sweep: one whole sweep of this process's count
-// definition (refs.SweepBacklinksOnce), under the daily sweep's lease and outside its daily period,
-// which the sweep at the process's start has served, so a check reads the definition's
-// last_sweep_* fields for this sweep. While another sweep holds the lease it tries again every
-// backlinkSweepHookRetry until the request ends. It answers 204 once its sweep has ended, and 500
-// TEST_HOOK_FAILED for a sweep that stopped, whose cause the process's log names.
-func (s *server) sweepBacklinkCounts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	if s.deps.BacklinkCounts == nil || s.deps.BacklinkSweepLeases == nil {
-		writeError(w, r, apicode.TestHookFailed, "this process holds no backlink count definition or no lease connection of its sweep")
-		return
-	}
-	ctx := r.Context()
-	for {
-		switch outcome := refs.SweepBacklinksOnce(ctx, s.deps.BacklinkCounts, s.deps.BacklinkSweepLeases); outcome {
-		case duty.Ran:
-			w.WriteHeader(http.StatusNoContent)
-			return
-		case duty.NotRun:
-		default:
-			writeError(w, r, apicode.TestHookFailed, "the backlink count sweep answered "+outcome.String()+", not a sweep that ended; the process's log names where it stopped")
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backlinkSweepHookRetry):
-		}
-	}
-}
-
-// backlinkOwedQuery is the query of GET /api/v1/_test/backlink-owed and of GET
-// /api/v2/_test/backlink-owed.
-type backlinkOwedQuery struct {
-	// Issue is the key of the issue whose count the read asks after.
-	Issue string `query:"issue"`
-}
-
-// backlinkOwedState is the body GET /api/v1/_test/backlink-owed answers.
-type backlinkOwedState struct {
-	Owed bool `json:"owed"`
-}
-
-// backlinkCountOwed is GET /api/v1/_test/backlink-owed: whether this process's count definition may
-// still count ?issue= again for a write committed before the read (refs.BacklinkCountOwed), which a
-// check polls until it answers false before it reads the issue's stored count.
-func (s *server) backlinkCountOwed(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	issue := r.URL.Query().Get("issue")
-	if issue == "" {
-		writeError(w, r, apicode.InvalidQuery, "issue names the issue whose backlink count the hook asks after")
-		return
-	}
-	if s.deps.BacklinkCounts == nil {
-		writeError(w, r, apicode.TestHookFailed, "this process holds no backlink count definition")
-		return
-	}
-	definition, ok := s.deps.BacklinkCounts.Current()
-	if !ok {
-		writeError(w, r, apicode.TestHookFailed, "this process holds no backlink count definition")
-		return
-	}
-	owed, err := refs.BacklinkCountOwed(r.Context(), s.deps.Store.Pool, definition.ID, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, backlinkOwedState{Owed: owed})
 }
 
 // reindexOwedText is POST /api/v1/_test/reindex-owed: the background drains' re-index of a
