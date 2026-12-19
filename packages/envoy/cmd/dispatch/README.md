@@ -8033,6 +8033,8 @@ The line is encoded on its request's goroutine and written to stderr off the req
 Its queue holds at most 4,096 lines and 8 MiB; a line that would pass either bound is dropped, and the request goes on.
 One goroutine writes each queued line with one write, so a line never interleaves with another line of stderr.
 `envoy_dispatch_access_lines_total` on `/metrics` counts every line once, by its `outcome`: `written`, `dropped` (the queue was full or closed), `failed` (stderr's write failed) and `abandoned` (still queued, or in a write that had not returned, when the shutdown's bound ran out).
+Each of the four is served from the first scrape, at 0 until its first line, so the rise between two scrapes counts the first line dropped, failed or abandoned too.
+A member line of a read of several (`member_of`) is written and counted as a request's own line is.
 The shutdown closes the writer in its last step, before the final metrics lines: it takes no more lines, writes the queued ones within 5 s, counts the rest `abandoned` and goes on, whatever stderr does, and hands its WARN line naming that count to a goroutine of its own.
 The rest of stderr, `dispatch: shutting down` and the final metrics lines among it, is still written synchronously, so a stderr that has stopped taking lines blocks the shutdown there until Kubernetes ends the pod at its grace period, and the access lines still queued, at most 4,096, are lost.
 A kill (SIGKILL, or the out-of-memory killer) loses the queued lines too.

@@ -4,8 +4,8 @@ body: |-
   (`logging.NewCloudHandler`), so Cloud Logging stores it as a structured entry at INFO rather than
   at ERROR. A writer of its own puts the line on stderr off the request's path: a log pipe that
   blocks delays no request, and `envoy_dispatch_access_lines_total` counts each line written,
-  dropped, failed or abandoned at shutdown. Every reader of the line in this repository takes the
-  JSON form and the text form.
+  dropped, failed or abandoned at shutdown, each outcome served at 0 from the first scrape. Every
+  reader of the line in this repository takes the JSON form and the text form.
   `/metrics` gains the series a ten-times load needs: each SQL statement's time by the module and
   function that own it and the fingerprint of its text, horizon lag, transaction ids, WAL bytes and
   transaction-id age, committed events by type, outbox send time by destination and events
