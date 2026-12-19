@@ -1148,9 +1148,10 @@ func searchBM25AnyWord(text string) string {
 //
 // A score is the read's first order key, negated: pg_textsearch answers a BM25 score negated, so
 // that ascending order is best first, and the score here is the BM25 score itself, higher for a
-// better match: in the body list the score the read orders it by (searchBM25ReadSQL, the wide body
-// scan's own score or the text's), and in the title list the name's. A candidate of the body list
-// of a query of conditions alone, which holds the newest items that meet them, has none.
+// better match: in the body list the score the read orders it by (searchBM25ReadSQL and
+// searchBM25BodyScan say how each path scores it), and in the title list the name's. A candidate
+// of the body list of a query of conditions alone, which holds the newest items that meet them,
+// has none.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
