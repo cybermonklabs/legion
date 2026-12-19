@@ -205,7 +205,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	viewer := b.lazy(func(r Request) any { return r.Viewer })
 	_, atCut := asof.CutFrom(ctx)
 	sh := shapeOf(r, which)
-	st := template{counting: sh.counting, atCut: atCut}
+	st := template{counting: false, atCut: atCut}
 	asks := which == askHalf
 	if atCut && !asks {
 		return template{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
