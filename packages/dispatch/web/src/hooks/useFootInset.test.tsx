@@ -604,40 +604,63 @@ test("a scroll that brings a box of rows under a float gives it the end room onc
   }
 });
 
-// A column beside the page that the reader widens - the Review margin, by its handle - comes under
-// a float with no scroll, no window resize and no element that joins or leaves, and narrows the
-// page's column, which the last pass found under the float. happy-dom lays nothing out and runs no
-// `ResizeObserver`, so the row stands in a recording one and hands each observer that watches
-// main or the margin, the two boxes that change width, the change, as a browser would at each
-// frame of the drag.
-test("a column beside the page that widens under a float, with no scroll, resize or element that joins, takes the end room in one pass once the drag settles", async () => {
-  const height = window.innerHeight;
-  const observers: RecordingResizeObserver[] = [];
-  class RecordingResizeObserver {
-    readonly targets = new Set<Element>();
-    constructor(readonly callback: ResizeObserverCallback) {
-      observers.push(this);
-    }
-    observe(target: Element) {
-      this.targets.add(target);
-    }
-    unobserve(target: Element) {
-      this.targets.delete(target);
-    }
-    disconnect() {
-      this.targets.clear();
-    }
+/** The `ResizeObserver`s made while `recordObservers` stands in for the real one, each with the
+ *  elements it watches. happy-dom lays nothing out and runs no `ResizeObserver`, so a row that
+ *  needs one to report hands it the change itself (`reportResize`), as a browser would. */
+const observers: RecordingResizeObserver[] = [];
+class RecordingResizeObserver {
+  readonly targets = new Set<Element>();
+  constructor(readonly callback: ResizeObserverCallback) {
+    observers.push(this);
   }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+}
+
+/** Runs `run` with `RecordingResizeObserver` in place of the real `ResizeObserver`. */
+async function recordObservers(run: () => Promise<void>): Promise<void> {
   const real = globalThis.ResizeObserver;
+  observers.length = 0;
   globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
-  // The float lies over main, which the document scrolls; the margin stands right of it.
-  boxes = {
-    cards: { bottom: 300, left: 960, right: 1280, top: 0 },
-    main: { bottom: height, right: 960, top: 0 },
-    margin: { bottom: height, left: 960, right: 1280, top: 0 },
+  try {
+    await run();
+  } finally {
+    globalThis.ResizeObserver = real;
+  }
+}
+
+/** Hands each recording observer that watches one of `changed` an entry for each it watches. */
+function reportResize(...changed: Element[]): void {
+  for (const observer of observers) {
+    const entries = [...observer.targets]
+      .filter((target) => changed.includes(target))
+      .map((target) => ({ target }) as ResizeObserverEntry);
+    if (entries.length > 0) observer.callback(entries, observer as unknown as ResizeObserver);
+  }
+}
+
+/** The Review margin beside main, with its left edge at `edge`, main ending there. */
+function marginAt(edge: number): typeof boxes {
+  const height = window.innerHeight;
+  return {
+    cards: { bottom: 300, left: edge, right: 1280, top: 0 },
+    main: { bottom: height, right: edge, top: 0 },
+    margin: { bottom: height, left: edge, right: 1280, top: 0 },
   };
-  under = "main";
-  const view = render(
+}
+
+/** main, which the document scrolls, and the Review margin beside it, stuck at the screen's
+ *  height, with short content, under the float. */
+function PageWithMargin() {
+  const height = window.innerHeight;
+  return (
     <>
       <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }} />
       <aside
@@ -650,39 +673,124 @@ test("a column beside the page that widens under a float, with no scroll, resize
       <Float />
     </>
   );
-  const main = screen.getByTestId("main");
-  const margin = screen.getByTestId("margin");
-  try {
-    await nextFrame();
-    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
-    expect(margin).not.toHaveAttribute(MARK_ATTRIBUTE);
-    const asked = points;
-    // Three frames of the drag: the margin widens over the float, and main narrows.
-    under = "margin";
-    for (const edge of [800, 700, 576]) {
-      boxes = {
-        cards: { bottom: 300, left: edge, right: 1280, top: 0 },
-        main: { bottom: height, right: edge, top: 0 },
-        margin: { bottom: height, left: edge, right: 1280, top: 0 },
-      };
-      for (const observer of observers) {
-        const entries = [...observer.targets]
-          .filter((target) => target === main || target === margin)
-          .map((target) => ({ target }) as ResizeObserverEntry);
-        if (entries.length > 0) observer.callback(entries, observer as unknown as ResizeObserver);
-      }
+}
+
+// A column beside the page that the reader widens - the Review margin, by its handle - comes under
+// a float with no scroll, no window resize and no element that joins or leaves, and narrows the
+// page's column, which the last pass found under the float. The row hands each observer that
+// watches main or the margin, the two boxes that change width, the change, as a browser would at
+// each frame of the drag.
+test("a column beside the page that widens under a float, with no scroll, resize or element that joins, takes the end room in one pass once the drag settles", async () => {
+  await recordObservers(async () => {
+    // The float lies over main; the margin stands right of it.
+    boxes = marginAt(960);
+    under = "main";
+    const view = render(<PageWithMargin />);
+    const main = screen.getByTestId("main");
+    const margin = screen.getByTestId("margin");
+    try {
       await nextFrame();
-      expect(points).toBe(asked);
+      expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+      expect(margin).not.toHaveAttribute(MARK_ATTRIBUTE);
+      const asked = points;
+      // Three frames of the drag: the margin widens over the float, and main narrows.
+      under = "margin";
+      for (const edge of [800, 700, 576]) {
+        boxes = marginAt(edge);
+        reportResize(main, margin);
+        await nextFrame();
+        expect(points).toBe(asked);
+      }
+      await afterTheScrollSettles();
+      // One pass: the float's nine points.
+      expect(points).toBe(asked + 9);
+      expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
+      expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+    } finally {
+      view.unmount();
     }
-    await afterTheScrollSettles();
-    // One pass: the float's nine points.
-    expect(points).toBe(asked + 9);
-    expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
-    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
-  } finally {
-    view.unmount();
-    globalThis.ResizeObserver = real;
-  }
+  });
+});
+
+// A box that the last pass no longer found, and walked through no more, is watched no more: once
+// the margin under the float takes the room, main, which narrows again as the reader drags on,
+// asks for no pass.
+test("a box the last pass no longer read asks for no pass when it changes width", async () => {
+  await recordObservers(async () => {
+    boxes = marginAt(960);
+    under = "main";
+    const view = render(<PageWithMargin />);
+    const main = screen.getByTestId("main");
+    const margin = screen.getByTestId("margin");
+    try {
+      await nextFrame();
+      expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+      // A pass that finds the margin, and no longer main, under the float.
+      under = "margin";
+      footPassNow();
+      expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
+      const asked = points;
+      boxes = marginAt(700);
+      reportResize(main);
+      await afterTheScrollSettles();
+      expect(points).toBe(asked);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+// A window resize asks for its own pass, which reads the width of every box it watches before it
+// writes: the change of width the browser then reports for main is one that pass already read, so
+// it asks for no second pass.
+test("a window resize that changes the width of a box the last pass read runs one pass, not a second once the change settles", async () => {
+  await recordObservers(async () => {
+    boxes = marginAt(960);
+    under = "main";
+    const view = render(<PageWithMargin />);
+    const main = screen.getByTestId("main");
+    try {
+      await nextFrame();
+      expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+      const asked = points;
+      boxes = marginAt(800);
+      window.dispatchEvent(new Event("resize"));
+      await nextFrame();
+      expect(points).toBe(asked + 9);
+      // The browser's report of main's new width, after the frame that ran the pass.
+      reportResize(main);
+      await afterTheScrollSettles();
+      expect(points).toBe(asked + 9);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+// The status corner is there with no height while it shows nothing, and its width follows the
+// page's region, which changes at each frame of a drag of the margin's handle: a resize of a float
+// that leaves it with no height, as it had, changes nothing a pass reads, and asks for no pass.
+test("a float with no height that its observer reports resized asks for no pass", async () => {
+  await recordObservers(async () => {
+    boxes = marginAt(960);
+    under = "main";
+    const view = render(
+      <>
+        <PageWithMargin />
+        <Float testid="empty-float" />
+      </>
+    );
+    try {
+      await nextFrame();
+      const asked = points;
+      reportResize(screen.getByTestId("empty-float"));
+      await nextFrame();
+      await afterTheScrollSettles();
+      expect(points).toBe(asked);
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 test("the scroll of a box that reaches no float hit-tests nothing, even once it settles", async () => {

@@ -379,7 +379,10 @@ import { type RefObject, useLayoutEffect } from "react";
  *   resize listener, and each page element that has a box and is neither fixed nor sticky to the
  *   top also keeps a capture scroll listener and the same observer over its parent (`followMoves`).
  *   Each of them measures its element and publishes again, and with no float shown that `publish`
- *   asks for no pass.
+ *   asks for no pass. A float's own observer publishes only where the float's box changed as the
+ *   hook holds it - its height, its floor or its edges: a resize that leaves a float with no
+ *   height, as it had, changes nothing a pass reads, and the status corner, there with no height
+ *   while it shows nothing, resizes at each frame of a drag of the margin's handle.
  *
  * `--foot-clearance` is registered as not inherited (`styles.css`), so a scroller inside a marked
  * one, while it holds no room of its own, reads 0, never the room of the scroller around it. The
@@ -424,10 +427,10 @@ interface PlacedFloat {
   readonly element: Element;
   readonly left: number;
   readonly right: number;
+  readonly room: boolean;
 }
 
 /** How a marked scroller takes its end room (`FOOT_LAYERS` says which way and why), and `room`,
-  readonly room: boolean;
  *  the end room the hook gave it last, in pixels. `own` is its own bottom padding, for the
  *  `padding` way, and `room` there is the padding added above it. */
 type Mark =
@@ -986,10 +989,10 @@ function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   askedChecks.clear();
   const blockScrolls = new Map<HTMLElement, boolean>();
   for (const float of placedFloats) {
+    if (!float.room) continue;
     const { band, element, left, right } = float;
     const points: FloatPoint[] = [];
     for (const offset of [band.hi - 2, (band.hi + band.lo) / 2, band.lo + 2]) {
-    if (!float.room) continue;
       for (const x of [left + 8, (left + right) / 2, right - 8]) {
         points.push(floatPoint(document.elementsFromPoint(x, screen - offset), element));
       }
@@ -1488,7 +1491,10 @@ export function useFootInset(
   useLayoutEffect(() => {
     const element = ref.current;
     if (!active || element === null) return;
-    const sizes = new ResizeObserver(() => measure());
+    // A float's observer publishes only where its box changed as the hook holds it (`onResize`):
+    // the shell's status corner is there with no height while it shows nothing, and its width
+    // follows the page's region, which changes at each frame of a drag of the margin's handle.
+    const sizes = new ResizeObserver(() => onResize());
     let frame = 0;
     const measureNextFrame = () => {
       if (frame !== 0) return;
@@ -1552,6 +1558,12 @@ export function useFootInset(
       publish();
     };
     const measure = layer === "page" ? measurePage : measureLayerFloat;
+    const onResize =
+      layer === "page"
+        ? measurePage
+        : () => {
+            if (measureFloat(floats, element)) publish();
+          };
     sizes.observe(element);
     window.addEventListener("resize", measure);
     if (topProperty !== undefined) {
