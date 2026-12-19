@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A session on a machine where a person once ran `agent-secrets login`, and that configures no
+  sign-in client (`AGENT_SECRETS_SIGNIN_CLIENT_ID` and `AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE`)
+  or another client than the person signed in with, no longer fails every broker trade with
+  "Error (message withheld)" (dispatch://INFRA-9250). Where that sign-in holds no live enrollment
+  (none in its record, or one that `GET /v1/enrollments/self`, signed with the sign-in's box key,
+  answers not live), the session passes the sign-in over and trades the machine's own identity, as
+  `agent-secrets` has since cybermonklabs/legion#5063. A sign-in that is live, or that this machine
+  can renew, is used as before, and a check the broker answers otherwise stops the trade, naming
+  the check.
+time: 2026-12-17T21:01:32Z
+custom:
+  Issue: INFRA-9250
