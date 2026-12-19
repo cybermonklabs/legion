@@ -1292,6 +1292,15 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
 		return nil
 	}
+	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
+	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
+	// asked below the three above and below the question of whether there is a task at all,
+	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
+	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
+	// every send of a claim holding nothing would otherwise pay for it.
+	if m.staleRefusesClaim(ctx) {
+		return nil
+	}
 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
 	// whether the daemon holds its task for its pod (Deps.DeliveryWaits), whether its process
 	// reviews a recorded head (reviewHeadHolds), and whether its phase task adopts the working copy
@@ -1312,15 +1321,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// takeBackInterrupted), and ends with it: where the machine retires it
 	// (retirePendingWithCompletion) and where this send gets past the wait.
 	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, plan.ReviewWorker(m.claim.Role, commits), PendingTaskHold) != nil {
-		return nil
-	}
-	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
