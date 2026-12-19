@@ -974,11 +974,8 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The access-case ledger (access_cases_test.go), which reads the 13 access cases of row security
-# against testdata/access_cases.tsv, and the two tests that hold its count reading and its
-# observation marks to what they claim. They run in api_access_cases_test, a part with no slow
-# tag, so a pull request's CI runs them wherever a change reaches this package: api_test skips
-# them, and a group part whose group holds one leaves it out of its -test.run.
+# Keep the ledger and its two reader checks together so a run cannot show that the helpers pass
+# without also reading the committed access cases from Postgres.
 ACCESS_CASES = [
     "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
     "TestTheAccessCasesReadAsTheLedgerSays",
@@ -1042,11 +1039,9 @@ go_test(
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the tests that need no database, the dispatch command's test,
-    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
-    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # Tests with dedicated parts below stay out of these shards. The test main assigns all other
+    # tests to shards, and api_test_shards_test holds each test to exactly one shard.
+    # APPEND_COST says why it is here.
     args = [
         "-test.skip",
         anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + CORPUS_MEASUREMENTS + APPEND_COST),
@@ -1340,9 +1335,7 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The access-case ledger (ACCESS_CASES) alone, on the package's Postgres service and with no slow
-# tag, so a pull request's CI runs it wherever a change reaches this package: it is the
-# instrument each row-security policy slice is held to.
+# The ledger checks row-security changes, so this part stays in pull-request CI without a slow tag.
 # keep
 go_test_part(
     name = "api_access_cases_test",
@@ -1353,6 +1346,7 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
