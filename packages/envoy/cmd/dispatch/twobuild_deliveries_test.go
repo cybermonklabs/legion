@@ -390,7 +390,10 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
 		}
 	}
-	time.Sleep(3 * intentSweep)
+	testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
+		"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
+		"show only as one more send at the listener, which nothing later in the row waits for. Its sweep "+
+		"passes once each intentSweep, so a send it would make lands inside three passes.")
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the %s sent %d delivery of this build's writes under its keyed repeats and its sweep: %+v",
 			builds.previousName(), len(sends), sends)
@@ -433,7 +436,10 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		return sends, stored >= len(owed)
 	})
 	// A second pass of the relay, and of this build's own sweep, store nothing more.
-	time.Sleep(3 * intentSweep)
+	testwait.Span(t, 3*intentSweep, "No test state can show that this build stores no second copy: its "+
+		"relay and its sweep run in its own process, outside synctest, and a second store would show only "+
+		"at the listener. The span is three of the maintenance loop's passes (intentSweep), which give the "+
+		"relay and the sweep a second pass each.")
 	for id, what := range owed {
 		if stored := listener.storedOf(id); len(stored) != 1 {
 			t.Errorf("%s (%s) was stored %d times, want once: %+v", what, id, len(stored), listener.sendsOf(id))
@@ -520,7 +526,10 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 			t.Errorf("%s (%s) was sent %d times, want once: %+v", what, id, len(sends), sends)
 		}
 	}
-	time.Sleep(5 * time.Second)
+	testwait.Span(t, 5*time.Second, "No test state can show that this build sends no delivery twice: its "+
+		"relay runs in its own process, outside synctest, and a second send would show only at the "+
+		"listener. The span is the five seconds this row held for a second send before testsleep, more "+
+		"than two of the maintenance loop's passes (intentSweep).")
 	if sends := listener.sends(); len(sends) != len(owed) {
 		t.Errorf("the listener took %d sends in all, want %d (one per delivery): %+v", len(sends), len(owed), sends)
 	}

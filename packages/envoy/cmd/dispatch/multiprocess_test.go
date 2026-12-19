@@ -8102,23 +8102,20 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		// out before it settles: the answer is `pending` where that window outlasts the wait, and
 		// the row reads queued, naming its envelope, once the relay has settled it.
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
-		deadline := time.Now().Add(15 * time.Second)
-		var state, envelope string
-		for {
+		type attemptRead struct{ state, envelope string }
+		read := testwait.Until(t, "attempt 1 of "+gone.what+" to leave pending", func() (attemptRead, bool) {
+			var got attemptRead
 			if err := pair.database.Pool.QueryRow(context.Background(), `
 				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
-			`, message.ID).Scan(&state, &envelope); err != nil {
+			`, message.ID).Scan(&got.state, &got.envelope); err != nil {
 				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
 			}
-			if state != "pending" || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if state != "queued" || envelope == "" {
+			return got, got.state != "pending"
+		})
+		if took := time.Since(started); read.state != "queued" || read.envelope == "" || took > 15*time.Second {
 			t.Fatalf("%s reads attempt 1 %s naming the envelope %q %v after the send was made, want it queued "+
-				"naming its envelope: the relay waits the %v take-over window out and settles it queued",
-				gone.what, state, envelope, time.Since(started), quickTakeoverWindow)
+				"naming its envelope within 15s: the relay waits the %v take-over window out and settles it queued",
+				gone.what, read.state, read.envelope, took, quickTakeoverWindow)
 		}
 		if states := gone.attempts(t, pair.database); !slices.Equal(states, []string{"1:queued"}) {
 			t.Fatalf("%s reads %v, want attempt 1 alone, queued", gone.what, states)
