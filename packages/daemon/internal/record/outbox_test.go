@@ -1227,6 +1227,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		"a claim release naming an issue":                "issue",
 		"a pending-basis seed with an unknown field":     "approver",
 		"a re-parent seed with an unknown field":         "told",
+		"a task copy's removal with an unknown field":    "dir",
 	}
 	for _, tc := range []struct {
 		name   string
