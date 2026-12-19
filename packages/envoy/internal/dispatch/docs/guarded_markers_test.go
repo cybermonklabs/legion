@@ -3,10 +3,12 @@ package docs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,6 +89,14 @@ func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {
 func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *PgVersioned, string, guardedHistory) {
 	t.Helper()
 	db := storetest.Open(t)
+	p, room, f := storeGuardedHistoryIn(t, db, invalid, complete)
+	return db, p, room, f
+}
+
+// storeGuardedHistoryIn stores in db a new document whose history holds a pending guarded range:
+// f's base, then its update U with U's markers, then, when complete, its predecessor P.
+func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool) (*PgVersioned, string, guardedHistory) {
+	t.Helper()
 	room := createDocument(t, db, "Earlier.")
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
@@ -97,7 +107,7 @@ func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *P
 	if complete {
 		appendUpdates(t, p, room, f.predecessor)
 	}
-	return db, p, room, f
+	return p, room, f
 }
 
 func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
@@ -412,20 +422,40 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	}
 }
 
-// readCatchUp reads the rows' guarded markers only when its first statement reports a guarded
-// range. For a document with no range, with one, and after one landed or was refused, it returns
-// from every cursor what guardedCatchUpStatement alone returns, so the probe never drops a row's
-// markers.
+// readCatchUp reads the rows' guarded markers only when its first statement, catchUpStatement,
+// reports a guarded range of the room, or when an earlier read found one, and the two statements
+// read the same bounds and rows, the guarded one with each row's markers. For each history, from
+// cursor 0, from each stored version, from each guarded range's version and from one past the
+// head: readCatchUp returns what guardedCatchUpStatement alone returns, first through the probe
+// and then through the record of rooms found holding a range; catchUpStatement reads the same
+// bounds and rows; the fifth column of catchUpStatement and the sixth of guardedCatchUpStatement
+// each say whether this room holds a guarded range; and the rows' markers name each of the room's
+// own ranges that names a stored row past the cursor, once, and no other range (no history here
+// holds a range under a prune's checkpoint). Each history's database also holds a neighbour
+// document with a pending guarded range at a version the room's history has too, so a statement
+// that read another document's ranges would report a range of a room that holds none, or put the
+// neighbour's markers on the room's row of that version.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow) {
+	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+		var holds bool
+		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return low, high, rows
+		return low, high, rows, holds
+	}
+	// same reports whether two reads gave the same bounds and the same rows, version for version
+	// and byte for byte, and, with markers, the same markers.
+	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
+		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
+		for i := 0; equal && i < len(rows); i++ {
+			equal = rows[i].version == want[i].version && bytes.Equal(rows[i].update, want[i].update) &&
+				(!markers || bytes.Equal(rows[i].markers, want[i].markers))
+		}
+		return equal
 	}
 	describe := func(rows []storedRow) string {
 		var b strings.Builder
@@ -434,36 +464,101 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}
 		return b.String()
 	}
+	byRange := func(a, b [3]int64) int { return slices.Compare(a[:], b[:]) }
+	// markersOf is every [client, clock, length] triple the markers of rows name, in order.
+	markersOf := func(t *testing.T, rows []storedRow) [][3]int64 {
+		t.Helper()
+		var triples [][3]int64
+		for _, row := range rows {
+			var named [][3]int64
+			if row.markers != nil {
+				if err := json.Unmarshal(row.markers, &named); err != nil {
+					t.Fatalf("decode the markers of version %d: %v", row.version, err)
+				}
+			}
+			triples = append(triples, named...)
+		}
+		slices.SortFunc(triples, byRange)
+		return triples
+	}
+	type guardedRange struct {
+		version int64
+		triple  [3]int64
+	}
+	// rangesOf is every guarded range of room: the version that stored it, and its
+	// [client, clock, length].
+	rangesOf := func(t *testing.T, db *store.Store, room string) []guardedRange {
+		t.Helper()
+		result, err := db.Pool.Query(ctx, `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1`, room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ranges, err := pgx.CollectRows(result, func(row pgx.CollectableRow) (guardedRange, error) {
+			var r guardedRange
+			err := row.Scan(&r.version, &r.triple[0], &r.triple[1], &r.triple[2])
+			return r, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ranges
+	}
+	// namedPast is the [client, clock, length] of each of ranges that names a row of stored past
+	// through, in order: a range names the smallest stored row at or above its version.
+	namedPast := func(ranges []guardedRange, stored []updateRow, through int64) [][3]int64 {
+		var triples [][3]int64
+		for _, r := range ranges {
+			for _, row := range stored {
+				if row.version >= r.version {
+					if row.version > through {
+						triples = append(triples, r.triple)
+					}
+					break
+				}
+			}
+		}
+		slices.SortFunc(triples, byRange)
+		return triples
+	}
+	ordinary := func(t *testing.T) (*store.Store, *PgVersioned, string) {
+		t.Helper()
+		db := storetest.Open(t)
+		room := createDocument(t, db, "Earlier.")
+		p := NewPgVersioned(db)
+		f := makeGuardedHistory(t, false)
+		appendUpdates(t, p, room, f.base, f.predecessor, f.update)
+		if guardedMarkerCount(t, db, room) != 0 {
+			t.Fatal("ordinary appends stored a guarded marker")
+		}
+		return db, p, room
+	}
+	pending := func(t *testing.T) (*store.Store, *PgVersioned, string) {
+		t.Helper()
+		db, p, room, _ := storeGuardedHistory(t, false, true)
+		if guardedMarkerCount(t, db, room) == 0 {
+			t.Fatal("the guarded append stored no marker")
+		}
+		return db, p, room
+	}
 	cases := []struct {
 		name  string
 		build func(t *testing.T) (*store.Store, *PgVersioned, string)
 	}{
-		{"no guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+		{"no stored row", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db := storetest.Open(t)
-			room := createDocument(t, db, "Earlier.")
-			p := NewPgVersioned(db)
-			f := makeGuardedHistory(t, false)
-			appendUpdates(t, p, room, f.base)
-			appendUpdates(t, p, room, f.predecessor)
-			appendUpdates(t, p, room, f.update)
-			if guardedMarkerCount(t, db, room) != 0 {
-				t.Fatal("ordinary appends stored a guarded marker")
-			}
+			return db, NewPgVersioned(db), createDocument(t, db, "Earlier.")
+		}},
+		{"no guarded range", ordinary},
+		{"a prune's checkpoint standing", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room := ordinary(t)
+			strandPruneCheckpoint(t, db, room, 2)
 			return db, p, room
 		}},
-		{"a guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			if guardedMarkerCount(t, db, room) == 0 {
-				t.Fatal("the guarded append stored no marker")
-			}
-			// A read with no row's markers would make the comparison below prove nothing.
-			marked := false
-			_, _, rows := guardedRead(t, p, room, 0)
-			for _, row := range rows {
-				marked = marked || row.markers != nil
-			}
-			if !marked {
-				t.Fatalf("the guarded statement read no row's markers: %s", describe(rows))
+		{"a pending guarded range", pending},
+		{"a pending guarded range compacted", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room := pending(t)
+			if compactAged(t, p, db, room).outcome != compactCompacted {
+				t.Fatal("the compaction folded nothing")
 			}
 			return db, p, room
 		}},
@@ -482,97 +577,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}},
 		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, f := storeGuardedHistory(t, true, true)
-			won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
-			if err != nil || len(won) != 1 {
-				t.Fatalf("refusal = %v, %v", won, err)
-			}
-			return db, p, room
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			db, p, room := c.build(t)
-			throughs := []int64{0}
-			for _, row := range storedRows(t, db, room) {
-				throughs = append(throughs, row.version)
-			}
-			for _, through := range throughs {
-				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
-				if err != nil {
-					t.Fatal(err)
-				}
-				wantLow, wantHigh, want := guardedRead(t, p, room, through)
-				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
-				for i := 0; equal && i < len(rows); i++ {
-					equal = rows[i].version == want[i].version && bytes.Equal(rows[i].update, want[i].update) &&
-						bytes.Equal(rows[i].markers, want[i].markers)
-				}
-				if !equal {
-					t.Fatalf("%s, through %d: the gated read gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
-						c.name, through, low, high, describe(rows), wantLow, wantHigh, describe(want))
-				}
-			}
-		})
-	}
-}
-
-// The catch-up's read is written twice: in catchUpStatement, and in guardedCatchUpStatement,
-// which joins the markers. For each history, read from every cursor and from past the head, the
-// two give the same bounds and the same rows, version for version and byte for byte, and
-// catchUpStatement's fifth column says whether the room holds a guarded range. A change to one of
-// the two that the other does not take fails here, whichever reader readCatchUp would pick for
-// the history.
-func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	ordinary := func(t *testing.T) (*store.Store, *PgVersioned, string) {
-		t.Helper()
-		db := storetest.Open(t)
-		room := createDocument(t, db, "Earlier.")
-		p := NewPgVersioned(db)
-		f := makeGuardedHistory(t, false)
-		appendUpdates(t, p, room, f.base)
-		appendUpdates(t, p, room, f.predecessor)
-		appendUpdates(t, p, room, f.update)
-		return db, p, room
-	}
-	cases := []struct {
-		name  string
-		build func(t *testing.T) (*store.Store, *PgVersioned, string)
-	}{
-		{"no stored row", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db := storetest.Open(t)
-			return db, NewPgVersioned(db), createDocument(t, db, "Earlier.")
-		}},
-		{"no guarded range", ordinary},
-		{"a prune's checkpoint standing", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room := ordinary(t)
-			strandPruneCheckpoint(t, db, room, 2)
-			return db, p, room
-		}},
-		{"a pending guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			return db, p, room
-		}},
-		{"a pending guarded range compacted", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			if compactAged(t, p, db, room).outcome != compactCompacted {
-				t.Fatal("the compaction folded nothing")
-			}
-			return db, p, room
-		}},
-		{"a landed range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			s := newTestServiceOn(t, db)
-			s.settle = time.Hour
-			if err := s.warmLiveDocument(ctx, room); err != nil {
-				t.Fatal(err)
-			}
-			waitForLandedAppends(t, s, room)
-			return db, p, room
-		}},
-		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, f := storeGuardedHistory(t, true, true)
 			if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
 				t.Fatalf("refusal = %v, %v", won, err)
 			}
@@ -582,46 +586,122 @@ func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			db, p, room := c.build(t)
+			_, neighbour, _ := storeGuardedHistoryIn(t, db, false, false)
+			if guardedMarkerCount(t, db, neighbour) == 0 {
+				t.Fatal("the neighbour document holds no guarded marker")
+			}
+			ranges := rangesOf(t, db, room)
 			stored := storedRows(t, db, room)
 			throughs := []int64{0}
 			for _, row := range stored {
 				throughs = append(throughs, row.version)
 			}
+			// A range's own version, which a compaction can leave below the row that holds it, is a
+			// cursor at which that row is past the cursor while the range's version is not.
+			for _, r := range ranges {
+				throughs = append(throughs, r.version)
+			}
 			if len(stored) > 0 {
 				throughs = append(throughs, stored[len(stored)-1].version+1)
 			}
-			holds := guardedMarkerCount(t, db, room) > 0
+			slices.Sort(throughs)
+			throughs = slices.Compact(throughs)
 			for _, through := range throughs {
+				wantLow, wantHigh, want, guardedHolds := guardedRead(t, p, room, through)
+				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !same(low, high, rows, wantLow, wantHigh, want, true) {
+					t.Errorf("through %d: readCatchUp gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
+						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
+				}
 				var guarded bool
-				low, high, rows, err := queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantLow, wantHigh, want, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
-				if err != nil {
-					t.Fatal(err)
+				if !same(low, high, rows, wantLow, wantHigh, want, false) {
+					t.Errorf("through %d: the catch-up statement gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
+						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
-				if guarded != holds {
-					t.Fatalf("through %d: the catch-up statement says the room holds a guarded range: %t; the room holds %d", through, guarded, guardedMarkerCount(t, db, room))
+				if holds := len(ranges) > 0; guarded != holds || guardedHolds != holds {
+					t.Errorf("through %d: the catch-up statement says the room holds a guarded range: %t, the guarded statement %t; the room holds %d",
+						through, guarded, guardedHolds, len(ranges))
 				}
-				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
-				for i := 0; equal && i < len(rows); i++ {
-					equal = rows[i].version == want[i].version && bytes.Equal(rows[i].update, want[i].update)
-				}
-				if !equal {
-					versions := func(rows []storedRow) []int64 {
-						out := make([]int64, len(rows))
-						for i, row := range rows {
-							out[i] = row.version
-						}
-						return out
-					}
-					t.Fatalf("through %d: the catch-up statement read low %d, high %d, versions %v; the guarded statement read low %d, high %d, versions %v",
-						through, low, high, versions(rows), wantLow, wantHigh, versions(want))
+				if named, past := markersOf(t, want), namedPast(ranges, stored, through); !slices.Equal(named, past) {
+					t.Errorf("through %d: the rows' markers name %v; the room's own guarded ranges that name a row past it are %v", through, named, past)
 				}
 			}
 		})
 	}
+}
+
+// statementRecorder is a store.Queryer that names each catch-up statement sent through it.
+type statementRecorder struct {
+	store.Queryer
+	sent []string
+}
+
+func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	name := "another statement"
+	switch sql {
+	case catchUpStatement:
+		name = "catchUpStatement"
+	case guardedCatchUpStatement:
+		name = "guardedCatchUpStatement"
+	}
+	r.sent = append(r.sent, name)
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+// A catch-up of a room that holds a guarded range reads it in one statement once a read found the
+// range, as a catch-up of any other room does, and the room goes back to the ordinary statement
+// once a read finds it holds none. The first read of such a room runs catchUpStatement, which
+// reports the range, then guardedCatchUpStatement; every read after it runs
+// guardedCatchUpStatement alone, until one finds no range of the room left.
+func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, p, room, f := storeGuardedHistory(t, true, true)
+	if guardedMarkerCount(t, db, room) == 0 {
+		t.Fatal("the guarded append stored no marker")
+	}
+	read := func(step string, want ...string) {
+		t.Helper()
+		recorder := &statementRecorder{Queryer: p.pool()}
+		low, high, rows, err := readCatchUp(ctx, recorder, room, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(recorder.sent, want) {
+			t.Errorf("%s: readCatchUp sent %v, want %v", step, recorder.sent, want)
+		}
+		var holds bool
+		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, func(row *storedRow) any { return &row.markers }, &holds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal := low == wantLow && high == wantHigh && len(rows) == len(wantRows)
+		for i := 0; equal && i < len(rows); i++ {
+			equal = rows[i].version == wantRows[i].version && bytes.Equal(rows[i].update, wantRows[i].update) &&
+				bytes.Equal(rows[i].markers, wantRows[i].markers)
+		}
+		if !equal {
+			t.Errorf("%s: readCatchUp gave low %d, high %d and %d rows; the guarded statement gave low %d, high %d and %d rows",
+				step, low, high, len(rows), wantLow, wantHigh, len(wantRows))
+		}
+	}
+	read("the first read of a room holding a guarded range", "catchUpStatement", "guardedCatchUpStatement")
+	read("a later read of that room", "guardedCatchUpStatement")
+	if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
+		t.Fatalf("refusal = %v, %v", won, err)
+	}
+	if guardedMarkerCount(t, db, room) != 0 {
+		t.Fatal("the refusal left a guarded marker")
+	}
+	read("the first read after the room's last range went", "guardedCatchUpStatement")
+	read("a read of a room that holds no guarded range", "catchUpStatement")
 }
 
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {

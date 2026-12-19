@@ -40,8 +40,8 @@ const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 // copy of the event log, in the order it writes them, then the typed histories that the fills
 // write after it (fillAsOfCorpusHistories), in the order of the fills.
 var asOfCorpusDerived = []string{
-	"projects", "issues", "artifacts", "artifact_versions", "document_search", "events", "issue_sessions",
-	"asks", "comments", "messages",
+	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
+	"issue_sessions", "asks", "comments", "messages",
 	"issues_history", "issue_links_history", "issue_external_links_history", "issue_components_history",
 	"projects_history", "asks_history", "ask_followers_history", "comments_history", "messages_history",
 	"comment_deliveries_history", "message_deliveries_history", "artifacts_history",
