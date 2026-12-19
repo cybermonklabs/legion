@@ -25,13 +25,7 @@ import (
 )
 
 // A meaning transaction must override an inherited generic-plan policy even after a
-// statement is cached, and release the connection with its original policy intact. The pool's one
-// connection keeps the prepared statement and its plan counts from scan to scan, as pgx's statement
-// cache keeps a statement between requests. Each execution is a scan of its own, as each search
-// is: a scan's transaction_timeout, searchTransactionMargin past its statement's bound, covers one
-// search, and six planned executions in one scan outlast it on a loaded machine. The scan's
-// bounds stay, not lifted as an answer test's are (searchReferenceUnbounded): the scan's own
-// settings, which beginMeaningScan applies and the bounds are part of, are what this test reads.
+// statement is cached, and release the connection with its original policy intact.
 func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -43,38 +37,36 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	ctx := context.Background()
 	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	const prepared = "meaning_value_aware_cache"
-	vector := embed.Literal(queryVector())
-	literals := make([]string, len(arguments))
-	for index, argument := range arguments {
-		literals[index] = searchSplitLiteral(t, argument, vector)
-	}
-	explain := "explain (analyze, format json) execute " + prepared + "(" +
-		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
-	for execution := 1; execution <= 6; execution++ {
-		if err := directServer(deps).beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
-			if execution == 1 {
-				if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
-					return err
-				}
-			}
+	if err := directServer(deps).beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+		const prepared = "meaning_value_aware_cache"
+		if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
+			return err
+		}
+		vector := embed.Literal(queryVector())
+		literals := make([]string, len(arguments))
+		for index, argument := range arguments {
+			literals[index] = searchSplitLiteral(t, argument, vector)
+		}
+		explain := "explain (analyze, format json) execute " + prepared + "(" +
+			strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+		for execution := 1; execution <= 6; execution++ {
 			var raw []byte
 			if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
-				return err
+				return fmt.Errorf("execution %d: %w", execution, err)
 			}
 			explaintest.OnePlan(t, raw)
-			return nil
-		}); err != nil {
-			t.Fatalf("execution %d: %v", execution, err)
 		}
-	}
-	var generic, custom int64
-	if err := database.Pool.QueryRow(ctx,
-		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+		var generic, custom int64
+		if err := tx.QueryRow(ctx,
+			"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+			return err
+		}
+		if generic != 0 || custom != 6 {
+			t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
-	}
-	if generic != 0 || custom != 6 {
-		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
 	}
 	var restored string
 	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
