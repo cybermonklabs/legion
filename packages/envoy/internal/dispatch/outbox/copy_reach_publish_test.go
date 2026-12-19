@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -272,6 +277,194 @@ func TestACommentReachesNoThreadWriterOrDocumentAuthorItsWriterMayNotReach(t *te
 		if topics := topicsOfEvent(publisher, id); toSession(topics, privateHeldSession) {
 			t.Errorf("carol's %s went to %v, want no copy to %s's subject", what, topics, privateHeldSession)
 		}
+	}
+}
+
+// The issue's session claimant, the author of the message a message replies to, and the sessions
+// a document credits when a person's edit of it ends are judged by the event's writer like every
+// other session copy (destinations.addDestination, copyReach). priv-held-session, the live holder
+// of the reviewer of PRIV-1, claims T-1, writes a message on it and writes T-1's document. Carol,
+// a restricted member listed on T-1's project alone, comments on T-1, replies to the agent's
+// message and edits the document: none of the three reaches priv-held-session. Bob, PRIV's owner,
+// does the same three, the control: each reaches it.
+func TestTheClaimantTheRepliedToAuthorAndADocumentsCreditsAreJudgedByTheWriter(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	seedPrivateProject(t, database, broker)
+	agent := model.Actor{Kind: "session", ID: privateHeldSession}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`,
+		"T-1", privateHeldSession); err != nil {
+		t.Fatalf("claim T-1 for %s: %v", privateHeldSession, err)
+	}
+	message := seedMessage(t, database, "T-1", agent, "Which region goes first?", nil)
+	document := seedDocument(t, database, new("T-1"), "notes", agent, []model.Actor{agent})
+	judgment := reachJudgment(t, database, broker, privateAgentListener(t))
+	writes := func(writer, commentID, replyID string) map[string]int64 {
+		t.Helper()
+		by := model.Actor{Kind: "user", ID: writer}
+		return map[string]int64{
+			"comment on the claimed issue": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: by,
+				Payload: map[string]any{"id": commentID, "body": writer + "'s comment."},
+			}).ID,
+			"reply to the agent's message": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Notify: true, Actor: by,
+				Payload: map[string]any{"id": replyID, "in_reply_to": message, "body": writer + "'s reply."},
+			}).ID,
+			"edit of the agent's document": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "artifact.human_edited", Notify: true, Actor: by,
+				Payload: map[string]any{"artifact_id": document, "name": "notes.md", "from_version": 1, "to_version": 2, "editors": []any{writer}},
+			}).ID,
+		}
+	}
+	carols := writes(restrictedWriter, "00000000-0000-4000-8000-0000000000c1", "00000000-0000-4000-8000-0000000000c2")
+	bobs := writes("bob", "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2")
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+	}))
+	defer stop()
+	waitFor(t, "the six events' publication", func() bool {
+		for _, written := range []map[string]int64{carols, bobs} {
+			for _, id := range written {
+				if publishedAt(t, database, id) == nil {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	for what, id := range bobs {
+		if topics := topicsOfEvent(publisher, id); !toSession(topics, privateHeldSession) {
+			t.Errorf("bob's %s went to %v, want %s's subject among them", what, topics, privateHeldSession)
+		}
+	}
+	for what, id := range carols {
+		if topics := topicsOfEvent(publisher, id); toSession(topics, privateHeldSession) {
+			t.Errorf("carol's %s went to %v, want no copy to %s's subject", what, topics, privateHeldSession)
+		}
+	}
+}
+
+// Every copy the publisher sends to a session's or a role's own subject passes the one judgment of
+// its writer's reach (destinations.addDestination), whichever route named it. The judgment here
+// answers "not reached" for every route and records each it is asked: an event of every route kind
+// the publisher has - the issue's route to a session and to a role, the issue's claimant, an ask's
+// follower, a thread's writer, a document's credit under a comment, the thread's first writer of
+// its resolution, the session a follow event names, the author of a replied-to message and the
+// credits of an edited document - publishes to no session's or role's subject, and the judgment
+// was asked of every one of those routes. A route added later that sends around the judgment
+// publishes to a session here (TestOnlyAddDestinationAppendsADestination holds the code to one
+// door).
+func TestEverySessionAndRoleCopyPassesTheOneJudgment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", new("session:routed-session"))
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		update issues set claimed_by = '{"kind": "session", "id": "claimant-session"}', claimed_at = now() where key = 'T-1';
+		insert into issues (key, project_key, number, title, created_by, rank, route)
+		values ('T-2', 'TT', 2, 'Second', '{"kind":"user","id":"alice"}', 'V', 'role:legion-tt-t-2-reviewer')
+	`); err != nil {
+		t.Fatalf("claim T-1 and route T-2: %v", err)
+	}
+	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker-session"}, "Which region goes first?")
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer-session"}, "Root.", nil)
+	document := seedDocument(t, database, new("T-2"), "notes", model.Actor{Kind: "session", ID: "author-session"},
+		[]model.Actor{{Kind: "session", ID: "author-session"}})
+	message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: "messenger-session"}, "Status?", nil)
+	var asked sync.Map
+	judgment := func(_ context.Context, _ model.Actor, _, _ *string, route model.Route) (bool, error) {
+		asked.Store(route.Kind+":"+route.ID, true)
+		return false, nil
+	}
+	by := model.Actor{Kind: "user", ID: "bob"}
+	var ids []int64
+	for _, event := range []model.Event{
+		{IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000001", "body": "On T-1."}},
+		{IssueKey: new("T-2"), Type: "comment.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000002", "body": "On T-2."}},
+		{IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000003", "ask_id": askID, "body": "To the ask."}},
+		{IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000004", "reply_to": root, "body": "In the thread."}},
+		{IssueKey: new("T-2"), Type: "comment.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000005", "anchor": anchorOn(document), "body": "On the document."}},
+		{IssueKey: new("T-1"), Type: "comment.resolved", Payload: map[string]any{"id": root}},
+		{IssueKey: new("T-1"), Type: "thread.follower_added", Payload: map[string]any{"comment_id": root, "session_id": "follower-session", "by": by}},
+		{IssueKey: new("T-1"), Type: "message.created", Payload: map[string]any{"id": "00000000-0000-4000-8000-000000000006", "in_reply_to": message, "body": "A reply."}},
+		{IssueKey: new("T-2"), Type: "artifact.human_edited", Payload: map[string]any{"artifact_id": document, "name": "notes.md", "from_version": 1, "to_version": 2, "editors": []any{"bob"}}},
+	} {
+		event.Actor, event.Notify = by, true
+		ids = append(ids, appendEvent(t, database, broker, event).ID)
+	}
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+	}))
+	defer stop()
+	waitFor(t, "every event's publication", func() bool {
+		for _, id := range ids {
+			if publishedAt(t, database, id) == nil {
+				return false
+			}
+		}
+		return true
+	})
+	for _, item := range publisher.all() {
+		if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
+			t.Errorf("a copy went to %s though the judgment reached no route", item.Topic)
+		}
+	}
+	for _, route := range []string{
+		"session:routed-session", "role:legion-tt-t-2-reviewer", "session:claimant-session", "session:asker-session",
+		"session:writer-session", "session:author-session", "session:follower-session", "session:messenger-session",
+	} {
+		if _, judged := asked.Load(route); !judged {
+			t.Errorf("the judgment was never asked of %s", route)
+		}
+	}
+}
+
+// Every destination of an event enters its list through destinations.addDestination, the door the
+// judgment of the writer's reach stands at: no other code of the package appends to a
+// destinations' list, so no route can send a session or a role a copy around that judgment.
+func TestOnlyAddDestinationAppendsADestination(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("list the package's files: %v", err)
+	}
+	var appends []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, declared := range file.Decls {
+			function, ok := declared.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				assign, ok := node.(*ast.AssignStmt)
+				if !ok {
+					return true
+				}
+				for _, target := range assign.Lhs {
+					if selector, ok := target.(*ast.SelectorExpr); ok && selector.Sel.Name == "list" {
+						appends = append(appends, name+":"+function.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if !slices.Equal(appends, []string{"publisher.go:addDestination"}) {
+		t.Fatalf("a destinations' list is assigned in %v, want in publisher.go:addDestination alone", appends)
 	}
 }
 

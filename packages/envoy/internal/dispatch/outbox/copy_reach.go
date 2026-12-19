@@ -8,20 +8,21 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// copyReach judges, for one event, whether the event's writer may reach a route the event would be
-// sent to because something stored names it: the owner's route (addRoute), an ask's follower row
-// (addFollowerRoutes), a session a comment's thread or document names - a writer there, a
-// follower, a credited author - and the session a follow or an unfollow names (addAuthorRoutes),
-// by the rule a message to the route is held to (Deps.WriterReaches). Anyone who may reach a
-// session may store such a route to it, a session may write in a thread of a project its later
-// writers may not reach, and a follower row may predate the follow routes' own check or outlive
-// its writer's reach, so the copy is judged by the writer of the text it carries, when it is sent.
-// A route its writer
-// may not reach is no error: its copy is left out of the event's destinations for good, with one
-// line naming the event, the route and the way it came, and the event publishes the rest. A
-// judgment that fails is the event's error, which ends its destinations there and backs it off as
-// a failed lookup does (eventDestinations). Each route is judged once per event, so a selection
-// made again reads no listener twice.
+// copyReach judges, for one event, whether the event's writer may reach each session and role the
+// event would send a copy to, by the rule a message to that session or role is held to
+// (Deps.WriterReaches). It is asked at the one door of the event's destinations
+// (destinations.addDestination), so every route is judged alike: the issue's route, its claimant,
+// an ask's follower, a thread's writer or follower, a document's credited author, an answer's
+// party, a replied-to message's author, the session a follow event names, and any route added
+// later. Anyone who may reach a session may store a route to it, a session may write where its
+// later writers may not reach it, and a follower row may predate the follow routes' own check or
+// outlive its writer's reach, so the copy is judged by the writer of the text it carries, when it
+// is sent. A route its writer may not reach is no error: its copy is left out of the event's
+// destinations for good, with one line naming the event, the route and the route that named it,
+// and the event publishes the rest. A judgment that fails is the event's error, which backs it off
+// as a failed lookup does with the copies it still owes (destinations.reaches,
+// eventDestinations). Each route is judged once per event, so a selection made again reads no
+// listener twice.
 type copyReach struct {
 	ctx    context.Context
 	deps   Deps
@@ -67,9 +68,4 @@ func (c *copyReach) reaches(route model.Route, way string) (bool, error) {
 		c.deps.log().Info(message, "event", c.event.ID, "type", c.event.Type, "route", route.Kind+":"+route.ID, "way", way)
 	}
 	return reached, nil
-}
-
-// session is reaches for the session route of sessionID.
-func (c *copyReach) session(sessionID, way string) (bool, error) {
-	return c.reaches(model.Route{Kind: "session", ID: sessionID}, way)
 }

@@ -1170,8 +1170,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
-// owned by the fallback pass. reach judges the event's copies through a route someone stored
-// (copyReach), nil in a pass whose destinations are not sent.
+// owned by the fallback pass. reach judges each copy bound for a session's or a role's own
+// subject (copyReach), nil in a pass whose destinations are not sent; reachErr is the first of
+// its judgments that failed, which selectEventDestinations answers once the list is built.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
@@ -1180,12 +1181,18 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	reach          *copyReach
+	reachErr       error
 }
 
 func (d *destinations) add(subject, label, id string) {
 	d.addDestination(destination{subject: subject, label: label, id: id})
 }
 
+// addDestination is the one door of an event's list (TestOnlyAddDestinationAppendsADestination):
+// every route that names a copy - the owner's topics, the issue's route, its claimant, a follower,
+// a thread's or a document's author, an answer's party, a replied-to message's author - adds it
+// here, so a copy bound for a session or a role is judged here by the event's writer
+// (destinations.reaches), whichever route named it, and a route added later is judged with them.
 func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
@@ -1193,8 +1200,48 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.mentions.held[dest.subject]; ok {
 		return
 	}
+	if !d.reaches(dest) {
+		return
+	}
 	d.seen[dest.subject] = struct{}{}
 	d.list = append(d.list, dest)
+}
+
+// reaches reports whether dest goes, judged by the event's writer where it is a copy bound for a
+// session's own subject or for a role's (copyReach): a copy whose writer may not reach that
+// session or role is left out, with the line copyReach writes naming the route that named it
+// (dest.label). Every other subject - the owner's topics - goes unjudged. A judgment that fails is
+// kept (reachErr) and every later copy to a session or a role waits with it, so the event backs
+// off with the copies it still owes (eventDestinations).
+func (d *destinations) reaches(dest destination) bool {
+	if d.reach == nil {
+		return true
+	}
+	route, judged := dest.reachRoute()
+	if !judged {
+		return true
+	}
+	if d.reachErr != nil {
+		return false
+	}
+	reached, err := d.reach.reaches(route, dest.label)
+	if err != nil {
+		d.reachErr = err
+		return false
+	}
+	return reached
+}
+
+// reachRoute is the route a copy to dest reaches - a role for a role's topic, a session for a
+// session's own subject - and whether dest is either.
+func (dest destination) reachRoute() (model.Route, bool) {
+	if dest.role != "" {
+		return model.Route{Kind: "role", ID: dest.role}, true
+	}
+	if sessionID, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok && sessionID != "" {
+		return model.Route{Kind: "session", ID: sessionID}, true
+	}
+	return model.Route{}, false
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention
@@ -1387,7 +1434,9 @@ func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	// A judgment of a copy's reach that failed backs the event off with the copies it still owes
+	// (destinations.reaches), as a failed lookup does.
+	return d, d.reachErr
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1411,9 +1460,7 @@ func addRoute(d *destinations, route *string) error {
 	if err != nil {
 		return fmt.Errorf("parse route %q: %w", *route, err)
 	}
-	if reached, err := d.reach.reaches(parsed, "the owner's route"); err != nil || !reached {
-		return err
-	}
+	// A route its writer may not reach is left out at the door (destinations.addDestination).
 	switch parsed.Kind {
 	case "role":
 		d.addRole(parsed.ID, "publish route", *route)
@@ -1534,14 +1581,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	}
 	var sessionIDs []string
 	for _, follower := range followers {
-		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
-			continue
-		}
-		reached, err := d.reach.session(follower, "a follower of ask "+askID)
-		if err != nil {
-			return err
-		}
-		if reached {
+		if !event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			sessionIDs = append(sessionIDs, follower)
 		}
 	}
@@ -1912,25 +1952,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 		}
-	case "subscription.removed":
-		// The target is the unsubscribed session itself, carried directly in the payload: there is
-		// no thread or ask to walk to find it.
+	case "subscription.removed", "ask.follower_added", "ask.follower_removed",
+		"thread.follower_added", "thread.follower_removed":
+		// The target is the unsubscribed, added, or removed session itself, carried directly
+		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			consider(sessionID)
-		}
-	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
-		// The target is the added or removed session itself, carried directly in the payload. It
-		// is told only where the event's writer may reach it (copyReach), as a copy through a
-		// follow is: a follow or an unfollow by someone who may not reach the session, written
-		// before the follower routes judged it, tells the session nothing.
-		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
-			reached, err := d.reach.session(sessionID, "the session "+event.Type+" names")
-			if err != nil {
-				return err
-			}
-			if reached {
-				consider(sessionID)
-			}
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
@@ -1944,22 +1971,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		return nil
 	}
 
-	// A comment's copy goes to a session its thread or its document names only where the comment's
-	// writer may reach that session (copyReach): a private project's agent that wrote in a public
-	// thread, or wrote its document, is no way for a writer who may not reach it.
-	if strings.HasPrefix(event.Type, "comment.") {
-		reached := targets[:0]
-		for _, sessionID := range targets {
-			ok, err := d.reach.session(sessionID, "a session the thread or the document of comment "+payloadString(event.Payload, "id")+" names")
-			if err != nil {
-				return err
-			}
-			if ok {
-				reached = append(reached, sessionID)
-			}
-		}
-		targets = reached
-	}
 	d.addSessions(targets, "publish author route to")
 	return nil
 }

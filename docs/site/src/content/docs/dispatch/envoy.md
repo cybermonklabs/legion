@@ -552,19 +552,21 @@ person's unfollow of such a session (`DELETE` on the same paths) changes nothing
 unfollow of a session that does not follow does: `404 FOLLOWER_NOT_FOUND` for an ask, `204` for a
 thread. So neither answer tells the person whether such a session follows.
 
-When the outbox sends an event, it holds to the same rule each copy that goes to a session or a
-role through the issue's route, an ask's follower, a session a comment's thread or document names
-(a session that wrote in the thread, one that follows it, one the document credits, and the
-thread's first writer when it is resolved or reopened), and the event of a follow or an unfollow
-(`ask.follower_added`, `ask.follower_removed`, `thread.follower_added`,
-`thread.follower_removed`) to the session it names, and judges each by the event's writer. A copy
+When the outbox sends an event, it holds to the same rule every copy that goes to a session's or a
+role's own topic, whichever route named it: the issue's route, the issue's claimant, an ask's
+follower, a session a comment's thread or document names (a writer in the thread, a follower of
+it, an author the document credits, the thread's first writer when it is resolved or reopened),
+the author of the message a message replies to, the authors a document credits when a person's
+edit of it ends, an answer's parties, and the session a follow or an unfollow event names. It
+judges each by the event's writer. A copy
 whose writer may not reach that session or role is not sent, and the outbox logs one line that
 names the event, the route and the way it came. So a route or a follower that a person who may
 reach the agent set, a follower that a person added before follows were checked, a session's own
-follow, the asker's among them, and a private agent's own comment in a public thread or its own
-document on a public issue carry no text of a writer who may not reach the agent: a private agent
-that asks or writes on a public issue does not get the answer or reply of such a writer, as it
-does not get that writer's direct message. A read that fails in the judgment holds the event back,
+follow, the asker's among them, a private agent's claim of a public issue, and a private agent's
+own comment, message or document there carry no text of a writer who may not reach the agent: a
+private agent that claims, asks or writes on a public issue does not get the comment, answer or
+reply of such a writer, as it does not get that writer's direct message. A read that fails in the
+judgment holds the event back,
 as a failed read does, and the event is tried again.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role

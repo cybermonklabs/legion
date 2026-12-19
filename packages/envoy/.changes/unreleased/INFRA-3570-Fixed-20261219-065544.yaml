@@ -10,17 +10,17 @@ body: |-
   an unfollow of a session that does not follow: `404 FOLLOWER_NOT_FOUND` for an ask, `204` for a
   thread.
 
-  The outbox now judges, when it sends an event, each copy that goes to a session or a role through
-  the issue's route, an ask's follower, or a comment's thread or document (a session that wrote in
-  the thread, follows it, or wrote the document), and the event of a follow or an unfollow to the
-  session it names, by the event's writer and the rule a message is held to. It does not send a copy
-  whose writer may not reach that session or role, and logs one line that names the event, the route
-  and the way it came. This covers a follower that a person added before this change, a route or a
-  follower that a person who may reach the agent set, a session's own follow, the asker's among
-  them, and a private agent's own comment in a public thread or its own document on a public issue:
-  a restricted member's comment, answer or reply no longer reaches the agent through any of them, as
-  a direct message from that member does not. A failed read in that judgment holds the event back,
-  and the event is tried again.
+  The outbox now judges, when it sends an event, every copy that goes to a session's or a role's own
+  topic, whichever route named it - the issue's route and claimant, an ask's follower, a comment's
+  thread or document (a writer there, a follower, a credited author), the author of a replied-to
+  message, a document's credits when a person's edit of it ends, an answer's parties, and the
+  session a follow or an unfollow names - by the event's writer and the rule a message is held to.
+  It does not send a copy whose writer may not reach that session or role, and logs one line that
+  names the event, the route and the route that named it. So a restricted member's comment, answer
+  or reply no longer reaches a private project's agent through a route or follower someone else set,
+  a follower added before this change, or the agent's own follow, claim, comment, message or
+  document, as a direct message from that member does not. A failed read in that judgment holds the
+  event back, and the event is tried again.
 
   The follower lists, `GET /api/v1/asks/{id}/followers`, `followers` in an ask's read and its
   thread, and `GET /api/v1/comments/{id}/followers` and its `/api/v2` twin, leave out a session that
