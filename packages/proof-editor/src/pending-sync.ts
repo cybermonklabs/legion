@@ -18,6 +18,7 @@ import {
   parkedInMemory,
   type RestoredEdit,
   type RowWriter,
+  sameBytes,
   takeRecoveriesInMemory,
 } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
@@ -253,10 +254,6 @@ const CARRIED = Symbol("recovery kept in memory");
 
 function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
-}
-
-function equals(left: Uint8Array, right: Uint8Array): boolean {
-  return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
 /**
@@ -921,7 +918,7 @@ export function startPendingSync({
     const edits = await ready;
     // A provider Update frame carries exactly the Yjs event bytes. Separate local Yjs updates
     // have distinct client-id/clock ranges, so only a retry of this same row can match these bytes.
-    const held = derived.findIndex((entry) => equals(entry.update, frame.update));
+    const held = derived.findIndex((entry) => sameBytes(entry.update, frame.update));
     if (held !== -1) {
       const [entry] = derived.splice(held, 1);
       if (entry !== undefined) {
@@ -929,7 +926,7 @@ export function startPendingSync({
       }
       return;
     }
-    const restoredIndex = restoredRows.findIndex((row) => equals(row.sent, frame.update));
+    const restoredIndex = restoredRows.findIndex((row) => sameBytes(row.sent, frame.update));
     if (restoredIndex !== -1) {
       const [row] = restoredRows.splice(restoredIndex, 1);
       if (row !== undefined) {
@@ -937,7 +934,7 @@ export function startPendingSync({
       }
       return;
     }
-    const index = recorded.findIndex((entry) => equals(entry.update, frame.update));
+    const index = recorded.findIndex((entry) => sameBytes(entry.update, frame.update));
     if (index === -1) {
       console.error("The document server acknowledged an update this browser did not store.");
       return;
@@ -1323,7 +1320,7 @@ export function startPendingSync({
         if (kind === messageYjsUpdate) {
           // The provider writes a repair's Update while Yjs emits it, and its bytes again only
           // from its queue for a socket that was not open yet.
-          return repairing || repairs.some((repair) => equals(repair.update, update))
+          return repairing || repairs.some((repair) => sameBytes(repair.update, update))
             ? undefined
             : frame;
         }
@@ -1365,7 +1362,7 @@ export function startPendingSync({
       if (!applied) {
         lastRefused =
           entry.kind === "update"
-            ? restoredRows.find((row) => equals(row.sent, entry.update))
+            ? restoredRows.find((row) => sameBytes(row.sent, entry.update))
             : undefined;
         await Promise.all(recorded.map((record) => record.written));
         return;

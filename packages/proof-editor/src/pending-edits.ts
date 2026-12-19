@@ -145,6 +145,11 @@ export function keyTaken(error: unknown): boolean {
   );
 }
 
+/** Whether `left` and `right` hold the same bytes: how a row is matched to the edit it holds. */
+export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return left.length === right.length && left.every((byte, index) => byte === right[index]);
+}
+
 export interface PendingEdits {
   /** Appends `update` as this client's next row, recorded at `at` (now where it is not given: a
    * row the page kept elsewhere as it went keeps the time it was typed). The sequence number is
@@ -410,16 +415,15 @@ export async function openPendingEdits(
     return undefined;
   }
   const storedId = NEW_FORM + artifactId;
+  /** The range of this client's rows of the document, in this build's form. */
+  const ownRows = IDBKeyRange.bound(
+    [storedId, clientId, 0],
+    [storedId, clientId, Number.MAX_VALUE]
+  );
   /** The highest number this client's rows of the document hold now, or 0 where it holds none. */
   const lastSeq = async (): Promise<number> => {
     const last = await settled(
-      database
-        .transaction(STORE, "readonly")
-        .objectStore(STORE)
-        .openKeyCursor(
-          IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
-          "prev"
-        )
+      database.transaction(STORE, "readonly").objectStore(STORE).openKeyCursor(ownRows, "prev")
     );
     return last === null ? 0 : (last.primaryKey as PendingKey)[2];
   };
@@ -427,17 +431,9 @@ export async function openPendingEdits(
   /** The number of a row of this client that holds `update` byte for byte, if one does. */
   const heldSeq = async (update: Uint8Array): Promise<number | undefined> => {
     const rows = (await settled(
-      database
-        .transaction(STORE, "readonly")
-        .objectStore(STORE)
-        .getAll(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]))
+      database.transaction(STORE, "readonly").objectStore(STORE).getAll(ownRows)
     )) as PendingRow[];
-    const same = rows.find(
-      (row) =>
-        row.update.length === update.length &&
-        row.update.every((byte, index) => byte === update[index])
-    );
-    return same?.seq;
+    return rows.find((row) => sameBytes(row.update, update))?.seq;
   };
 
   // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole

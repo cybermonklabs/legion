@@ -24,6 +24,7 @@ import {
   type PendingEdits,
   type RowDocument,
   readKeptRows,
+  sameBytes,
   setPageHiding,
 } from "./pending-edits";
 
@@ -163,11 +164,7 @@ export interface MoveOutcome {
 /** Whether a row of `row`'s document that `row`'s login reads holds `row`'s edit, byte for byte. */
 async function documentHolds(row: UnloadRow): Promise<boolean> {
   const kept = await readKeptRows(row.artifactId, row.login);
-  return kept.some(
-    ({ update }) =>
-      update.length === row.update.length &&
-      update.every((byte, index) => byte === row.update[index])
-  );
+  return kept.some(({ update }) => sameBytes(update, row.update));
 }
 
 /**
