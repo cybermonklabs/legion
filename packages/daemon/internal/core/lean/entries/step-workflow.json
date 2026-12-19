@@ -81,7 +81,9 @@
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
-      "Cores.Workflow.Faults.OnMainWaitingPasses"
+      "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "Cores.Workflow.HeldRelease",
+      "Cores.Workflow.Faults.HeldReleaseEarly"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -6152,6 +6154,46 @@
       "name": "Workflow.Witnesses.GateUnreadable.readable_close_reads",
       "module": "Cores.Workflow.Witnesses.GateUnreadable",
       "test": "TestLean_Witnesses_GateUnreadable_readable_close_reads"
+    },
+    {
+      "name": "Workflow.HeldRelease.agent_available_none_ready",
+      "module": "Cores.Workflow.HeldRelease",
+      "test": "TestLean_HeldRelease_agent_available_none_ready"
+    },
+    {
+      "name": "Workflow.HeldRelease.close_releases_held",
+      "module": "Cores.Workflow.HeldRelease",
+      "test": "TestLean_HeldRelease_close_releases_held"
+    },
+    {
+      "name": "Workflow.HeldRelease.close_starts_earliest",
+      "module": "Cores.Workflow.HeldRelease",
+      "test": "TestLean_HeldRelease_close_starts_earliest"
+    },
+    {
+      "name": "Workflow.HeldRelease.fixed_starts_a",
+      "module": "Cores.Workflow.HeldRelease",
+      "test": "TestLean_HeldRelease_fixed_starts_a"
+    },
+    {
+      "name": "Workflow.HeldRelease.fixed_releases",
+      "module": "Cores.Workflow.HeldRelease",
+      "test": "TestLean_HeldRelease_fixed_releases"
+    },
+    {
+      "name": "Workflow.Faults.HeldReleaseEarly.fires",
+      "module": "Cores.Workflow.Faults.HeldReleaseEarly",
+      "test": "TestLean_Faults_HeldReleaseEarly_fires"
+    },
+    {
+      "name": "Workflow.Faults.HeldReleaseEarly.control_point",
+      "module": "Cores.Workflow.Faults.HeldReleaseEarly",
+      "test": "TestLean_Faults_HeldReleaseEarly_control_point"
+    },
+    {
+      "name": "Workflow.Faults.HeldReleaseEarly.control_join",
+      "module": "Cores.Workflow.Faults.HeldReleaseEarly",
+      "test": "TestLean_Faults_HeldReleaseEarly_control_join"
     }
   ],
   "faults": [
@@ -8313,6 +8355,16 @@
       "test": "TestLean_Faults_GateUnreadableWaits_refutes",
       "valid": "Workflow.Faults.GateUnreadableWaits.control",
       "valid_test": "TestLean_Faults_GateUnreadableWaits_control"
+    },
+    {
+      "id": "held-release-early",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldReleaseEarly",
+      "refutes": "Workflow.HeldRelease.close_releases_held",
+      "witness": "Workflow.Faults.HeldReleaseEarly.refutes",
+      "test": "TestLean_Faults_HeldReleaseEarly_refutes",
+      "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
+      "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
     }
   ]
 }
