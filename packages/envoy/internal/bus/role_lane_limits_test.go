@@ -22,7 +22,6 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	uri := testnats.URL(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(let)
 	var once sync.Once
 	heard := make(chan string, 16)
 	lane, _, err := ConnectRoleLane([]string{uri}, "example-machine", func(msg *nats.Msg) {
@@ -39,6 +38,9 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 		t.Fatalf("connect the role lane: %v", err)
 	}
 	t.Cleanup(lane.Close)
+	// Registered after the lane's close, so it runs first: the held callback is released before
+	// the lane's client is closed.
+	t.Cleanup(let)
 
 	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
@@ -69,22 +71,27 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 		t.Fatalf("flush replacement role lane: %v", err)
 	}
 	let()
+	// The queue charges a running callback until it leaves, so the marker is published only once
+	// the third retained callback has run: with one worker, the first two have left by then, and
+	// with capacity 3 the one callback still charged cannot refuse the marker.
+	var got []string
+	for len(got) < 3 {
+		got = append(got, testwait.Receive(t, "the retained FIFO deliveries across replacement", heard))
+	}
+	if want := []string{"0", "1", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("role lane delivered %q across replacement, want %q", got, want)
+	}
 	if err := publisher.Publish(topic, []byte("marker")); err != nil {
 		t.Fatalf("publish marker: %v", err)
 	}
 	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush marker: %v", err)
 	}
-	var got []string
-	for {
-		value := testwait.Receive(t, "retained FIFO deliveries through the marker", heard)
-		if value == "marker" {
-			break
-		}
-		got = append(got, value)
+	if value := testwait.Receive(t, "the marker after the retained FIFO deliveries", heard); value != "marker" {
+		t.Fatalf("role lane delivered %q after the retained FIFO deliveries, want the marker", value)
 	}
-	if want := []string{"0", "1", "2"}; !slices.Equal(got, want) {
-		t.Fatalf("role lane delivered %q across replacement, want %q", got, want)
+	if refusals := lane.RoleLaneQueueRefusals(); refusals != 1 {
+		t.Fatalf("owned queue refusals = %d after the marker, want the 1 at the injected message boundary", refusals)
 	}
 
 	// Ordinary core subscriptions retain nats.go's callback handle and native pending limits.
