@@ -719,8 +719,8 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 		r.stepRow(claim.RoleTester, token, task, 2, entry)
 		r.inTx(func(tx pgx.Tx) error {
 			_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6, '')`,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6)`,
 				string(token), reconcileRoot, string(claim.RoleTester), "ses-"+string(agent), string(supervise.StateIdle), entry)
 			return err
 		})

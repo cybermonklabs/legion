@@ -363,8 +363,11 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // and queues in the same transaction what the write owes Dispatch. The publication of c's issue's
 // role sessions is queued when the write changes the session the row names as the holder of c's
 // role (roleHolder, EnqueueRoleHolders): the agent registers, a new session takes the role, or the
-// claim leaves the states that hold it (supervise.HoldsRole) — it retires or fails — or comes back
-// to them. The state event is
+// claim leaves the states that hold it (supervise.HoldsRole) — it fails — or comes back to them;
+// and when the write moves the claim into or out of over (claims.over, which the store's trigger
+// computes from the claim's state and its issue's status, and which record.Postgres.RoleHolders
+// reads), so the end of the session of a claim whose issue has left the workflow takes its session
+// out of the set Dispatch holds. The state event is
 // queued when the write moves the state the state route serves at c's issue's role, or lists c's
 // issue first (storedClaim.unlisted, queueClaimState). The release of a left session's Dispatch
 // claim is queued when the write moves the claim off a session the stored row names — a fresh
@@ -408,13 +411,19 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) e
 	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
-	if holders && roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) {
-		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
-		if err != nil {
-			return fmt.Errorf("put claim %s: %w", c.Token, err)
+	if holders {
+		var over bool
+		if err := tx.QueryRow(ctx, `select over from claims where token = $1`, string(c.Token)).Scan(&over); err != nil {
+			return fmt.Errorf("put claim %s: read its over mark: %w", c.Token, err)
 		}
-		if queued {
-			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+		if roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over {
+			queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
+			if err != nil {
+				return fmt.Errorf("put claim %s: %w", c.Token, err)
+			}
+			if queued {
+				pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+			}
 		}
 	}
 	if state != nil {
@@ -435,8 +444,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) e
 	return nil
 }
 
-// storedClaim is what the row of a claim holds before a write replaces it (lockedClaim): its state
-// and its session, both empty for a claim the store does not hold yet.
+// storedClaim is what the row of a claim holds before a write replaces it (lockedClaim): its state,
+// its session and its over mark, empty and false for a claim the store does not hold yet.
 // unlisted is whether the write is the first to list the claim's issue in the state route at all:
 // the issue has no issues row of the daemon's Dispatch project, so the route serves it for its
 // claims alone, at phase unrecorded (internal/projection's Project, over the issues
@@ -446,6 +455,7 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) e
 type storedClaim struct {
 	state    supervise.ClaimState
 	session  string
+	over     bool
 	unlisted bool
 }
 
@@ -459,8 +469,8 @@ type storedClaim struct {
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
-	err := tx.QueryRow(ctx, `select state, session from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &session)
+	err := tx.QueryRow(ctx, `select state, session, over from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &session, &stored.over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil

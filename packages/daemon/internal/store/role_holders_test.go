@@ -161,6 +161,53 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 	}
 }
 
+// An over claim (claims.over: queued, of an issue that left the workflow for good) holds no role
+// Dispatch is told of (record.Postgres.RoleHolders), so the publication is queued wherever a write
+// moves the mark. The end of the session of a claim whose issue is done moves it, though the claim
+// keeps its session and the role holder the row names does not change; so does a status write that
+// takes the issue of a queued claim out of the workflow, and one that brings it back (the store's
+// trigger queues that row). The end of a session of an issue in the workflow moves no mark and
+// queues nothing: the control.
+func TestAMoveIntoOrOutOfOverQueuesThePublication(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := publishingStore(t)
+	openHolderTree(t, s)
+	issue := func(status string) func() error {
+		return func() error {
+			_, err := s.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, $1, 'LEGION', 'holder issue', 'implementing', 1, $2, 'r', 0)
+				on conflict (key) do update set status = excluded.status`, holderIssue, status)
+			return err
+		}
+	}
+	step := func(name string, write func() error, want []string) {
+		t.Helper()
+		if err := write(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := queuedRoleHolders(t, s); !slices.Equal(got, want) {
+			t.Fatalf("%s queued the role-holder publications of %v, want %v", name, got, want)
+		}
+		sentRoleHolders(t, s)
+	}
+	queued, none := []string{holderIssue}, []string{}
+	put := func(c supervise.Claim) func() error { return func() error { return s.PutClaim(ctx, c) } }
+
+	step("the issue in the workflow", issue("in_progress"), none)
+	step("the admission", func() error {
+		_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, ""))
+		return err
+	}, none)
+	step("the registration", put(holderClaim(supervise.StateRegistered, "ses-1")), queued)
+	step("the end of a session of an issue in the workflow", put(holderClaim(supervise.StateQueued, "ses-1")), none)
+	step("a person's done of the issue of a queued claim", issue("done"), queued)
+	step("the issue back in the workflow", issue("in_progress"), queued)
+	step("a start over the kept session", put(holderClaim(supervise.StateRegistered, "ses-1")), none)
+	step("a person's done while the claim runs", issue("done"), none)
+	step("the end of the session of a claim whose issue is done", put(holderClaim(supervise.StateQueued, "ses-1")), queued)
+}
+
 // The controller holds no role of an issue, and neither does a claim on no issue, so no write of
 // either queues a publication.
 func TestAClaimOfNoIssueRoleQueuesNoPublication(t *testing.T) {

@@ -33,7 +33,10 @@
 --   committed before the trigger computes the mark from it. A re-admission reuses the claim's row (a
 --   token is of the project, the issue and the role, not of a generation), so the status write that
 --   brings the issue back to the workflow makes its claims live again in that same transaction,
---   before the admission of the new generation reads them.
+--   before the admission of the new generation reads them. Where it moves any claim's mark, it
+--   queues the issue's one role-holders publication (store.EnqueueRoleHolders' row, made due now),
+--   since an over claim holds no role Dispatch is told of (record.Postgres.RoleHolders); a claim
+--   write that moves the mark queues it in Go (store.putClaimRow).
 --
 -- A claim that becomes over loses its message mark (message_mark_at): nothing it was marked for
 -- waits on it any more, and a later wake that starts it again, a retro's, marks it again.
@@ -118,11 +121,22 @@ create trigger claims_over_follows_state before insert or update of state, issue
   for each row execute function claims_over_follows_state();
 
 create function issues_status_moves_claims_over() returns trigger language plpgsql as $$
+declare
+  moved integer;
 begin
   perform 1 from claims where issue = new.key for update;
   update claims set over = (state = 'queued' and issues_left_workflow(new.status)),
       message_mark_at = case when state = 'queued' and issues_left_workflow(new.status) then null else message_mark_at end
     where issue = new.key and over is distinct from (state = 'queued' and issues_left_workflow(new.status));
+  get diagnostics moved = row_count;
+  if moved > 0 then
+    insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+      values ('role_holders_publish', new.key, jsonb_build_object('issue', new.key), 0, now(), '')
+      on conflict (issue) where kind = 'role_holders_publish'
+      do update set next_at = least(outbox.next_at, excluded.next_at),
+        lease_token = case when outbox.lease_token = '' or outbox.lease_token like '%+queued-again'
+          then outbox.lease_token else outbox.lease_token || '+queued-again' end;
+  end if;
   return null;
 end
 $$;
