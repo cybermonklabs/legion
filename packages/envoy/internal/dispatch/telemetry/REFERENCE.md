@@ -18,6 +18,13 @@ It inserts one batch at a time, of at most 100 messages or 100 ms of them, and a
 An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
 A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
 
+On `clickhouse-ci` the reader drops two kinds of message before the insert and acknowledges each at once, since INFRA-3663 puts them on the CI lane for Dispatch's CI record and the store keeps none of them:
+
+- every `check_run`, `check_suite` and `status` delivery, by the last token of its subject, `notifications.ci.<owner>.<repo>.<kind>`;
+- every repair whose payload names one of those three kinds as its `kind`. Dispatch publishes every repair on `notifications.ci.<owner>.<repo>.repair`, never on the repaired kind's subject.
+
+No byte of those kinds reaches `events.bus`, and none waits unacknowledged on the durable. Every other message of the lane is inserted as it comes, `workflow_job` and `workflow_run` deliveries and their repairs among them.
+
 It reads its settings from the environment; each is required, and only the HTTP address has a default:
 
 | Variable | Meaning |
