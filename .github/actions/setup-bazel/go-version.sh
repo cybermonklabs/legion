@@ -5,7 +5,7 @@
 # actions/setup-go gives, so a Go cache key that names the version reads the same text in a job
 # that runs no setup-go as in a fill that does. host-go.sh holds Bazel's SDK to the same version.
 #
-# A version with no patch number (go 1.27, go 1.28rc1) fails: go.dev serves no archive of that
+# A version with no patch number (go 1.27) fails: go.dev serves no archive of that
 # name, and setup-go would report the patch release it installed, not the line's text.
 #
 # Usage: go-version.sh [--output] [go.work]   (default: $GITHUB_WORKSPACE/go.work)

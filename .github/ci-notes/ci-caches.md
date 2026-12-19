@@ -819,8 +819,8 @@ Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and u
 
 What it changes for the Go families: nothing in their keys.
 In a job where a key reads `steps.setup-go.outputs.go-version`, the step with the id setup-go runs `.github/actions/setup-bazel/go-version.sh --output`, which reads the version from go.work as go_sdk.from_file does, its toolchain line first, and gives it in setup-go's form, `1.27.3`.
-It downloads nothing and starts no Bazel, so it keeps setup-go's place before the Go cache restores, and each key reads the text of the key its fill, which still runs setup-go, saved.
-It refuses a version with no patch number, which setup-go would replace with the patch release it installed.
+It downloads nothing and starts no Bazel, so it keeps setup-go's place before the Go cache restores, and each key reads the text of the key its fill saved.
+It refuses a version with no patch number.
 Go keys a compile on the compiler's own build ID and hides GOROOT for a package of the standard library (cmd/go/internal/work/exec.go, buildActionID), and the two Go installs are one archive, so a restored object is a hit; a link's key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked again, from the restored objects.
 
 A job that runs no setup-bazel keeps setup-go, because it would otherwise start Bazel only to get Go.
