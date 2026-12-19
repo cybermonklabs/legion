@@ -2053,15 +2053,25 @@ commit and lets `build-dispatch-build.sh` check the copy, building instead where
 incomplete; with no such entry it builds. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
 read `origin/main`, the release tags and the history that joins them to `HEAD`, and run from the
-checkout, never a runfiles copy. A CI leg fetches that history before its tests
-(`.github/scripts/fetch-main-history.sh`). In a shallow checkout, as an agent's clone or a test
-pod's is, all three first fetch it themselves, without its files:
-`git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'`.
-Without it, git reads a commit beneath the shallow cut as an ancestor of nothing, so each earlier
-build would be refused as older than the floor release or outside the history of `HEAD`. The
-two-build targets run at once on one checkout, so the check and the fetch hold an exclusive `flock`
-of `dispatch-build-history.lock` in the repository's directory, and a run that waited finds the
-checkout whole. A whole checkout fetches nothing. `dispatch-build-prepare.test.sh` proves this.
+checkout, never a runfiles copy. A CI leg fetches those refs before its tests
+(`.github/scripts/fetch-main-history.sh`). Once its arguments are checked, each command reads the
+refs its build needs (`history_gaps` in the script): every build, the floor tag
+`legion-envoy-v30.11.0` and the history from `HEAD` down to it; the previous release (with
+`TWO_BUILDS_PREVIOUS` unset), `origin/main`, a merge base of it with `HEAD` and the history from
+that merge base down to the floor instead; the first-rollout build, its tag too. A checkout that
+lacks one, such as an agent's shallow clone, a test pod's one-commit clone or the remote runner's
+pull-request mode checkout, first fetches them from origin without their files, the fetch the
+script's `release_history` builds and prints in its refusal:
+`git fetch --quiet --no-tags --filter=blob:none [--unshallow] origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'`
+(`--unshallow` in a shallow checkout). Without them, git reads a commit beneath a shallow cut as
+an ancestor of nothing, and a checkout without `origin/main` or the tags has no previous release,
+so each earlier build would be refused as older than the floor release, outside the history of
+`HEAD` or missing. Each attempt of the fetch is stopped after 300 s, up to three attempts, and a ref
+still missing after it is refused by name. The two-build targets run at once on one checkout, so
+the second read and the fetch hold an exclusive `flock` of `dispatch-build-history.lock` in the
+repository's common directory (`git rev-parse --git-common-dir`), which every worktree of the
+clone shares, and a run that waited finds the refs. A checkout that holds every ref fetches
+nothing. `dispatch-build-prepare.test.sh` proves this.
 
 `dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
 The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of

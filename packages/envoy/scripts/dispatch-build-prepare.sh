@@ -41,14 +41,9 @@
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). That history must
-# hold main's history and the release tags. A CI leg fetches them before its tests
-# (.github/scripts/fetch-main-history.sh, which no test runs, since it can end every git process of
-# the machine). Where the checkout is shallow, as an agent's clone or a test pod's is, resolve,
-# prepare and builder first fetch that history themselves (whole_history): a shallow clone's
-# history ends at a cut, and git reads a commit beneath the cut as an ancestor of nothing, so
-# build-dispatch-build.sh would call each earlier build older than its floor release or outside
-# the history of HEAD.
+# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). resolve, prepare and
+# builder first fetch the refs of that history the checkout lacks (release_history), once their
+# arguments are checked.
 set -euo pipefail
 
 usage() {
@@ -86,37 +81,128 @@ commit_pin() {
   printf '%s\n' "$commit"
 }
 
-# whole_history: where the checkout is shallow, fetch HEAD's and main's whole history and the
-# release tags, without their files: the fetch .github/scripts/fetch-main-history.sh makes, less
-# HEAD's sha, which origin lacks until HEAD is pushed (--unshallow deepens HEAD's history anyway).
-# A whole checkout, as a CI leg's is after that script, fetches nothing. The two-build targets run
-# at once on one checkout, so the check and the fetch run under an exclusive flock of
-# dispatch-build-history.lock in the repository's common directory, and a run that waited reads
-# the checkout again and finds it whole.
-whole_history() {
-  local shallow common
-  shallow=$(git -C "$here" rev-parse --is-shallow-repository) ||
-    fail "git could not read whether the checkout of $here is shallow."
-  [[ "$shallow" == true ]] || return 0
-  command -v flock >/dev/null ||
-    fail "the checkout of $here is shallow, and the command flock, which keeps two-build targets from fetching its history at once, is missing. Install it (util-linux) and run this again."
+# The time each attempt of release_history's fetch may take before it is stopped, and tried again
+# up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its own copy of the
+# fetch. A bound to stop a fetch that hangs, far above the fetch's measured time: on 2026-12-19, on
+# a development box at a load average of 13,556 to 15,202, the fetch that makes a clone of main 50
+# commits deep whole took 7.7, 9.0 and 10.9 s, and the one that gives a whole clone without
+# origin/main or the tags those refs took 6.0 s. fetch-main-history.sh's 30 s is 3 times the slowest
+# of those, too near for a loaded box; 300 s is 27 times.
+readonly fetch_seconds=300
+
+# git_read <git argument>...: git in the checkout, never fetching on its own. In a partial clone a
+# read that names a missing commit would fetch it from origin rather than report it missing.
+git_read() {
+  GIT_NO_LAZY_FETCH=1 git -C "$here" "$@"
+}
+
+# history_gaps <floor tag> <use> [<first-rollout tag>]: each ref build-dispatch-build.sh reads to
+# resolve the build <use> names that the checkout lacks, one per line, and nothing where it holds
+# them all. Every build reads the floor release's tag and the history from HEAD down to the floor
+# (each earlier build must descend from the floor and be in HEAD's history; a shallow cut above the
+# floor hides that history, since git reads a commit beneath the cut as an ancestor of nothing).
+# The previous release (<use> previous, with TWO_BUILDS_PREVIOUS unset) is the newest release in
+# the history of HEAD's merge base with origin/main, so it reads origin/main, that merge base and
+# the history from it down to the floor instead. The first-rollout build reads its tag by name.
+# <use> is a build name, or commit for a build of a named commit (builder with its directory set).
+history_gaps() {
+  local floor=$1 use=$2 first_tag=${3:-} top=HEAD from=HEAD
+  git_read rev-parse --verify --quiet "refs/tags/$floor^{commit}" >/dev/null || printf '%s\n' "the tag $floor"
+  if [[ "$use" == previous && -z "${TWO_BUILDS_PREVIOUS:-}" ]]; then
+    from="the merge base of HEAD and origin/main"
+    if ! git_read rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+      printf '%s\n' "origin/main"
+      top=
+    elif ! top=$(git_read merge-base HEAD refs/remotes/origin/main 2>/dev/null); then
+      printf '%s\n' "a merge base of HEAD and origin/main"
+      top=
+    fi
+  fi
+  if [[ -n "$first_tag" ]]; then
+    git_read rev-parse --verify --quiet "refs/tags/$first_tag^{commit}" >/dev/null || printf '%s\n' "the tag $first_tag"
+  fi
+  if [[ -n "$top" ]] && git_read rev-parse --verify --quiet "refs/tags/$floor^{commit}" >/dev/null; then
+    git_read merge-base --is-ancestor "refs/tags/$floor" "$top" 2>/dev/null ||
+      printf '%s\n' "the history from $from down to $floor"
+  fi
+}
+
+# words <word>...: the words as a person would type them, each with a character a shell reads
+# specially in single quotes.
+words() {
+  local word out=()
+  for word in "$@"; do
+    if [[ "$word" =~ ^[A-Za-z0-9_./:=+@,-]+$ ]]; then
+      out+=("$word")
+    else
+      out+=("'$word'")
+    fi
+  done
+  printf '%s' "${out[*]}"
+}
+
+# release_history <use>: where the checkout lacks a ref history_gaps names for <use>, fetch HEAD's
+# and main's history and the release tags from origin, without their files: the fetch
+# .github/scripts/fetch-main-history.sh makes in CI, less HEAD's sha, which origin lacks until
+# HEAD is pushed (--unshallow, in a shallow checkout, deepens HEAD's history anyway). A checkout
+# that holds every ref, as a CI leg's does after that script, fetches nothing, so no checkout that
+# resolved the build before needs a network now. The two-build targets run at once on one
+# checkout, so the second check and the fetch hold an exclusive flock of
+# dispatch-build-history.lock in the repository's common directory (git rev-parse
+# --git-common-dir), which every worktree of the clone shares; a run that waited reads the refs
+# again and finds them. Each attempt of the fetch is bounded (fetch_seconds) and the fetch runs
+# without the lock's descriptor, so a process git detaches (git maintenance) cannot hold the lock.
+# A ref still missing after the fetch is refused by name.
+release_history() {
+  local use=$1 floor first_tag='' gaps tool common lock attempt start shallow fetched='' fetch=()
+  floor=$(sed -n 's/^readonly release_floor=\(legion-envoy-v[0-9][0-9.]*\)$/\1/p' "$build_script") ||
+    fail "could not read $build_script."
+  [[ -n "$floor" && "$floor" != *$'\n'* ]] || fail "$build_script names no single release_floor."
+  [[ "$use" != first-rollout ]] || first_tag=$(pin FIRST_ROLLOUT_TAG)
+  gaps=$(history_gaps "$floor" "$use" "$first_tag")
+  [[ -n "$gaps" ]] || return 0
+  for tool in flock timeout; do
+    command -v "$tool" >/dev/null ||
+      fail "the checkout of $here lacks ${gaps//$'\n'/; }, and the command $tool, which the fetch of them needs, is missing. Install it (util-linux, coreutils) and run this again."
+  done
   common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir) ||
-    fail "git could not name the repository directory of the checkout of $here."
-  note "the checkout of $here is shallow; making it whole under $common/dispatch-build-history.lock: fetching HEAD's and main's whole history and the release tags, without their files, unless a run that held the lock first already did"
-  # A subshell whose status || tests runs without set -e, so each step names its own exit.
-  (
-    flock 9 || exit 1
-    shallow=$(git -C "$here" rev-parse --is-shallow-repository) || exit 1
-    [[ "$shallow" == true ]] || exit 0
-    git -C "$here" fetch --quiet --no-tags --filter=blob:none --unshallow origin \
-      '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' >&2
-  ) 9>"$common/dispatch-build-history.lock" ||
-    fail "the checkout of $here is shallow, so git reads a commit beneath its cut as an ancestor of nothing, and the fetch of its whole history failed: git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'. Make that fetch work from origin, then run this again."
+    fail "git could not name the common directory of the checkout of $here."
+  lock=$common/dispatch-build-history.lock
+  note "the checkout of $here lacks ${gaps//$'\n'/; }; fetching them under $lock, unless a run that held the lock first already did"
+  exec 9>"$lock" || fail "could not open the history lock $lock, so the fetch cannot wait for another two-build target's."
+  flock 9 || fail "could not take the history lock $lock."
+  gaps=$(history_gaps "$floor" "$use" "$first_tag")
+  if [[ -n "$gaps" ]]; then
+    for attempt in 1 2 3; do
+      shallow=$(git -C "$here" rev-parse --is-shallow-repository) ||
+        fail "git could not read whether the checkout of $here is shallow."
+      fetch=(fetch --quiet --no-tags --filter=blob:none)
+      [[ "$shallow" == false ]] || fetch+=(--unshallow)
+      fetch+=(origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*')
+      start=$SECONDS
+      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >&2 9>&-; then
+        fetched=1
+        note "fetched in $((SECONDS - start)) s, attempt $attempt: git $(words "${fetch[@]}")"
+        break
+      fi
+      note "attempt $attempt of 3 failed or passed $fetch_seconds s, after $((SECONDS - start)) s: git $(words "${fetch[@]}")"
+    done
+    gaps=$(history_gaps "$floor" "$use" "$first_tag")
+  fi
+  exec 9>&-
+  [[ -n "$gaps" ]] || return 0
+  [[ -z "$fetched" ]] ||
+    fail "the checkout of $here still lacks ${gaps//$'\n'/; } after git $(words "${fetch[@]}") succeeded: origin ($(git -C "$here" remote get-url origin 2>/dev/null || printf 'no URL')) does not serve them. Give the checkout an origin that holds main and the legion-envoy-v* tags, then run this again."
+  fail "the checkout of $here lacks ${gaps//$'\n'/; }, and three attempts of git $(words "${fetch[@]}") failed (git's error is above). Make that fetch work, then run this again."
+}
+
+# known_build <build>: refuses a build name the commands do not know.
+known_build() {
+  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | same) ;; *) usage ;; esac
 }
 
 resolve() {
   local commit tag resolved
-  whole_history
   case "$1" in
   previous)
     if [[ -n "${TWO_BUILDS_PREVIOUS:-}" ]]; then
@@ -176,7 +262,6 @@ builder() {
   esac
   if [[ -n "${!out_variable:-}" ]]; then
     [[ -n "${!commit_variable:-}" ]] || fail "$out_variable is set and $commit_variable is not: name the commit to build into it."
-    whole_history
     exec "$build_script" --commit "${!commit_variable}" --out "${!out_variable}"
   fi
   : "${TEST_TMPDIR:?builder runs as a Bazel test, which sets TEST_TMPDIR, unless $out_variable names the directory}"
@@ -189,15 +274,25 @@ shift
 case "$command" in
 resolve)
   (($# == 1)) || usage
+  known_build "$1"
+  release_history "$1"
   resolve "$1"
   ;;
 prepare)
   (($# == 2)) || usage
-  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | same) ;; *) usage ;; esac
+  known_build "$1"
+  release_history "$1"
   prepare "$1" "$2"
   ;;
 builder)
   (($# == 1)) || usage
+  # With its directory set, builder builds the commit its variable names, not the release.
+  case "$1" in
+  previous) [[ -z "${DISPATCH_PREVIOUS_BUILD:-}" ]] && use=previous || use=commit ;;
+  first-rollout) [[ -z "${DISPATCH_FIRST_ROLLOUT_BUILD:-}" ]] && use=first-rollout || use=commit ;;
+  *) usage ;;
+  esac
+  release_history "$use"
   builder "$1"
   ;;
 *) usage ;;
