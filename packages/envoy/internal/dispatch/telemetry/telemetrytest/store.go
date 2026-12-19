@@ -238,6 +238,19 @@ func (s *Store) Query(t testing.TB, login telemetry.Login, statement string) str
 	return strings.TrimSuffix(answer, "\n")
 }
 
+// AwaitLaterVisibilityWrite waits until ClickHouse's clock reads past the newest written_at of
+// events.project_visibility, so a row inserted next carries a later written_at than every row the
+// table holds: written_at is the server's now64(3) at the insert, it counts milliseconds, and of
+// two rows of one project at one event id the later written_at decides (events.public_projects),
+// as a later boot's snapshot does minutes after an earlier one.
+func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
+	t.Helper()
+	testwait.Until(t, "ClickHouse's clock to read past the newest written_at of events.project_visibility", func() (string, bool) {
+		answer := s.Query(t, Admin, "SELECT toUInt8(now64(3, 'UTC') > (SELECT max(written_at) FROM events.project_visibility))")
+		return answer, answer == "1"
+	})
+}
+
 // natsConfig is the store's NATS configuration: a JetStream file store limit nats-server takes as
 // given, with no read of the disk (testnats.LargeFileStoreLimit, as main's CI lane tests give
 // their hubs). The CI stream reserves the topology row's byte limit, 101,265 MiB, in the store,

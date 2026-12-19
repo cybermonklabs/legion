@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -461,16 +462,13 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	held := s.read(sent.Messages)
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
 			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
-			if copies >= 2 {
-				break
-			}
-			if time.Now().After(deadline) {
+			if copies < 2 && time.Now().After(deadline) {
 				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
-			time.Sleep(250 * time.Millisecond)
-		}
+			return copies, copies >= 2
+		})
 	}
 	release()
 	deliveredAfter := s.awaitEveryDelivery(t, name, held, subjects, deliveredBefore)
@@ -816,8 +814,9 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
-	for {
-		delivered := s.deliveredBy(t, subjects)
+	var delivered map[durable]uint64
+	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
+		delivered = s.deliveredBy(t, subjects)
 		short := ""
 		for d, after := range delivered {
 			copies := uint64(0)
@@ -835,14 +834,12 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 				short = fmt.Sprintf("the reader still runs %d inserts", running)
 			}
 		}
-		if short == "" {
-			return delivered
-		}
-		if time.Now().After(deadline) {
+		if short != "" && time.Now().After(deadline) {
 			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return short, short == ""
+	})
+	return delivered
 }
 
 // readerLogTail is how many of the reader's last log lines readerState shows.

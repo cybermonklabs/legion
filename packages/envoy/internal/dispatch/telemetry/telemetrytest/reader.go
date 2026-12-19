@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Connect is the reader's ClickHouse login: a user of the role legion_bus_writer, which the
@@ -170,7 +171,7 @@ func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *r
 			t.Errorf("the reader ran on %s after SIGTERM, so it was killed", readerStopDeadline)
 		}
 	}
-	if err := awaitReader(address, ended, &waited); err != nil {
+	if err := awaitReader(t, address, ended, &waited); err != nil {
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
@@ -197,7 +198,7 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 	if started.Address != "" {
 		address = started.Address
 	}
-	if err := awaitReader(address, nil, nil); err != nil {
+	if err := awaitReader(t, address, nil, nil); err != nil {
 		stop(t)
 		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
@@ -207,24 +208,33 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 // awaitReader waits until the reader's HTTP server at address answers /ping, for at most
 // readerStartDeadline, and fails early where ended, closed at a subprocess's end with its wait's
 // error in waited, comes first.
-func awaitReader(address string, ended <-chan struct{}, waited *error) error {
+func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
+	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(readerStartDeadline)
-	for time.Now().Before(deadline) {
+	var failed error
+	testwait.Until(t, "the reader's HTTP server at "+address+" to answer /ping", func() (string, bool) {
 		select {
 		case <-ended:
-			return fmt.Errorf("it ended before it answered /ping: %v", *waited)
+			failed = fmt.Errorf("it ended before it answered /ping: %v", *waited)
+			return failed.Error(), true
 		default:
 		}
-		if answer, err := client.Get("http://" + address + "/ping"); err == nil {
+		answer, err := client.Get("http://" + address + "/ping")
+		if err == nil {
 			_ = answer.Body.Close()
 			if answer.StatusCode == http.StatusOK {
-				return nil
+				return "answered 200", true
 			}
+			err = fmt.Errorf("answered %s", answer.Status)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return fmt.Errorf("it did not answer /ping at %s within %s", address, readerStartDeadline)
+		if time.Now().After(deadline) {
+			failed = fmt.Errorf("it did not answer /ping at %s within %s", address, readerStartDeadline)
+			return failed.Error(), true
+		}
+		return err.Error(), false
+	})
+	return failed
 }
 
 // freeAddress is an address on 127.0.0.1 no listener holds now, for a reader's HTTP server.

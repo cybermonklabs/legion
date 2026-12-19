@@ -238,7 +238,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 
 	// Step 6.
 	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
-		time.Sleep(wait)
+		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
 	}
 	absent, late := failedCIConnects(t, store.ReaderLog(t), appeared)
 	t.Logf("step 6: the reader logged %d failed connects of its CI input while the CI stream was absent", absent)

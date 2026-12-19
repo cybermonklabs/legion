@@ -11,4 +11,5 @@ go_test(
     name = "helper_test",
     srcs = ["helper_test.go"],
     embed = [":helper"],
+    deps = ["//packages/envoy/internal/testwait"],
 )

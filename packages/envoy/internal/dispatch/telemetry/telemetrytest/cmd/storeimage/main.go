@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -184,16 +185,15 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 
 // removeNetwork removes a store's network, trying again within networkRemoval while Docker refuses
 // it, since a reader of the store being removed at the same moment may still hold an endpoint on
-// it.
+// it. The command has no test deadline, so the wait (testwait.InHelper) ends at networkRemoval.
 func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 	deadline := time.Now().Add(networkRemoval)
-	for {
-		err := bridge.Remove(context.Background())
-		if err == nil || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	var err error
+	waitErr := testwait.InHelper("storeimage", "Docker to remove the store's network "+bridge.Name, func() bool {
+		err = bridge.Remove(context.Background())
+		return err == nil || time.Now().After(deadline)
+	})
+	return errors.Join(err, waitErr)
 }
 
 // startReader runs args' reader on args' configuration file, its output appended to log: on the

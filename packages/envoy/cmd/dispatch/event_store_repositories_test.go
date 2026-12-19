@@ -208,15 +208,15 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 
 	// Control: a later boot's snapshot that reads no repository, then the boot after it, which reads
-	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so the
-	// inserts are 10 ms apart.
+	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so each
+	// insert waits until ClickHouse's clock has passed the rows before it.
 	withoutRepositories := slices.Clone(snapshot)
 	for index := range withoutRepositories {
 		withoutRepositories[index].Repositories = nil
 	}
 	storeLater := func(projects []telemetry.Visibility) {
 		t.Helper()
-		time.Sleep(10 * time.Millisecond)
+		eventStore.AwaitLaterVisibilityWrite(t)
 		if err := telemetry.StoreSnapshot(ctx, schema, projects); err != nil {
 			t.Fatalf("store a later boot's snapshot: %v", err)
 		}

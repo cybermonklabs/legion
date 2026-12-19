@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleEnv makes this test binary, started by one of its tests, play a part instead of running its
@@ -39,8 +41,8 @@ func TestMain(m *testing.M) {
 
 // fakeStart is a Starter with no Docker: what a start runs is the file dir/container, which it
 // writes first, as Docker creates a container before the server in it is ready. It then writes
-// dir/starting and waits, ignoring ctx as a start already under way at Docker would, until the
-// test writes dir/proceed. Its removal removes dir/container.
+// dir/starting and waits, ignoring ctx as a start already under way at Docker would, for at most a
+// minute until the test writes dir/proceed. Its removal removes dir/container.
 func fakeStart(dir string) Starter {
 	return func(_ context.Context, _ StartArgs, _ *os.File) (StartReply, func() error, error) {
 		ctr := filepath.Join(dir, "container")
@@ -50,13 +52,12 @@ func fakeStart(dir string) Starter {
 		if err := os.WriteFile(filepath.Join(dir, "starting"), nil, 0o644); err != nil {
 			return StartReply{}, nil, errors.Join(err, os.Remove(ctr))
 		}
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-			if _, err := os.Stat(filepath.Join(dir, "proceed")); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				return StartReply{}, nil, errors.Join(errors.New("the test wrote no proceed"), os.Remove(ctr))
-			}
+		proceed := filepath.Join(dir, "proceed")
+		proceeded := func() bool { _, err := os.Stat(proceed); return err == nil }
+		deadline := time.Now().Add(time.Minute)
+		waitErr := testwait.InHelper("fakeStart", "the test to write "+proceed, func() bool { return proceeded() || time.Now().After(deadline) })
+		if waitErr != nil || !proceeded() {
+			return StartReply{}, nil, errors.Join(errors.New("the test wrote no proceed"), waitErr, os.Remove(ctr))
 		}
 		return StartReply{ID: "fake", ClickHouseURL: "http://127.0.0.1:1", NATSURL: "nats://127.0.0.1:2"}, func() error { return os.Remove(ctr) }, nil
 	}
@@ -112,30 +113,24 @@ func runParent(dir string) int {
 	return 2
 }
 
-// waitFor waits up to a minute for path to exist, failing t naming why when it does not.
+// waitFor waits for path to exist (testwait.Eventually, a minute), failing t naming why when it does
+// not.
 func waitFor(t *testing.T, path, why string) {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %s never appeared", why, path)
-		}
-	}
+	testwait.Eventually(t, fmt.Sprintf("%s: %s to appear", why, path), func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
 }
 
-// waitGone waits up to 30 s for path to be gone, failing t with message when it stays.
+// waitGone waits for path to be gone (testwait.Eventually, a minute), failing t with message when it
+// stays.
 func waitGone(t *testing.T, path, message string) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(message)
-		}
-	}
+	testwait.Eventually(t, fmt.Sprintf("%s to be gone (%s)", path, message), func() bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, os.ErrNotExist)
+	})
 }
 
 // A start answers its reply, a Stop removes what it ran, and what a later start ran is removed
@@ -339,11 +334,11 @@ func TestALateStartWhoseRemovalFailsFailsTheEnd(t *testing.T) {
 	<-entered
 	ended := make(chan error, 1)
 	go func() { ended <- h.removeAll() }()
-	for closed := false; !closed; time.Sleep(time.Millisecond) {
+	testwait.Eventually(t, "removeAll to close the helper", func() bool {
 		h.mu.Lock()
-		closed = h.closed
-		h.mu.Unlock()
-	}
+		defer h.mu.Unlock()
+		return h.closed
+	})
 	close(release)
 	if err := <-started; err == nil || !strings.Contains(err.Error(), "late") {
 		t.Fatalf("the late Start answered %v; want an error naming what it ran", err)
