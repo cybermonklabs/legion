@@ -234,6 +234,24 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
+// awaitUnownedPass waits for a whole pass of the release of a pod no claim owns
+// (releaseUnownedPods, which the daemon runs at each of the rig's ticks) to decide the issue's pod
+// after the call. Each pass writes one line for the pod, whether it keeps the pod or releases it
+// (releaseUnownedPod). The pass that writes the first such line after the call may have read the
+// pod before it, so the wait ends at the second, whose pass began once the first had ended.
+func (r *idleWakeRig) awaitUnownedPass(issue idleRigIssue) {
+	r.t.Helper()
+	decided := func() int {
+		attributes := map[string]string{"issue": issue.key}
+		return r.logged("unowned release: the pod is kept", attributes) +
+			r.logged("unowned release: releasing an issue's pod, which no claim of it can use", attributes)
+	}
+	before := decided()
+	idleRigEventually(r.t, "a whole pass of the release of a pod no claim owns to decide "+issue.key+"'s pod", func() bool {
+		return decided() >= before+2
+	})
+}
+
 // A pod built before a role of the deployment is kept until the idle release of a pod no claim
 // holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
 // row and makes no claim, so no launch replaces the pod with the issue's disk under it.
@@ -257,7 +275,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {
 		t.Helper()
 		for tick := range 3 {
-			time.Sleep(2 * idleRigTick)
+			rig.awaitUnownedPass(issue)
 			if now := rig.podUID(issue); now != uid {
 				t.Errorf("tick %d: the pod of %s is %q, want the pod %q kept", tick, issue.key, now, uid)
 			}
@@ -330,7 +348,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		})
 		for tick := range 3 {
 			rig.quiet()
-			time.Sleep(2 * idleRigTick)
+			rig.awaitUnownedPass(issue)
 			if now := rig.podUID(issue); now != uid {
 				t.Errorf("tick %d: the pod of %s is %q, want the pod %q the operator's suspension keeps", tick, issue.key, now, uid)
 			}
