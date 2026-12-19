@@ -125,8 +125,9 @@ type Wraparounds struct {
 }
 
 // ClassHour is the committed writes of one class to the table in one UTC hour: the sum of
-// embeddings_write_counts' rows of that class whose transaction started in that hour. An hour and
-// class with no row inside the read's span wrote nothing.
+// embeddings_write_counts' rows of that class whose transaction started in that hour. A class with
+// no row in an hour wrote nothing of that class; an hour of the cycle, or a day of the seven before
+// it, that holds no row of any class is a missing reading.
 type ClassHour struct {
 	Hour  time.Time `json:"hour"`
 	Class string    `json:"class"`
@@ -167,7 +168,8 @@ type SearchHour struct {
 }
 
 // Searches is GET /api/v1/search-records for the cycle's hours and the same hours of the seven
-// days before it, by hour. An hour inside the read's span with no entry held no search.
+// days before it, by hour. An hour of the seven days with no entry held no search; an hour of the
+// cycle with none is a missing reading.
 type Searches struct {
 	BaselineFrom *time.Time   `json:"baseline_from"`
 	BaselineTo   *time.Time   `json:"baseline_to"`

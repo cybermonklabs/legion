@@ -34,8 +34,8 @@ A `REINDEX INDEX CONCURRENTLY` of the issue graph stands in for the server's reb
 | traffic before a swap and none after it fails on the replacement | meaning searches before a swap raise the old graph's `idx_scan`, none follow it, and the window fails on `replacement-scans` alone |
 | meaning search of a dropped graph neither finds nor scans it | with the issue graph dropped, `pg_class` and `pg_index` name it nowhere, a meaning search of issues answers with the plan's shape, and its plan scans no such graph |
 
-Then it evaluates `testdata/record-pass`, which must pass, and each copy `alter` makes of it: each of the twelve altered copies must fail on its own rule alone, and each of the two benign copies must pass (`packages/envoy/cmd/dispatch-cycle-acceptance/testdata/README.md` lists them).
-The script writes `verdict.json` as `{"check":"cf-production-probe","pass":true,"probes":6,"altered_copies_failed":12,"benign_copies_passed":2}` only when all of it holds, and exits nonzero otherwise.
+Then it evaluates `testdata/record-pass`, which must pass, and each copy `alter` makes of it: each of the seventeen altered copies must fail on its own rule alone, and each of the two benign copies must pass (`packages/envoy/cmd/dispatch-cycle-acceptance/testdata/README.md` lists them).
+The script writes `verdict.json` as `{"check":"cf-production-probe","pass":true,"probes":6,"altered_copies_failed":17,"benign_copies_passed":2}` only when all of it holds, and exits nonzero otherwise.
 `--output` keeps `probe/probes.json`, each probe's readings, windows and plans, `probe/statements.json`, every statement the probe's reads ran, `probe/server.log`, `probe/embedder.json`, each copy with its `verdict.json` under `probe/copies/`, and `source-identities.txt`.
 Use the builds runner's `--artifacts /work/cycle-acceptance` to retain it.
 

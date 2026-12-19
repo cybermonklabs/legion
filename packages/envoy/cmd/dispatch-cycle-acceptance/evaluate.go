@@ -460,7 +460,9 @@ func baselineRead(from, to *time.Time, cycleFrom, cycleTo time.Time, hours []tim
 	return ""
 }
 
-// countOf is the committed writes of class in hour: the sum of its rows, none being zero.
+// countOf is the committed writes of class in hour: the sum of its rows, none being zero. writeRate
+// reads it only once each day of the seven and each hour of the cycle holds a row of some class
+// (rowsRead), so a read that returned no rows is a missing reading, never an hour of no writes.
 func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 	var n int64
 	for _, row := range hours {
@@ -469,6 +471,29 @@ func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 		}
 	}
 	return n
+}
+
+// rowsRead fails missing:write-counts for each day of the seven before the cycle's first hour, and
+// each hour of the cycle, that holds no row of any class, and reports whether every one holds one.
+func (e *evaluation) rowsRead(counts *WriteCounts, hours []time.Time) bool {
+	held := func(from, to time.Time) bool {
+		return slices.ContainsFunc(counts.Hours, func(row ClassHour) bool { return !row.Hour.Before(from) && row.Hour.Before(to) })
+	}
+	read := true
+	for day := 1; day <= baselineDays; day++ {
+		to := hours[0].Add(-time.Duration(day-1) * 24 * time.Hour)
+		if from := to.Add(-24 * time.Hour); !held(from, to) {
+			e.fail("missing:write-counts", "the write counts hold no row of any class from %s to %s, a day of the seven before the cycle", stamp(from), stamp(to))
+			read = false
+		}
+	}
+	for _, hour := range hours {
+		if !held(hour, hour.Add(time.Hour)) {
+			e.fail("missing:write-counts", "the write counts hold no row of any class in the cycle's hour %s", stamp(hour))
+			read = false
+		}
+	}
+	return read
 }
 
 // writeRate fails an hour of the cycle that holds fewer committed writes of a class than the same
@@ -489,6 +514,9 @@ func (e *evaluation) writeRate(c cycle) {
 			stampOf(counts.CoverageStart), stamp(*counts.BaselineFrom))
 		return
 	}
+	if !e.rowsRead(counts, hours) {
+		return
+	}
 	for _, hour := range hours {
 		for _, class := range writeClasses {
 			quietest, quietDay := int64(math.MaxInt64), time.Time{}
@@ -507,7 +535,9 @@ func (e *evaluation) writeRate(c cycle) {
 }
 
 // searchShare fails an hour of the cycle whose share of failed, timed-out or meaning-timeout
-// searches is higher than the same UTC hour's of the worst of the seven days before it.
+// searches is higher than the same UTC hour's of the worst of the seven days before it. An hour of
+// the cycle with no entry is a missing reading, never an hour with no bad search; an hour of the
+// seven days with none held no search.
 func (e *evaluation) searchShare(c cycle) {
 	searches := e.record.Searches
 	if searches == nil {
@@ -527,6 +557,16 @@ func (e *evaluation) searchShare(c cycle) {
 			return
 		}
 		byHour[hour.Hour.UTC()] = hour
+	}
+	read := true
+	for _, hour := range hours {
+		if _, ok := byHour[hour]; !ok {
+			e.fail("missing:search-records", "the search records hold no entry for the cycle's hour %s", stamp(hour))
+			read = false
+		}
+	}
+	if !read {
+		return
 	}
 	e.reported.SearchSteps = map[string]int64{}
 	for _, hour := range hours {

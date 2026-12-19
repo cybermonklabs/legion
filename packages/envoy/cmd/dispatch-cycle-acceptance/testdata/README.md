@@ -27,7 +27,7 @@ The table is `public.embeddings`, and its cycle rebuilds three HNSW indexes: the
 | `growth.json` | The disk in use each hour, growing 180 MB an hour and 1.2 GB more in the rebuilds' hour, and the write-ahead log written each hour, 2.4 GB and 9.8 GB during the cycle. |
 | `platform.json` | Build setting 4 workers and `44GB`. Production's rebuild window 11m40s and cycle 1h29m0s. The copy's run under the same build setting: rebuild window 5m50s, graph repair 10m0s, rest of the cleanup 5m0s, cycle 20m50s. Factor 2; estimate 2 × 5m50s + 2^1.8 × 10m0s + 2 × 5m0s = 56m29.321s, within the deadline of 20h0m0s. |
 
-An hour inside a read's span with no row of write counts wrote nothing of that class, and one with no search records held no search.
+A class with no row of write counts in an hour wrote nothing of that class, and an hour of the seven days with no search records held no search; but a day of the seven or an hour of the cycle with no row of any class, or an hour of the cycle with no search records, is a reading the record lacks.
 A file the record lacks is a reading it lacks.
 
 ## The rules
@@ -43,8 +43,8 @@ A rule that needs a reading the record lacks is not applied, so one absence fail
 - `missing:shared-ages`: the shared catalogs' ages are absent; they also name which relations are shared.
 - `missing:transaction-ids`: the transaction IDs assigned are absent, or do not cover an interval between two readings.
 - `missing:wraparound-vacuums`: the instance log's wraparound vacuums are absent, or not read over the whole record.
-- `missing:write-counts`: the write counts are absent, do not cover the seven days before the cycle's first hour or the cycle's hours, or the triggers' coverage starts after the seven days begin.
-- `missing:search-records`: the search records are absent, do not cover the same spans, or count bad searches their parts cannot give.
+- `missing:write-counts`: the write counts are absent, do not cover the seven days before the cycle's first hour or the cycle's hours, the triggers' coverage starts after the seven days begin, or a day of the seven or an hour of the cycle holds no row of any class.
+- `missing:search-records`: the search records are absent, do not cover the same spans, count bad searches their parts cannot give, or hold no entry for an hour of the cycle.
 - `missing:index-scans`: the readings of `idx_scan` are absent, or a rebuilt index was not read within 15 minutes of the window's start and end and at most 75 minutes apart between them.
 - `missing:releases`: the releases are absent.
 - `missing:statement-times`: the statements the check ran are absent or none.
