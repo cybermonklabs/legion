@@ -94,7 +94,7 @@ func (c recordingConn) Close() { c.record("Close") }
 // store.Pool is the shared pool and nothing else: it names no feature. Its one connection source is
 // its Conn, and no field holds another pool, a registry of one or a size; and every exported method
 // either sends a statement or hands out a connection through the Conn its decorators wrap, or reads
-// or ends the pool itself. A purpose pool is declared by the package that uses it and opened through
+// or ends the pool itself. A purpose pool is declared outside store and opened through
 // store.PurposePool, so a method that opens, returns or reports one - the rooms, the health probe,
 // the listener, the leases and the rest, or a count of their connections - fails here, as does an
 // exported method added without a row below, and a statement path that reaches no decorator.

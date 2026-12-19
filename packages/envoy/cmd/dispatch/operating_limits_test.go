@@ -99,9 +99,9 @@ func TestOperatingLimitsRefusesAnArgument(t *testing.T) {
 	}
 }
 
-// Each pool's row is the size its user declares, beside that pool's Purpose where it has one, and
-// the rows sum to the process's row: a pool's size moved without its row, or a pool added to the
-// process without a row, fails here.
+// Each pool's row is the size its declaring package gives it, beside that pool's Purpose where it
+// has one, and the rows sum to the process's row: a pool's size moved without its row, or a pool
+// added to the process without a row, fails here.
 func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	rows := make(map[[2]string]string)

@@ -54,10 +54,9 @@ func logRefusal() {
 // names the method's caller (logRefusal).
 //
 // Pool names no feature. It holds no purpose pool, and no method of it opens, returns or reports
-// one: each purpose pool is declared by the package that uses it (Purpose) and opened beside this
-// pool through a PurposePool, which its user owns and closes. A statement sent through a purpose
-// pool goes through none of this pool's decorators, unless its user serves it under them
-// (WithSameDecorators).
+// one: each purpose pool is declared outside store (Purpose) and opened beside this pool through a
+// PurposePool, which its owner closes. A statement sent through a purpose pool goes through none
+// of this pool's decorators, unless its user serves it under them (WithSameDecorators).
 type Pool struct {
 	// conn is the shared pgx pool's Conn under the pool's decorators, in the order they were
 	// given (NewPool). decorators is that list, and checkers each layer of conn that checks a
@@ -257,10 +256,10 @@ const HealthProbeTimeout = healthProbeTimeout
 var ErrPoolClosed = errors.New("connection pool is closed")
 
 // Purpose declares a purpose pool: a pool of its own beside the shared pool, for work that must
-// not wait for the shared pool's connections, or must not hold one of them for long. The package
-// that uses the pool declares it, with its size and the argument for that size (docs.RoomsPurpose,
-// processes.HealthPurpose, events.HorizonPurpose and the others), and opens it through a
-// PurposePool, the one way store opens one.
+// not wait for the shared pool's connections, or must not hold one of them for long. A package
+// outside store declares it beside the argument for its numbers, mostly the package that uses it
+// (docs.RoomsPurpose, events.HorizonPurpose and the others; processes.HealthPurpose for the
+// probes cmd/dispatch sends), and it opens through a PurposePool, the one way store opens one.
 type Purpose struct {
 	// Name names the pool in the error of an open that failed, and in a Budget.
 	Name string
