@@ -14,14 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-// routeAuth names who may call a route. It describes the check the handler performs; the
+// Auth names who may call a route. It describes the check the handler performs; the
 // handler stays the enforcement point.
-type routeAuth string
+type Auth string
 
 const (
 	// authPublic needs no credential.
@@ -34,11 +35,11 @@ const (
 	authBearer routeAuth = "bearer"
 )
 
-// writeScope is what a mutating route's write belongs to, which is what lets one check decide a
-// caller whose credential names one project (project_scope.go). Unlike routeAuth, which
+// WriteScope is what a mutating route's write belongs to, which is what lets one check decide a
+// caller whose credential names one project (project_scope.go). Unlike Auth, which
 // describes a check its handler makes, this is the enforcement point itself: register wraps
 // every mutating route in it.
-type writeScope string
+type WriteScope string
 
 const (
 	// scopeProject is a write to an object that belongs to one project: the issue-key rows, the
@@ -96,7 +97,7 @@ const (
 	scopeNoWrite writeScope = "no-write"
 )
 
-// idRoute is what the id wildcards of one route's pattern name, which is what the prefix layer
+// IDRoute is what the id wildcards of one route's pattern name, which is what the prefix layer
 // reads before the scope checks and the handler see those values (resolveIDPrefixes).
 //
 // Kind is the kind the pattern's {id} names — ask, comment, message or artifact, as
@@ -126,7 +127,7 @@ const (
 // because its {id} is still rewritten to the canonical spelling where it is a whole uuid
 // written another of uuid.Parse's ways, as it is on every route that takes an id
 // (canonicalizeUUIDPath).
-type idRoute struct {
+type IDRoute struct {
 	Kind            string
 	WithinIssue     bool
 	Blocks          bool
@@ -195,10 +196,10 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-// routeScopeSet is the OAuth scopes one route needs of the credential that calls it, every one
+// Scopes is the OAuth scopes one route needs of the credential that calls it, every one
 // of which that credential must hold (gateRouteScopes). An empty set is a route any authenticated
 // caller may reach.
-type routeScopeSet []string
+type Scopes []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
@@ -208,20 +209,23 @@ var (
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
 )
 
-// routeDecl is one route as the file that declares it states it. Every route of this package is a
-// file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
-// written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
-// and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1 or
-// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the row
-// files of the INFRA-979 tree, OfINFRA979), whose fields are every fact Dispatch knows of the
-// route: two changes that add different routes touch no file in common.
+// routeDecl is one route as the file that declares it states it. A route is one operation file in
+// its module's operation package and one binding in its module's handler package; its policy
+// comes from the operation or the module's defaults, and its entries go in the module's own test
+// files. A route still in this package keeps its route file here until its module moves: a file of
+// its own, route_<path>+<method>.go, named by the rule that
+// TestEachRouteIsDeclaredInTheFileItsNameNames holds, and that file holds one declaration,
+// `var _ = declareRoute(routeDecl{...})` for /api/v1 or
+// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in a row file
+// that states OfINFRA979: true), whose fields are every fact Dispatch knows of the route: two
+// changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
 // before /api/v2 merged, each naming the /api/v2 route that answers it (Successor) but a test
 // hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route a merge on
 // main added after /api/v2's freeze, which testdata/v1-awaiting-v2-routes.txt holds: it names
-// none until its /api/v2 route lands (Successor). Add a route as a routeRow in a row file
-// route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
-// hook, which is one) and never as a mux.HandleFunc line (routes()).
+// none until its /api/v2 route lands (Successor). A route added to this package is a routeRow in a
+// row file route_api_v2_<path>+<method>.go holding one declareRow, never a routeDecl file (but a
+// test hook, which is one) and never a mux.HandleFunc line (routes()).
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -377,20 +381,50 @@ type routeDecl struct {
 	// reflected out of (routeShape, routes_shapes.go). Every route states one, which
 	// shapelessRoutes holds the table to; the OpenAPI emitter is what reads it.
 	Shape routeShape
-}
 
-// routeRegistry is every route a route file declares, in the order the files were initialized.
-// Nothing appends to it once the package is initialized: routes() and declaredRoute read it.
-var routeRegistry []routeDecl
+	// HandlerKey names this route's handler where a module serves it in place of Handler: the
+	// composition binds the key to that module's exported handler. Empty on every route whose
+	// handler is the server's own method.
+	HandlerKey HandlerKey
 
-// declareRoute adds one route to routeRegistry and answers it. Each route file calls it once,
-// from a package-level declaration, so the registry is whole before any function of the package
-// runs: Go initializes every package-level variable before main or a test starts, in the order
-// their dependencies decide, which lets a description call fmt.Sprintf over a constant or a
-// variable another file declares.
-func declareRoute(route routeDecl) routeDecl {
-	routeRegistry = append(routeRegistry, route)
-	return route
+	// BodyLimit is the largest body the route reads and its answer to one byte past it, where that
+	// is not a JSON body's (jsonBodyLimit): an upload's, a handoff write's or a round trip's.
+	BodyLimit routeBodyLimit
+	// Replay is how a repeat of the route's keyed write is answered where the write commits a
+	// recovery point, built for the server that mounts the route (keyedReplay): a write that also
+	// delivers to sessions, whose deliveries a repeat finishes, an upload, whose stored version a
+	// repeat can read, and the status change, whose steps a repeat finishes. Nil for every other
+	// route.
+	Replay func(*server) keyedReplay
+	// Resumes and RefuseKey describe a keyed write with individually committed steps: the status
+	// change, whose refusals of a key name the steps it stored.
+	Resumes   bool
+	RefuseKey func(s *server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue message
+	// is answered (keyedReread): the post read again as it stands now, so an edit or a delete since
+	// is in the answer. The creates are not among them: each commits a recovery point (Replay).
+	Reread keyedReread
+	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key never
+	// keeps (keyedWrites): request_keys would hold the plaintext for a day where the route's own
+	// table holds only its hash.
+	AnswerHoldsSecret bool
+
+	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
+	StatusChangeForm bool
+	// AnswersLatency is a read the keyword fill's pause times (Deps.AnswersLatency), from the
+	// moment it enters the route's chain.
+	AnswersLatency bool
+	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is spooled
+	// (refuseUploadToAClosedIssue).
+	RefusesClosedOwner bool
+	// AbsentFields are the members the route's answer at a past time can leave out, each a JSON
+	// Pointer in which * stands for each member of an array, with its reason: every route of kind
+	// answers (asOfAnswers) states its own, and the as_of layer writes them in
+	// Dispatch-As-Of-Absent.
+	AbsentFields []asof.AbsentField
+	// Freshness and Deadline are the route's freshness and deadline classes.
+	Freshness Freshness
+	Deadline  Deadline
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)
@@ -439,27 +473,22 @@ func countAsFrequency(n int) string {
 	}
 }
 
-// rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the
-// files were initialized. routeRows reads
-// it.
-var rowRegistry []func(*server) routeRow
-
-// declareRow adds one /api/v2 routeRow constructor to rowRegistry and returns true. Each /api/v2
-// row file calls it once, from a package-level declaration, so the registry is whole before any
-// function of the package runs, in the order Go's package initialization decides; routeRows builds
-// each row with a server and sorts them by pattern and then method.
-func declareRow(row func(*server) routeRow) bool {
-	rowRegistry = append(rowRegistry, row)
-	return true
+// declaredRoute is the declaration of one route of the package's registries, by "<method>
+// <pattern>", test hooks included, and false where no route file declares it: a routeRow that
+// shares a core with a /api/v1 route copies a fact of that route's declaration through it
+// (declaredRead).
+func declaredRoute(name string) (routeDecl, bool) {
+	return packageRegistries().declared(name)
 }
 
-// declaredRoute is the declaration of one route, by "<method> <pattern>", test hooks included,
-// and false where no route file declares it: a routeRow that shares a core with a /api/v1 route
-// copies a fact of that route's declaration through it (declaredRead).
-func declaredRoute(name string) (routeDecl, bool) {
-	for index := range routeRegistry {
-		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
-			return *route, true
+// declared is the declaration of one route of either registry, by "<method> <pattern>".
+func (pair routeRegistries) declared(name string) (routeDecl, bool) {
+	for _, registry := range []*routeRegistry{pair.api, pair.v1Legacy} {
+		declarations := registry.declarations()
+		for index := range declarations {
+			if route := &declarations[index]; namesRoute(name, route.Method, route.Pattern) {
+				return *route, true
+			}
 		}
 	}
 	return routeDecl{}, false
@@ -668,10 +697,12 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
-// routes is every route the server serves, one apiRoute per (version, route): each route file's
-// declaration at its /api/v1 pattern (v1Route), each routeRow of rowRegistry (routeRows) at /api/v2
-// and, unless it says otherwise, at /api/v1 (mountRow), and with Deps.TestHooksEnabled each test
-// hook's declaration at its two paths (testHookRoutes). Both declarations and rows are walked by
+// routes is every route the server serves, one apiRoute per (version, route), each carrying the
+// reference of its declaration: each route file's declaration of v1legacy's registry at its /api/v1
+// pattern (v1Route), each routeRow of api's registry (registeredRows) at /api/v2 and, unless it says
+// otherwise, at /api/v1 (mountRow), and with Deps.TestHooksEnabled each test hook's declaration of
+// api's registry at its two paths (testHookRoutes). Both registries' declarations, sorted together,
+// and the rows are walked by
 // pattern and then method (byPatternThenMethod, byRowPatternThenMethod), so every reader walks one
 // table in one order, whichever order the route files were initialized in. Add a route as a
 // routeRow in a row file route_api_v2_<path>+<method>.go holding one declareRow, never as a
@@ -687,15 +718,14 @@ func threadPageDescription(entries, filters string) string {
 // list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
 // table, with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
-	rows := s.routeRows()
+	declared := s.registries().sortedDeclarations()
+	rows := s.registeredRows()
 	// The table is sized before it is filled: an apiRoute is about a kilobyte, and growing the
 	// table as it fills would throw away about as much again as it holds, for every server built.
 	size := 2 * len(rows)
 	for index := range declared {
 		switch {
-		case !declared[index].TestHook:
+		case !declared[index].decl.TestHook:
 			size++
 		case s.deps.TestHooksEnabled:
 			size += 2
@@ -704,10 +734,15 @@ func (s *server) routes() []apiRoute {
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
 		switch {
-		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
+		case !declaration.decl.TestHook:
+			route := v1Route(s, declaration.decl)
+			route.ref = declaration.ref
+			routes = append(routes, route)
 		case s.deps.TestHooksEnabled:
-			routes = append(routes, testHookRoutes(s, declaration)...)
+			for _, route := range testHookRoutes(s, declaration.decl) {
+				route.ref = declaration.ref
+				routes = append(routes, route)
+			}
 		}
 	}
 	// computations are the rows of kind kindComputation, by method and version-free pattern, as a
@@ -715,10 +750,13 @@ func (s *server) routes() []apiRoute {
 	// /api/v1 route file that one of them answers for.
 	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Kind == kindComputation {
-			computations[row.Method+" "+row.Pattern] = true
+		if row.row.Kind == kindComputation {
+			computations[row.row.Method+" "+row.row.Pattern] = true
 		}
-		routes = append(routes, mountRow(row)...)
+		for _, route := range mountRow(row.row) {
+			route.ref = row.ref
+			routes = append(routes, route)
+		}
 	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
 	// as_of gate reads.
@@ -742,15 +780,53 @@ func (s *server) routes() []apiRoute {
 	return routes
 }
 
-// routeRows is every routeRow of rowRegistry, each built with s, by pattern and then method
-// (byRowPatternThenMethod), whichever order the row files were initialized in. routes() mounts
-// them, and a test that reads the rows themselves reads them here.
-func (s *server) routeRows() []routeRow {
-	rows := make([]routeRow, 0, len(rowRegistry))
-	for _, build := range rowRegistry {
-		rows = append(rows, build(s))
+// registeredDecl is a route file's declaration with its reference.
+type registeredDecl struct {
+	decl routeDecl
+	ref  RouteRef
+}
+
+// registeredRow is a row built with a server, with its reference.
+type registeredRow struct {
+	row routeRow
+	ref RouteRef
+}
+
+// sortedDeclarations is every declaration of both registries with its reference, by pattern and
+// then method (byPatternThenMethod), whichever order the route files were initialized in.
+func (pair routeRegistries) sortedDeclarations() []registeredDecl {
+	var declared []registeredDecl
+	for _, registry := range []*routeRegistry{pair.api, pair.v1Legacy} {
+		for index, decl := range registry.declarations() {
+			declared = append(declared, registeredDecl{decl: decl, ref: RouteRef{module: registry.module, index: index}})
+		}
 	}
-	slices.SortFunc(rows, byRowPatternThenMethod)
+	slices.SortFunc(declared, func(left, right registeredDecl) int { return byPatternThenMethod(left.decl, right.decl) })
+	return declared
+}
+
+// registeredRows is every row of api's registry, each built with s, with its reference, by pattern and
+// then method (byRowPatternThenMethod), whichever order the row files were initialized in.
+func (s *server) registeredRows() []registeredRow {
+	registry := s.registries().api
+	builders := registry.rowBuilders()
+	rows := make([]registeredRow, 0, len(builders))
+	for index, build := range builders {
+		rows = append(rows, registeredRow{row: build(s), ref: RouteRef{module: registry.module, row: true, index: index}})
+	}
+	slices.SortFunc(rows, func(left, right registeredRow) int { return byRowPatternThenMethod(left.row, right.row) })
+	return rows
+}
+
+// routeRows is every row of api's registry, each built with s, by pattern and then method
+// (byRowPatternThenMethod). routes() mounts them, and a test that reads the rows themselves reads
+// them here.
+func (s *server) routeRows() []routeRow {
+	refs := s.registeredRows()
+	rows := make([]routeRow, len(refs))
+	for index, row := range refs {
+		rows[index] = row.row
+	}
 	return rows
 }
 
@@ -813,19 +889,4 @@ func routeIndexBody(entries []routeIndexEntry) routeIndex {
 
 func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, routeIndexBody(s.routeIndex))
-}
-
-// WriteRouteIndex writes the body the index of one version of the API answers on a server without
-// test hooks, read from the table alone: no database, no listener. version 1 is GET /api/v1's,
-// version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the
-// docs site's API reference is generated from that output.
-func WriteRouteIndex(w io.Writer, version int) error {
-	routes := (&server{}).routes()
-	switch apiVersion(version) {
-	case apiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(apiV1, routes))))
-	case apiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(apiV2, routes)), pageQuery{}))
-	}
-	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

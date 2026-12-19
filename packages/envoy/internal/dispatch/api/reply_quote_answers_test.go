@@ -175,7 +175,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	}
 
 	found := map[string]bool{}
-	for _, declared := range routeRegistry {
+	for _, declared := range packageRegistries().declarations() {
 		route, shape := declared.Method+" "+declared.Pattern, declared.Shape
 		for _, body := range []any{shape.Response, shape.Advice} {
 			if body != nil && holdsReplyBlock(reflect.TypeOf(body)) {

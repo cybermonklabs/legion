@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "Resolve a comment thread.",
 	Handler:     (*server).resolveComment,
+	Reread:      (*server).rereadComment,
 	Successor:   successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},

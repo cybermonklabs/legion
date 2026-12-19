@@ -615,7 +615,7 @@ func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 		}
 	}
 	if len(infra979) != rows {
-		t.Errorf("left out the /api/v1 mounts %q, want each of the %d OfINFRA979 rows in rowRegistry", infra979, rows)
+		t.Errorf("left out the /api/v1 mounts %q, want each of the %d OfINFRA979 rows of api's registry", infra979, rows)
 	}
 }
 

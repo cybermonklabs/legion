@@ -1,4 +1,3 @@
-// Package routing declares the paths mounted outside the Dispatch API route table.
 package routing
 
 import (
@@ -19,9 +18,10 @@ const (
 	modulePrefix = "github.com/sjawhar/envoy/"
 )
 
-// Row describes a path and the package that declares it, relative to the Envoy module.
-// An empty Method matches every HTTP method at the mux.
+// Row describes a path, the module whose code serves it and the package that declares it,
+// relative to the Envoy module. An empty Method matches every HTTP method at the mux.
 type Row struct {
+	Module  string `json:"module"`
 	Package string `json:"package"`
 	Mux     string `json:"mux"`
 	Method  string `json:"method"`
@@ -80,14 +80,15 @@ type table struct {
 
 var registry table
 
-// Mount declares a path from the calling package. It panics after the first read or if the
-// mux, method and pattern already have a row. Call Mount in a package variable initializer.
-func Mount(mux, method, pattern, serves string) Path {
-	return registry.mount(1, mux, method, pattern, serves)
+// Mount declares a path from the calling package, served by module's code. It panics after the
+// first read or if the mux, method and pattern already have a row. Call Mount in a package
+// variable initializer.
+func Mount(module, mux, method, pattern, serves string) Path {
+	return registry.mount(1, module, mux, method, pattern, serves)
 }
 
-func (t *table) mount(skip int, mux, method, pattern, serves string) Path {
-	row := Row{Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
+func (t *table) mount(skip int, module, mux, method, pattern, serves string) Path {
+	row := Row{Module: module, Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sorted != nil {

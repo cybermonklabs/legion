@@ -35,6 +35,7 @@ var _ = declareRoute(routeDecl{
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
 	Handler:    (*server).replyComment,
+	Reread:     (*server).rereadCommentReply,
 	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},

@@ -25,6 +25,7 @@ var _ = declareRoute(routeDecl{
 		contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
 	),
 	Handler:    (*server).createHandoff,
+	BodyLimit:  handoffBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/handoffs"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

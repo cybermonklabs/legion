@@ -59,9 +59,9 @@ func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (st
 // markdownRoundTripPattern is the inline round trip's pattern and markdownRoundTripRoute that
 // route, and fileRoundTripPattern and fileRoundTripRoute the file round trip's: with the handoff
 // write, the JSON routes whose body limit is their own rather than maxJSONRequestBytes
-// (routeBody). The file's check is a route of its own rather than a member of the inline one,
-// since a Dispatch that does not know such a member ignores it (decodeJSON) and would answer a
-// file's check as the check of no text at all; a Dispatch that does not know the route answers
+// (routeDecl.BodyLimit). The file's check is a route of its own rather than a member of the inline
+// one, since a Dispatch that does not know such a member ignores it (decodeJSON) and would answer
+// a file's check as the check of no text at all; a Dispatch that does not know the route answers
 // 404 or 405, which `dispatch artifact` reads as a Dispatch that cannot check the file.
 const (
 	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
@@ -96,7 +96,7 @@ const fileRoundTripLimit = 4*((maxDocumentMarkdownBytes+2)/3) + 1<<10
 
 // errMarkdownRoundTripTooLarge and errFileRoundTripTooLarge are the two round trips' answers to a
 // body past its limit, which the drain, the keyed layer and the handler all give alike
-// (routeBody). Each names its body's own bound, which is applied before any text in the body is
+// (routeRow.BodyLimit). Each names its body's own bound, which is applied before any text in the body is
 // read. `dispatch artifact` sends no text past the bytes one document holds, which it refuses
 // itself, so no body it sends is past either.
 var (
@@ -170,7 +170,7 @@ type markdownRoundTripResponse struct {
 // fileRoundTripLimit).
 func (s *server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
 	var input markdownRoundTripInput
-	if !s.decodeRoundTrip(w, r, markdownRoundTripPattern, &input) {
+	if !s.decodeRoundTrip(w, r, markdownRoundTripBodyLimit, &input) {
 		return
 	}
 	s.answerMarkdownRoundTrip(w, r, input)
@@ -179,7 +179,7 @@ func (s *server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
 // postFileRoundTrip answers POST /api/v1/markdown/file-round-trip (postMarkdownRoundTrip).
 func (s *server) postFileRoundTrip(w http.ResponseWriter, r *http.Request) {
 	var input fileRoundTripInput
-	if !s.decodeRoundTrip(w, r, fileRoundTripPattern, &input) {
+	if !s.decodeRoundTrip(w, r, fileRoundTripBodyLimit, &input) {
 		return
 	}
 	s.answerFileRoundTrip(w, r, input)
@@ -206,14 +206,13 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 	s.writeRoundTrip(w, r, stored, err)
 }
 
-// decodeRoundTrip decodes the body of the round trip at pattern into input, within that route's
-// own limit (routeBody), and reports whether it did; a refusal is written here.
-func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, pattern string, input any) bool {
+// decodeRoundTrip decodes the body of a round trip into input, within that route's own limit
+// (routeDecl.BodyLimit), and reports whether it did; a refusal is written here.
+func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit routeBodyLimit, input any) bool {
 	if !s.requireAuthenticated(w, r) {
 		return false
 	}
-	limit, tooLarge := routeBody(http.MethodPost, pattern)
-	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
+	body, err := readJSONBodyAllowingNUL(r, input, limit.Bytes, limit.TooLarge)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

@@ -86,7 +86,7 @@ func asOfKindName(kind asOfKind) string {
 // and not off a mounted row.
 func declaredReads() map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
@@ -157,11 +157,9 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
 // present; it refuses a route of kind answers whose class says nothing of what it answers at a
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
+// Each refused table is installed through fresh registries (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (plantedRefusal, withRouteRegistry).
+	t.Parallel()
 	gets := 0
 	kinds := map[asOfKind]int{}
 	var problems []string

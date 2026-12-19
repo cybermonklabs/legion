@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 		" This route creates comments and suggestions. The document must not belong to an issue or to an " +
 		"agent conversation.",
 	Handler:    (*server).createArtifactComment,
+	Replay:     commentReplay,
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/comments"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

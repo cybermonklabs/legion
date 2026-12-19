@@ -49,7 +49,7 @@ func TestEveryCreateStoresItsNode(t *testing.T) {
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		if route.Method == http.MethodPost && route.WriteClass != "" {
 			posts = append(posts, route.Method+" "+route.Pattern)
 		}

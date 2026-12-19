@@ -34,14 +34,15 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// routeVersions is which versions of the API serve a routeRow. Its zero value is both. A route
+// Versions is which versions of the API serve a routeRow. Its zero value is both. A route
 // only /api/v1 serves is no routeRow: it is a route file's declaration, which names its successor
 // unless testdata/v1-awaiting-v2-routes.txt holds it (a route a merge on main added after
 // /api/v2's freeze, which names none until its /api/v2 route lands), and the frozen list
 // testdata/v1-only-routes.txt holds it (TestAV1OnlyRowOutsideTheFrozenListFails).
-type routeVersions int
+type Versions int
 
 const (
 	// bothVersions serves the row at /api/v1<Pattern> and at /api/v2<Pattern>.
@@ -144,9 +145,9 @@ func testHookV2Pattern(pattern string) string {
 	return "/api/v2/_test" + rest
 }
 
-// resourceKind is what a route's resource is, of the kinds the parent's shape rules decide a
+// ResourceKind is what a route's resource is, of the kinds the parent's shape rules decide a
 // path, a method and an answer by (dispatch://INFRA-2946/spec, R1).
-type resourceKind string
+type ResourceKind string
 
 const (
 	// kindCollection is a list of items: it answers {items, total, limit, offset} and takes
@@ -173,8 +174,8 @@ const (
 	kindStream resourceKind = "stream"
 )
 
-// positionType is how a log's position field is written in after and before.
-type positionType string
+// PositionType is how a log's position field is written in after and before.
+type PositionType string
 
 const (
 	// positionInteger is a whole number.
@@ -184,19 +185,19 @@ const (
 	positionTimeAndID positionType = "time,id"
 )
 
-// positionField is the one field a log's after and before read (R5), which its index entry and
+// PositionField is the one field a log's after and before read (R5), which its index entry and
 // its documentation name.
-type positionField struct {
+type PositionField struct {
 	// Field is the field's name as the answer writes it, or for a
 	// positionTimeAndID both fields.
 	Field string
 	Type  positionType
 }
 
-// listBounds is a list's limit: the one a request that names none is answered with, and the
+// ListBounds is a list's limit: the one a request that names none is answered with, and the
 // largest it may name, either of which a request outside is refused (R1.4). A route keeps the
 // bound it has today; one with none takes 50 and 200 (limits).
-type listBounds struct {
+type ListBounds struct {
 	Default int
 	Max     int
 	// Whole marks a fixed catalogue a request that names no limit reads whole, every item on one
@@ -226,8 +227,8 @@ func (bounds listBounds) limits() (least, fallback, most int) {
 	return least, fallback, most
 }
 
-// bodyKind is how a route's request body is written, which is how the v2 decoder reads it.
-type bodyKind int
+// BodyKind is how a route's request body is written, which is how the v2 decoder reads it.
+type BodyKind int
 
 const (
 	// bodyNone is a route that reads no body.
@@ -249,8 +250,8 @@ const (
 	bodyBytes
 )
 
-// requestBody is a route's request body as the table declares it.
-type requestBody struct {
+// RequestBody is a route's request body as the table declares it.
+type RequestBody struct {
 	Kind bodyKind
 	// Type is a zero value of the Go type a bodyJSON or a bodyUpload body is decoded into; nil
 	// for every other kind.
@@ -272,9 +273,10 @@ type requestBody struct {
 	TextChecked bool
 }
 
-// routeBodyLimit is the largest body a route reads and its answer to a body one byte past it;
-// a route of the v1 table takes it from routeBody.
-type routeBodyLimit struct {
+// BodyLimit is the largest body a route reads and its answer to a body one byte past it: the most
+// the keyed layer spools before its handler runs, and the most an early answer discards before it
+// is written (drainBeforeAnswer), so the layers and the handler cannot disagree.
+type BodyLimit struct {
 	Bytes    int64
 	TooLarge *apiError
 }
@@ -295,8 +297,8 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-// requestPart is the location an authority rule or command binding names an input by.
-type requestPart string
+// RequestPart is the location an authority rule or command binding names an input by.
+type RequestPart string
 
 const (
 	// partBody is a member of the request body.
@@ -307,14 +309,14 @@ const (
 	partQuery requestPart = "query"
 )
 
-// authorityWhere is the member of the decoded body or the key of the decoded query an authority
+// AuthorityWhere is the member of the decoded body or the key of the decoded query an authority
 // rule reads.
-type authorityWhere struct {
+type AuthorityWhere struct {
 	In   requestPart
 	Name string
 }
 
-// authorityRule is the authority one value of a request needs (R1.8), beside the route's own
+// AuthorityRule is the authority one value of a request needs (R1.8), beside the route's own
 // OAuthScopes, which every request to it needs: a body member's value (`state` `accepted` needs
 // `person`), a body member's presence, where Value is empty (`default_assignee` needs `person`),
 // a query value (`waiting_on` `me` needs `person`; a value of a comma list such as `include`
@@ -324,18 +326,18 @@ type authorityWhere struct {
 // the scope, runs after the decoder and before the handler (gateV2Authorities). A check that
 // depends on the data, such as who wrote the object, stays in the handler, and the row's
 // description names it.
-type authorityRule struct {
+type AuthorityRule struct {
 	Where  authorityWhere
 	Value  string
 	Absent bool
 	Scopes routeScopeSet
 }
 
-// projectPath names the object of a route's path whose project a write belongs to, which is the
+// ProjectPath names the object of a route's path whose project a write belongs to, which is the
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
 // path's issue, project, artifact, ask, comment, message or check result, or, for the document
 // check alone (documentPathOf), of the document a mark's path names.
-type projectPath int
+type ProjectPath int
 
 const (
 	// projectPathNone is a path that names no such object.
@@ -350,9 +352,9 @@ const (
 	projectPathMarkedDocument
 )
 
-// documentOwnerKind is whose documents a route's path looks a document up among by its slug or
+// DocumentOwnerKind is whose documents a route's path looks a document up among by its slug or
 // filename (loadArtifactForRequest): an issue's or a project's.
-type documentOwnerKind int
+type DocumentOwnerKind int
 
 const (
 	// documentOwnerNone is a route that looks no document up by slug.
@@ -523,6 +525,18 @@ type routeRow struct {
 	// DocumentOwner is whose documents the path looks a document up among by slug
 	// (loadArtifactForRequest); zero for a route that looks up none.
 	DocumentOwner documentOwnerKind
+	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
+	StatusChangeForm bool
+	// AnswersLatency is a read the keyword fill's pause times (Deps.AnswersLatency).
+	AnswersLatency bool
+	// RefusesCut is a route that refuses every credential that carries a cut, since it holds no
+	// past answer (refuseLimitedToken): the live socket's mount.
+	RefusesCut bool
+	// AbsentFields are the members the route's answer at a past time can leave out (routeDecl).
+	AbsentFields []asof.AbsentField
+	// Freshness and Deadline are the route's freshness and deadline classes.
+	Freshness Freshness
+	Deadline  Deadline
 }
 
 // bodyLimit is the bound the row's body is held to: the one it names, or else an upload's for an
@@ -583,6 +597,12 @@ type apiRoute struct {
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
 	// into the columns too (v1Route), and /api/v1 keeps the decoding its handlers have always done.
 	columns bool
+	// ref names the declaration the route was mounted from, which a going tool row names it by
+	// (RouteRef); both mounts of one declaration carry the same.
+	ref RouteRef
+	// handlerKey is the key of a route file's declaration whose handler a module serves
+	// (routeDecl.HandlerKey), bound to the handler the composition gave the server.
+	handlerKey HandlerKey
 }
 
 // shape is what the route takes and answers, as the OpenAPI emitter and the mount guards read it:
@@ -612,31 +632,53 @@ func (route apiRoute) shape() routeShape {
 }
 
 // v1Route is the apiRoute of a route file's declaration at its literal /api/v1 pattern, its
-// handler bound to s: its columns, and the facts the declaration, the keyed layer's side maps
-// and the pattern constants hold for it copied into the columns a routeRow declares them in. For a
-// /api/v1 route these are the facts register has always read.
-func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
+// handler and its keyed hooks bound to s: its columns, and the facts the declaration and its
+// pattern hold for it copied into the columns a routeRow declares them in. For a /api/v1 route
+// these are the facts register has always read.
+func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
-		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
+		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
+		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
+		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
+		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 	}
-	name := row.Method + " " + row.Pattern
+	switch {
+	case declaration.HandlerKey != "":
+		row.Handler = s.deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Handler != nil:
+		row.Handler = s.bound(declaration.Handler)
+	}
 	row.ProjectOf = projectPathOf(row.Pattern)
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	limit, tooLarge := routeBody(row.Method, row.Pattern)
-	row.BodyLimit = routeBodyLimit{limit, tooLarge}
-	row.RefusesClosedOwner = name == issueUploadRoute
-	keyed := replays[name]
-	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
-	row.Reread = keyedRereads[name]
-	row.AnswerHoldsSecret = answerHoldsSecret[name]
+	if declaration.Replay != nil {
+		row.Replay = declaration.Replay(s)
+	}
+	if refuse := declaration.RefuseKey; refuse != nil {
+		row.RefuseKey = func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+			refuse(s, w, r, err, recovery)
+		}
+	}
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
-	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
+	return apiRoute{
+		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
+		handlerKey: declaration.HandlerKey,
+	}
+}
+
+// bodyLimit is the bound the declaration's body is held to: the one it names, or else a JSON
+// body's.
+func (declaration routeDecl) bodyLimit() routeBodyLimit {
+	if declaration.BodyLimit.TooLarge != nil {
+		return declaration.BodyLimit
+	}
+	return jsonBodyLimit
 }
 
 // documentOwnerOf is whose documents a /api/v1 pattern looks a document up among by its slug or
@@ -678,7 +720,7 @@ func mountRow(row routeRow) []apiRoute {
 // testHookRoutes is a hook's two routes: at its /api/v1 path, whose successor is the other, and
 // at its /api/v2/_test path with the same facts, its declaration's.
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
+	atV1 := v1Route(s, hook)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

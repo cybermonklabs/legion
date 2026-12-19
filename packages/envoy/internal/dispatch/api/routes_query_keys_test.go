@@ -159,7 +159,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	// no method (server.bound), so it is read off the declaration: at its /api/v1 path, and for a
 	// test hook at its /api/v2/_test path too. A routeRow's mount carries its method value.
 	declared := map[string]any{}
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
 		if declaration.TestHook {
 			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler

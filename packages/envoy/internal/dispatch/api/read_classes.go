@@ -7,12 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// readWrites is what one GET row of the table writes when it serves a request: whether it is a
+// ReadWrites is what one GET row of the table writes when it serves a request: whether it is a
 // read, which a read-only token may call, or a GET that writes, which the limited-token gate
 // refuses to that token unless marked for caller introspection. A read-only token is any
 // credential that holds read: a token the secrets broker minted from a read entry or narrowed on
 // request, and a personal token minted with read.
-type readWrites int
+type ReadWrites int
 
 const (
 	// readWritesUnset is the zero value: an entry that decides nothing. It is never a class, so
@@ -51,9 +51,9 @@ const (
 	readWritesState
 )
 
-// asOfKind is how one GET row of the table answers a read at a past time, the cut: a request's
+// AsOfKind is how one GET row of the table answers a read at a past time, the cut: a request's
 // as_of query parameter, or the cut a read-only token carries (model.Credential.Cut).
-type asOfKind int
+type AsOfKind int
 
 const (
 	// asOfUnset is the zero value: an entry that decides nothing. It is never a kind, so an
@@ -121,10 +121,10 @@ func callerIntrospectionRoutes(name string) bool {
 	return false
 }
 
-// readEntry is the read class of one GET row of the table: what the row writes, the note that
+// Read is the read class of one GET row of the table: what the row writes, the note that
 // says so where the class alone does not, how the row answers a read at a past time, and, for a
 // row that answers one, what it answers at a cut.
-type readEntry struct {
+type Read struct {
 	// Writes is the row's class: readWritesNothing or readWritesState, never readWritesUnset.
 	Writes readWrites
 	// RefuseReadOnly preserves the live socket's credential boundary for conversation reads.
@@ -334,17 +334,24 @@ func readNoHistoryNoted(note string) readEntry {
 	return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
 }
 
-// declaredRead is the read class the route file of name declares, by "<method> <pattern>", as a
+// declaredRead is the read class the route of name declares, by "<method> <pattern>", as a
 // routeRow that shares that route's core takes it (routeRow.Read): the route's class and note,
-// and the as_of kind of a /api/v2 row (v2AsOf). It is the zero entry, which classes nothing, where
-// no route file declares name: a routeRow that names a route nobody declares is then a GET with no
-// class, which register refuses (readClassRefusals).
-func declaredRead(name string) readEntry {
-	route, declared := declaredRoute(name)
-	if !declared {
-		return readEntry{}
+// and the as_of kind of a /api/v2 row (v2AsOf). The composition's lookup over the composed routes
+// answers it where the server has one (Deps.Reads), and the package's own registries elsewhere,
+// which declare the same routes while no module beside api and v1legacy holds one. It is the zero
+// entry, which classes nothing, where no route declares name: a routeRow that names a route nobody
+// declares is then a GET with no class, which register refuses (readClassRefusals).
+func (s *server) declaredRead(name string) readEntry {
+	var entry readEntry
+	if s.deps.Reads != nil {
+		entry = s.deps.Reads(name)
+	} else if route, declared := declaredRoute(name); declared {
+		entry = route.Read
 	}
-	return v2AsOf(route.Read)
+	if entry == (readEntry{}) {
+		return entry
+	}
+	return v2AsOf(entry)
 }
 
 // v2AsOf is entry, a /api/v1 route's read class, with the as_of kind the /api/v2 row that shares

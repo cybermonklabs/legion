@@ -51,8 +51,8 @@ type cliCompletion struct {
 	Operation string `json:"operation"`
 }
 
-// cliBinding is one command that calls the operation bearing this metadata in OpenAPI.
-type cliBinding struct {
+// CLIBinding is one command that calls the operation bearing this metadata in OpenAPI.
+type CLIBinding struct {
 	// Path is the space-separated command words, without dispatch, ITEM or flags.
 	Path string `json:"path"`
 	// Fixed lists the inputs the command sets to select the request it makes.
@@ -69,8 +69,8 @@ type cliBinding struct {
 	Complete []cliCompletion `json:"complete,omitempty"`
 }
 
-// dataCheck describes a handler's check of the data, which authority alone cannot decide.
-type dataCheck struct {
+// DataCheck describes a handler's check of the data, which authority alone cannot decide.
+type DataCheck struct {
 	// Check says what the handler requires of the data.
 	Check string `json:"check"`
 	// Input names the request input the handler reads to make the check.

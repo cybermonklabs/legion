@@ -28,6 +28,8 @@ var _ = declareRoute(routeDecl{
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
 	Handler:    (*server).uploadProjectArtifact,
+	Replay:     uploadReplayV1,
+	BodyLimit:  uploadBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/projects/{key}/artifacts"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

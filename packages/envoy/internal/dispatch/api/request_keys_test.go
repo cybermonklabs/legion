@@ -971,7 +971,7 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 // A client mints a multipart body's boundary afresh for every attempt, so a retry of one upload
 // under its key is a repeat whatever its boundary; a different file is another request. A body past
 // what the layer holds in memory reaches the handler whole. It runs on an upload route, whose body
-// is the largest the layer reads past a JSON body's megabyte (routeBody; a handoff write reads
+// is the largest the layer reads past a JSON body's megabyte (routeRow.BodyLimit; a handoff write reads
 // handoffRequestLimit).
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	t.Parallel()
@@ -1170,7 +1170,10 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 func requestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit, _ := routeBody(request.Method, pattern)
+	limit := jsonBodyLimit.Bytes
+	if declaration, declared := declaredRoute(request.Method + " " + pattern); declared {
+		limit = declaration.bodyLimit().Bytes
+	}
 	writeRequestFields(digest, request, request.Method, pattern, patternWildcards(pattern))
 	body, err := readKeyedBody(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer body.close()
