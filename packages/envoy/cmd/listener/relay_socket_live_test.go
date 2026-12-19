@@ -430,8 +430,8 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 
 // answer answers a msg frame received and then done, as a session that wrote it does.
 func answer(client *relaySocketClient, frame relayFrameRead) {
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 }
 
 // requireClosed waits up to within for the server to close client with code and reason, passing
@@ -541,7 +541,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	case <-time.After(2 * time.Second):
 	}
 
-	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
+	client.pub(bus.RelayReplyPrefix+"never.forwarded", bus.RelayReplyDone)
 	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}

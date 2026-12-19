@@ -351,7 +351,16 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.failed.forget(sessionID)
 			return consumerHeld
 		}
-		floor, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		// The messages the consumer still owed are expired, session_gone, counted here where the
+		// delete took them: the clean stop's, the reaper's, the sweep's and the retry's deletes all
+		// come through here, even when the selection record's later clear fails. A delete that found
+		// no consumer, or whose own answer was lost, proves no expiry. A session that registers again
+		// within the stream's age receives the messages again from the recorded floor, after a
+		// hand-over.
+		if deleted.Deleted {
+			m.outcomes.expired(expirySessionGone, deleted.Owed)
+		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
 		}
@@ -375,7 +384,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// at the floor the delete recorded. A repair whose connection was lost is made again on
 		// the new connection, and the delete is not: the consumer is gone already.
 		for {
-			lost := m.repairRegistered(locked, d, sessionID, floor, repairAfterDelete)
+			lost := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
 				return consumerDeleted
 			}

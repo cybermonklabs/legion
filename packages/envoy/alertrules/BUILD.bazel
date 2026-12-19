@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "alertrules",
+    srcs = ["alertrules.go"],
+    importpath = "github.com/sjawhar/envoy/alertrules",
+    visibility = ["//visibility:public"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)
+
+go_test(
+    name = "alertrules_test",
+    srcs = [
+        "alertrules_test.go",
+        "parallel_rule_test.go",
+    ],
+    data = [
+        "//packages/envoy/alerts:delivery.rules.rendered.yaml",  # keep
+        "//packages/envoy/alerts:delivery.rules.yaml",  # keep
+    ],
+    deps = [
+        ":alertrules",
+        "//packages/envoy/testparallel",
+    ],
+)

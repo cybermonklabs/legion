@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -822,7 +823,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	// The provisioning and the child take the seed from env; nothing reads this process's
 	// environment for it.
 	env := []string{"NATS_NKEY_SEED=" + seed}
-	provisionListenerServer(t, grant.URL, env)
+	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
 	// for the child to log that the bucket opened, not for the backoff to pass.

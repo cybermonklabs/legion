@@ -28,7 +28,7 @@ import (
 func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig, hold, _, _ := heldReplyListener(t)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

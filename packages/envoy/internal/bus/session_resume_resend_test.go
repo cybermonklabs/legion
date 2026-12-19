@@ -93,7 +93,8 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 		replaced = client.Connection()
 	}
 	stage.Store(&run)
-	floor, err := consumers.Delete(ctx, session, nil)
+	deleted, err := consumers.Delete(ctx, session, nil)
+	floor := deleted.Floor
 	stage.Store(nil)
 	if !sent {
 		t.Fatalf("the delete made no stored send (%d, %v), so no connection closed under its resume record", floor, err)
@@ -252,7 +253,8 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 		})
 	}
 	stage.Store(&run)
-	floor, err := consumers.Delete(ctx, session, nil)
+	deleted, err := consumers.Delete(ctx, session, nil)
+	floor := deleted.Floor
 	// Connected follows the client's callbacks; this row observes nats.go's close before its
 	// callback necessarily runs, so read the connection's own status as connForRequest does.
 	current := client.Connection()
@@ -299,9 +301,10 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 		t.Fatalf("the consumer's info after the delete that wrote no record = %v, want the consumer still there", err)
 	}
 	err = madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, nil)
+		deleted, err = consumers.Delete(ctx, session, nil)
 		return err
 	})
+	floor = deleted.Floor
 	if err != nil {
 		t.Fatalf("the delete made again once the connection was back answered %v, want the floor recorded and the consumer deleted", err)
 	}

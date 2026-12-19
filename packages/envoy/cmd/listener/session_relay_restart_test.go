@@ -87,7 +87,7 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	var holdNext atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
 		if holdNext.CompareAndSwap(true, false) {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -221,7 +221,7 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 		if err != nil {
 			t.Errorf("a frame on %s carries stream sequence %q: %v", msg.Subject, msg.Header.Get(relayHeaderStreamSeq), err)
 		}
-		for _, reply := range []string{relayReplyReceived, relayReplyDone} {
+		for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 			if err := conn.Publish(msg.Reply, []byte(reply)); err != nil && !(standIn.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)) {
 				t.Errorf("reply %s to a frame on %s: %v", reply, msg.Subject, err)
 			}
@@ -322,7 +322,7 @@ func registerConsumerSession(port int, sessionID string) (refused bool, err erro
 // retriedRefusal reports whether body, a 503's, is one of the two refusals of a registration that
 // may pass of themselves: the bus-unavailable one (an error beginning busUnansweredPrefix), while
 // the listener cannot write the session's record, and the consumer refusal with reason
-// consumer_error (deliveryReasonConsumerError), while a consumer call failed - deliveryRefusal
+// consumer_error (refusedConsumerError), while a consumer call failed - deliveryRefusal
 // answers 503 for "a cause that may pass of itself". Every other 503 is a verdict.
 func retriedRefusal(body []byte) bool {
 	var refusal struct {
@@ -332,7 +332,7 @@ func retriedRefusal(body []byte) bool {
 	if json.Unmarshal(body, &refusal) != nil {
 		return false
 	}
-	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == deliveryReasonConsumerError
+	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
 }
 
 // A registration refused with either 503 that may pass of itself is tried again, and every other
@@ -345,8 +345,8 @@ func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
 		retry bool
 	}{
 		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + deliveryReasonConsumerError + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + deliveryReasonConsumerLimit + `"}`, false},
+		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
 		{`not json`, false},
 	} {
 		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {

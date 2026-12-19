@@ -207,7 +207,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
@@ -600,7 +600,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	const topic = "notifications.team.stored-copy"
 	harness.registerFanoutTarget(t, "ses_subscriber", topic, nil)
 	consumer := "listener-forward-copy-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}

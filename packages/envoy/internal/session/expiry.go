@@ -178,7 +178,7 @@ func (r *SessionRegistry) expireDue() {
 			}
 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
 			r.cache.Remove(id)
-			r.lapsedLocked(id)
+			r.lapsedLocked(Change{SessionID: id, Previous: &cs.entry})
 		case expireLastSeen:
 			if seen, ok := r.lastSeen[id]; ok {
 				if seen.expiresAt.After(now) {

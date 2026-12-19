@@ -26,7 +26,7 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	link := testnats.StartProxy(t, url)
 	t.Cleanup(link.Restore)
 	rig := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, nil)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

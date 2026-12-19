@@ -96,6 +96,32 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	}
 }
 
+// WithCredential has a client connect as option, a credential the caller holds, such as the one
+// natscred.Session returns for a broker session, in place of the one the environment names, with
+// keeper running beside each connection the client makes until it closes (keepAlongside); a nil
+// keeper runs none, and a nil option presents no credential. With it the client reads none of the
+// credential variables, set or not (NATS_NKEY_SEED_FILE, NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE
+// and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
+// handed and never falls back to another. Every other setting the environment names still applies
+// as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
+// and the SOCKS5 proxy (socks5Proxy).
+func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
+	credential := allOf(option)
+	if keeper != nil {
+		credential = allOf(option, keepAlongside(keeper))
+	}
+	return func(o *connectOpts) { o.credential = credential }
+}
+
+// connectCredential is the credential every connection of a client presents: WithCredential's
+// when the client was given one, and otherwise the one environment names (credential).
+func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {
+	if o.credential != nil {
+		return o.credential, nil
+	}
+	return credential(environment)
+}
+
 // nkeyCredential is the nkey user credential names when no service token is set: the trimmed
 // contents of the file NATS_NKEY_SEED_FILE names, else NATS_NKEY_SEED. A set variable is
 // authoritative, and the file pointer wins over the seed: an empty pointer, or a missing,

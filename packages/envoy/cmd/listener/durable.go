@@ -138,15 +138,30 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
-// listenerDurable reads the machine's durable (durableInfo: the current of its record in the fresh
-// naming mode), within ctx. It returns a nil info when there is none, listenerDurableRefusal's
-// error when the listener's policy cannot use the one there is, and the lookup's error when NATS
-// cannot say: in the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since
-// the read goes through the client's JetStream context, which waits for nothing and names that
-// refusal itself (bus.Client.JS), and ctx's error once ctx has ended.
-func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(ctx, client, consumer)
+// listenerDurable reads the machine's durable (durableInfoWithTime: the current of its record in
+// the fresh naming mode), within ctx. It returns a nil info when there is none,
+// listenerDurableRefusal's error when the listener's policy cannot use the one there is, and the
+// lookup's error when NATS cannot say: in the fixed mode bus.ErrReconnecting while nats.go
+// reconnects the connection, since the read goes through a JetStream context of the client's that
+// waits for nothing and names that refusal itself (bus.Client.ConsumerInfoWithTime, built as
+// bus.Client.JS is), and ctx's error once ctx has ended. It keeps the time the server wrote on the
+// CONSUMER.INFO answer of the physical durable it read: acquisition, the acquisition of the binding
+// the read is an attempt of (nil for a read that is none), takes the read (bindAcquisition.read),
+// the one that finds another process holding the binding as its evidence. A not-found answer
+// carries no time, so for an acquisition the read then reads the server's time from a stream info
+// answer (bus.Client.StreamInfoTime) and the acquisition takes that
+// (bindAcquisition.readMissing); that read's error is the attempt's, retried as a lookup's is, and
+// no local time stands in for it.
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
+	info, at, err := durableInfoWithTime(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream)
+			if err != nil {
+				return nil, err
+			}
+			acquisition.readMissing(at)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -155,6 +170,7 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
+	acquisition.read(info, at, client.SubSubject())
 	return info, nil
 }
 
@@ -176,20 +192,22 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 //
 // Its requests through the client's JetStream context wait for no connection, so one made while
 // nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the bind or the
-// rebuild that called it tries again. ctx bounds the requests it makes itself, the durable's
+// rebuild that called it tries again. acquisition is the acquisition of the binding this attempt
+// belongs to, whose evidence its read of the durable gives, in either mode (ensureFixedDurable,
+// ensureFreshDurable); nil keeps none. ctx bounds the requests it makes itself, the durable's
 // check, create and correction, and once ctx has ended it starts no bind: a start's bind passes
 // the listener's stop, so a signal ends them rather than their own 10 s. The bind's own lookup of
 // the durable takes no context (nats.go v1.55.0 js.go, subscribe), which is why
 // startListenerSubscriptionWithin stops waiting for an attempt at the stop.
-func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
 		return nil, err
@@ -208,10 +226,11 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 // startListenerSubscriptionWithin waits for the bind only while ctx is live. Its own requests
 // take ctx, but nats.go's lookup inside Subscribe does not. A bind still in flight when ctx ends
 // is left to the client's drain; the buffered result lets the attempt finish without a receiver.
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+// acquisition is the bind's read of the durable (startListenerSubscription, listenerDurable).
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
 	attempt := make(chan error, 1)
 	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
 		attempt <- err
 	}()
 	var err error
@@ -228,9 +247,9 @@ func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, co
 // ensureFixedDurable is startListenerSubscription's create in the fixed naming mode: the durable
 // named consumer, created or its policy corrected in place (correctListenerDurable), each request
 // within ctx. Each write first asks the client's marker gate (bus.Client.MarkerUnread), so a shut
-// gate creates and corrects nothing.
-func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(ctx, client, consumer)
+// gate creates and corrects nothing. Its read of the durable is acquisition's (listenerDurable).
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string, acquisition *bindAcquisition) error {
+	info, err := listenerDurable(ctx, client, consumer, acquisition)
 	switch {
 	case err != nil:
 		return err
@@ -340,7 +359,12 @@ type durableBind struct {
 // bucket, the key and the reason, and its end once the sentinel stops refusing. Its retry waits,
 // its deadline and its record of how long it waited (durableBind.waited) run on clk: the real clock
 // in main.go, and a clocktest.Fake a test moves past each wait rather than waiting it out.
-func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
+//
+// Every attempt belongs to acquisition, whose first read that found another process holding the
+// binding stands through them all, and a bind, by an attempt or by the auto-resubscribe, publishes
+// the acquisition's evidence and writes its bind record (bindAcquisition.bound) before it returns,
+// so before its caller calls setOwned(true). A nil acquisition keeps none.
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
 	start := clk.Now()
 	var bind durableBind
 	var sentinel string
@@ -360,6 +384,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		sentinel = reason
 	}
 	bound := func(autoResubscribe bool) (durableBind, error) {
+		acquisition.bound(client.SubSubject())
 		sentinelChanged(nil)
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
@@ -375,7 +400,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		bind.attempts++
-		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition)
 		bind.waited = clk.Now().Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return bind, ctxErr
