@@ -15,11 +15,13 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "serve.sh: $*" >&2; exit 1; }
-: "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title=${PREVIEW_TITLE:-Dispatch preview with copied issues (INFRA-6968)}
 hostname=${PREVIEW_HOSTNAME:-dispatch-preview-infra-6968}
-manager=$(kubectl config current-context)
+if [ "${1:-}" != copy ]; then
+  : "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
+  manager=$(kubectl config current-context)
+fi
 
 # render <template> NAME=value...: the template with each @NAME@ filled; a name left is refused.
 render() {

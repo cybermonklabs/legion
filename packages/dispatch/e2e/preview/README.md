@@ -22,14 +22,16 @@ Three Jobs make it, each on the MultiKueue manager in the namespace `builds`:
 
 ## The copy scope
 
-`scope.json` names the issues and the projects they may come from: INFRA-1196 and INFRA-1253, of
-INFRA.
+`scope.json` names the issues and the projects they may come from: INFRA-1098, INFRA-1196 and
+INFRA-1253, of INFRA.
 
 For each, the copy holds the issue at its own key, its spec and its Verification document at
 their newest text, its asks with their answers and resolutions, its comments with their replies,
-anchors and resolutions, its messages, and the results recorded on its checks. It leaves out the
-children, every other document, the files and images, and the comments and asks on those other
-documents. The last line of a run counts what it copied and what it left out, per issue.
+anchors and resolutions, its messages, the results recorded on its checks, and its parent where
+the scope copies the parent too. It leaves out the children, every other document, the files and
+images, the comments and asks on those other documents, and every deleted item. A comment whose
+quote the newest text no longer holds (production shows it orphaned) is kept without its anchor.
+The last line of a run counts what it copied and what it left out, per issue.
 
 This is the smallest scope on which all three views can be judged:
 
@@ -40,17 +42,20 @@ This is the smallest scope on which all three views can be judged:
 - **INFRA-1196** is the page S3.7's speed checks name, and the largest real Verification
   document: 110 checks with 434 results, all recorded by INFRA-1196 itself. The Verification view
   is judged on it, at full size.
+- **INFRA-1098** is INFRA-1253's parent, the root of the conversation-tree work. Every check of
+  INFRA-1253's Verification document serves a requirement of INFRA-1098's spec, so that document
+  is refused without it, and the owner's words that started the work stand in its spec's
+  conversation.
 
-INFRA-1098 and INFRA-6968 add no shape a view needs that these two lack. Children, plans and the
-other documents serve no view of the three. Requirement and check nodes are not in production
-yet; once S3.2 is released, the copy also takes each node with its parent and state (S3.5p, step
-2).
+INFRA-6968 adds no shape a view needs that these three lack. Children, plans and the other
+documents serve no view of the three. Requirement and check nodes are not in production yet; once
+S3.2 is released, the copy also takes each node with its parent and state (S3.5p, step 2).
 
 ## What never reaches the copy
 
 - **Another project's issue.** `preview-copy.ts` refuses a scope that names an issue outside
   `public_projects`, before it reads anything of it, and its production reader refuses a read of
-  any issue outside those projects. `preview-copy.test.ts` holds the control: a scope naming
+  any issue outside those projects. `e2e/__tests__/preview-copy.test.ts` holds the control: a scope naming
   `VLX-2` exits 2 with no production read and no preview write.
 - **An author-only item** (visibility `author`), counted as left out.
 - **A text holding a credential's shape** (a Tailscale, GitHub, OpenAI or Anthropic key, an AWS

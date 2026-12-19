@@ -64,7 +64,7 @@ afterEach(async () => {
 
 async function copy(scope: object): Promise<{ code: number; stdout: string; stderr: string }> {
   await writeFile(join(dir, "scope.json"), JSON.stringify(scope));
-  const child = Bun.spawn(["bun", join(import.meta.dir, "preview-copy.ts"), "--scope", join(dir, "scope.json"), "--preview", preview.url.href], {
+  const child = Bun.spawn(["bun", join(import.meta.dir, "../preview/preview-copy.ts"), "--scope", join(dir, "scope.json"), "--preview", preview.url.href], {
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
     stderr: "pipe",
     stdout: "pipe",

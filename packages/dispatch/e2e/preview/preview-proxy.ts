@@ -13,7 +13,7 @@ import {
   relayWebSocket,
   requestBody,
   upstreamUrl,
-} from "../e2e/http-relay";
+} from "../http-relay";
 
 function required(name: string): string {
   const value = process.env[name];

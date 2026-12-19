@@ -1,5 +1,5 @@
 # The preview's serving pod (README.md, "Serve"): it restores the tree one build-job.yaml run
-# archived, checks the archive's SHA-256, and runs packages/dispatch/preview/serve-pod.sh from it.
+# archived, checks the archive's SHA-256, and runs packages/dispatch/e2e/preview/serve-pod.sh from it.
 # It installs and builds nothing. serve.sh fills each name between at signs, dry-runs it on the
 # server and creates it on the MultiKueue manager. AUTHKEY is a one-use, pre-authorized, ephemeral
 # Tailscale key that serve.sh mints for this Job and revokes once the node has joined.
@@ -73,7 +73,7 @@ spec:
           tar -C /work --zstd -xf /work/runtime.tar.zst
           rm /work/runtime.tar.zst
           echo "PREVIEW-RESTORED commit=$COMMIT object=$ARCHIVE_OBJECT generation=$ARCHIVE_GENERATION at=$(date -u +%FT%TZ)"
-          exec bash /work/legion/packages/dispatch/preview/serve-pod.sh
+          exec bash /work/legion/packages/dispatch/e2e/preview/serve-pod.sh
         volumeMounts: [{name: work, mountPath: /work}]
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
         resources:

@@ -138,9 +138,11 @@ function tally(key: string): Tally {
 }
 const count = (bucket: Record<string, number>, what: string) => (bucket[what] = (bucket[what] ?? 0) + 1);
 
-/** Whether `item` may be copied: not author-visible, and no credential's shape in `texts`. */
+/** Whether `item` may be copied: not withdrawn, not author-visible, and no credential's shape in
+ *  `texts`. */
 function admitted(key: string, kind: string, item: Json, ...texts: (string | null | undefined)[]): boolean {
-  if (item?.visibility === "author") count(tally(key).left_out, `${kind}: author visibility`);
+  if (item?.deleted_at) count(tally(key).left_out, `${kind}: deleted`);
+  else if (item?.visibility === "author") count(tally(key).left_out, `${kind}: author visibility`);
   else if (texts.some((text) => typeof text === "string" && CREDENTIAL.test(text))) count(tally(key).left_out, `${kind}: credential shape`);
   else return true;
   return false;
@@ -184,12 +186,16 @@ async function fillTo(project: string, number: number): Promise<void> {
 }
 
 // ---------- one issue ----------
+/** The anchor of a copied comment on the copy's document, or undefined where production's newest
+ *  text no longer holds its quote: production shows such a comment as orphaned, and the copy
+ *  keeps it as a comment of the issue. */
 async function anchorOn(copyDocument: string, source: Json, slug: string, key: string): Promise<Json> {
   const quote: unknown = source.anchor?.quote;
   if (typeof quote !== "string" || quote === "") throw new Error("the comment's anchor holds no quote");
   const markdown: string = (await read(`issues/${key}/artifacts/${slug}/text`)).markdown ?? "";
   const places: number[] = [];
   for (let at = markdown.indexOf(quote); at !== -1; at = markdown.indexOf(quote, at + 1)) places.push(at);
+  if (places.length === 0) return undefined;
   if (places.length === 1) return { artifact: copyDocument, quote };
   // The quote stands more than once: the occurrence on a line of the anchored block's kind.
   const blocks: Json = await prod(`artifacts/${source.anchor.artifact_id}/blocks`);
@@ -363,6 +369,7 @@ async function copyIssue(key: string): Promise<void> {
         const document = copyOf.get(anchored);
         if (document === undefined) throw new Error("its document is not in the copy");
         body.anchor = await anchorOn(document.id, comment, document.slug, key);
+        if (body.anchor === undefined) count(t.left_out, "comment anchor: quote gone from the newest text");
       }
       ids.set(comment.id, (await call(writerOf(comment.author), "POST", `issues/${key}/comments`, body)).id);
       count(t.copied, "comment");
@@ -428,6 +435,11 @@ async function copyIssue(key: string): Promise<void> {
     } catch (error) {
       t.refused.push(`${event.what} (${event.at}): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  // The parent, where the scope copies it too: written last, so the issue's own spec is written
+  // while it is no child (a child's spec is refused a requirement its ancestor holds).
+  if (issue.parent && scope.issues.includes(issue.parent)) {
+    await call(PERSON, "PATCH", `issues/${key}`, { parent: issue.parent }).catch((error) => t.refused.push(`parent ${issue.parent}: ${error}`));
   }
   if (issue.status && issue.status !== "triage") {
     await call(PERSON, "PATCH", `issues/${key}`, { status: issue.status }).catch((error) => t.refused.push(`status ${issue.status}: ${error}`));

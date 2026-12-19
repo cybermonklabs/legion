@@ -43,7 +43,7 @@ psql -X -q -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'create extension vector'
 
 (cd "$R/packages/dispatch" && DISPATCH_E2E_PORT=$PORT DISPATCH_E2E_AGENT_SECRETS_URL= \
   DISPATCH_E2E_SERVER_BIN="$T/bin/dispatch-server" PREVIEW_LOG_DIR="$LOGS" \
-  exec bun preview/preview-instance.ts) > "$LOGS/instance.log" 2>&1 &
+  exec bun e2e/preview/preview-instance.ts) > "$LOGS/instance.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 600); do
   grep -q '^PREVIEW-DISPATCH ' "$LOGS/instance.log" && break
@@ -64,7 +64,7 @@ ts up --auth-key="$PREVIEW_AUTHKEY" --hostname="$PREVIEW_HOSTNAME" --accept-dns=
 unset PREVIEW_AUTHKEY
 name=$(ts status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 (cd "$R/packages/dispatch" && PREVIEW_TARGET="http://127.0.0.1:$PORT" PREVIEW_HOST="$name" \
-  PREVIEW_PROXY_PORT=$PROXY_PORT exec bun preview/preview-proxy.ts) > "$LOGS/proxy.log" 2>&1 &
+  PREVIEW_PROXY_PORT=$PROXY_PORT exec bun e2e/preview/preview-proxy.ts) > "$LOGS/proxy.log" 2>&1 &
 pids+=($!)
 ts serve --bg --https=443 "http://127.0.0.1:$PROXY_PORT" > "$LOGS/serve.log" 2>&1 || fail "tailscale serve was refused"
 echo "PREVIEW-TAILNET-UP name=$name at=$(stamp)"
