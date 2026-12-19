@@ -41,7 +41,15 @@
  *  server the starter had already stopped, or never hearing of one it had started; a file written
  *  with `writeFileSync` and renamed is on disk before the call returns. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,12 +176,22 @@ function ensureReaper(): Reaper {
   const fail = (why: string): void => {
     if (own.failed !== undefined) return;
     clearTimeout(hangGuard);
-    own.failed = new Error(
-      `The Dispatch e2e harness cannot start: its reaper (bun ${reaperScript}) ${why}, so a run ` +
-        "killed now would leave every server it started running."
-    );
+    const unguarded =
+      `its reaper (bun ${reaperScript}) ${why}, so a run killed now would leave every server ` +
+      "it started running.";
+    own.failed = new Error(`The Dispatch e2e harness cannot start: ${unguarded}`);
     rmSync(dirname(list), { force: true, recursive: true });
-    if (!ready) started.reject(own.failed);
+    if (!ready) {
+      started.reject(own.failed);
+      return;
+    }
+    // The run goes on unguarded, and one that starts nothing more makes no hand-over that would
+    // refuse by name, so it is said now, to fd 2 at once as `announceWait` writes.
+    try {
+      writeSync(2, `e2e/harness-reaper.ts: ${unguarded}\n`);
+    } catch {
+      // A closed stderr must not end the run in the line's place.
+    }
   };
   // A hang guard, not a verdict: a reaper that has said nothing by then is stopped and named,
   // where the run's start would otherwise wait on it for ever. Bun's own start takes well under a
