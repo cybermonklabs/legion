@@ -644,7 +644,8 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	// names the option of each call); no row here judges an age.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	const sessionID = "ses_clear_perpass"
 	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
