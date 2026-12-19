@@ -1385,6 +1385,7 @@ step_test(
     deadline = 840,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "LANG",
         "LC_ALL",
@@ -1395,6 +1396,7 @@ step_test(
         "cpu:4",
         "e2e-project:" + _LAYOUT_PROJECT,
         "exclusive",
+        "leg-prepare:dispatch-previous",
         "no-sandbox",
         "slow",
     ],
