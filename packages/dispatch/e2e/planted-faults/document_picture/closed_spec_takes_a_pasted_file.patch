@@ -1,0 +1,43 @@
+A file pasted into the read-only editor of a closed issue's spec goes in as a pending picture
+and starts no upload: the paste handler and `insertPendingPictures` skip their editable checks,
+and the insertion is sent with `view.dispatch`, past the one in `dispatchAsOwnUndoStep`
+(packages/proof-editor/src/shared-undo.ts). It fails document-picture.e2e.ts "pending picture:
+closing the issue keeps it and the closed spec accepts no files" with "the closed spec sent its
+document a write": a Yjs update to the document.
+
+--- a/packages/proof-editor/src/file-insertion.ts
++++ b/packages/proof-editor/src/file-insertion.ts
+@@ -66,9 +66,9 @@
+ }
+ 
+ function insertPendingPictures(view: EditorView, pos: number, files: readonly File[]): void {
+-  if (view.isDestroyed || !view.editable || files.length === 0) return;
++  if (view.isDestroyed || files.length === 0) return;
+   const host = insertHostOf(view);
+-  if (!host) return;
++  if (!host && view.editable) return;
+   const { doc, schema, tr } = view.state;
+   const insertions: FileInsertion[] = files.map((file) => ({
+     file,
+@@ -81,7 +81,11 @@
+   const insertion = acceptsImage(doc.resolve(pos))
+     ? content
+     : schema.nodes.paragraph.create(null, content);
+-  if (dispatchInsertion(view, tr.insert(pos, insertion))) host.receiveFiles(insertions);
++  if (!view.editable) {
++    view.dispatch(tr.insert(pos, insertion));
++    return;
++  }
++  if (host && dispatchInsertion(view, tr.insert(pos, insertion))) host.receiveFiles(insertions);
+ }
+ 
+ export function takeChosenFiles(view: EditorView, files: readonly File[]): void {
+@@ -106,7 +110,7 @@
+         handleDOMEvents: {
+           paste(view, event) {
+             const files = event.clipboardData?.files;
+-            if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
++            if (!files?.length || view.isDestroyed || (view.editable && !insertHostOf(view))) {
+               return false;
+             }
+             if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;

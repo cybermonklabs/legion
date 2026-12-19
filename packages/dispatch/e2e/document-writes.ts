@@ -36,49 +36,80 @@ export interface DocumentWrites {
 }
 
 /** The watch's reading of the frames of one page, apart from the sockets that carry them, so that
- *  `e2e/__tests__/document-writes.test.ts` drives it with frames. `document` is the path of the
- *  socket a frame crossed, which names one document (`wsUrl`, `web/src/features/doc/
- *  connection.ts`). */
+ *  `e2e/__tests__/document-writes.test.ts` drives it with frames. */
 export interface DocumentWriteReader {
-  /** The write a frame the page sent would make (`documentWrite`), or undefined for a frame that
-   *  writes nothing. */
-  page(document: string, frame: Uint8Array): string | undefined;
-  /** Takes in a frame the server sent the page. */
-  server(document: string, frame: Uint8Array): void;
+  /** As `DocumentWrites.synced`. */
+  readonly synced: readonly string[];
+  /** The reading of one socket the page opened to `document`, the socket's path, which names one
+   *  document (`wsUrl`, `web/src/features/doc/connection.ts`). */
+  socket(document: string): DocumentSocketReader;
 }
 
-/** Reads each frame against one copy of its document's server state, kept across every socket
- *  the page opens for that document: what the server sent the page, and what the page sent the
- *  server, since the watch forwards every frame and the room holds it then. A copy that started
- *  over with each socket would hold nothing of the document when a reconnect's sync begins, while
- *  the page holds all of it: the page's sync reply on the new socket, which carries no struct the
- *  server lacks but the document's whole delete set, as every Yjs v1 update does, would read as a
- *  write of deletions the copy cannot place. A server closes a socket under a page that stays open
- *  - a closed issue's room is closed so its browsers reconnect read-only (`setRoomIssueOpen`,
- *  `packages/envoy/internal/dispatch/docs/service.go`) - and the page reconnects at a moment of its
- *  own (`reconnectDelayMs`). Against the kept copy, that reply repeats what the room holds and
- *  writes nothing, and a change the page made with no socket open, which the reply carries, is
- *  still a write. */
+/** The reading of one document socket of the page. */
+export interface DocumentSocketReader {
+  /** The write a frame the page sent would make (`documentWrite`), or undefined for a frame that
+   *  writes nothing. */
+  page(frame: Uint8Array): string | undefined;
+  /** Takes in a frame the server sent the page. */
+  server(frame: Uint8Array): void;
+}
+
+/** Reads each frame against one copy per document, kept across every socket the page opens for
+ *  that document. A server closes a socket under a page that stays open (a closed issue's room
+ *  closes so its browsers reconnect read-only: `setRoomIssueOpen`,
+ *  `packages/envoy/internal/dispatch/docs/service.go`), and the page reconnects at a moment of its
+ *  own (`reconnectDelayMs`). Its sync reply on the new socket carries no struct the room lacks but
+ *  the document's whole delete set, as every Yjs v1 update does. Against the kept copy that reply
+ *  writes nothing; against a copy started empty with the socket it would read as deletions the
+ *  copy cannot place. A change the page made with no socket open is still a write.
+ *
+ *  The room answers each sync reply and update a page sends with one SyncStatus frame, in the
+ *  order sent: 1 when it took the update, 0 when it did not. The copy holds what the server sent
+ *  the page, and each frame of the page's that the room answered as taken (SyncStatus 1). A write
+ *  the room refused, as it refuses each write a read-only socket sends, stays out of the copy, so
+ *  it is a write again when a later socket brings it to the room. */
 export function documentWriteReader(): DocumentWriteReader {
   const copies = new Map<string, Y.Doc>();
-  const copyOf = (document: string): Y.Doc => {
-    let copy = copies.get(document);
-    if (copy === undefined) {
-      copy = new Y.Doc();
-      copies.set(document, copy);
-    }
-    return copy;
-  };
+  const synced: string[] = [];
   return {
-    page: (document, frame) => {
-      const copy = copyOf(document);
-      const judged = documentWrite(frame, copy);
-      // The page's frame reaches the room as the server's own would, so the copy takes it in the
-      // same way once it is judged.
-      followServer(frame, copy);
-      return judged === undefined || judged === "derived" ? undefined : judged.write;
+    socket: (document) => {
+      const copy = copies.get(document) ?? new Y.Doc();
+      copies.set(document, copy);
+      // The page's sync replies and updates on this socket that the room has not answered yet.
+      const unanswered: Uint8Array[] = [];
+      let scope: string | undefined;
+      let pageReplied = false;
+      let serverReplied = false;
+      let listed = false;
+      const listOnceSynced = () => {
+        if (listed || scope === undefined || !pageReplied || !serverReplied) return;
+        listed = true;
+        synced.push(scope);
+      };
+      return {
+        page: (frame) => {
+          const judged = documentWrite(frame, copy);
+          const read = decodeFrame(frame);
+          if (read.kind === "sync" && read.step !== "step1") unanswered.push(frame);
+          if (read.kind === "sync" && read.step === "step2") pageReplied = true;
+          listOnceSynced();
+          return judged === undefined || judged === "derived" ? undefined : judged.write;
+        },
+        server: (frame) => {
+          const read = decodeFrame(frame);
+          if (read.kind === "sync-status") {
+            const answered = unanswered.shift();
+            if (read.applied && answered !== undefined) followServer(answered, copy);
+          } else {
+            followServer(frame, copy);
+          }
+          if (read.kind === "auth" && read.subtype === "authenticated") scope = read.text;
+          if (read.kind === "sync" && read.step === "step2") serverReplied = true;
+          listOnceSynced();
+        },
+      };
     },
-    server: (document, frame) => followServer(frame, copyOf(document)),
+    synced,
   };
 }
 
@@ -86,38 +117,19 @@ export function documentWriteReader(): DocumentWriteReader {
  *  (`DocumentWrites`). */
 export async function watchDocumentWrites(page: Page): Promise<DocumentWrites> {
   const writes: string[] = [];
-  const synced: string[] = [];
   const reader = documentWriteReader();
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     const server = route.connectToServer();
-    const document = new URL(route.url()).pathname;
-    let scope: string | undefined;
-    let pageReplied = false;
-    let serverReplied = false;
-    let listed = false;
-    const listOnceSynced = () => {
-      if (listed || scope === undefined || !pageReplied || !serverReplied) return;
-      listed = true;
-      synced.push(scope);
-    };
+    const socket = reader.socket(new URL(route.url()).pathname);
     route.onMessage((message) => {
-      const frame = frameBytes(message);
-      const write = reader.page(document, frame);
-      if (write !== undefined) writes.push(write);
-      const read = decodeFrame(frame);
-      if (read.kind === "sync" && read.step === "step2") pageReplied = true;
       server.send(message);
-      listOnceSynced();
+      const write = socket.page(frameBytes(message));
+      if (write !== undefined) writes.push(write);
     });
     server.onMessage((message) => {
-      const frame = frameBytes(message);
-      reader.server(document, frame);
-      const read = decodeFrame(frame);
-      if (read.kind === "auth" && read.subtype === "authenticated") scope = read.text;
-      if (read.kind === "sync" && read.step === "step2") serverReplied = true;
       route.send(message);
-      listOnceSynced();
+      socket.server(frameBytes(message));
     });
   });
-  return { heard: await routeSocketRoundTrips(page), synced, writes };
+  return { heard: await routeSocketRoundTrips(page), synced: reader.synced, writes };
 }

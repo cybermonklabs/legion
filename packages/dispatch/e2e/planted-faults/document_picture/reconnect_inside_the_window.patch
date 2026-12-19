@@ -1,3 +1,13 @@
+The page's document socket closes inside the absence window of document-picture.e2e.ts
+"pending picture: closing the issue keeps it and the closed spec accepts no files", and the
+page opens another socket and syncs on it before the files go in. Unlike its siblings, this
+patch plants a timing the row must survive, not a fault it must catch: the row passes with it,
+since the page's sync reply on the new socket repeats what the room holds, so the write watch
+(`documentWriteReader`, e2e/document-writes.ts) reads no write. A watch whose copy of the
+document starts empty with each socket, as main's did before cybermonklabs/legion#10601, fails
+the row with "the closed spec sent its document a write": a sync reply that changes the
+document (10 bytes, structs of 0 client(s)).
+
 --- a/packages/dispatch/e2e/document-picture.e2e.ts
 +++ b/packages/dispatch/e2e/document-picture.e2e.ts
 @@ -557,6 +557,23 @@
