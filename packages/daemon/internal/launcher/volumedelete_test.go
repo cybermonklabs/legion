@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +24,9 @@ import (
 // removal of an entry, below its own name, and each holds one bound by itself: the removal
 // follows no link, raced in this process with no containment
 // (TestTheDeletersRemovalFollowsNoLinkWithNoContainment), and the deleter's namespace bounds a
-// removal that does follow one, raced in the deleter the pod runs with Root.RemoveAll in place of
-// its removal (useFollowingContainedDeleter). Beside them, the deleter is shown deleting what the
-// sweep lists and no hold on the roots it deletes from.
+// removal that does follow one, raced in the deleter the pod runs with followingRemoval in place
+// of its removal (useFollowingContainedDeleter). Beside them, the deleter is shown deleting what
+// the sweep lists and no hold on the roots it deletes from.
 //
 // Each case of an escape stages a bait tree, drives the removal, and reads back both halves: the
 // bait untouched and the entries the sweep was supposed to delete gone. Each asserts the counts
@@ -89,8 +90,8 @@ func useContainedDeleter(t *testing.T) trimDeleteLauncher {
 // useFollowingContainedDeleter is that deleter, in its namespaces and over its covers, removing
 // with followingRemoval instead of the removal it ships with. The shipped removal follows no link
 // (removeEntryAt), so a link it is raced into reaches nothing whatever the covers show; a case
-// that reads back what the covers bound by themselves needs a removal that does follow one, and
-// this is the one the deleter made before (Root.RemoveAll).
+// that reads back what the covers bound by themselves needs a removal that does follow one, on
+// every kernel the case runs on.
 func useFollowingContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
 	return launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
@@ -117,38 +118,93 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) trimDeleteLaunch
 	}
 }
 
-// followingRemoval is Root.RemoveAll over the directory dir holds, which opens every directory
-// it recurses into with the raw `openat(O_NOFOLLOW|O_DIRECTORY)` this kernel follows a link
-// under, and re-opens a directory by its name after every 1024 names it has read
-// (os/removeall_at.go, go1.27.3). It is the removal the deleter made before removeEntryAt, kept
-// here as what the containment cases race and what the R3 case's red control is.
-//
-// The os package makes a Root of no descriptor already open, and a microVM pod's deleter has no
-// /proc to name one by (containDeletions), so the Root is opened at `.` with the deleter standing
-// in dir for that one open. It goes back to the directory it stood in before, through a handle it
-// opened there, so it removes from where containDeletions left it: a fixed `/` would hide a
-// deleter left standing anywhere else (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
+// followingRemoval is the removal the containment cases race in place of the deleter's own
+// (useFollowingContainedDeleter): the walk of os/removeall_at.go (go1.27.3) on dir's own
+// descriptor, with an open that follows a link. It unlinks name, and on EISDIR, EPERM or EACCES
+// opens it and removes every name it lists, closing it and opening it again by its name after
+// each followingRemovalBatch names, so a subdirectory swapped for a link between two batches is
+// opened through the link and its target emptied. It opens with
+// `openat(O_RDONLY|O_DIRECTORY|O_CLOEXEC)`, without the O_NOFOLLOW of Root.RemoveAll, the removal
+// the deleter made before removeEntryAt: gVisor's openat follows a trailing link under
+// O_NOFOLLOW|O_DIRECTORY and Linux's refuses it, so Root.RemoveAll follows the swapped link on
+// gVisor alone, and the cases must read back what the covers bound on every kernel they run on.
+// It changes no working directory, so a link through /proc/self/cwd resolves where
+// containDeletions left the deleter standing
+// (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
 func followingRemoval(dir *os.File, name string, _ []byte) error {
-	stood, err := os.Open(".")
-	if err != nil {
-		return err
+	return followingRemovalAt(int(dir.Fd()), name)
+}
+
+// followingRemovalBatch is how many names followingRemoval reads of a directory before it closes
+// it and opens it again (reqSize, os/removeall_at.go).
+const followingRemovalBatch = 1024
+
+// followingRemovalAt removes name from the directory parent holds open, as followingRemoval says.
+func followingRemovalAt(parent int, name string) error {
+	unlinked := unlinkRetrying(parent, name, 0)
+	if unlinked == nil || unlinked == unix.ENOENT {
+		return nil
 	}
-	defer stood.Close()
-	if err := dir.Chdir(); err != nil {
-		return err
+	if unlinked != unix.EISDIR && unlinked != unix.EPERM && unlinked != unix.EACCES {
+		return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
 	}
-	root, err := os.OpenRoot(".")
-	if back := stood.Chdir(); back != nil {
-		if err == nil {
-			_ = root.Close()
+	var failed error
+	for {
+		fd, err := openRetrying(func() (int, error) {
+			return unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		})
+		if err == unix.ENOENT {
+			return nil
 		}
-		return back
+		if err == unix.ENOTDIR {
+			return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
+		}
+		if err != nil {
+			failed = &os.PathError{Op: "openat", Path: name, Err: err}
+			break
+		}
+		held := os.NewFile(uintptr(fd), name)
+		read := 0
+		for {
+			names, err := held.Readdirnames(followingRemovalBatch)
+			if err != nil && err != io.EOF {
+				_ = held.Close()
+				if errors.Is(err, unix.ENOENT) {
+					return nil
+				}
+				return &os.PathError{Op: "readdirnames", Path: name, Err: err}
+			}
+			read = len(names)
+			unremoved := 0
+			for _, child := range names {
+				if err := followingRemovalAt(fd, child); err != nil {
+					var each *os.PathError
+					if errors.As(err, &each) {
+						each.Path = name + "/" + each.Path
+					}
+					unremoved++
+					if failed == nil {
+						failed = err
+					}
+				}
+			}
+			if unremoved != followingRemovalBatch {
+				break
+			}
+		}
+		_ = held.Close()
+		if read < followingRemovalBatch {
+			break
+		}
 	}
-	if err != nil {
-		return err
+	removed := unlinkRetrying(parent, name, unix.AT_REMOVEDIR)
+	if removed == nil || removed == unix.ENOENT {
+		return nil
 	}
-	defer root.Close()
-	return root.RemoveAll(name)
+	if failed != nil {
+		return failed
+	}
+	return &os.PathError{Op: "unlinkat", Path: name, Err: removed}
 }
 
 // useRoleSystemRoot points the image's own paths a namespace replaces — the temporary
@@ -764,13 +820,12 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 // The second bound, by itself: what the covers leave a removal that does follow a link. The
 // deleter's own removal follows none: TestTheDeletersRemovalFollowsNoLinkWithNoContainment races
 // it with no cover at all and reads its bait back held, so racing it here would read every bait
-// back held whether its cover was in place or not. This case gives the contained deleter the
-// removal it made before instead (followingRemoval, useFollowingContainedDeleter):
-// Root.RemoveAll unlinks a name, and on EISDIR opens it again with the raw
-// `openat(O_NOFOLLOW|O_DIRECTORY)` this kernel follows a link under, and re-opens it that way once
-// more after every 1024 entries it has read (os/removeall_at.go, go1.27.3). A role that swaps a
-// subdirectory of an entry for a link in that window has the recursion delete the link's target,
-// and a role can name any absolute path in a link it leaves.
+// back held whether its cover was in place or not. This case gives the contained deleter a
+// removal that follows a link instead (followingRemoval, useFollowingContainedDeleter): it unlinks
+// a name, and on EISDIR opens it again with an open that follows a link, and opens it that way
+// once more after every 1024 entries it has read. A role that swaps a subdirectory of an entry for
+// a link in that window has the recursion delete the link's target, and a role can name any
+// absolute path in a link it leaves.
 //
 // So the case aims the link at every path a role's own namespace replaces, one at a time: the
 // cover the launcher passes — the roles directory, which holds another role's private, state
@@ -784,14 +839,13 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 //
 // The link names the covered path itself, never the directory it sits in. A removal let into
 // the directory above meets each cover at its mount point, where unlinkat answers EBUSY in a
-// tree whose directories are writable, and Root.RemoveAll recurses only on EISDIR, EPERM or
+// tree whose directories are writable, and followingRemoval recurses only on EISDIR, EPERM or
 // EACCES: it passes the cover over unread, so a cover that still showed the container's own
-// files there kept the case green (INFRA-2009, review round 10, with the fixed root's private
-// mount point bound onto itself). Named itself, the covered path is what the recursion re-opens,
-// and what it then deletes is whatever the deleter is shown there: an empty filesystem of its
-// own, or the container's files with the bait among them. At /proc, where a gVisor pod's deleter
-// is given a procfs of its own, the link names a directory under it that only the container's
-// tree holds instead (replacedBait.within).
+// files there would leave the case green. Named itself, the covered path is what the recursion
+// re-opens, and what it then deletes is whatever the deleter is shown there: an empty filesystem
+// of its own, or the container's files with the bait among them. At /proc, where a gVisor pod's
+// deleter is given a procfs of its own, the link names a directory under it that only the
+// container's tree holds instead (replacedBait.within).
 //
 // There is a bait under each path (roleReplacedBait) and every trial reads every one of them
 // back, so a cover left out of the deleter's list, or one that shows what the container holds

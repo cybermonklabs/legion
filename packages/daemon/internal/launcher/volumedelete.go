@@ -31,10 +31,7 @@ import (
 // and the open that follows it, or between two batches — has the recursion delete the link's
 // target: measured against the uncontained code on 2026-11-12, kernel 4.19.0-gvisor, under
 // go1.27.3, where the swap landed in the batch window in four trials of four and every one of
-// them deleted a file of another role's private directory, and again on 2026-11-14 with
-// Root.RemoveAll called in a test process, where the first trial deleted every bait
-// (TestTheDeletersRemovalFollowsNoLinkWithNoContainment, with followingRemoval in place of
-// removeEntryAt).
+// them deleted a file of another role's private directory.
 //
 // So the first bound is the removal itself: removeEntryAt (volumedir_linux.go) walks the entry
 // bottom up through descriptors, opening each directory as one element of the one it is in and
@@ -52,11 +49,9 @@ import (
 // an empty filesystem there too. The child's working directory is the root of its own namespace
 // (containDeletions). /legion is left as the container mounted it, since that is where the
 // deletions are made. A link a removal did follow would then reach only what the role that left
-// it could delete itself, as the same uid. The cases that hold this bound race a deleter that
-// removes with Root.RemoveAll (useFollowingContainedDeleter), since a removal that follows no link
-// reaches no cover at all: so raced, with the home's cover taken out of containDeletions and
-// nothing else changed, the swap case deleted the bait under the home at that path's trial, on
-// 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3.
+// it could delete itself, as the same uid. The cases that hold this bound race a deleter whose
+// removal follows a link on every kernel (followingRemoval, useFollowingContainedDeleter,
+// volumedelete_test.go), since a removal that follows no link reaches no cover at all.
 //
 // What that bounds, exactly. Every role of an issue pod runs as one uid — the worker image's
 // unprivileged user, roleUID — so a role can already delete anything of /legion it can reach by

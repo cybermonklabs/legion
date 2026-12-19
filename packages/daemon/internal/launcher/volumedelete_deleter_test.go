@@ -38,8 +38,8 @@ const volumeTrimOwnHoldEnv = "LEGION_LAUNCHER_VOLUME_TRIM_OWN_HOLD"
 // removal met and did not unlink as a directory; the case fails when no trial raced, since then
 // it drove nothing. On 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3, ten runs raced 80
 // trials of 80 with every bait held, each removal answering `unlinkat racer-victim/sub: not a
-// directory`; with followingRemoval (Root.RemoveAll) called in place of removeEntryAt, the first
-// trial raced and deleted every bait.
+// directory`; with Root.RemoveAll called in place of removeEntryAt, the first trial raced and
+// deleted every bait.
 func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
