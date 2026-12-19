@@ -158,17 +158,35 @@ func sample(args []string) error {
 
 // limit prints, as one JSON object, the hub's own configuration of stream -stream as its stream
 // info request answers it, raw, with its max_bytes and num_replicas beside it, so two readings can
-// be compared key by key.
+// be compared key by key. With -set-max-bytes above 0 it first sets the stream's max_bytes to that
+// value (lowering one deletes the stored messages past it), which a script uses to put a stream at
+// another program's declared limit; the nats CLI's own flag refuses a value above 2^31-1.
 func limit(args []string) error {
 	fs := flag.NewFlagSet("limit", flag.ExitOnError)
 	dir := fs.String("dir", "", "setup's directory")
 	name := fs.String("stream", topology.CIEventsStream, "the stream")
+	setMaxBytes := fs.Int64("set-max-bytes", 0, "set the stream's max_bytes to this value first; 0 leaves it")
 	_ = fs.Parse(args)
 	conn, err := adminConn(*dir)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	if *setMaxBytes > 0 {
+		js, err := conn.JetStream()
+		if err != nil {
+			return err
+		}
+		info, err := js.StreamInfo(*name, natsgo.MaxWait(10*time.Second))
+		if err != nil {
+			return err
+		}
+		config := info.Config
+		config.MaxBytes = *setMaxBytes
+		if _, err := js.UpdateStream(&config, natsgo.MaxWait(10*time.Second)); err != nil {
+			return fmt.Errorf("set %s's max_bytes to %d: %w", *name, *setMaxBytes, err)
+		}
+	}
 	msg, err := conn.Request("$JS.API.STREAM.INFO."+*name, nil, 10*time.Second)
 	if err != nil {
 		return err

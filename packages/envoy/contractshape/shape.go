@@ -14,6 +14,8 @@ package contractshape
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -30,13 +32,17 @@ type Pair struct {
 func (p Pair) String() string { return "(" + p.Path + ", " + p.Type + ")" }
 
 // Shape is the set of pairs of doc, less every pair at or below one of the exempt paths. A doc that is
-// not JSON gives the single pair (".", "invalid JSON: <error>"), which no example holds.
+// not one JSON value (not JSON, or more after its first value) gives the single pair
+// (".", "invalid JSON: <error>"), which no example holds.
 func Shape(doc json.RawMessage, exempt []string) map[Pair]bool {
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
 		return map[Pair]bool{{Path: ".", Type: "invalid JSON: " + err.Error()}: true}
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return map[Pair]bool{{Path: ".", Type: "invalid JSON: more after the first value"}: true}
 	}
 	out := map[Pair]bool{}
 	walk(".", value, exempt, out)
@@ -100,7 +106,8 @@ func diff(want, got map[Pair]bool) (missing, extra []Pair) {
 
 // Check fails t with each pair of kind's example that the output lacks and each pair the output holds
 // that the example lacks: the envelope always, and the payload unless kind's payload is GitHub's body
-// (githubBodyKinds), in which case payload is not read. A kind with no example fails t.
+// (githubBodyKinds), in which case payload is not read. For the other kinds the envelope must carry
+// its payload as a string, and payload must be exactly that string. A kind with no example fails t.
 func Check(t testing.TB, kind string, envelope []byte, payload []byte) {
 	t.Helper()
 	example, err := Example(kind)
@@ -122,9 +129,19 @@ func Check(t testing.TB, kind string, envelope []byte, payload []byte) {
 	if githubBodyKinds[kind] {
 		return
 	}
+	var carried struct {
+		Payload *string `json:"payload"`
+	}
+	if err := json.Unmarshal(envelope, &carried); err != nil || carried.Payload == nil {
+		t.Errorf("contractshape: %s: the envelope carries no payload string", kind)
+		return
+	}
 	if payload == nil {
 		t.Errorf("contractshape: %s: no payload given; the payload of this kind is compared with its example", kind)
 		return
+	}
+	if *carried.Payload != string(payload) {
+		t.Errorf("contractshape: %s: the payload given is not the payload the envelope carries", kind)
 	}
 	compare("payload", example.Payload, payload, example.Exempt)
 }

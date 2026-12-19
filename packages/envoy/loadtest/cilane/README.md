@@ -46,7 +46,8 @@ A run that wrote no `CHECK` line ends with `CHECK <script>-checks-ran: UNKNOWN` 
 An `INFO` line is reported and not gated.
 
 A kind's stored-once verdict judges the deliveries the listener answered 2xx: each must be on the stream once, and none it did not answer 2xx may be there.
-A delivery answered 5xx and not stored, as a listener shedding load leaves it, is counted (`never_2xx_not_stored`) and fails nothing; `no-5xx` and `schedule` judge the answers.
+A delivery answered 5xx and not stored is counted (`never_2xx_not_stored`) by `verify`.
+`<kind>-taken` fails it for a lane kind in every phase; for the corpus, `no-5xx` and `schedule` judge it, unless the phase's `report_only` names them.
 A kind with no delivery answered 2xx is `UNKNOWN`.
 
 ### surface.sh
@@ -71,14 +72,14 @@ A hub or listener that does not start reports `hub-a-setup`, `listener-a-setup` 
 | | `<kind>-stored-once` | `cilanehub verify`: each delivery of the kind the listener answered 2xx is on the stream once, under its GUID, on its kind's subject, its envelope the one `contracts.GithubCIEnvelope` gives it and its payload the bytes sent |
 | | `ci-lane-envelopes` | every lane kind passes, no envelope differs from the listener's own, and no message on the lane is a stray (a GUID not sent, or an id that is no GUID) |
 | | `ci-lane-<kind>-subject` | each delivery of the kind is on the set's literal `lane_subjects` entry, keyed by its GUID, dedupe key `github.<GUID>`, the body byte for byte: a check that does not call the listener's own code |
-| | `github-lane-as-given` | `cilanehub verify`: each lane delivery's `ENVOY_NOTIFICATIONS` messages are those `contracts.GithubEnvelopes` gives, once |
+| | `github-lane-as-given` | `cilanehub verify`: on `ENVOY_NOTIFICATIONS`, each lane delivery has one message on each topic of the envelopes `contracts.GithubEnvelopes` gives, and each message's envelope names the subject it is on (`UNKNOWN` when the stream gave no message) |
 | | `github-lane-payload-kinds` | every GitHub-lane payload's kind is one of the set's `github_lane_payload_kinds` |
 | | `github-lane-first` | `cilanehub order`: each delivery published on both lanes published on the GitHub lane first, in each attempt |
 | | `counter-by-event` | `envoy_webhook_ci_lane_total` reads exactly n for each lane event and action, stored and duplicate, n being its deliveries (a whole-line match; `UNKNOWN` with no lane delivery sent) |
 | `failed-publish` | `failed-publish-non-2xx`, `failed-publish-github-lane-stored` | with the stream deleted under the running listener, the set's `fail_body` is answered 5xx after its GitHub-lane envelopes are stored |
 | | `redelivery-stored`, `redelivery-once-on-lane`, `redelivery-github-lane-one-copy` | after `apply` makes the stream again, its redelivery is answered 200 and stored once on each lane (`notif` counts the GitHub lane, since `verify` judges deliveries answered 2xx alone) |
 | `fresh-mode` | `fresh-check-missing-is-difference`, `fresh-apply-makes-clickhouse-ci`, `fresh-check-after-apply` | with `ENVOY_CONSUMER_NAMES=fresh`, a missing `clickhouse-ci` is a difference, `apply` makes it as declared, and `check` is then clean |
-| | `control-base-fresh-apply-makes-none` | the base's `apply` in that mode makes no `clickhouse-ci` (the consumer list must answer) |
+| | `control-base-fresh-apply-makes-none` | the base's `apply` in that mode runs to its end and makes no `clickhouse-ci`, and the consumer list answers; for the base's check and apply `ENVOY_CI_EVENTS` is set to the base's own limit (apply never lowers one), and back to the limit it had before after (`cilanehub limit -set-max-bytes`) |
 | `order-control` | `control-tree-restored`, `control-order-sees-ci-lane-first` | the head's listener built, through `go build -overlay` from a copy, with the set's `order_control` edit (its CI-lane publish moved before its GitHub lane): the order check reports each delivery on both lanes, and the file under test is byte for byte as it was |
 | `base-control` | `control-base-stores-lane-kinds` | the base's listener stores on the lane exactly the set's `base_lane_kinds` (`cilanehub verify`, judging no kind, counts what it stored) |
 | | `github-lane-unchanged-against-base`, `answers-equal-against-base` | its GitHub-lane messages and its answers are byte for byte the head's, which the part deliveries wrote in this run (`UNKNOWN` without them) |
@@ -91,11 +92,13 @@ load.sh refuses (exit 64) a rates file with two phases of one name, before it st
 | Check | Passes when |
 | --- | --- |
 | `<kind>-stored-once` | each delivery of a lane class's event (`lane` is not false) that the listener answered 2xx is on the stream once over the phase, payload byte for byte, and none it did not answer 2xx is there |
-| `github-lane-<kind>` | each such delivery's `ENVOY_NOTIFICATIONS` messages are those `contracts.GithubEnvelopes` gives |
+| `github-lane-<kind>` | on `ENVOY_NOTIFICATIONS`, each such delivery has one message on each topic of the envelopes `contracts.GithubEnvelopes` gives, and each message's envelope names the subject it is on (`UNKNOWN` when the stream gave no message) |
+| `<kind>-taken` | every delivery of a lane class's event was answered 2xx; gated in every phase, whatever its `report_only` |
+| `<class>-issued` | `cilanehub replay` issued a lane class's whole schedule at its rate; gated in every phase, whatever its `report_only` |
 | `no-5xx` | no send was answered 5xx or failed |
-| `schedule` | `cilanehub replay` issued every scheduled send of every class at its rate and every answer was 2xx |
+| `schedule` | `cilanehub replay` issued every scheduled send of every class, the corpus included, at its rate and every answer was 2xx |
 | `flood-<kind>` | the stream acknowledged every message the flood's schedule asked for |
-| `no-stray-or-double` | no stored id was unsent, none is no delivery GUID, none is stored twice, and no kind but a lane class's or a flood's has a message on the lane |
+| `no-stray-or-double` | no stored id was unsent, none is no delivery GUID, none is stored twice, no kind but a lane class's holds a message that is not a flood's, and no kind but a flood's holds a flood message |
 | `stream-kept-all` | the stream dropped no message: its first sequence is 1 and it holds every sequence to its last |
 | `clickhouse-ci-pending` | at the end, `clickhouse-ci` holds every message of the stream pending |
 

@@ -88,12 +88,14 @@ func (k *kindCounts) verdict() string {
 	return "PASS"
 }
 
-// githubLaneVerdict is PASS when the notification stream was read and every delivery answered 2xx
-// has there exactly the envelopes contracts.GithubEnvelopes gives its body; UNKNOWN when the stream
-// was not read or the listener answered none 2xx; FAIL otherwise.
-func (k *kindCounts) githubLaneVerdict(read bool) string {
+// githubLaneVerdict is PASS when the notification stream gave messages (notifRead) and every
+// delivery answered 2xx has there one message on each topic of the envelopes
+// contracts.GithubEnvelopes gives its body, each envelope naming the subject it is on; UNKNOWN when
+// the stream gave no message or the listener answered none 2xx, since a count over nothing read is
+// no evidence; FAIL otherwise.
+func (k *kindCounts) githubLaneVerdict(notifRead uint64) string {
 	switch {
-	case !read || k.Answered2xx == 0:
+	case notifRead == 0 || k.Answered2xx == 0:
 		return "UNKNOWN"
 	case k.GithubLaneDiffers != 0 || k.GithubLaneBodyUnknown != 0:
 		return "FAIL"
@@ -416,18 +418,27 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 	}
 
 	if o.notifFromSeq > 0 {
-		notifByID := map[string]int{}
+		// Each GitHub-lane message of a delivery, by the topic its id names (an id is
+		// <dedupe key>:<subject>); a message whose envelope does not decode, or names another topic,
+		// or is on another subject, never matches.
+		notifTopics := map[string][]string{}
 		_, notifRead, err := readStreamMsgs(ctx, js, bus.Stream, o.notifFromSeq, func(msg jetstream.Msg, _ *jetstream.MsgMetadata) {
-			key, _, _ := strings.Cut(msg.Headers().Get(natsgo.MsgIdHdr), ":")
-			if guid, ok := strings.CutPrefix(key, "github."); ok && byID[guid] != nil {
-				notifByID[guid]++
+			key, topic, _ := strings.Cut(msg.Headers().Get(natsgo.MsgIdHdr), ":")
+			guid, ok := strings.CutPrefix(key, "github.")
+			if !ok || byID[guid] == nil {
+				return
 			}
+			var env contracts.Envelope
+			if json.Unmarshal(msg.Data(), &env) != nil || env.Topic != topic || msg.Subject() != topic {
+				topic = "\x00differs"
+			}
+			notifTopics[guid] = append(notifTopics[guid], topic)
 		})
 		if err != nil {
 			return report, err
 		}
 		report.Stream.NotifRead = notifRead
-		want := map[string]int{}
+		want := map[string][]string{}
 		for id, s := range byID {
 			if s.ok == 0 || !judged[s.kind] {
 				continue
@@ -440,12 +451,12 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 			}
 			key := s.file + "\x00" + s.kind
 			if _, done := want[key]; !done {
-				want[key] = githubLaneEnvelopes(s.kind, "d", body)
+				want[key] = githubLaneTopics(s.kind, body)
 			}
-			switch w, got := want[key], notifByID[id]; {
-			case got == w && w == 0:
+			switch w, got := want[key], slices.Sorted(slices.Values(notifTopics[id])); {
+			case slices.Equal(got, w) && len(w) == 0:
 				k.GithubLaneNoneAsGiven++
-			case got == w:
+			case slices.Equal(got, w):
 				k.GithubLaneAsGiven++
 			default:
 				k.GithubLaneDiffers++
@@ -465,7 +476,7 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 		}
 		k.Judged = judged[kind]
 		if k.Judged {
-			k.Verdict, k.GithubLane = k.verdict(), k.githubLaneVerdict(o.notifFromSeq > 0)
+			k.Verdict, k.GithubLane = k.verdict(), k.githubLaneVerdict(report.Stream.NotifRead)
 		} else {
 			k.Verdict, k.GithubLane = "NOT JUDGED", "NOT JUDGED"
 		}

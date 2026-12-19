@@ -22,8 +22,10 @@ FIX=$ENVOY/scripts/fixtures/github/recorded
 URL=http://127.0.0.1:19020/webhook/github
 SERVERS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 mkdir -p "$OUT" "$DATA" "$BIN" "$TOOLS"
-# A run's checks are its own: an OUT a run before used holds that run's lines.
+# A run's checks are its own: an OUT a run before used holds that run's lines and summary, and a run
+# that stops before finish must leave no summary of an earlier one.
 : > "$OUT/checks.jsonl"
+rm -f -- "$OUT/summary.json"
 # fresh_outputs PREFIX: removes the files $OUT/PREFIX-* that a run before left, so a check that reads
 # one reads this run's.
 fresh_outputs() { rm -f -- "$OUT/$1"-*; }
@@ -66,12 +68,27 @@ finish() {
   exit $((FAILED > 255 ? 255 : FAILED))
 }
 
-# stream_clean VERIFY ALLOWED: verify's report VERIFY shows no stray and no double on the CI
+# stream_clean VERIFY LANE FLOODS: verify's report VERIFY shows no stray and no double on the CI
 # stream: no id stored twice, no delivery GUID no -sent line names, no id that is no delivery GUID
-# (no lane publisher but the listener exists yet), and no kind with a message but those of the JSON
-# array ALLOWED.
+# (no lane publisher but the listener exists yet), no kind outside the JSON array LANE with a
+# message that is not a flood's, and no flood message outside the kinds of the JSON array FLOODS.
 stream_clean() {
-  jq -e --argjson allowed "$2" '.stream.stored_id_not_sent == 0 and .stream.stored_id_not_a_delivery == 0 and .stream.ids_stored_more_than_once == 0 and ([.kinds | to_entries[] | select(.value.msgs > 0) | .key] - $allowed) == []' "$1" > /dev/null
+  jq -e --argjson lane "$2" --argjson floods "$3" '.stream.stored_id_not_sent == 0 and .stream.stored_id_not_a_delivery == 0 and .stream.ids_stored_more_than_once == 0 and ([.kinds | to_entries[] | select(.value.msgs - .value.flood_msgs > 0) | .key] - $lane) == [] and ([.kinds | to_entries[] | select(.value.flood_msgs > 0) | .key] - $floods) == []' "$1" > /dev/null
+}
+
+# kind_taken VERIFY KIND: verify's report VERIFY shows one delivery of KIND or more, every one
+# answered 2xx. stored-once judges only the deliveries answered 2xx, so without this a listener that
+# refused most of them would pass.
+kind_taken() { jq -e --arg k "$2" '.kinds[$k] | .distinct_ids > 0 and .answered_2xx == .distinct_ids' "$1" > /dev/null; }
+
+# class_issued REPLAY CLASS: cilanehub replay's output REPLAY shows CLASS issued its whole schedule,
+# with no "incomplete:" line for it; it prints "<issued> of <scheduled>". The class table is read only
+# after its header, since a class can share its name with an event in the answers table above it.
+class_issued() {
+  local scheduled issued
+  read -r scheduled issued <<< "$(awk -F'\t' -v c="$2" '/^class\trequested/ {t = 1; next} t && $1 == c {print $3, $4; exit}' "$1")"
+  echo "${issued:-?} of ${scheduled:-?}"
+  [ "${scheduled:-0}" -gt 0 ] && [ "$issued" = "$scheduled" ] && ! grep -q "^incomplete: $2 " "$1"
 }
 
 fetch_tools() {
@@ -176,7 +193,7 @@ start_listener() {
     NATS_SERVICE_TOKEN_FILE="$H/cfg/token" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github \
     ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES=44023414784 \
     GOMEMLIMIT=2560MiB ENVOY_SENDER_MESSAGES_PER_MINUTE=4 ENVOY_SENDER_MESSAGE_BURST=8 ENVOY_SESSION_MAX_AGE=2h "$@" \
-    "${pin[@]}" "$bin" >> "$DATA/$name-listener.log" 2>&1 &
+    "${pin[@]}" "$bin" > "$DATA/$name-listener.log" 2>&1 &
   LPID=$!
   for _ in $(seq 1 300); do
     grep -q 'envoy-listener webhooks open' "$DATA/$name-listener.log" && break

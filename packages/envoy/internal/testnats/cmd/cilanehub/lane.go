@@ -176,6 +176,18 @@ func githubLaneEnvelopes(event, delivery string, body []byte) int {
 	return len(contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: input, EventID: "e", TraceID: "t"}, "@legion"))
 }
 
+// githubLaneTopics is the sorted topics of the envelopes contracts.GithubEnvelopes gives body.
+func githubLaneTopics(event string, body []byte) []string {
+	var input map[string]any
+	_ = json.Unmarshal(body, &input)
+	var topics []string
+	for _, env := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: "d", Body: input, EventID: "e", TraceID: "t"}, "@legion") {
+		topics = append(topics, env.Topic)
+	}
+	slices.Sort(topics)
+	return topics
+}
+
 type watchLine struct {
 	subject string
 	msgID   string

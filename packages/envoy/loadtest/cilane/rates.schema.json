@@ -105,7 +105,7 @@
         },
         "report_only": {
           "type": "array",
-          "description": "Checks of this phase reported on an INFO line, not gated: what the phase measures rather than requires.",
+          "description": "Checks of this phase reported on an INFO line, not gated: what the phase measures rather than requires. A lane kind's <kind>-taken and a lane class's <class>-issued are always gated.",
           "items": {
             "enum": [
               "no-5xx",

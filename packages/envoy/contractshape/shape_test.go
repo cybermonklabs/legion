@@ -1,6 +1,7 @@
 package contractshape
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -57,15 +58,46 @@ func TestShapeLeavesOutAnExemptPath(t *testing.T) {
 	}
 }
 
-// A marker payload whose object_id is renamed objectid fails Check naming both: the example's pair
-// missing and the output's pair extra. The example's own payload passes.
+// A document with more after its first JSON value is not one JSON value: its shape is the invalid
+// pair alone, which no example holds.
+func TestShapeRefusesMoreAfterTheFirstValue(t *testing.T) {
+	for _, doc := range []string{`{"a":1} not json at all`, `{"a":1}{"b":"x"}`} {
+		got := Shape(json.RawMessage(doc), nil)
+		if len(got) != 1 || got[Pair{".", "object"}] || got[Pair{".a", "number"}] {
+			t.Errorf("Shape(%q) = %v, want the invalid pair alone", doc, got)
+		}
+	}
+}
+
+// withPayload is envelope with its payload string set to payload.
+func withPayload(t *testing.T, envelope json.RawMessage, payload []byte) []byte {
+	t.Helper()
+	var env map[string]any
+	if err := json.Unmarshal(envelope, &env); err != nil {
+		t.Fatal(err)
+	}
+	env["payload"] = string(payload)
+	out, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A marker envelope whose payload has object_id renamed objectid fails Check naming both: the
+// example's pair missing and the output's pair extra. The example's own payload passes. A payload
+// argument that is not the payload the envelope carries fails, whatever its shape.
 func TestCheckNamesARenamedField(t *testing.T) {
 	example, err := Example("workflow_run.marker")
 	if err != nil {
 		t.Fatal(err)
 	}
+	own := new(bytes.Buffer)
+	if err := json.Compact(own, example.Payload); err != nil {
+		t.Fatal(err)
+	}
 	clean := &recorder{TB: t}
-	Check(clean, "workflow_run.marker", example.Envelope, example.Payload)
+	Check(clean, "workflow_run.marker", withPayload(t, example.Envelope, own.Bytes()), own.Bytes())
 	if len(clean.errors) != 0 {
 		t.Fatalf("the example's own envelope and payload fail Check: %v", clean.errors)
 	}
@@ -77,10 +109,26 @@ func TestCheckNamesARenamedField(t *testing.T) {
 	delete(payload, "object_id")
 	renamed, _ := json.Marshal(payload)
 	r := &recorder{TB: t}
-	Check(r, "workflow_run.marker", example.Envelope, renamed)
+	Check(r, "workflow_run.marker", withPayload(t, example.Envelope, renamed), renamed)
 	all := strings.Join(r.errors, "\n")
 	if len(r.errors) != 2 || !strings.Contains(all, "missing (.object_id, string)") || !strings.Contains(all, "extra (.objectid, string)") {
 		t.Errorf("Check of the renamed payload reported:\n%s\nwant (.object_id, string) missing and (.objectid, string) extra, alone", all)
+	}
+	r = &recorder{TB: t}
+	Check(r, "workflow_run.marker", withPayload(t, example.Envelope, renamed), own.Bytes())
+	if all := strings.Join(r.errors, "\n"); !strings.Contains(all, "is not the payload the envelope carries") {
+		t.Errorf("a payload argument other than the envelope's passed Check:\n%s", all)
+	}
+}
+
+// An example that exempts the whole payload is refused: it would leave nothing to compare.
+func TestAnExampleMayNotExemptTheWholePayload(t *testing.T) {
+	raw := []byte(`{"envelope": {"payload": "{}"}, "payload": {"a": 1}, "exempt_paths": ["payload"]}`)
+	if _, err := parseExample("whole", raw); err == nil || !strings.Contains(err.Error(), "leaves out the whole payload") {
+		t.Errorf("an example that exempts the whole payload: %v, want a refusal", err)
+	}
+	if _, err := parseExample("part", []byte(`{"envelope": {"payload": "{}"}, "payload": {"a": 1}, "exempt_paths": ["payload.a"]}`)); err != nil {
+		t.Errorf("control: an example that exempts payload.a is refused: %v", err)
 	}
 }
 

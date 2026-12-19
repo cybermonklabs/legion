@@ -36,7 +36,8 @@ type exampleFile struct {
 }
 
 // Example reads kind's example (ci_lane_examples/<kind>.json). It fails for a kind with no example,
-// for an example with no envelope or no payload, and for an exempt path outside the payload.
+// for an example with no envelope or no payload, and for an exempt path outside the payload or that
+// is the whole payload.
 func Example(kind string) (KindExample, error) {
 	raw, err := examples.ReadFile("ci_lane_examples/" + kind + ".json")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -45,6 +46,11 @@ func Example(kind string) (KindExample, error) {
 	if err != nil {
 		return KindExample{}, err
 	}
+	return parseExample(kind, raw)
+}
+
+// parseExample reads raw, the file ci_lane_examples/<kind>.json.
+func parseExample(kind string, raw []byte) (KindExample, error) {
 	var file exampleFile
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return KindExample{}, fmt.Errorf("ci_lane_examples/%s.json: %w", kind, err)
@@ -59,7 +65,8 @@ func Example(kind string) (KindExample, error) {
 			return KindExample{}, fmt.Errorf("ci_lane_examples/%s.json: exempt path %q is not in the payload", kind, path)
 		}
 		if rest == "" {
-			rest = "."
+			// Exempting the whole payload would leave nothing to compare.
+			return KindExample{}, fmt.Errorf("ci_lane_examples/%s.json: exempt path %q leaves out the whole payload", kind, path)
 		}
 		out.Exempt = append(out.Exempt, rest)
 	}

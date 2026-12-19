@@ -6,8 +6,10 @@
 # each flood's bytes published on its lane subject beside them. CPUs are pinned: the listener
 # alone on one, each NATS server on five, the rig on six, so the Job needs 22 CPUs at least.
 # Each verdict is one "CHECK <phase>-<name>: PASS|FAIL|UNKNOWN" line, a phase's report_only
-# names an "INFO" line instead; it writes <phase>-verify.json for each phase and summary.json, and
-# exits with the count of failed checks.
+# names an "INFO" line instead (no-5xx and schedule alone; <kind>-taken and <class>-issued, which
+# hold each lane kind to every delivery answered 2xx and each lane class to its whole schedule, are
+# gated in every phase); it writes <phase>-verify.json for each phase and summary.json, and exits
+# with the count of failed checks.
 source "$(dirname "$0")/common.sh"
 [ $# = 1 ] && [ -f "$1" ] || {
   echo "usage: load.sh <rates.json>" >&2
@@ -147,9 +149,11 @@ for p in $(seq 0 $(($(r '.phases | length') - 1))); do
   # The lane classes' events are judged; a phase with none judges no kind, and verify reports each
   # kind it saw as not judged.
   mapfile -t KINDS < <(r --argjson p "$p" '[(.phases[$p].classes // [])[] | select(.lane != false) | .event] | unique | .[]')
-  # The lane classes' and the floods' kinds are the kinds the phase may put on the lane; any other
-  # kind on it, a corpus delivery's among them, fails no-stray-or-double.
-  allowed=$(r -c --argjson p "$p" '[(.phases[$p].classes // [])[] | select(.lane != false) | .event] + [(.phases[$p].floods // [])[] | .subject | split(".") | last] | unique')
+  # A lane class's event is the only kind a delivery may be stored as; a flood's messages may be on
+  # its own kind alone. Any other message on the lane, a corpus delivery's among them, fails
+  # no-stray-or-double.
+  lane=$(r -c --argjson p "$p" '[(.phases[$p].classes // [])[] | select(.lane != false) | .event] | unique')
+  floods=$(r -c --argjson p "$p" '[(.phases[$p].floods // [])[] | .subject | split(".") | last] | unique')
   v=$OUT/$phase-verify.json
   "$BIN/hub" verify -dir "$H/cfg" -sent "$DATA/$phase-sent.jsonl" -bodies "$BODY_DIRS" -from-seq "$((ci0 + 1))" -start-bytes "$cb0" \
     -notif-from-seq "$((no0 + 1))" -kinds "$(join "${KINDS[@]}")" -out "$v" | tee "$OUT/$phase-verify.txt"
@@ -157,16 +161,24 @@ for p in $(seq 0 $(($(r '.phases | length') - 1))); do
   for kind in "${KINDS[@]}"; do
     gate "$p" "$kind-stored-once" "$(jq -r --arg k "$kind" '.kinds[$k].verdict // "UNKNOWN"' "$v")" "$(grep "^verify: $kind: " "$OUT/$phase-verify.txt")"
     gate "$p" "github-lane-$kind" "$(jq -r --arg k "$kind" '.kinds[$k].github_lane // "UNKNOWN"' "$v")" "$(grep "^verify: $kind github lane: " "$OUT/$phase-verify.txt")"
+    gate "$p" "$kind-taken" "$(kind_taken "$v" "$kind"; echo $?)" "$(jq -c --arg k "$kind" '.kinds[$k] | {distinct_ids, answered_2xx, not_2xx}' "$v")"
   done
   if [ ${#args[@]} -gt 0 ]; then
     gate "$p" no-5xx "$(! grep -qE '^status: .* (5[0-9][0-9]|error) ' "$OUT/$phase-stats.txt" && grep -q '^status: ' "$OUT/$phase-stats.txt"; echo $?)" "$(grep -E '^status:' "$OUT/$phase-stats.txt" | tr '\n' ';')"
     gate "$p" schedule "$rc" "the replay issued every scheduled send of each class and every answer was 2xx (exit $rc)"
+    # Each lane class issued its whole schedule at its rate: an arrival the replay dropped is load
+    # the listener never took. report_only cannot name this check.
+    while read -r class; do
+      issued=$(class_issued "$OUT/$phase-replay.txt" "$class")
+      took=$?
+      gate "$p" "$class-issued" "$took" "class $class issued $issued scheduled$(grep "^incomplete: $class " "$OUT/$phase-replay.txt" | sed 's/^/; /')"
+    done < <(r --argjson p "$p" '(.phases[$p].classes // [])[] | select(.lane != false) | .name')
   fi
   if [ "$(jq '.stream.read // 0' "$v")" = 0 ]; then
     note "$phase-stream-kept-all" UNKNOWN "the phase put nothing on ENVOY_CI_EVENTS: no message to keep"
   else
     # The lane classes' and the floods' kinds are the only kinds the phase may put on the lane.
-    gate "$p" no-stray-or-double "$(stream_clean "$v" "$allowed"; echo $?)" "$(jq -c --argjson allowed "$allowed" '{stored_id_not_sent: .stream.stored_id_not_sent, stored_id_not_a_delivery: .stream.stored_id_not_a_delivery, ids_stored_more_than_once: .stream.ids_stored_more_than_once, other_kinds: ([.kinds | to_entries[] | select(.value.msgs > 0) | .key] - $allowed)}' "$v")"
+    gate "$p" no-stray-or-double "$(stream_clean "$v" "$lane" "$floods"; echo $?)" "$(jq -c --argjson lane "$lane" --argjson floods "$floods" '{stored_id_not_sent: .stream.stored_id_not_sent, stored_id_not_a_delivery: .stream.stored_id_not_a_delivery, ids_stored_more_than_once: .stream.ids_stored_more_than_once, other_kinds: ([.kinds | to_entries[] | select(.value.msgs - .value.flood_msgs > 0) | .key] - $lane), other_flood_kinds: ([.kinds | to_entries[] | select(.value.flood_msgs > 0) | .key] - $floods)}' "$v")"
     gate "$p" stream-kept-all "$(jq -e '.stream.first_seq == 1 and .stream.msgs == .stream.last_seq' "$v" > /dev/null; echo $?)" "ENVOY_CI_EVENTS dropped no message: $(jq -c '.stream | {first_seq, last_seq, msgs, bytes, max_bytes}' "$v")"
   fi
 done

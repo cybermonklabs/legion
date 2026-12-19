@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
@@ -57,12 +58,18 @@ type testDelivery struct {
 // body writes the n-th body of kind into the lane's bodies directory and returns its delivery.
 func (l *testLane) body(kind string, n int) testDelivery {
 	l.t.Helper()
+	return l.bodyOf(kind, n, fmt.Appendf(nil, `{"action":"completed","repository":{"full_name":"octo/repo"},%q:{"id":%d}}`, kind, n))
+}
+
+// bodyOf writes body as the n-th body of kind into the lane's bodies directory and returns its
+// delivery.
+func (l *testLane) bodyOf(kind string, n int, body []byte) testDelivery {
+	l.t.Helper()
 	if err := os.MkdirAll(l.bodies, 0o755); err != nil {
 		l.t.Fatal(err)
 	}
 	file := fmt.Sprintf("%s-%d", kind, n)
-	d := testDelivery{kind: kind, guid: uuid.NewSHA1(uuid.NameSpaceURL, []byte(file)).String(), file: file}
-	d.body = fmt.Appendf(nil, `{"action":"completed","repository":{"full_name":"octo/repo"},%q:{"id":%d}}`, kind, n)
+	d := testDelivery{kind: kind, guid: uuid.NewSHA1(uuid.NameSpaceURL, []byte(file)).String(), file: file, body: body}
 	if err := os.WriteFile(filepath.Join(l.bodies, d.file+".json"), d.body, 0o644); err != nil {
 		l.t.Fatal(err)
 	}
@@ -373,5 +380,79 @@ func TestVerifyFailsADeliveryStoredTwice(t *testing.T) {
 	if k.Verdict != "FAIL" || k.StoredMore != 1 || k.StoredOnce != 0 || report.Stream.IDsStoredMoreThanOnce != 1 {
 		t.Errorf("verdict %q, stored more %d, stored once %d, ids stored more than once %d; want FAIL, 1, 0 and 1\n%s",
 			k.Verdict, k.StoredMore, k.StoredOnce, report.Stream.IDsStoredMoreThanOnce, out)
+	}
+}
+
+// githubLane makes the lane's notification stream, bus.Stream on GitHub's subjects.
+func (l *testLane) githubLane() {
+	l.t.Helper()
+	if _, err := l.js.CreateStream(testnats.Context(l.t), jetstream.StreamConfig{
+		Name: bus.Stream, Subjects: []string{"notifications.github.>"}, Storage: jetstream.FileStorage, MaxBytes: 64 << 20,
+	}); err != nil {
+		l.t.Fatalf("make %s: %v", bus.Stream, err)
+	}
+}
+
+// verifyGithubLane runs verify judging name, the notification stream read from its first message.
+func (l *testLane) verifyGithubLane(name string) (*kindCounts, string) {
+	l.t.Helper()
+	var out bytes.Buffer
+	report, err := runVerify(testnats.Context(l.t), l.js, verifyOptions{sent: []string{l.sent}, bodies: []string{l.bodies}, fromSeq: 1, notifFromSeq: 1, kinds: []string{name}, kindsNamed: true}, &out)
+	if err != nil {
+		l.t.Fatalf("verify: %v\n%s", err, out.String())
+	}
+	return kind(l.t, report, name), out.String()
+}
+
+// A delivery whose GitHub-lane messages are as many as contracts.GithubEnvelopes gives, but on other
+// topics with no envelope, fails its kind's GitHub lane; the envelopes GithubEnvelopes gives, each on
+// its topic, pass.
+func TestVerifyComparesGitHubLaneTopics(t *testing.T) {
+	body := []byte(`{"action":"opened","issue":{"number":7,"title":"t","body":"b","user":{"login":"u"}},"repository":{"full_name":"octo/repo","name":"repo","owner":{"login":"octo"}}}`)
+	for _, tc := range []struct {
+		name  string
+		wrong bool
+		want  string
+	}{{"its own envelopes", false, "PASS"}, {"as many messages on other topics", true, "FAIL"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			lane := newTestLane(t)
+			lane.githubLane()
+			d := lane.bodyOf("issues", 1, body)
+			lane.send(d, false)
+			var input map[string]any
+			if err := json.Unmarshal(body, &input); err != nil {
+				t.Fatal(err)
+			}
+			envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "issues", Delivery: d.guid, Body: input, EventID: "e", TraceID: "t"}, "@legion")
+			if len(envelopes) == 0 {
+				t.Fatal("control: GithubEnvelopes gives the issues body no envelope, so nothing is compared")
+			}
+			for i, env := range envelopes {
+				data, _ := json.Marshal(env)
+				topic := env.Topic
+				if tc.wrong {
+					topic, data = fmt.Sprintf("notifications.github.not.a.topic.%d", i), []byte(`{"not":"an envelope"}`)
+				}
+				if _, err := lane.js.Publish(testnats.Context(t), topic, data, jetstream.WithMsgID(bus.ForwardMsgID("github."+d.guid, topic))); err != nil {
+					t.Fatalf("publish %s: %v", topic, err)
+				}
+			}
+			if k, out := lane.verifyGithubLane("issues"); k.GithubLane != tc.want {
+				t.Errorf("github lane %q (as given %d, differs %d), want %s\n%s", k.GithubLane, k.GithubLaneAsGiven, k.GithubLaneDiffers, tc.want, out)
+			}
+		})
+	}
+}
+
+// A GitHub lane that gave no message is UNKNOWN, never a pass, even for a kind that gives no
+// GitHub-lane envelope: a count over nothing read is no evidence.
+func TestVerifySaysUnknownForAGitHubLaneThatGaveNothing(t *testing.T) {
+	lane := newTestLane(t)
+	lane.githubLane()
+	job := lane.body(contracts.GithubWorkflowJob, 1)
+	lane.send(job, false)
+	lane.store(job, job.guid)
+	if k, out := lane.verifyGithubLane(contracts.GithubWorkflowJob); k.GithubLane != "UNKNOWN" {
+		t.Errorf("github lane %q with no message read, want UNKNOWN\n%s", k.GithubLane, out)
 	}
 }

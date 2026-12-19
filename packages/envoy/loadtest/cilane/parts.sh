@@ -93,7 +93,7 @@ part_lane_on() {
 
 part_topology() {
   log "==== topology: envoy-infra topology check and apply on the hub the listener made the lane on"
-  local rc rc2 seen clean first added
+  local rc rc2 seen clean first infos added
   topo "$BIN/envoy-infra-head" check > "$OUT/$SET-a-check1.txt" 2>&1
   rc=$?
   cut -c1-300 "$OUT/$SET-a-check1.txt"
@@ -116,16 +116,19 @@ part_topology() {
   # The CI stream's create, update and consumer-create calls the API watch has seen: the first
   # start's are the control that the watch sees them, and the second start must add none.
   first=$(ci_calls)
+  infos=$(ci_infos)
   stop_listener "$LNAME"
   LNAME=${SET}a2
   if start_listener "$BIN/listener-head" "$LNAME" ENVOY_CI_LANE=on; then
     sleep 2
     added=$(($(ci_calls) - first))
     grep 'github ci lane' "$DATA/$LNAME-listener.log" | cut -c1-400
-    if [ "$first" -gt 0 ]; then
-      c restart-no-create-no-difference "$([ "$added" = 0 ] && ! grep -qE 'github ci lane: made|the listener uses it as the hub holds it' "$DATA/$LNAME-listener.log"; echo $?)" "the restart sent $added create or update calls for ENVOY_CI_EVENTS (the first start $first) and logged no make or difference"
+    # The watch is live through the restart: it is still running, and it saw the restarted
+    # listener read the stream (CreateOnly always reads first).
+    if [ "$first" -gt 0 ] && kill -0 "$WATCH" 2> /dev/null && [ "$(ci_infos)" -gt "$infos" ]; then
+      c restart-no-create-no-difference "$([ "$added" = 0 ] && ! grep -qE 'github ci lane: made|the listener uses it as the hub holds it' "$DATA/$LNAME-listener.log"; echo $?)" "the restart sent $added create or update calls for ENVOY_CI_EVENTS (the first start $first), read the stream, and logged no make or difference"
     else
-      c restart-no-create-no-difference UNKNOWN "the API watch saw no create call for ENVOY_CI_EVENTS at the first start, so it cannot see one at the restart"
+      c restart-no-create-no-difference UNKNOWN "the API watch saw no create at the first start or no stream read at the restart, so it cannot see a create at the restart"
     fi
   else
     c restart-no-create-no-difference 1 "the listener did not open its webhooks again"
@@ -133,6 +136,7 @@ part_topology() {
 }
 
 ci_calls() { grep -cE '\$JS\.API\.(STREAM\.(CREATE|UPDATE)\.ENVOY_CI_EVENTS|CONSUMER\.(DURABLE\.)?CREATE\.ENVOY_CI_EVENTS)' "$OUT/$SET-a-apiwatch.tsv"; }
+ci_infos() { grep -c '\$JS\.API\.STREAM\.INFO\.ENVOY_CI_EVENTS' "$OUT/$SET-a-apiwatch.tsv"; }
 
 part_deliveries() {
   [ -n "$LPID" ] || {
@@ -157,7 +161,7 @@ part_deliveries() {
   for kind in "${LANE_KINDS[@]}"; do
     subject=$(jq -r --arg k "$kind" '.surface.lane_subjects[$k]' "$SETFILE")
     sent=$(jq -s --arg k "$kind" 'map(select(.event == $k)) | length' "$OUT/$SET-a-answers1.jsonl")
-    c "ci-lane-$kind-subject" "$(jq -e -s --arg k "$kind" --arg s "$subject" --argjson n "$sent" 'map(select(.event == $k)) | length == $n and $n > 0 and all(.subject == $s and .msg_id == .source_event_id and .dedupe_key == "github." + .msg_id and .source == "github" and .payload_equals_body)' "$OUT/$SET-a-lines.jsonl" > /dev/null; echo $?)" "each of the $sent $kind deliveries on $subject, keyed by its GUID, dedupe key github.<GUID>, the body byte for byte"
+    c "ci-lane-$kind-subject" "$([ -s "$v" ] && jq -e -s --arg k "$kind" --arg s "$subject" --argjson n "$sent" 'map(select(.event == $k)) | length == $n and $n > 0 and all(.subject == $s and .msg_id == .source_event_id and .dedupe_key == "github." + .msg_id and .source == "github" and .payload_equals_body)' "$OUT/$SET-a-lines.jsonl" > /dev/null; echo $?)" "each of the $sent $kind deliveries on $subject, keyed by its GUID, dedupe key github.<GUID>, the body byte for byte"
   done
   c github-lane-as-given "$(jq -e --argjson kinds "$(lane_kinds_json)" '. as $r | ($kinds | length) > 0 and all($kinds[]; $r.kinds[.].github_lane == "PASS")' "$v" > /dev/null; echo $?)" "each delivery's ENVOY_NOTIFICATIONS messages are the envelopes GithubEnvelopes gives, once: $(grep -h ' github lane: ' "$OUT/$SET-a-verify.txt" | tr '\n' ';')"
   "$BIN/hub" notif -dir "$H/cfg" -bodies "$DATA/bodies" -answers "$OUT/$SET-a-answers1.jsonl" -out "$OUT/$SET-a-notif.jsonl" | tee "$OUT/$SET-a-notif.txt"
@@ -230,21 +234,34 @@ notif_clean() {
 
 part_fresh_mode() {
   log "==== fresh-mode: clickhouse-ci is made by apply and reported missing by check"
-  local rc rcl
+  local rc rcl rcba base_limit before_limit
   natsc consumer rm ENVOY_CI_EVENTS clickhouse-ci -f
   natsc consumer rm ENVOY_CI_REVISIONS dispatch-ci-revisions -f
   ENVOY_CONSUMER_NAMES=fresh topo "$BIN/envoy-infra-head" check > "$OUT/$SET-a-fresh-check1.txt" 2>&1
   rc=$?
   cat "$OUT/$SET-a-fresh-check1.txt"
   c fresh-check-missing-is-difference "$([ "$rc" = 1 ] && grep -q 'consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing' "$OUT/$SET-a-fresh-check1.txt" && ! grep -q 'clickhouse-ci on stream ENVOY_CI_EVENTS is owed' "$OUT/$SET-a-fresh-check1.txt" && grep -q 'dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed' "$OUT/$SET-a-fresh-check1.txt"; echo $?)" "a missing clickhouse-ci is a difference; only dispatch-ci-revisions is owed"
+  # A base that declares ENVOY_CI_EVENTS at a lower limit than the head made it stops its apply at
+  # that stream (apply never lowers a byte limit) before it reaches the consumers, and the control
+  # below would never run. So the stream is set to the base's own limit for the base's check and
+  # apply, and back to the limit it had before after.
+  base_limit=$("$BIN/envoy-infra-base" topology list --json 2> /dev/null | jq -e '.stores[] | select(.name == "ENVOY_CI_EVENTS") | .maxBytes | numbers' 2> /dev/null)
+  if [ -n "$base_limit" ]; then
+    before_limit=$("$BIN/hub" limit -dir "$H/cfg" -stream ENVOY_CI_EVENTS | jq -e '.max_bytes | numbers')
+    "$BIN/hub" limit -dir "$H/cfg" -stream ENVOY_CI_EVENTS -set-max-bytes "$base_limit" | jq -c '{max_bytes}'
+  fi
   ENVOY_CONSUMER_NAMES=fresh topo "$BIN/envoy-infra-base" check > "$OUT/$SET-a-fresh-check-base.txt" 2>&1
   echo "base fresh check exit $? (control)"
   ENVOY_CONSUMER_NAMES=fresh topo "$BIN/envoy-infra-base" apply > "$OUT/$SET-a-fresh-apply-base.txt" 2>&1
-  echo "base fresh apply exit $? (control)"
+  rcba=$?
+  echo "base fresh apply exit $rcba (control; ENVOY_CI_EVENTS at ${base_limit:-unchanged})"
+  cut -c1-300 "$OUT/$SET-a-fresh-apply-base.txt"
   natsc consumer ls ENVOY_CI_EVENTS --names > "$OUT/$SET-a-after-base-apply.txt" 2>&1
   rcl=$?
   cat "$OUT/$SET-a-after-base-apply.txt"
-  c control-base-fresh-apply-makes-none "$([ "$rcl" = 0 ] && ! grep -q clickhouse-ci "$OUT/$SET-a-after-base-apply.txt"; echo $?)" "the base's fresh-mode apply makes no clickhouse-ci (consumer list exit $rcl)"
+  # The control ran only if the base's apply ran to its end and the consumer list answered.
+  c control-base-fresh-apply-makes-none "$([ "$rcba" = 0 ] && [ "$rcl" = 0 ] && ! grep -q clickhouse-ci "$OUT/$SET-a-after-base-apply.txt"; echo $?)" "the base's fresh-mode apply (exit $rcba) makes no clickhouse-ci (consumer list exit $rcl)"
+  [ -n "$base_limit" ] && [ -n "${before_limit:-}" ] && "$BIN/hub" limit -dir "$H/cfg" -stream ENVOY_CI_EVENTS -set-max-bytes "$before_limit" | jq -c '{max_bytes}'
   ENVOY_CONSUMER_NAMES=fresh topo "$BIN/envoy-infra-head" apply > "$OUT/$SET-a-fresh-apply.txt" 2>&1
   rc=$?
   natsc consumer info ENVOY_CI_EVENTS clickhouse-ci --json > "$OUT/$SET-a-fresh-clickhouse-ci.json"
