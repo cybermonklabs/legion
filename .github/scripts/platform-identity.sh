@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # platform-identity.sh [--manifest DIR]: prints LEGION_PLATFORM=<sha256>, the digest of the bytes of
-# the runner's own programs a cacheable test runs undeclared (.bazelrc's test:ci PATH reaches them
-# in the system directories): each program of PROGRAMS below, every file of the Debian package
-# that installs it and of the packages its shared libraries come from (glibc's among them), the
-# packages of EXTRA_PACKAGES, which hold what those programs read besides their libraries
+# the runner's own programs a cacheable test runs undeclared (bazel/rc/ci-test-env.bazelrc's test:ci
+# PATH reaches them in the system directories): each program of PROGRAMS below, every file of the
+# Debian package that installs it and of the packages its shared libraries come from (glibc's among
+# them), the packages of EXTRA_PACKAGES, which hold what those programs read besides their libraries
 # (python3's standard library and yaml module, perl's modules, file's magic database, terminfo,
-# locale data), and the installed Depends closure of CLOSURE_PACKAGES: the C toolchain go's cgo
-# runs (gcc's cc1, as, ld, crt files, libgcc and the C library's headers). setup-bazel exports it
-# and .bazelrc's test:ci puts it in every test's key. The digest is over one `<sha256>  <path>`
-# line for each regular file and one `link:<target>  <path>` line for each symbolic link, sorted,
-# so the same packages at the same versions give the same digest on every runner of a CPU.
+# locale data), each library of LOADED_LIBRARIES a program loads at run time with its package and
+# libraries (libpq, which python3 loads through ctypes), the installed Depends closure of
+# CLOSURE_PACKAGES: the C toolchain go's cgo runs (gcc's cc1, as, ld, crt files, libgcc and the C
+# library's headers), and gcc's include search directories with every file under them no package
+# here holds. setup-bazel exports it and bazel/rc/ci-test-env.bazelrc's test:ci puts it in every
+# test's key. The digest is over one `<sha256>  <path>` line for each regular file, one
+# `link:<target>  <path>` line for each symbolic link and one `search-dir  <dir>` or
+# `missing-dir  <dir>` line for each search directory, sorted, so the same packages at the same
+# versions give the same digest on every runner of a CPU.
 #
 # A program a cacheable test may run only as a declared tool, or not at all, is not here:
 # undeclared-tools.txt refuses it (tar and patch, which differ between runner images, are declared
@@ -26,7 +30,8 @@
 #
 # Exits 2 for a usage error, and 1, printing no digest, when dpkg-query is missing or cannot read
 # the dpkg database: an exit of 2 or more from it (1 means only that a package or path is unknown),
-# or an installed package it lists no file of. Its own words reach stderr.
+# or an installed package it lists no file of; and when gcc cannot list its search directories.
+# Its own words reach stderr.
 set -euo pipefail
 export LC_ALL=C
 
@@ -52,14 +57,22 @@ PROGRAMS=(
   sleep sort split ssh ssh-keygen stat stdbuf strace sudo systemd-run tac tail taskset tee test
   timeout touch tput tr tree true umount uname uniq unshare unzip wc weed wget whoami xargs yes zsh
 )
+# libpq5 holds the libpq python3 loads through ctypes (LOADED_LIBRARIES below), named here too so
+# that a runner without it is the line `absent-package libpq5`.
 EXTRA_PACKAGES=(
   libpython3.12-stdlib libpython3.12-minimal python3-yaml perl-modules-5.38 libmagic-mgc
-  ncurses-base ncurses-term locales libc-bin
+  ncurses-base ncurses-term locales libc-bin libpq5
 )
 # Its harness names one more package in LEGION_PLATFORM_EXTRA_PACKAGE, one a runner does not have,
 # to show that such a package is a line of its own rather than the end of this script.
 [ -n "${LEGION_PLATFORM_EXTRA_PACKAGE:-}" ] && EXTRA_PACKAGES+=("$LEGION_PLATFORM_EXTRA_PACKAGE")
 CLOSURE_PACKAGES=(gcc libc6-dev)
+# The libraries a program here loads at run time rather than links, which ldd of the program does
+# not name: python3 loads libpq through ctypes (scripts/e2e/lib/loopback-dsn.py, which
+# //scripts/e2e/lib:bun_test's loopback-dsn.test.ts runs with the host's libpq). Each is found as
+# the loader finds it, in ldconfig's cache, and hashed with its package and the libraries it links,
+# as a program is; one this runner does not have is a line `absent <name>`.
+LOADED_LIBRARIES=(libpq.so.5)
 # The directories a cacheable test's PATH holds after its refusals (.bazelrc). Its harness names
 # others in LEGION_PLATFORM_PATH, to show a changed program changes the digest.
 SYSTEM_PATH=${LEGION_PLATFORM_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
@@ -86,6 +99,20 @@ trap 'rm -rf -- "$work"' EXIT
 : > "$work/candidates"
 for name in "${PROGRAMS[@]}"; do
   if ! path=$(PATH=$SYSTEM_PATH type -P "$name" 2> /dev/null) || [ -z "$path" ]; then
+    echo "absent $name" >> "$work/programs"
+    continue
+  fi
+  resolved=$(realpath "$path")
+  echo "$name $resolved" >> "$work/programs"
+  echo "$resolved" >> "$work/candidates"
+  { ldd "$resolved" 2> /dev/null || true; } |
+    sed -n 's/.*=> \(\/[^ ]*\) .*/\1/p; s/^[[:space:]]*\(\/[^ ]*\) (0x.*/\1/p' |
+    xargs -r realpath >> "$work/candidates"
+done
+# Each loaded library's file, and the shared libraries the dynamic loader resolves for it here.
+for name in "${LOADED_LIBRARIES[@]}"; do
+  path=$({ PATH=$SYSTEM_PATH ldconfig -p 2> /dev/null || true; } | awk -v n="$name" '$1 == n {print $NF; exit}')
+  if [ -z "$path" ] || [ ! -e "$path" ]; then
     echo "absent $name" >> "$work/programs"
     continue
   fi
@@ -214,8 +241,96 @@ while read -r file; do
   sha256sum "$file" >> "$work/files"
   printf 'unowned:%s - 1 %s\n' "$file" "$(sha256sum < "$file" | cut -c1-64)" >> "$work/package-digests"
 done < "$work/unowned"
-{ grep '^absent ' "$work/programs" || true; } >> "$work/files"
-{ [ -e "$work/absent" ] && sort -u "$work/absent" || true; } >> "$work/files"
+# gcc's include search directories, as its preprocessor lists them for C (`gcc -E -v -x c
+# /dev/null`), and those it lists as nonexistent, which it searches once they exist: a header in
+# one changes what cgo compiles, and gcc searches /usr/local/include, which no package owns, ahead
+# of /usr/include. Each is a line `search-dir  <dir>`, or `missing-dir  <dir>` where it does not
+# exist, so an empty directory and a missing one differ. Each file or link under one that no line
+# above already hashes is hashed by its path as an unowned file is: a header no package owns, in a
+# directory no package owns or in one a package does, and a header of a package outside this
+# digest's.
+: > "$work/search-dirs"
+if gcc=$(PATH=$SYSTEM_PATH type -P gcc 2> /dev/null) && [ -n "$gcc" ]; then
+  status=0
+  verbose=$("$gcc" -E -v -x c /dev/null 2>&1 > /dev/null) || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "platform-identity: $gcc -E -v -x c /dev/null exited $status, so its search directories are unknown: $verbose" >&2
+    exit 1
+  fi
+  sed -n 's/^ignoring nonexistent directory "\(.*\)"$/\1/p; /^#include .* search starts here:$/,/^End of search list\.$/s/^ \(\/.*\)$/\1/p' <<< "$verbose" |
+    xargs -d '\n' -r realpath -m | sort -u > "$work/search-dirs"
+fi
+# gcc's library search directories, the `libraries:` line of `gcc -print-search-dirs`, missing ones
+# among them: a library or startup file the linker finds in one changes what cgo links. The linker
+# reads each directory itself, not below it. Each is a line `library-dir  <dir>`, or
+# `missing-library-dir  <dir>` where it does not exist, and each file or link directly in one that
+# no package owns (dpkg-query -S) is hashed by its path; a package's library there is its
+# package's file, which the digest's packages hash as they hash every program's libraries.
+: > "$work/library-dirs"
+if [ -n "$gcc" ]; then
+  status=0
+  listed=$("$gcc" -print-search-dirs 2>&1) || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "platform-identity: $gcc -print-search-dirs exited $status, so its library directories are unknown: $listed" >&2
+    exit 1
+  fi
+  sed -n 's/^libraries: =//p' <<< "$listed" | tr ':' '\n' | sed '/^$/d' |
+    xargs -d '\n' -r realpath -m | sort -u > "$work/library-dirs"
+fi
+: > "$work/library-found"
+while read -r dir; do
+  if [ -d "$dir" ]; then
+    echo "library-dir  $dir" >> "$work/files"
+    find "$dir" -maxdepth 1 \( -type f -o -type l \) -print >> "$work/library-found"
+  else
+    echo "missing-library-dir  $dir" >> "$work/files"
+  fi
+done < "$work/library-dirs"
+sort -u "$work/library-found" -o "$work/library-found"
+# Each under both spellings /usr-merge gives it, as the candidates above are asked.
+while read -r file; do
+  printf '%s\n' "$file"
+  case $file in /usr/*) printf '%s\n' "${file#/usr}" ;; *) printf '/usr%s\n' "$file" ;; esac
+done < "$work/library-found" > "$work/library-asked"
+# shellcheck disable=SC2016 # the script's $@ and $status are its own, expanded by its sh.
+if ! xargs -d '\n' -r sh -c 'dpkg-query -S "$@"; status=$?; [ "$status" -le 1 ] || exit 255' sh \
+  < "$work/library-asked" > "$work/library-owners" 2> "$work/dpkg-error"; then
+  dpkg_failed "-S" "exited 2 or more"
+fi
+sed -n 's/^.*: \(\/.*\)$/\1/p' "$work/library-owners" | while read -r path; do
+  printf '%s\n' "$path"
+  case $path in /usr/*) printf '%s\n' "${path#/usr}" ;; *) printf '/usr%s\n' "$path" ;; esac
+done | sort -u > "$work/library-owned"
+comm -23 "$work/library-found" "$work/library-owned" > "$work/library-unowned"
+awk '{ at = index($0, "  "); print substr($0, at + 2) }' "$work/files" | sort -u > "$work/hashed"
+: > "$work/search-regular"
+: > "$work/search-links"
+while read -r dir; do
+  if [ -d "$dir" ]; then
+    echo "search-dir  $dir" >> "$work/files"
+    find "$dir" -type f -print >> "$work/search-regular"
+    find "$dir" -type l -printf 'link:%l  %p\n' >> "$work/search-links"
+  else
+    echo "missing-dir  $dir" >> "$work/files"
+  fi
+done < "$work/search-dirs"
+# A file the lines above already hash is left to them; the rest is hashed over the runner's CPUs.
+{
+  sort -u "$work/search-regular" | comm -23 - "$work/hashed" |
+    xargs -d '\n' -r -P "$(nproc)" -n 256 sha256sum
+  awk 'NR == FNR { hashed[$0] = 1; next } { at = index($0, "  "); if (!(substr($0, at + 2) in hashed)) print }' \
+    "$work/hashed" "$work/search-links"
+  # The unowned files of the library directories, but one a line above already hashes.
+  comm -23 "$work/library-unowned" "$work/hashed" | while read -r file; do
+    if [ -L "$file" ]; then
+      printf 'link:%s  %s\n' "$(readlink "$file")" "$file"
+    else
+      sha256sum "$file"
+    fi
+  done
+  grep '^absent ' "$work/programs" || true
+  [ -e "$work/absent" ] && sort -u "$work/absent" || true
+} >> "$work/files"
 { [ -e "$work/absent" ] && sed 's/^absent-package /absent-package:/; s/$/ - 0 -/' "$work/absent" || true; } >> "$work/package-digests"
 sort -u -k2 "$work/files" -o "$work/files"
 
