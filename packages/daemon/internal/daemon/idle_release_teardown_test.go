@@ -832,7 +832,7 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 		pool: r.pool, records: r.issues, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now:           func() time.Time { return time.Now().Add(time.Minute) },
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 }
 

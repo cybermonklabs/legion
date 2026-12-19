@@ -87,7 +87,7 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)

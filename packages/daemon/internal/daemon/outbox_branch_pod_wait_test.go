@@ -83,7 +83,7 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
 		}},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
 	const branch = "legion/LEGION-208.b"

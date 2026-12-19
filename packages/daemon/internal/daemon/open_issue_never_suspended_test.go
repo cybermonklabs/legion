@@ -100,7 +100,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
 			},
 		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 
 	claims := make(map[claim.Token]struct{})

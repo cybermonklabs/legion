@@ -249,7 +249,7 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 
 	const starts = 40
 	for i := 1; i <= starts; i++ {
@@ -311,7 +311,7 @@ func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(5 * testWakeInterval)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
@@ -347,7 +347,7 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 	now := wakeOrigin
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(4 * testWakeInterval)
 	pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
@@ -396,7 +396,7 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(40 * time.Minute)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
@@ -517,7 +517,7 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: &holderPublisher{}, supervisor: sup, project: "legion",
-		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	// Put the catch-up behind two other places. The first turn was spent before it joined.
 	clock := &waveClock{now: now}
@@ -589,7 +589,7 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 			clock := &waveClock{now: wakeOrigin}
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+				notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 			// The engine writes the row held at the clock's now; the database stamped it gap
 			// earlier, when the transaction began, and the commit's hook joins it gap later, where
@@ -645,7 +645,7 @@ func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *tes
 	clock := &waveClock{now: wakeOrigin}
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 	// The burst is spent, so the catch-up's join reserves the next turn, and the timer the Join
 	// arms for it runs at once, at its moment, before Join returns.
@@ -710,7 +710,7 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	// for one that never comes, which is a session stopped inside its registration.
 	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_live")}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, now.Add(held))
@@ -771,7 +771,7 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	reserved := now.Add(held)
@@ -824,7 +824,7 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	reserved := now.Add(3 * testWakeInterval)
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, reserved)

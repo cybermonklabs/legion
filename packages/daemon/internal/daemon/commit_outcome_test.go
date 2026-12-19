@@ -269,7 +269,7 @@ func newNoticeRig(t *testing.T) *noticeRig {
 	logged, log := watchedLog()
 	wakes := &laneWakes{}
 	runner := &outbox{log: log, pool: faulted, dispatchProject: "LEGION", supervisor: sup, project: "legion", now: func() time.Time { return now },
-		records: projectRecords{Store: record.NewStore(), project: "LEGION", wake: wakes.wake, log: log}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		records: projectRecords{Store: record.NewStore(), project: "LEGION", wake: wakes.wake, log: log}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	return &noticeRig{direct: direct, fault: fault, logged: logged, wakes: wakes, runner: runner, now: now}
 }
 

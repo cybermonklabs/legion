@@ -169,7 +169,7 @@ func newClaimReleaseRig(t *testing.T, shown dispatch.Issue, forbidden bool, answ
 	client := &claimReleaseDispatch{outboxDispatch: &outboxDispatch{}, t: t, shown: shown, forbidden: forbidden, answer: answer}
 	rig := &claimReleaseRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", project: "LEGION", records: records, dispatch: client,
-		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock.Now}
 	putOutboxIssue(t, pool, records, claimReleaseRoot())
 	seedSessionClaim(t, pool, "architect-claim", "LEGION", claimTree, claimTree, claimTreeSession)
 	seedSessionClaim(t, pool, "other-tree-claim", "LEGION", "LEGION-9", "LEGION-9", "ses-elsewhere")
@@ -661,7 +661,7 @@ func testReleaseClaimLane(t *testing.T) {
 		shown:  dispatch.Issue{Status: "backlog", Claim: sessionClaim(claimTreeSession)},
 		answer: func(int) error { return claimConflict(dispatch.IssueClaimed) }}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client,
-		notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
+		notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock)
 

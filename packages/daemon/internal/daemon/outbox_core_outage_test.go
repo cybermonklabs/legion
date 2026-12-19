@@ -100,7 +100,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 				project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 				pool: pool, records: records, dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)),
 				now:           func() time.Time { return now },
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 			}
 			row := claimDueOutboxRow(t, pool, records, now)
 

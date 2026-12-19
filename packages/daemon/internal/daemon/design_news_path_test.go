@@ -156,7 +156,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
 			},
 		},
-		corePoint: refuseCorePoint,
+		corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
 	}
 	return r
 }

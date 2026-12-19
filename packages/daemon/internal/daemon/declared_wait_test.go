@@ -40,7 +40,7 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing
 	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)

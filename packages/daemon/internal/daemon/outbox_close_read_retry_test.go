@@ -45,7 +45,7 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	now := entered.Add(time.Minute)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: board,
-		handlers: []intake.Handler{engine}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		handlers: []intake.Handler{engine}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	queueRead := func() int64 {
 		t.Helper()
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issueKey, record.CloseRead{Generation: 3}, now))

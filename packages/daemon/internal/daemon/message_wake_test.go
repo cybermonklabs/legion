@@ -72,7 +72,7 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}

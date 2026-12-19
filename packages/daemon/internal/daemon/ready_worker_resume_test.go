@@ -114,7 +114,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			}},
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 		},
 	}
 	rig.token = token

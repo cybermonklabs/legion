@@ -123,7 +123,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			},
 		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.now,
 	}
 	return r
 }

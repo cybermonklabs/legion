@@ -74,12 +74,8 @@ func (r *outbox) nowFor(kinds ...record.OutboxKind) time.Time {
 	return r.now().UTC()
 }
 
-// coreTime is the moment on the workflow core's clock (coreNow), or on now for an outbox a test
-// built by hand without one.
+// coreTime is the moment on the workflow core's clock (coreNow).
 func (r *outbox) coreTime() time.Time {
-	if r.coreNow == nil {
-		return r.now().UTC()
-	}
 	return r.coreNow().UTC()
 }
 

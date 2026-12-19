@@ -65,7 +65,7 @@ func newStateRig(t *testing.T) *stateRig {
 	r := &stateRig{pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &outboxPublisher{}, logged: &syncBuffer{}}
 	r.records.PublishState(stateTestRun, nil)
 	r.runner = &outbox{pool: r.pool, records: r.records, notices: r.publisher, project: "legion", dispatchProject: "LEGION",
-		log: slog.New(slog.NewJSONHandler(r.logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		log: slog.New(slog.NewJSONHandler(r.logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 
