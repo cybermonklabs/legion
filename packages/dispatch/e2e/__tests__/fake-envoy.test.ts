@@ -183,8 +183,12 @@ test("the session read by ids and the interest reads by subject answer as the re
 
     const legacy = "notifications.dispatch.issue.CORE-1.>";
     const project = "notifications.dispatch.issue.CORE.CORE-1.>";
+    const planner: FakeInterest = {
+      session_id: "planner",
+      topics: [legacy, "notifications.team.planner.>"],
+    };
     const interests: FakeInterest[] = [
-      { session_id: "planner", topics: [legacy, "notifications.team.planner.>"] },
+      planner,
       { session_id: "reviewer", topics: [project, "notifications.dispatch.issue.*.marker"] },
       { session_id: "writer", topics: ["notifications.dispatch.issue.CORE-2.>"] },
     ];
@@ -203,7 +207,7 @@ test("the session read by ids and the interest reads by subject answer as the re
       session_id: "writer",
       topics: [],
     });
-    expect(await read<FakeInterest>("/v1/interests/planner")).toEqual(interests[0]);
+    expect(await read<FakeInterest>("/v1/interests/planner")).toEqual(planner);
   } finally {
     await stop();
   }
