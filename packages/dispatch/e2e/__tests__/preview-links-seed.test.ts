@@ -462,6 +462,7 @@ describe("the seeder's tuple writes", () => {
     ];
     const rounds: number[] = [];
     const reached = await churnUntil({
+      changeOnce: false,
       nextTuples: async () => parseTuplesLine(lines.shift() ?? "")?.tuples ?? 0,
       rounds: 200,
       target: 4890,
@@ -485,6 +486,7 @@ describe("the seeder's tuple writes", () => {
   test("stops at its last round where the count never reaches the target", async () => {
     let writes = 0;
     const reached = await churnUntil({
+      changeOnce: false,
       nextTuples: async () => 10,
       rounds: 3,
       target: 4890,
@@ -498,10 +500,11 @@ describe("the seeder's tuple writes", () => {
     expect(writes).toBe(3);
   });
 
-  test("writes no round where the first count read already meets the target", async () => {
+  test("writes no round where the first count read already meets the target and no change is asked", async () => {
     let reads = 0;
     let writes = 0;
     const reached = await churnUntil({
+      changeOnce: false,
       nextTuples: async () => {
         reads += 1;
         return 5050;
@@ -515,6 +518,29 @@ describe("the seeder's tuple writes", () => {
     });
     expect(reached).toEqual({ before: 5050, last: 5050, rounds: [] });
     expect([reads, writes]).toEqual([1, 0]);
+  });
+
+  test("where a change is asked, writes rounds past the target until one removes and retargets links", async () => {
+    const writes: number[] = [];
+    const reached = await churnUntil({
+      changeOnce: true,
+      nextTuples: async () => 5050 + writes.length * 150,
+      rounds: 200,
+      target: 4890,
+      write: async (round) => {
+        writes.push(round);
+        return { removed: round * 50, retargeted: round * 50, written: 200 };
+      },
+    });
+    expect(reached).toEqual({
+      before: 5050,
+      last: 5350,
+      rounds: [
+        { removed: 0, retargeted: 0, tuples: 5200, written: 200 },
+        { removed: 50, retargeted: 50, tuples: 5350, written: 200 },
+      ],
+    });
+    expect(writes).toEqual([0, 1]);
   });
 });
 
@@ -884,6 +910,7 @@ describe("the seeder's record of each stand-in against production", () => {
       churn: 200,
       counts: RERUN_COUNTS,
       decoy: "ACME-91",
+      made: false,
       log: {
         next: async (key) => {
           reads.push(key);
@@ -956,6 +983,45 @@ describe("the seeder's record of each stand-in against production", () => {
     );
   });
 
+  test("a stand-in this run made, whose plain links already pass its tuple target, still gets rounds until one removes and retargets links", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 4, "pv-plan": 6 };
+    const counts = [5050, 5058, 5064];
+    const seeded = await seedStandIn({
+      churn: 8,
+      counts: RERUN_COUNTS,
+      decoy: "ACME-91",
+      log: { next: async () => counts.shift() ?? 0 },
+      made: true,
+      preview: stand(),
+      production: { blocks: async (id) => PRODUCTION_BLOCKS[id] ?? null },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      sources: RERUN_SOURCES,
+      standIn: "ACME-12",
+      target: 4890,
+    });
+    expect(
+      seen
+        .filter(({ method }) => method === "POST")
+        .map(({ body, path }) => `${path} ${String(body?.name)}`)
+    ).toEqual([
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-2.md",
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
+    ]);
+    expect(seeded.tuples).toEqual({
+      before: 5050,
+      last: 5064,
+      rounds: [
+        { removed: 0, retargeted: 0, tuples: 5058, written: 8 },
+        { removed: 2, retargeted: 2, tuples: 5064, written: 8 },
+      ],
+      target: 4890,
+    });
+  });
+
   test("the closing line holds each source document's blocks against production's and each round of tuples as written, and a short document makes it unmet", async () => {
     held.edges = SEEDED_EDGES;
     held.blocks = { "pv-notes": 3, "pv-plan": 6 };
@@ -965,6 +1031,7 @@ describe("the seeder's record of each stand-in against production", () => {
       churn: 8,
       counts: RERUN_COUNTS,
       decoy: "ACME-91",
+      made: false,
       log: { next: async () => counts.shift() ?? 0 },
       preview: stand(),
       production: { blocks: async (id) => PRODUCTION_BLOCKS[id] ?? null },
@@ -1064,6 +1131,7 @@ describe("the seeder's record of each stand-in against production", () => {
       churn: 200,
       counts: { ...RERUN_COUNTS, "attached document": { ACME: 2 } },
       decoy: "ACME-91",
+      made: false,
       log: undefined,
       preview: stand(),
       production: { blocks: async (id) => ({ ...PRODUCTION_BLOCKS, "prod-spec": 49 })[id] ?? null },
@@ -1116,6 +1184,7 @@ describe("the seeder's record of each stand-in against production", () => {
         "document block": { ACME: 3, [PRIVATE_STAND_IN]: 1 },
       },
       decoy: "ACME-91",
+      made: false,
       log: undefined,
       preview: stand(),
       production: { blocks: async (id) => ({ ...PRODUCTION_BLOCKS, "prod-spec": 49 })[id] ?? null },

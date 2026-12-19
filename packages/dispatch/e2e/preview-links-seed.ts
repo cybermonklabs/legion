@@ -37,12 +37,13 @@
  * issue of its stand-in project the seeder makes for the purpose. Where a key carries `=<tuples>`,
  * it then writes documents that link the stand-in, `--churn` (200) paragraphs a round, and
  * retargets a quarter of the last round's links to a decoy issue, until the preview Job's
- * `PREVIEW-TUPLES <stand-in> <n>` line reads at least that many tuples. The command after `--`
- * prints the pod's log with kubectl's time before each line (`kubectl -n <namespace> logs
- * --timestamps pod/<the preview's pod>`), and the seeder runs it again a second after it ends: a
- * line counts as new when its time is later than that of the stand-in's newest line read, so a log
- * the kubelet rotated, a `--since` window or a follow read alike. A `PREVIEW-TUPLES` line with no
- * time is a usage error.
+ * `PREVIEW-TUPLES <stand-in> <n>` line reads at least that many tuples and, for a stand-in this
+ * run made, a round has retargeted links, even where its other links already pass that count. The
+ * command after `--` prints the pod's log with kubectl's time before each line (`kubectl -n
+ * <namespace> logs --timestamps pod/<the preview's pod>`), and the seeder runs it again a second
+ * after it ends: a line counts as new when its time is later than that of the stand-in's newest
+ * line read, so a log the kubelet rotated, a `--since` window or a follow read alike. A
+ * `PREVIEW-TUPLES` line with no time is a usage error.
  *
  * Last, it reads each stand-in's links again, every 10 s until each source kind and stand-in
  * project holds at least production's count or `--settle` seconds (600) have passed, and reads the
@@ -338,20 +339,26 @@ export interface TuplesReport {
 
 /** Writes rounds with `write` until `nextTuples`, which answers the stand-in's tuples once a new
  *  count of them stands in the preview's log, reaches `target`, or `rounds` rounds are written.
- *  Answers the count read before the first round, the last count read, and each round written. */
+ *  With `changeOnce`, it also goes on past the target until a round removes and retargets links,
+ *  since a count reached by writes alone lacks the history of production's links, which were
+ *  written and then removed or changed. Answers the count read before the first round, the last
+ *  count read, and each round written. */
 export async function churnUntil(options: {
   readonly target: number;
   readonly rounds: number;
+  readonly changeOnce: boolean;
   readonly nextTuples: () => Promise<number>;
   readonly write: (round: number) => Promise<RoundWrites>;
 }): Promise<{ before: number; last: number; rounds: TuplesRound[] }> {
   const before = await options.nextTuples();
   let last = before;
   const rounds: TuplesRound[] = [];
-  while (last < options.target && rounds.length < options.rounds) {
+  let changed = !options.changeOnce;
+  while ((last < options.target || !changed) && rounds.length < options.rounds) {
     const wrote = await options.write(rounds.length);
     last = await options.nextTuples();
     rounds.push({ ...wrote, tuples: last });
+    changed ||= wrote.removed > 0 && wrote.retargeted > 0;
   }
   return { before, last, rounds };
 }
@@ -1339,14 +1346,15 @@ export function parseOptions(argv: readonly string[]): Options | "help" {
 }
 
 /** Writes rounds of block links into `standIn` until the preview's count of its tuples reaches
- *  `target`: each round a document on the issue `on` answers whose `churn` paragraphs link the
- *  stand-in, and the last round's document again with a quarter of its links retargeted to
- *  `decoy`. */
+ *  `target`, and, with `changeOnce`, until a round removes and retargets links: each round a
+ *  document on the issue `on` answers whose `churn` paragraphs link the stand-in, and the last
+ *  round's document again with a quarter of its links retargeted to `decoy`. */
 async function writeTuples(
   preview: Preview,
   log: Pick<TuplesLog, "next">,
   standIn: string,
   target: number,
+  changeOnce: boolean,
   on: () => Promise<string>,
   decoy: string,
   churn: number,
@@ -1354,6 +1362,7 @@ async function writeTuples(
 ): Promise<{ before: number; last: number; rounds: TuplesRound[] }> {
   const names: string[] = [];
   return churnUntil({
+    changeOnce,
     nextTuples: () => log.next(standIn, TUPLES_WAIT_MS),
     rounds: CHURN_ROUNDS,
     target,
@@ -1392,13 +1401,16 @@ export interface StandInSeeding {
 /** Writes into the stand-in `standIn` the sources of production's (`sources` and `counts`, both
  *  under stand-in projects) the preview lacks, each source document holding at least the blocks
  *  `production` reads of it, then, where `target` names tuples, rounds of block links until `log`
- *  reads that many. A stand-in that holds every link gets no write and one whose tuples meet the
- *  target no round, so a rerun reads production and the preview again and writes nothing. */
+ *  reads that many; a stand-in this run `made` also gets rounds until one removes and retargets
+ *  links, as production's links were written and then removed or changed. A stand-in that holds
+ *  every link gets no write, and one a run before made whose tuples meet the target no round, so
+ *  a rerun reads production and the preview again and writes nothing. */
 export async function seedStandIn(options: {
   readonly preview: Preview;
   readonly production: { blocks(id: string): Promise<number | null> };
   readonly log: Pick<TuplesLog, "next"> | undefined;
   readonly standIn: string;
+  readonly made: boolean;
   readonly sources: readonly LinkSource[];
   readonly counts: LinkCounts;
   readonly target: number;
@@ -1432,6 +1444,7 @@ export async function seedStandIn(options: {
             options.log,
             standIn,
             target,
+            options.made,
             () => options.sourceIssue(FIRST_STAND_IN),
             options.decoy,
             options.churn,
@@ -1581,6 +1594,7 @@ async function main(argv: readonly string[]): Promise<number> {
         counts: productionCounts,
         decoy,
         log,
+        made: options.seeded?.[position] === undefined,
         preview,
         production,
         run,
