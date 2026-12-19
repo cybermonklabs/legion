@@ -82,29 +82,34 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
+	// the project of the ask or the issue their path names and then the projects the caller reads,
+	// one statement and one round trip each, before the handler: the hidden-target check
+	// (withinSeenTarget), which holds those routes to the caller's projects as the document check
+	// holds a document's.
 	rig.wantStatements = map[string]int{
+		"cookie-get-ask":             14,
+		"bearer-get-ask":             12,
+		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
+		"cookie-post-answer":         37,
+		"cookie-post-comment":        36,
+		expertPressSendName:          36,
+		expertPressBlockAnswer:       51,
+		expertPressBlockAnswerChange: 56,
+		expertPressAskReply:          38,
+	}
+	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             12,
 		"bearer-get-ask":             10,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
-		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
-	}
-	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             10,
-		"bearer-get-ask":             8,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		"cookie-post-answer":         13,
+		"cookie-post-comment":        12,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       18,
+		expertPressBlockAnswerChange: 22,
+		expertPressAskReply:          13,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

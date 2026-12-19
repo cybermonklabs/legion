@@ -347,12 +347,17 @@ func (s *server) projectOfMarkedAsk(ctx context.Context, q queryer, r *http.Requ
 	return s.projectOfAsk(ctx, q, r)
 }
 
-// projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
-// belongs to an issue or a document, and takes that owner's project.
+// projectOfAsk resolves an ask's owner project and visibility: an ask belongs to an issue or a
+// document, and takes that owner's project. It names public's tables, as issueProject does, so the
+// hidden-target check of a read at a past cut (withinSeenTarget) reads the present rows and no
+// shadow of them: nothing moves an ask between projects.
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+askedOfPersonJoins+`
+		from public.asks a
+		left join public.issues i on i.key = a.issue_key
+		left join public.artifacts ar on ar.id = a.artifact_id
+		left join public.projects p on p.key = coalesce(i.project_key, ar.project_key)
 		where a.id = $1
 	`, r.PathValue("id")))
 }
