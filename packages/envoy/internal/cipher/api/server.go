@@ -60,12 +60,7 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers []identity.CallerVerifier
-	// KeysWaitArm replaces identityKeysContext's keys deadline for tests of issuer answers,
-	// not of that deadline. Nil keeps the production reserve; production leaves it unset.
-	// Route bounds are separate: tests arm those through Clock.WithTimeout.
-	// The arm must preserve an earlier end of the request.
-	KeysWaitArm  oidc.WaitArm
+	Callers      []identity.CallerVerifier
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
@@ -785,12 +780,7 @@ const identityKeysReserve = 2 * time.Second
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.
-// A non-nil arm replaces the reserve-based deadline. It receives zero for the limit,
-// as ReadContext does: the production wait has no limit independent of ctx's deadline.
-func identityKeysContext(ctx context.Context, arm oidc.WaitArm) (context.Context, context.CancelFunc) {
-	if arm != nil {
-		return arm(ctx, 0)
-	}
+func identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	reserve := identityKeysReserve
 	if deadline, ok := ctx.Deadline(); ok {
 		reserve = min(reserve, max(0, time.Until(deadline)/2))
@@ -822,7 +812,7 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 		return identity.Caller{}, false
 	}
 	raw := bearer(r)
-	keysDeadline, release := identityKeysContext(r.Context(), s.deps.KeysWaitArm)
+	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
 	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
 	for _, verifier := range s.deps.Callers {

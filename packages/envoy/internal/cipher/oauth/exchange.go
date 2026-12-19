@@ -171,9 +171,8 @@ type ExchangeConfig struct {
 	// exchange is composed whether or not any identity or issuer is, because the token-exchange
 	// grant is the exchange client's only grant and a caller it refuses must be refused by name.
 	Registry *identity.Registry
-	// KeysWaitArm replaces exchangeKeysContext's keys deadline for tests of issuer answers,
-	// not of that deadline. Nil keeps exchangeReadLimit and exchangeReadReserve;
-	// production leaves it unset. The arm must preserve an earlier end of the request.
+	// KeysWaitArm replaces the exchange's keys deadline of exchangeReadLimit
+	// (exchangeKeysContext), as oidc.WithWaitArm says an arm replaces a bound.
 	KeysWaitArm oidc.WaitArm
 	// MachineCredentials creates or re-uses the launcher credential a machine holds, in the
 	// transaction the exchange carries (oauthstore.TxFrom), and answers its id. Every secrets

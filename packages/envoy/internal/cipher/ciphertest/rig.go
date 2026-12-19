@@ -506,7 +506,13 @@ func WithStoreCheck(check func(ctx context.Context) error) Option {
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
 // front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// them. It moves these bounds to t's give-up: each route's bound, the member-kind read and the
+// edge's health ping (its server clock's WithTimeout, clocktest.TimeoutsAtGiveUp), the exchange's
+// keys deadline and every read of its registry's issuers (testwait.BoundArm); the identity keys
+// deadline, the request's deadline less a reserve, follows the route's bound to near the give-up.
+// A test of one of those bounds registers a server of its own with api.Register, on a clock whose
+// WithTimeout is not wrapped and with no arm. It skips t when BROKER_TEST_DATABASE_URL is unset
+// (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -704,10 +710,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
-		Approval:    NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
-		Hold:        gate,
-		KeysWaitArm: arm,
-		Clock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
+		Hold:     gate,
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	// The reread buckets of WithRereadBudget's or the opened store's budget, as cipherd builds
 	// them from the store it mounts; otherwise the api's default limits.
@@ -817,11 +822,10 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 }
 
 // bootIdentities is the identity boot of a broker whose environment is env, built through
-// identity/boot as cmd/cipherd builds it from its identity settings (identitySettings), with arm on
-// every read of the issuers env names: through the settings (identityboot.Settings.WithWaitArm),
-// the Kubernetes provider's issuer set, whose discovery, key-set reads and boot tries read the
-// clusters, and through the KeysFunc, each key set the boot reads itself. nil keeps their
-// production bounds. An env that names no issuer has nothing read.
+// identity/boot as cmd/cipherd builds it from its identity settings (identitySettings), with arm
+// (oidc.WithWaitArm) on every read of the issuers env names: through the settings
+// (identityboot.Settings.WithWaitArm), the Kubernetes provider's own issuer set's, and through the
+// KeysFunc, each key set the boot reads itself. An env that names no issuer has nothing read.
 func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(context.Background(), identitySettings(t, env).WithWaitArm(arm),

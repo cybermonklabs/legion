@@ -250,9 +250,9 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		})
 	}
 	// A transport failure also releases a still-live arm.
-	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
-	}), arm: later}
+	}), later, TokenTimeout)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)
 	if err != nil {
 		t.Fatal(err)

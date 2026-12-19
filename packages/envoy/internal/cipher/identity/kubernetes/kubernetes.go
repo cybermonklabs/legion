@@ -90,11 +90,9 @@ type Config struct {
 	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
 	// token's lifetime itself. It is no setting.
 	Clock clock.Clock
-	// WaitArm arms every wait on the issuers' reads (oidc.WithWaitArm): each discovery attempt, each
-	// key-set read and each of Boot's tries on the provider's oidc.IssuerSet, in place of their own
-	// 10-second bounds. nil, as LoadConfig leaves it for every deployment, keeps those bounds; a
-	// test whose own local issuer may answer slowly sets testwait.BoundArm, directly or through
-	// identity/boot's Settings.WithWaitArm (WithWaitArm). It is no setting.
+	// WaitArm is the wait arm of the provider's oidc.IssuerSet, which reads its issuers
+	// (oidc.WithWaitArm); identity/boot's Settings.WithWaitArm sets it through WithWaitArm. It is
+	// no setting.
 	WaitArm oidc.WaitArm
 	// BROKER_EXCHANGE_K8S_AUDIENCE: the audience a pod's projected service-account token must carry
 	// to be exchanged (RFC 8693) for a Dispatch access token. Its issuers are those of

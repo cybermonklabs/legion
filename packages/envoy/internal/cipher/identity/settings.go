@@ -94,10 +94,10 @@ type SharingConfig interface {
 }
 
 // ArmedConfig is the configuration of a provider that reads its issuers itself rather than through
-// Keys, at its boot and in the background: WithWaitArm answers it with arm on every wait of those
-// reads (oidc.WithWaitArm), in place of their own bounds. Only a test arms one, for a local issuer
-// that may answer slowly (boot.Settings.WithWaitArm); the broker never does, so its providers keep
-// their bounds.
+// Keys, at its boot and in the background: WithWaitArm answers it with arm as the wait arm of those
+// reads (oidc.WithWaitArm). WithWaitArm(nil) answers a configuration its package loaded, or its
+// zero value, unchanged: boot.Settings hands its arm to each configuration it answers, nil where
+// none is set (boot.Settings.WithWaitArm).
 type ArmedConfig interface {
 	WithWaitArm(arm oidc.WaitArm) ProviderConfig
 }

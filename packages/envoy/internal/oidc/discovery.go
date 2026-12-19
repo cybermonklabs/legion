@@ -269,12 +269,12 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm replaces the bounds on discovery, key reads (including NewKeysAt), code exchange,
-// refresh, revocation, CheckClient requests, IssuerSet.Boot's tries and LazyVerifier.WaitWithin
-// with arm.
-// Tests of issuer answers pass testwait.BoundArm so a slow local issuer is not
-// mistaken for an outage at a production timeout. Tests of those timeouts pass no
-// arm. A nil arm restores the production bounds. Options apply in their order.
+// WithWaitArm gives arm each wait on an issuer in place of its production bound: each discovery
+// attempt, key-set read (NewKeysAt's included), code exchange, refresh and revocation, CheckClient
+// request, IssuerSet.Boot try and LazyVerifier.WaitWithin. A nil arm keeps the production bounds,
+// and options apply in their order, so a nil arm after another restores them. Production sets no
+// arm: a test of an issuer's answers passes testwait.BoundArm, so that a slow local issuer is not
+// mistaken for an outage at a production timeout, and a test of one of those bounds passes none.
 // An arm must preserve an earlier cancellation or deadline of the supplied context.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {

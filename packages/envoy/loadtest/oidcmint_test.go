@@ -231,7 +231,8 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	// Every read below carries the shared wait's context (testwait.Context). Both verifiers also
 	// carry the test's arm (oidc.WithWaitArm(testwait.BoundArm(t))), so the discovery and key-read
 	// bounds cannot mistake a slow local issuer for an outage.
-	// issuerAnswered retries transport errors other than a deadline ending the read.
+	// issuerAnswered asks a read again after a transport error, and fails the test at once when the
+	// read's own deadline ended it, since no read below takes a deadline as the issuer's answer.
 	ctx := testwait.Context(t)
 
 	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
@@ -297,13 +298,19 @@ type issuerAnswer[T any] struct {
 }
 
 // issuerAnswered asks read until the copy's issuer has answered it, and returns that answer.
-// A transport error (*url.Error) is retried unless it matches context.DeadlineExceeded:
-// a verifier's own bound ending a read is returned at once, never hidden by another attempt.
-// The verifiers use the test's wait arm, so a slow local issuer can be read until the test's
-// give-up. Other URL errors, including a refused connection, still ask again.
-// Every non-transport answer is returned at once: the refusals this row reads and faults such
-// as a discovery document or key set that does not parse or names another issuer.
-// oidc.ErrIssuerUnavailable alone is not a reason to retry, because discovery wraps those
+// An error that matches context.DeadlineExceeded and holds no dial error fails the test at once:
+// the read's own deadline, the verifier's bound or the test's give-up under its arm, ended it
+// before the issuer answered. None of this row's reads takes that as an answer, and another
+// attempt would hide which wait ended. This check comes first, because discovery's own wait can
+// end at that deadline with an error that is no *url.Error.
+// A dial error is a *net.OpError whose Op is "dial": net/http dials without the request's
+// deadline, and that deadline reaches the caller inside the *url.Error with no *net.OpError, so a
+// deadline beside a dial error is the dialer's own timeout, which a loaded machine can reach.
+// Any other transport error (*url.Error), that dial timeout and a refused or reset connection
+// among them, is no verdict on the issuer, and the row asks again.
+// Every other answer is returned at once: the refusals this row reads and faults such as a
+// discovery document or key set that does not parse or names another issuer.
+// oidc.ErrIssuerUnavailable alone is not a reason to ask again, because discovery wraps those
 // answered faults in it too. The wait's bound is the test binary's deadline.
 func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T, error) {
 	t.Helper()
@@ -311,9 +318,18 @@ func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T
 		var a issuerAnswer[T]
 		a.Value, a.Err = read()
 		var unanswered *url.Error
-		return a, !errors.As(a.Err, &unanswered) || errors.Is(unanswered, context.DeadlineExceeded)
+		return a, endedByItsOwnDeadline(a.Err) || !errors.As(a.Err, &unanswered)
 	})
+	if endedByItsOwnDeadline(got.Err) {
+		t.Fatalf("%s: the read's own deadline ended it, which is no answer of the issuer: %v", what, got.Err)
+	}
 	return got.Value, got.Err
+}
+
+// endedByItsOwnDeadline is issuerAnswered's test for a read its own deadline ended.
+func endedByItsOwnDeadline(err error) bool {
+	var op *net.OpError
+	return errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &op) || op.Op != "dial")
 }
 
 // issuerRead is issuerAnswered for a read whose answer is its error alone, such as Discover, and

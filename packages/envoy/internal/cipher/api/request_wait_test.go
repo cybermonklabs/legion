@@ -45,11 +45,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newHoldServer is a test server, every dependency wired as newTestServer wires it, its key reads
-// and keys deadlines armed alike (testwait.BoundArm), but on the clocktest.Fake it answers beside
-// it, unwrapped: the clock the answer recorder reads each request's arrival on, the server counts
-// a held read's wait on and each route's bound runs on (newTestServerOf). The fake stands at the
-// wall clock's present until the row moves it.
+// newHoldServer is a test server, every dependency wired as newTestServer wires it, its issuer
+// reads and the exchange's keys deadline armed alike (testwait.BoundArm), but on the
+// clocktest.Fake it answers beside it, unwrapped: the clock the answer recorder reads each
+// request's arrival on, the server counts a held read's wait on and each route's bound runs on
+// (newTestServerOf). The fake stands at the wall clock's present until the row moves it.
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())

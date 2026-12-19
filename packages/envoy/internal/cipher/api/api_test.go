@@ -148,9 +148,10 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // newTestServerOf is newProfiledTestServer on clk and arm in place of its clock adapter and arm.
 // clk is the clock the answer recorder reads each request's arrival on (answer.MiddlewareOn) and
 // the server's (api.Deps.Clock), which counts a held read's wait and arms each route's bound
-// (WithTimeout); nil is clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). arm reaches identity and exchange keys deadlines and the issuer reads of this
-// server's Kubernetes provider and of its OAuth provider's registry (kubernetes.Config.WaitArm,
+// (WithTimeout); nil is clock.Real(). The identity keys deadline is the request's deadline less a
+// reserve, so it follows that bound. A test of the hold hands it a clocktest.Fake
+// (newHoldServer). arm reaches the exchange's keys deadline and the issuer reads of this server's
+// Kubernetes provider and of its OAuth provider's registry (kubernetes.Config.WaitArm,
 // ciphertest.WithKeysWaitArm); nil keeps their production bounds. Tests of those bounds pass a nil
 // arm and an unwrapped clk (nil for clock.Real()), so production deadlines and clock operations
 // remain intact. providerOptions configure its OAuth provider, after the arm.
@@ -183,7 +184,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	podKey := issuer.PublishKey(t, "signing-key")
 	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
-	// caller verifier. arm reaches the set's discovery, key-set reads and boot tries.
+	// caller verifier. Its reads of the issuer wait on arm (oidc.WithWaitArm).
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: arm})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -246,8 +247,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 		// The page signs people in at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
 		// The recorder above reads each arrival on the same clock.
-		Clock:       clk,
-		KeysWaitArm: arm,
+		Clock: clk,
 	}
 	adjust(&deps)
 	api.Register(mux, deps)
