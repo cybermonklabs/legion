@@ -2501,8 +2501,8 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 	switch {
 	// An unanswered send's refusal names a send whose prompt was never acknowledged, so it is never
 	// the acknowledged one answersAnotherSend tells apart, and is read first: read after it, the
-	// refusal of an unanswered send that follows an acknowledged earlier one was taken for that
-	// other send's, and its mark stood.
+	// refusal of an unanswered send that follows an acknowledged earlier send would be taken for
+	// that send's, and its mark would stand.
 	case r.Unanswered:
 		return true, m.unansweredRefused(ctx, r)
 	case m.answersAnotherSend(r):
