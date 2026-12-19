@@ -1,14 +1,16 @@
 -- GitHub API use: each program that calls GitHub (Dispatch, each Legion daemon and the broker)
 -- publishes, every minute, one github_rate message for each scope it calls under (an
--- installation, an App's own key, or its none scope), on the CI lane, as INFRA-3663's intake plan
--- defines it (section W1-I: the subjects, I1; the payload and the message id, I3; the holds, I4;
--- completeness by seq, I6). events.github_rate keeps one row for each message, keyed by the
--- message id, with each field as published. REFERENCE.md says what each column holds.
+-- installation, an App's own key, or its none scope), on the notification stream
+-- ENVOY_NOTIFICATIONS under notifications.envoy.github_rate.<scope>.<id>, as INFRA-3663's intake
+-- plan defines it (section W1-I: the payload and the message id, I3; the holds, I4; completeness
+-- by seq, I6). events.github_rate keeps one row for each message, keyed by the message id, with
+-- each field as published. A message on any other stream or subject, such as the retired
+-- notifications.ci.<scope>.<id>.github_rate, is no row. REFERENCE.md says what each column holds.
 --
--- A message the stream stores twice, a publish again past the CI stream's 2-minute duplicate
--- window, is one row: its id, the envelope's source_event_id, is the key, and the envelope's
--- event_id, which each publish mints anew, is not. A message lost from its sequence is no row, so
--- its seq is missing, and no row of zero calls stands in for it.
+-- A message the store takes twice, a copy the stream delivers again or a producer's publish again
+-- under a new event_id, is one row: its id, the envelope's source_event_id, is the key, and the
+-- envelope's event_id, which each publish mints anew, is not. A message lost from its sequence is
+-- no row, so its seq is missing, and no row of zero calls stands in for it.
 --
 -- The contract is checked, not trusted: a field out of it holds null, or its value as read, and
 -- the row names the field in malformed, so a change of encoding shows as malformed rows and never
@@ -134,9 +136,8 @@ SELECT
     project AS project_key,
     written_at
 FROM events.bus
-WHERE stream = 'ENVOY_CI_EVENTS'
-    AND startsWith(subject, 'notifications.ci.')
-    AND endsWith(subject, '.github_rate');
+WHERE stream = 'ENVOY_NOTIFICATIONS'
+    AND startsWith(subject, 'notifications.envoy.github_rate.');
 
 -- The malformed messages, counted: for each hour a message was first written in, its program and
 -- deployment, and each field the message breaks the contract on, how many messages. It names no

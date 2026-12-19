@@ -8,31 +8,30 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // githubRateCase is the one-record case of the github_rate messages.
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
-// A github_rate message published again past the CI stream's duplicate window (2 minutes,
-// topology.CIEventsStream) is stored by the stream twice and is one row of events.github_rate,
-// keyed by its message id. The message is the github-rate case's first, sent as the lane's publish
-// sends it, with its message id as Nats-Msg-Id; the publish past the window is built anew, with a
-// new event_id, so the two copies differ in every byte but their id and payload. The window is
-// the stream's own table of message ids, which no state of the test reads, so the test publishes
-// the new copy until the stream stores it, and that store must come no sooner than the window
-// after the first publish. Controls: a publish of the same id at once is a duplicate the stream
-// drops, so the copy is stored only because it is past the window; and with the table's merges
-// stopped, it holds a row of each copy, so a key that kept copies apart would read two rows where
-// FINAL reads one.
-func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T) {
+// A github_rate message the store takes twice is one row of events.github_rate, keyed by its
+// message id, and one on the retired CI subject is no row. The message is the github-rate case's
+// first, sent as the lane's publish sends it, on the notification stream with its message id as
+// Nats-Msg-Id: a publish of the same id at once is a duplicate the stream drops, since its
+// duplicate window covers every message it keeps. The copy the store takes again is built anew,
+// with a new event_id, and published with no message id, as a copy the stream delivers again
+// reaches the store, so the two copies differ in every byte but their id and payload. The case's
+// second message goes on its scope's retired subject alone, notifications.ci.<scope>.<id>.github_rate
+// on the CI stream: events.bus holds it, and events.github_rate does not. Controls: with the
+// table's merges stopped, it holds a row of each copy, so a key that kept copies apart would read
+// two rows where FINAL reads one; and the table's view with its stream and subject set to the
+// retired lane makes a row of the retired message, so its absence is the view's rule.
+func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *testing.T) {
 	store := migratedStore(t)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
 	if err != nil {
@@ -42,11 +41,11 @@ func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T)
 	if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES events.github_rate"); err != nil {
 		t.Fatal(err)
 	}
-	build := func() (subject string, data []byte, id string) {
+	build := func(publish telemetrytest.Publish) (subject string, data []byte, id string) {
 		t.Helper()
-		messages, err := loaded.Publishes[0].Messages()
+		messages, err := publish.Messages()
 		if err != nil || len(messages) != 1 {
-			t.Fatalf("the case's first publish makes %d messages, %v; want one", len(messages), err)
+			t.Fatalf("%s makes %d messages, %v; want one", publish.Path, len(messages), err)
 		}
 		var item contracts.Envelope
 		if err := json.Unmarshal(messages[0].Data, &item); err != nil {
@@ -54,48 +53,52 @@ func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T)
 		}
 		return messages[0].Subject, messages[0].Data, item.SourceEventID
 	}
-	info, err := store.JS.StreamInfo(testnatsstream.CIStream)
+	info, err := store.JS.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	window := info.Config.Duplicates
-	subject, first, id := build()
-	sent := time.Now()
+	subject, first, id := build(loaded.Publishes[0])
+	const lane = "notifications.envoy.github_rate."
+	if !strings.HasPrefix(subject, lane) {
+		t.Fatalf("the case's first message is on %s, want the notification stream's lane %s>", subject, lane)
+	}
 	for i, want := range []bool{false, true} {
 		ack, err := store.JS.Publish(subject, first, nats.MsgId(id))
 		if err != nil {
 			t.Fatalf("publish %d of %s: %v", i+1, id, err)
 		}
-		if ack.Duplicate != want {
-			t.Fatalf("publish %d of %s at once answered duplicate %t, want %t: the stream's %s window does not hold the id", i+1, id, ack.Duplicate, want, window)
+		if ack.Stream != testnatsstream.NotificationsStream || ack.Duplicate != want {
+			t.Fatalf("publish %d of %s at once was answered by %s, duplicate %t; want %s, duplicate %t", i+1, id, ack.Stream, ack.Duplicate, testnatsstream.NotificationsStream, want)
 		}
 	}
-	t.Logf("%s: published, and again at once, which the stream's %s duplicate window dropped", id, window)
-	againSubject, again, againID := build()
+	t.Logf("%s: published on %s, and again at once, which the stream's %s duplicate window dropped", id, subject, window)
+	againSubject, again, againID := build(loaded.Publishes[0])
 	if againSubject != subject || againID != id || string(again) == string(first) {
 		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, againID, string(again) == string(first))
 	}
-	stored := testwait.Until(t, fmt.Sprintf("the stream to store %s again past its %s duplicate window", id, window), func() (time.Duration, bool) {
-		ack, err := store.JS.Publish(subject, again, nats.MsgId(id))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return time.Since(sent), !ack.Duplicate
-	})
-	if stored < window {
-		t.Fatalf("the stream stored %s again %s after the first publish, inside its %s duplicate window", id, stored.Round(time.Millisecond), window)
+	if _, err := store.JS.Publish(subject, again); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("%s: published again until the stream stored it, %s after the first, past the window", id, stored.Round(time.Second))
+	retiredSubject := "notifications.ci." + strings.TrimPrefix(subject, lane) + ".github_rate"
+	_, retired, retiredID := build(loaded.Publishes[1])
+	ack, err := store.JS.Publish(retiredSubject, retired, nats.MsgId(retiredID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack.Stream != testnatsstream.CIStream {
+		t.Fatalf("the publish on the retired subject %s was stored on %s, want %s", retiredSubject, ack.Stream, testnatsstream.CIStream)
+	}
 	store.Settle(t)
-	stream, err := store.JS.StreamInfo(testnatsstream.CIStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	stream, err := store.JS.StreamInfo(testnatsstream.NotificationsStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stored := stream.State.Subjects[subject]; stored != 2 {
-		t.Errorf("the stream holds %d messages on %s, want the 2 publishes past each other's window", stored, subject)
+		t.Errorf("the stream holds %d messages on %s, want the first publish and the copy", stored, subject)
 	}
 	quoted := "'" + id + "'"
-	if copies := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND JSONExtractString(body, 'source_event_id') = "+quoted); copies != 2 {
+	if copies := count(t, store, "SELECT count() FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND subject = '"+subject+"' AND JSONExtractString(body, 'source_event_id') = "+quoted); copies != 2 {
 		t.Errorf("events.bus holds %d copies of %s, want 2", copies, id)
 	}
 	if rows := count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE message_id = "+quoted); rows != 1 {
@@ -104,8 +107,45 @@ func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T)
 	if rows := count(t, store, "SELECT count() FROM events.github_rate WHERE message_id = "+quoted); rows != 2 {
 		t.Errorf("control: events.github_rate holds %d rows of %s with merges stopped, want one for each of the 2 copies, so FINAL's one row is the key's doing", rows, id)
 	}
-	if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
+	retiredQuoted := "'" + retiredID + "'"
+	if copies := count(t, store, "SELECT count() FROM events.bus WHERE stream = 'ENVOY_CI_EVENTS' AND subject = '"+retiredSubject+"' AND JSONExtractString(body, 'source_event_id') = "+retiredQuoted); copies != 1 {
+		t.Fatalf("events.bus holds %d copies of %s on the retired subject %s, want 1", copies, retiredID, retiredSubject)
+	}
+	if rows := count(t, store, "SELECT count() FROM events.github_rate WHERE message_id = "+retiredQuoted); rows != 0 {
+		t.Errorf("events.github_rate holds %d rows of %s, the message on the retired subject %s, want none", rows, retiredID, retiredSubject)
+	}
+	t.Logf("%s: on the retired subject %s, a row of events.bus and none of events.github_rate", retiredID, retiredSubject)
+
+	query := store.Query(t, telemetrytest.Admin, "SELECT as_select FROM system.tables WHERE database = 'events' AND name = 'github_rate_mv'")
+	query = strings.NewReplacer(`\n`, "\n", `\'`, "'", `\\`, `\`).Replace(query)
+	retiredRule := strings.NewReplacer("'ENVOY_NOTIFICATIONS'", "'ENVOY_CI_EVENTS'", "'"+lane+"'", "'notifications.ci.'")
+	for _, rule := range []string{"'ENVOY_NOTIFICATIONS'", "'" + lane + "'"} {
+		if n := strings.Count(query, rule); n != 1 {
+			t.Fatalf("control: the view's query holds %s %d times, want once:\n%s", rule, n, query)
+		}
+	}
+	const create = "CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
+	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", create + retiredRule.Replace(query)} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("control: %s: %v", statement, err)
+		}
+	}
+	row, err := json.Marshal(map[string]string{"stream": testnatsstream.CIStream, "subject": retiredSubject, "body": string(retired)})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+string(row)); err != nil {
+		t.Fatalf("control: insert the retired message as the reader: %v", err)
+	}
+	if rows := count(t, store, "SELECT count() FROM events.github_rate WHERE message_id = "+retiredQuoted); rows != 1 {
+		t.Errorf("control: the view set to the retired lane makes %d rows of %s, want 1, so the check could fail", rows, retiredID)
+	} else {
+		t.Logf("control: the view set to the retired lane makes a row of %s", retiredID)
+	}
+	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", create + query, "SYSTEM START MERGES events.github_rate"} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 }
 
@@ -187,7 +227,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		row, err := json.Marshal(map[string]string{"stream": testnatsstream.CIStream, "subject": messages[0].Subject, "body": string(messages[0].Data)})
+		row, err := json.Marshal(map[string]string{"stream": testnatsstream.NotificationsStream, "subject": messages[0].Subject, "body": string(messages[0].Data)})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,10 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// githubRateKind is the CI lane's kind of a program's GitHub API use message, as INFRA-3663's
-// intake plan defines it (section W1-I). No producer of it is on this tree, so the github-rate
-// route builds each message from the section's rules (githubRateMessage).
-const githubRateKind = "github_rate"
+// githubRateSubjectPrefix begins the subject of a program's GitHub API use message on the
+// notification stream, notifications.envoy.github_rate.<scope>.<id>, as INFRA-3663's examples file
+// gives it (ci-lane-examples-json, version 10). No producer of it is on this tree, so the
+// github-rate route builds each message from the intake plan's rules (githubRateMessage).
+const githubRateSubjectPrefix = "notifications.envoy.github_rate."
 
 // githubRateIdentity is what the github-rate route reads of a payload to name its message.
 type githubRateIdentity struct {
@@ -37,18 +38,22 @@ type githubRateIdentity struct {
 	HoldsSet []json.RawMessage `json:"holds_set"`
 }
 
-// subject is the subject I1 gives the message's scope: an installation's on its account, an App's
-// on its id, and a program's none scope on the program. A user scope has none.
+// subject is the subject of the message's scope: an installation's on its account and _, an App's
+// on _app and its id, and a program's none scope on _none and the program, each part a subject
+// segment (contracts.SanitizeSubjectSegment). A user scope has none.
 func (identity githubRateIdentity) subject() (string, error) {
+	var scope, id string
 	switch identity.ScopeKind {
 	case "installation":
-		return contracts.GithubCISubject(identity.Account, "_", githubRateKind), nil
+		scope, id = identity.Account, "_"
 	case "app":
-		return contracts.GithubCISubject("_app", identity.ScopeID, githubRateKind), nil
+		scope, id = "_app", identity.ScopeID
 	case "none":
-		return contracts.GithubCISubject("_none", identity.Program, githubRateKind), nil
+		scope, id = "_none", identity.Program
+	default:
+		return "", fmt.Errorf("github-rate: scope_kind %q is none of installation, app and none, so it has no subject", identity.ScopeKind)
 	}
-	return "", fmt.Errorf("github-rate: scope_kind %q is none of installation, app and none, so I1 gives it no subject", identity.ScopeKind)
+	return githubRateSubjectPrefix + contracts.SanitizeSubjectSegment(scope) + "." + contracts.SanitizeSubjectSegment(id), nil
 }
 
 // messageID is the message id I3 gives the message, also its source_event_id and its Nats-Msg-Id,

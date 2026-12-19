@@ -187,11 +187,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.project_visibility DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
 		t.Fatalf("step 4: remove %s's visibility rows from the store: %v", unstated, err)
 	}
-	unstatedRows := storeCount(t, store, "SELECT count() FROM events.dispatch_events FINAL WHERE project_key = '"+unstated+"'")
+	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
 	unstatedBefore := publicRows(t, store, unstated)
-	t.Logf("step 4: before the second boot, %s is %d rows of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d rows of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
+	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
 	if unstatedRows == 0 || unstatedBefore != 0 {
-		t.Errorf("step 4: before the snapshot %s is %d rows of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
+		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
 	}
 	// The views must read the snapshot right as the rows stand: no merge runs between its insert
 	// and the reads below, so a view that needs one to pick the newest row fails here.
@@ -212,12 +212,12 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
-	t.Logf("step 4: after the snapshot legion_reader reads %d rows of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
+	t.Logf("step 4: after the snapshot legion_reader reads %d events of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
 	if staleAfter != 0 {
-		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", staleAfter, stale)
+		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", staleAfter, stale)
 	}
 	if unstatedAfter != unstatedRows {
-		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want its %d rows: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
+		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want its %d events: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
 	}
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events.project_visibility"); err != nil {
 		t.Fatalf("step 4: start events.project_visibility's merges again: %v", err)
@@ -261,11 +261,14 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 }
 
-// publicRows is how many rows of project legion_reader reads in the views of Dispatch's rows it
-// may read, events.dispatch_events_public and events.dispatch_records_public.
+// publicRows is how many of project's events legion_reader reads in the views of Dispatch's rows
+// it may read, events.dispatch_events_public and events.dispatch_records_public: each event once,
+// by its id, as the tables' keys count it, since a copy the bus delivered again stands as a row of
+// its own until a merge folds it, and a delivery made again after a count would add a row to the
+// view the count never saw (a loaded box's insert past the durable's acknowledgement wait).
 func publicRows(t *testing.T, store *telemetrytest.Store, project string) int {
 	t.Helper()
-	return storeCountAs(t, store, telemetrytest.Reader, "SELECT (SELECT count() FROM events.dispatch_events_public WHERE project_key = '"+project+"') + (SELECT count() FROM events.dispatch_records_public WHERE project_key = '"+project+"')")
+	return storeCountAs(t, store, telemetrytest.Reader, "SELECT (SELECT uniqExact(event_id) FROM events.dispatch_events_public WHERE project_key = '"+project+"') + (SELECT uniqExact(event_id) FROM events.dispatch_records_public WHERE project_key = '"+project+"')")
 }
 
 // sameContent is what step 2 returns to step 7: how many rows Dispatch's two in_progress events

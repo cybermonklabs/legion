@@ -100,8 +100,9 @@ func TestACIPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 	}
 }
 
-// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on
-// the subject I1 gives each scope, the account made one subject token; source the payload's
+// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on the
+// notification stream's subject of its scope, notifications.envoy.github_rate.<scope>.<id> as the
+// examples file's version 10 gives it, the account made one subject token; source the payload's
 // program; source_event_id and dedupe_key the id I3 builds, with process_started_at in unix
 // nanoseconds; event_id and trace_id 32 lowercase hex; the summary worded as the lane's example of
 // the kind words it, with the calls and holds the payload counts, where a call refused locally
@@ -126,13 +127,13 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 		subject, id, source, summary string
 	}{
 		{"installation", Publish{Route: "github-rate", Payload: payload("installation", "171974194")},
-			"notifications.ci.acme_widgets._.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".installation.171974194.7", "dispatch", "github rate dispatch installation 171974194 seq 7: 42 calls, 1 hold"},
+			"notifications.envoy.github_rate.acme_widgets._", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".installation.171974194.7", "dispatch", "github rate dispatch installation 171974194 seq 7: 42 calls, 1 hold"},
 		{"app", Publish{Route: "github-rate", Payload: payload("app", "5341305")},
-			"notifications.ci._app.5341305.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".app.5341305.7", "dispatch", "github rate dispatch app 5341305 seq 7: 42 calls, 1 hold"},
+			"notifications.envoy.github_rate._app.5341305", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".app.5341305.7", "dispatch", "github rate dispatch app 5341305 seq 7: 42 calls, 1 hold"},
 		{"none", Publish{Route: "github-rate", Payload: payload("none", "dispatch")},
-			"notifications.ci._none.dispatch.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".none.dispatch.7", "dispatch", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
-		{"given", Publish{Route: "github-rate", Payload: payload("none", "dispatch"), Subject: "notifications.ci._none.other.github_rate", ID: "github-rate.given", Source: "broker"},
-			"notifications.ci._none.other.github_rate", "github-rate.given", "broker", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
+			"notifications.envoy.github_rate._none.dispatch", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".none.dispatch.7", "dispatch", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
+		{"given", Publish{Route: "github-rate", Payload: payload("none", "dispatch"), Subject: "notifications.envoy.github_rate._none.other", ID: "github-rate.given", Source: "broker"},
+			"notifications.envoy.github_rate._none.other", "github-rate.given", "broker", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,7 +174,7 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 		t.Error("a publish whose process_started_at is no RFC 3339 time and that gives no id built a message, want an error asking for its id")
 	}
 	if _, err := (Publish{Route: "github-rate", Payload: payload("user", "1")}).Messages(); err == nil {
-		t.Error("a publish of scope_kind user built a message, want an error: I1 gives that scope no subject")
+		t.Error("a publish of scope_kind user built a message, want an error: that scope has no subject")
 	}
 	// A count that is no number, as the store's malformed test sends, still builds its message, and
 	// the summary counts only the counts that are numbers.

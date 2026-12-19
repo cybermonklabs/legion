@@ -26,7 +26,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
+	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -53,14 +53,15 @@ var (
 
 // schemaGrants are what the schema login holds: what DISPATCH_CLICKHOUSE_SCHEMA_USER's row of the
 // settings table says the migrations need, and no more, so a migration that needs another grant
-// fails here before it fails a deployment.
+// fails here before it fails a deployment. It holds no CREATE SETTINGS PROFILE: the migrations put
+// the readers' limits on their roles.
 var schemaGrants = []string{
 	"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION",
-	"GRANT CREATE ROLE, CREATE SETTINGS PROFILE, CLUSTER ON *.* TO legion_schema",
+	"GRANT CREATE ROLE, CLUSTER ON *.* TO legion_schema",
 }
 
 // Options names servers already running, or the images Start runs. All empty, Start runs the
-// images the store image helper names (cmd/storeimage's Image and testnats.HubImage), and
+// images the store image helper names (internal/eventstoreimage's Image and testnats.HubImage), and
 // StartReader runs its ReaderImage.
 type Options struct {
 	// ClickHouseURL is the HTTP interface of a ClickHouse that runs clickhouse/legion.xml and
@@ -121,7 +122,7 @@ type Store struct {
 // as a deployment makes it), the schema login with its grants, and no reader role or user, which
 // the migrations, GrantReaders and StartReader make. A test given running servers shares them with
 // the tests after it, so Start first removes what an earlier test left there: the databases events
-// and control, the logins, the roles and the profile.
+// and control, the logins and the roles.
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	ctx := t.Context()
@@ -146,7 +147,6 @@ func Start(t testing.TB, options Options) *Store {
 		"DROP DATABASE IF EXISTS events SYNC",
 		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
-		"DROP SETTINGS PROFILE IF EXISTS legion_dispatch_reader",
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("clear the store: %s: %v", statement, err)

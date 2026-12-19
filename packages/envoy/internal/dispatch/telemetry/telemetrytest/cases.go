@@ -65,8 +65,8 @@ type Publish struct {
 	Marker    string `json:"marker"`
 
 	// stored: the subject and, in Body, the bytes as the stream stores them. github-rate: where
-	// set, the subject the message goes on in place of the one I1 of INFRA-3663's intake plan
-	// gives its scope.
+	// set, the subject the message goes on in place of the one its scope gives it
+	// (notifications.envoy.github_rate.<scope>.<id>).
 	Subject string `json:"subject"`
 
 	// github-rate: Payload is the message's payload, I3 of INFRA-3663's intake plan (section
@@ -91,7 +91,7 @@ type Publish struct {
 //     naming that body's size and the reason, as the webhook route stores a delivery past the
 //     hub's max payload;
 //   - github-rate: a program's GitHub API use message of one scope, as INFRA-3663's intake plan
-//     (section W1-I) defines it and the CI lane's publish carries it (githubRateMessage);
+//     (section W1-I) defines it, on the notification stream (githubRateMessage);
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -356,7 +356,7 @@ var TypedTables = map[string]TypedTable{
 	"ci_jobs":              {Owner: "repository, run_id, run_attempt, job_id", Lane: "notifications.ci.>"},
 	"ci_runs":              {Owner: "repository, run_id, run_attempt", Lane: "notifications.ci.>"},
 	"ci_markers":           {Owner: "repository, delivery_id", Lane: "notifications.ci.>"},
-	"github_rate":          {Owner: "message_id", Lane: "notifications.ci.>"},
+	"github_rate":          {Owner: "message_id", Lane: "notifications.envoy.github_rate.>"},
 	"envoy_delivery_ends":  {Owner: "session_id, stream_id, stream_seq", Lane: "notifications.envoy.refused_message_end.>"},
 }
 
