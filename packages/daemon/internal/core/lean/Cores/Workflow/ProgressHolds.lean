@@ -651,13 +651,13 @@ def readmitFact (s : State) : List Act := [.write (readmitted s), .event handOff
 theorem readmit_free : EngineWrite staleFree (readmitted staleFree) (handOffs (readmitted staleFree)) [] :=
   EngineWrite.readmitCarried staleFree (readmitted staleFree) staleFree.openRuns (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 theorem readmit_children :
     EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] :=
   EngineWrite.readmitCarried staleChildren (readmitted staleChildren) staleChildren.openRuns (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission ends task `a`'s wait for its agent
 and drops both held starts; the hand-off owes its start. Task `a` has M1. -/

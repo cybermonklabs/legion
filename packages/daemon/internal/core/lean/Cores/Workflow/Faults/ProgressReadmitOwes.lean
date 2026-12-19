@@ -351,7 +351,7 @@ def carriedNew : State :=
 
 theorem new_write : EngineWrite s0 carriedNew (handOffs carriedNew) [] :=
   EngineWrite.readmitCarried s0 carriedNew s0.openRuns (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by kdecide) (by kdecide) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by kdecide) (by kdecide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 theorem new_apart : OwesApart carriedNew :=
   owesApart_of_carried carriedNew s0.openRuns s0.owed (by decide +kernel) (by decide +kernel) (by decide +kernel)

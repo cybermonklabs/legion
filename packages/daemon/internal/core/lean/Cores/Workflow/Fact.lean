@@ -706,8 +706,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The issue leaves the workflow (R36, `corerun/workflowcore/load.go:86` `record.InWorkflow`, `pods/pods.go:779-783`).
   No write brings it back in the same generation: every way back into the workflow opens a new generation with every
   task waiting (`admit/admit.go:2311` with `record.go:701-703`, `workflow/plan.go:184-186`,
-  `record/plan.go:1554-1556`, `engine_children.go:133-158`, `next_change.go:101-146`), which `newRun` and
-  `readmitCarried` are (copy fidelity, decided 2026-12-18; the over-wide return is `LeftNeed.wanted_route`). -/
+  `record/plan.go:1554-1556`, `engine_children.go:133-158`, `next_change.go:101-146`), which `newRun` is; a run is
+  carried only for an issue still in the workflow (`readmitCarried`, copy fidelity, decided 2026-12-18 and
+  2026-12-19; the over-wide return is `LeftNeed.wanted_route`). -/
   | wanted (s : State) : EngineWrite s { s with outOfWorkflow := true } [] []
   /-- The end of every task of the issue where it stands, in one transaction (`endTasks`, `workflow/linger.go:438-468`,
   each task moved where it stands, `leaveState` `:414-427`), from Go's callers. The leave (`leave = true`,
@@ -925,7 +926,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   leaves each carried running task's start to its fact (`handOffs`). Today's Go hands that start only in a later
   admission pass (the old owe closed by `finishFencedStarts`, `admit/admit.go:3320, 5543-5555`; the promotion's
   `StartPromotedWorker`, `:4751`, given by `giveStarts`, `workflow/run_end.go:331-352`): PR-9 changes that order
-  (`local/progress-for-go.md`, section PR-9). -/
+  (`local/progress-for-go.md`, section PR-9). The issue stands in the workflow: Go carries a run only through a
+  hand-over's re-admission (`readmit(…, stored.CarriesRun())`, `admit/merged_new_work.go:46-51`), and `CarriesRun`
+  excludes an issue at done (`record/record.go:701-703`), where every leave and the close on the checks put it
+  (`linger.go:429-445`, `close_wait.go:1473-1477`); such an issue goes to `readmitRequest`, which never carries
+  (`merged_new_work.go:29-36`; FactNext 2026-12-19). -/
   | readmitCarried (s s' : State) (rs : List OpenRun) : s.lingers = false → s'.generation ≠ s.generation →
       s'.tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length →
@@ -943,6 +948,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         owed := carriedOwes s' s.owed,
         agentWaiters := [], runningAgents := s'.runningAgents, treeWaits := s'.treeWaits,
         closeHeld := s'.closeHeld } →
+      s.outOfWorkflow = false →
       EngineWrite s s' (handOffs s') []
   /-- G25. A member's clear at its own generation when its root opens a new one (`ClearTreeGeneration`,
   `record/store_generation.go:56-81`, from `admit/admit.go:2500`): rows and pull requests cleared

@@ -212,6 +212,7 @@ run, no told mark and no merger owed. -/
 theorem readmit_write : EngineWrite before readmitted (handOffs readmitted) [] :=
   .readmitCarried before readmitted [] (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by unfold RowsCarried; decide +kernel) (by unfold OpenRunsRemapped; decide +kernel) (by decide +kernel) rfl
+    (by decide)
 
 def acts : List Act := [.write readmitted]
 

@@ -92,7 +92,7 @@ theorem apart0_inv : Inv apart0 :=
 
 theorem apart_write : EngineWrite apart0 apart1 (handOffs apart1) [] :=
   EngineWrite.readmitCarried apart0 apart1 apart0.openRuns (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by kdecide) (by kdecide) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by kdecide) (by kdecide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 theorem apart_apart : OwesApart apart1 :=
   owesApart_of_carried apart1 apart0.openRuns apart0.owed (by decide +kernel) (by decide +kernel) (by decide +kernel)
