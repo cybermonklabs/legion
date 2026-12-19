@@ -21,8 +21,7 @@ const reviewRefLimit = 4096 // Linux's path limit, including the symbolic target
 const reviewPackedRefsLimit = 64 << 20
 
 // reviewNegotiationTip reads only the clone's HEAD and the branch it names.
-// Its result can reduce a fetch and bound the walks of history the clone holds whole, but cannot
-// select or verify review evidence.
+// Its result can reduce a fetch, but cannot select or verify review evidence.
 func reviewNegotiationTip(gitDir string) string {
 	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {

@@ -20,10 +20,10 @@ const (
 	ReviewGitExecEnv = "LEGION_REVIEW_GIT"
 )
 
-// reviewWholeRefs is where the read's own Git directory names commits whose history the shared
-// store holds whole, so that a walk of what they do not reach (rev-list's --not --all, which the
-// fetch's connectivity check runs too) stops at them rather than reading the store's whole history.
-const reviewWholeRefs = "refs/legion/whole/"
+// reviewFetchRefs names checked snapshots in the read's own Git directory.
+const reviewFetchRefs = "refs/legion/fetch/"
+
+var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
 
 // ReviewOrigin holds the forge URL and the read credential used to fill missing review objects.
 type ReviewOrigin struct {
@@ -145,53 +145,69 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			have = id
 		}
 	}
+	refetched := false
 	if n != 0 {
 		targets := missing[:n]
 		refetch := false
-		// The clone's HEAD is history the clone holds whole, as Git holds every ref's, and the
-		// clone's provisioning checks it whole. Named here, it bounds the walk below and the
-		// fetch's connectivity check to the commits it does not reach.
-		tip, err := store.markWhole(ctx, "tip", reviewNegotiationTip(filepath.Dir(store.objects)))
+		// A writable clone's refs alone do not prove its snapshots are still present.
+		tip, err := store.markFetchBase(ctx, "tip", reviewNegotiationTip(filepath.Dir(store.objects)))
 		if err != nil {
 			return err
 		}
 		if have == "" {
 			have = tip
-		} else {
-			// A held launch commit can reduce the transfer only where its history is whole.
-			// Negotiation does not establish evidence for the review.
-			result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", have, "--not", "--all", "--")
+		} else if have != tip {
+			checked, err := store.markFetchBase(ctx, "have", have)
 			if err != nil {
 				return err
 			}
-			if result.ExitCode != 0 {
+			if checked == "" {
 				have, targets, refetch = "", tips, true
-			} else if _, err := store.markWhole(ctx, "have", have); err != nil {
-				return err
 			}
 		}
+		refetched = refetch
 		if err := store.fetchCommits(ctx, origin, targets, have, refetch); err != nil {
 			return err
 		}
 	}
-	_, err := store.mergeBase(ctx, base, head)
-	if n == 0 && errors.Is(err, errIncompleteReviewWalk) && ctx.Err() == nil {
+	err := store.verifyReviewSnapshots(ctx, base, head)
+	if !refetched && (errors.Is(err, errIncompleteReviewWalk) || errors.Is(err, errIncompleteReviewSnapshot)) && ctx.Err() == nil {
 		if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
 			return err
 		}
-		_, err = store.mergeBase(ctx, base, head)
+		err = store.verifyReviewSnapshots(ctx, base, head)
 	}
 	return err
 }
 
-// markWhole names id, a commit whose history the shared store holds whole, under the read's own
-// reviewWholeRefs as name, and answers it: "" for an id that is "" or that the store lacks, which
-// update-ref refuses. err is a command that answered no status.
-func (store *reviewObjectStore) markWhole(ctx context.Context, name, id string) (string, error) {
+// verifyReviewSnapshots checks the recorded snapshots, their ancestry, and the merge-base snapshot
+// needed for a review diff.
+func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+	mergeBase, err := store.mergeBase(ctx, base, head)
+	if err != nil {
+		return err
+	}
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", "--no-walk", base, head, mergeBase, "--")
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("%w: %s", errIncompleteReviewSnapshot, strings.TrimSpace(result.Stderr))
+	}
+	return nil
+}
+
+// markFetchBase checks a snapshot without walking its history before using it as a fetch boundary.
+// It returns an empty ID if the commit or an object in its tree is missing.
+func (store *reviewObjectStore) markFetchBase(ctx context.Context, name, id string) (string, error) {
 	if id == "" {
 		return "", nil
 	}
-	result, err := store.gitRun(ctx, store.objects, "", "update-ref", reviewWholeRefs+name, id)
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", "--no-walk", id, "--")
+	if err != nil || result.ExitCode != 0 {
+		return "", err
+	}
+	result, err = store.gitRun(ctx, store.objects, "", "update-ref", reviewFetchRefs+name, id)
 	if err != nil || result.ExitCode != 0 {
 		return "", err
 	}

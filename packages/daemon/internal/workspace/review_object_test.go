@@ -933,12 +933,8 @@ func packReads(t *testing.T, trace, pack string) int {
 	return strings.Count(string(data), pack+string(filepath.Separator))
 }
 
-// A launch that fetches the head its shared clone lacks does the work of the review commits, not
-// of the history the clone already holds: the walk that decides whether the base it holds can
-// serve the fetch as a negotiation tip, and the fetch's own check that what it brings is whole,
-// both stop at the clone's HEAD. Git reads each tree and commit of the history in a walk of all of
-// it (the control); the whole preparation reads under a quarter of that, and still offers the
-// whole base it holds.
+// The preparation checks the snapshots without walking the complete object history. A full walk
+// of the fixture is a control for the pack-read trace, and the fetch still uses the held base.
 func TestAReviewFillReadsNoHistoryTheClonesHeadReaches(t *testing.T) {
 	t.Parallel()
 	const commits, dirs = 60, 16
@@ -980,10 +976,8 @@ func TestAReviewFillReadsNoHistoryTheClonesHeadReaches(t *testing.T) {
 	}
 }
 
-// The walk that decides whether the base the clone holds can serve the fetch as a negotiation tip
-// still reads each object of the base that the clone's HEAD does not reach. With a file of the base
-// gone from the shared store, the launch offers no base and fetches both commits again whole, or,
-// with no fetch configured, refuses, naming them.
+// A missing file in the held base makes the fetch repair both recorded commits instead of
+// offering that base in negotiation.
 func TestAReviewFillRefetchesABaseWhoseOwnFileTheStoreLacks(t *testing.T) {
 	t.Parallel()
 	h := newReviewHistoryFixture(t, 3, 2)
@@ -1020,5 +1014,66 @@ func TestAReviewFillRefetchesABaseWhoseOwnFileTheStoreLacks(t *testing.T) {
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.base, "d00/notes.txt"); err != nil || string(data) != "base\n" {
 		t.Fatalf("the base's d00/notes.txt reads %q (%v), want the base's file", data, err)
+	}
+}
+
+func TestReviewFillRefusesIncompleteCloneHead(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	base := f.commit("base", map[string]string{"notes.txt": "base\n"})
+	f.checkout(base)
+	origin := filepath.Join(f.root, "origin")
+	f.fixture.Run(f.root, f.git, "clone", "--quiet", "--no-hardlinks", f.ws.Clone, origin)
+	if err := os.WriteFile(filepath.Join(origin, "notes.txt"), []byte("head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.fixture.Run(origin, f.git, "add", "notes.txt")
+	f.fixture.Run(origin, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m", "head")
+	head := f.fixture.Run(origin, f.git, "rev-parse", "HEAD")
+	blob := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", base+":notes.txt")
+	if err := os.Remove(f.loose(blob)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fixture.Try(f.ws.Clone, f.git, "cat-file", "-e", blob); err == nil {
+		t.Fatalf("fixture still holds %s", blob)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{})
+	if err == nil || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), head) {
+		t.Errorf("prepare with incomplete HEAD and no origin = %v; want refusal naming %s and %s", err, base, head)
+	}
+	originRead := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, originRead); err != nil {
+		t.Fatalf("prepare with a complete origin: %v", err)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, "notes.txt"); err != nil || string(data) != "base\n" {
+		t.Errorf("base file after preparation = %q, %v; want restored base", data, err)
+	}
+}
+
+func TestReviewPreparationRepairsMissingMergeBaseFile(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	ancestor := f.commit("ancestor", map[string]string{"notes.txt": "ancestor\n"})
+	base := f.commit("base", map[string]string{"notes.txt": "base\n"})
+	f.fixture.Run(f.ws.Clone, f.git, "checkout", "--quiet", "-b", "review", ancestor)
+	head := f.commit("head", map[string]string{"notes.txt": "head\n"})
+	f.checkout(head)
+	origin := filepath.Join(f.root, "origin")
+	f.fixture.Run(f.root, f.git, "clone", "--quiet", "--no-hardlinks", f.ws.Clone, origin)
+	blob := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", ancestor+":notes.txt")
+	if err := os.Remove(f.loose(blob)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fixture.Try(f.ws.Clone, f.git, "cat-file", "-e", blob); err == nil {
+		t.Fatalf("fixture still holds merge-base blob %s", blob)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	originRead := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, originRead); err != nil {
+		t.Fatalf("prepare with missing merge-base file: %v", err)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, ancestor, "notes.txt"); err != nil || string(data) != "ancestor\n" {
+		t.Errorf("merge-base file after preparation = %q, %v; want restored ancestor", data, err)
 	}
 }

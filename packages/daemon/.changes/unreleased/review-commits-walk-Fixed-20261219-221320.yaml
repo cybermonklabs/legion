@@ -1,6 +1,9 @@
 kind: Fixed
-body: |-
-    A review role whose shared clone lacks one of its recorded review commits starts again in a large repository. Before its fetch, role-init's preparation walked every object of the whole history below the commit it held (`git rev-list --objects <commit>`), and the fetch's own connectivity check walked the whole history again, so in a repository of millions of objects the walk ran past the five-minute command timeout and each launch failed with `role-init: prepare the recorded review commits: command timed out`. The preparation now marks the clone's HEAD, whose history the clone holds whole, in the reader's own Git directory, walks only the objects of the held commit that HEAD does not reach (`git rev-list --objects <commit> --not --all`), and marks that commit too once it is whole, so the fetch's check also stops there. A held commit with an object missing beyond HEAD is still refused as a negotiation tip, and both commits are fetched again whole, as before.
+body: >-
+    Review role initialization checks the recorded commits' snapshots without walking their full
+    history. A missing object in a recorded snapshot or incomplete review ancestry causes a
+    refetch and another check; if that does not repair it, initialization refuses the launch.
+    This avoids a full-history object walk that timed out launches in large repositories.
 time: 2026-12-19T22:13:20Z
 custom:
     Issue: review-commits-walk
