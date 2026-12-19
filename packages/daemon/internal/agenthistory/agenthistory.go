@@ -18,11 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Store is the history table as this package writes and reads it (store.Store).
+// Store is the history table as this package writes and reads it, and the sessions the claims
+// recorded (store.Store).
 type Store interface {
 	RegisterConversation(ctx context.Context, c store.AgentConversation) (store.AgentConversation, error)
 	ScanConversation(ctx context.Context, c store.AgentConversation) (recorded bool, err error)
 	AgentConversations(ctx context.Context, project string) ([]store.AgentConversation, error)
+	HeldSessions(ctx context.Context, project string) ([]store.HeldSession, error)
 }
 
 // Title is the title a Legion agent's session gives itself (packages/pi-legion/src/session-title.ts,
@@ -71,44 +73,109 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	}
 }
 
-// Restore records each of claims, the claims of project the daemon loaded at boot, as a scanned
-// conversation of its agent where the table holds none of its session: the daemon's own record of
-// the agents it ran before it recorded registrations, so the mirror's boot batch writes the
-// registry entry of each. It reads the project's history once and writes only the sessions it
-// lacks, so a boot after the first writes nothing. A conversation starts when its claim was last
-// ready, else now. A session the table holds already keeps its row. A failed read or write is
-// logged, as Registered's is: the boot does not wait on the history.
+// Restore records every session the daemon's records hold for one of claims, every claim of
+// project in any state as the boot loads them (store.EveryClaimOfProject), as a scanned
+// conversation of the claim's agent where the table holds none of it, so the mirror's boot batch
+// writes the registry entry of each: the session each claim records now, the one it last abandoned,
+// and each other session claim_sessions holds for it (store.HeldSessions). Those are the agents the
+// daemon ran before it recorded registrations, stopped ones included. A session a claim records now
+// started when the claim was last ready, else now. Any other session of the claim started no later
+// than the earliest record of it: when the table took its hold, when the claim abandoned it, and a
+// millisecond, the registry's resolution, before the session the claim records now started, so it
+// never reads as its role's newest. It reads the project's history and its held sessions once each
+// and writes only the sessions the history lacks, so a boot after the first writes nothing. A
+// session the table holds already keeps its row. A failed read or write is logged, as Registered's
+// is: the boot does not wait on the history, and a failed read of the held sessions leaves the
+// claims' own sessions to restore.
 func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) {
 	rows, err := r.Store.AgentConversations(ctx, project)
 	if err != nil {
 		r.Log.Error("legion daemon could not read its conversation history to restore its claims' sessions", "error", err)
 		return
 	}
-	held := make(map[string]bool, len(rows))
+	held, err := r.Store.HeldSessions(ctx, project)
+	if err != nil {
+		r.Log.Error("legion daemon could not read the sessions its claims recorded to restore them", "error", err)
+	}
+	started := make(map[string]time.Time, len(rows))
 	for _, row := range rows {
-		held[row.Session] = true
+		started[row.Session] = row.StartedAt
 	}
 	now := r.Now().UTC()
-	for _, c := range claims {
-		if !recordable(c) || held[c.Session] {
-			continue
+	restore := func(c supervise.Claim, session, file string, at time.Time) {
+		if _, recorded := started[session]; recorded {
+			return
 		}
-		held[c.Session] = true
-		started := now
-		if !c.LastReady.IsZero() {
-			started = c.LastReady.UTC()
-		}
+		started[session] = at
 		if _, err := r.Store.ScanConversation(ctx, store.AgentConversation{
-			Session: c.Session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.Harness(c.Role), Location: c.SessionFile, StartedAt: started, RecordedAt: now,
+			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
+			Harness: r.Harness(c.Role), Location: file, StartedAt: at, RecordedAt: now,
 		}); err != nil {
-			r.Log.Error("legion daemon could not record the conversation of a claim it loaded", "claim", c.Token, "session", c.Session, "error", err)
+			r.Log.Error("legion daemon could not record the conversation of a claim it loaded", "claim", c.Token, "session", session, "error", err)
 		}
 	}
+	agents := make(map[claim.Token]supervise.Claim, len(claims))
+	for _, c := range claims {
+		if !agentRole(c.Role) {
+			continue
+		}
+		agents[c.Token] = c
+		if c.Session != "" {
+			at := now
+			if !c.LastReady.IsZero() {
+				at = c.LastReady.UTC()
+			}
+			restore(c, c.Session, c.SessionFile, at)
+		}
+	}
+	// before is the latest an earlier session of c can have started at.
+	before := func(c supervise.Claim) time.Time {
+		if at, ok := started[c.Session]; ok && c.Session != "" {
+			return at.Add(-time.Millisecond)
+		}
+		return now
+	}
+	heldBy := make(map[string]store.HeldSession, len(held))
+	for _, h := range held {
+		heldBy[h.Session] = h
+	}
+	for _, c := range claims {
+		a := c.Abandoned
+		if !agentRole(c.Role) || a.Session == "" {
+			continue
+		}
+		at := before(c)
+		if !a.At.IsZero() {
+			at = earliest(at, a.At)
+		}
+		if h, ok := heldBy[a.Session]; ok && h.Claim == c.Token {
+			at = earliest(at, h.RecordedAt)
+		}
+		restore(c, a.Session, a.SessionFile, at.UTC())
+	}
+	for _, h := range held {
+		if c, ok := agents[h.Claim]; ok {
+			restore(c, h.Session, "", earliest(before(c), h.RecordedAt).UTC())
+		}
+	}
+}
+
+// earliest is the earlier of a and b.
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // recordable says whether c's agent has a conversation to record: an agent of an issue role, or
 // the project's controller, the one agent of no issue, with a session.
 func recordable(c supervise.Claim) bool {
-	return (claim.IsRole(c.Role) || c.Role == claim.RoleController) && c.Session != ""
+	return agentRole(c.Role) && c.Session != ""
+}
+
+// agentRole says whether a claim of role runs an agent whose conversations are recorded: an issue
+// role's, or the project's controller, the one agent of no issue.
+func agentRole(role claim.Role) bool {
+	return claim.IsRole(role) || role == claim.RoleController
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -144,5 +147,63 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	})
 	if answering, _ := listener.answering(); answering {
 		t.Fatal("the daemon's heartbeat says its answer loop runs, want it to say none does")
+	}
+}
+
+// A claim that stopped before the daemon recorded registrations is still the daemon's record of
+// whose agent each of its sessions was: at boot the daemon writes to the registry the session a
+// retired claim records, the one it last abandoned, and an earlier one claim_sessions holds for it,
+// each under the claim's role token, before any agent registers. The control is a name held for no
+// claim, which the same boot batch leaves out.
+func TestTheDaemonWritesAStoppedClaimsSessionsToTheAgentRegistryAtBoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	listener := newRegistryListener(t)
+	cfg := testConfig(t)
+	cfg.EnvoyURL = listener.URL
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-5"
+	token, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 4, State: supervise.StateRetired, Session: "ses_retired", SessionFile: "/sessions/ses_retired.jsonl",
+		Abandoned: supervise.AbandonedSession{Session: "ses_retired_before", SessionFile: "/sessions/ses_retired_before.jsonl", Why: "a fresh session"}}); err != nil {
+		t.Fatalf("put the retired claim: %v", err)
+	}
+	if _, err := st.HoldSessions(ctx, project, token, supervise.RecordedHolds("ses_retired_first", "")); err != nil {
+		t.Fatalf("hold the claim's first session: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ($1, 'session', 'ses_held_for_none', '')`, project); err != nil {
+		t.Fatalf("hold a session for no claim: %v", err)
+	}
+	st.Close()
+
+	rt := fake.NewRuntime()
+	var record built
+	_ = startDaemon(t, cfg, fakeRuntime(rt, &record))
+	for _, session := range []string{"ses_retired", "ses_retired_before", "ses_retired_first"} {
+		testwait.Eventually(t, "the entry of "+session+" in the agent registry", func() bool {
+			_, written := listener.entryOf(session)
+			return written
+		})
+		entry, _ := listener.entryOf(session)
+		if entry.LegionProject != project || entry.Issue != issue || entry.Role != string(claim.RoleImplementer) || entry.RoleToken != string(token) {
+			t.Fatalf("the entry of %s = %+v; want project %s, issue %s, role implementer, token %s", session, entry, project, issue, token)
+		}
+	}
+	if entry, written := listener.entryOf("ses_held_for_none"); written {
+		t.Fatalf("the registry took %+v for a session held for no claim; want no entry", entry)
 	}
 }

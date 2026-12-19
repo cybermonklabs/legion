@@ -454,9 +454,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PaneDataDirs: paneDataDirs(rt, cfg),
 	}
 	// Every registration a claim persists is recorded, and written to the listener's Legion agent
-	// registry (registryRecorder). The claims loaded above are the agents the daemon ran before it
-	// recorded registrations: they are restored into the record before the mirror's first batch
-	// reads it, so the registry names each of their sessions too.
+	// registry (registryRecorder). The claims loaded above, every claim of the project in any state,
+	// are the agents the daemon ran before it recorded registrations: each session they record now,
+	// the one each last abandoned, and each other session claim_sessions holds for one of them are
+	// restored into the record before the mirror's first batch reads it, so the registry names each
+	// of those sessions too (agenthistory.Recorder.Restore).
 	recorder := registryRecorder(cfg, p, st, log)
 	recorder.Restore(boot, p.project, claims)
 	sup.deps.Registered = recorder.Registered

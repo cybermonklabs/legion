@@ -90,6 +90,10 @@ func (s *fakeStore) ScanConversation(context.Context, store.AgentConversation) (
 	return false, fmt.Errorf("the mirror scans nothing")
 }
 
+func (s *fakeStore) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
+	return nil, fmt.Errorf("the mirror reads no held session")
+}
+
 func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]store.AgentConversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
