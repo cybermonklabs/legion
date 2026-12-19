@@ -314,8 +314,6 @@ func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 // taken, and so does a stallwait member, which takes its bounds from internal/testwait's. It reads
 // the first 32 frames, and is "an unknown line" where none of them is such a frame.
 func callerSite(prefix string) string {
-	// stallwait's members take their bounds from internal/testwait's, so a bound they take names
-	// their caller's line, not stall.go's.
 	const stallwait = "github.com/sjawhar/envoy/internal/testwait/stallwait."
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
