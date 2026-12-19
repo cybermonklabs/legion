@@ -1873,6 +1873,9 @@ MODULES = {
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.GateFixes": [
+        "Cores.Workflow.Witnesses.NarrowedMainGate",
+    ],
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",
     ],
@@ -2124,6 +2127,7 @@ ENTRIES = {
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
+            "Cores.Workflow.Witnesses.GateFixes",
             "Cores.Workflow.Witnesses.HeadsRoutes",
             "Cores.Workflow.Witnesses.NarrowedMainGate",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",

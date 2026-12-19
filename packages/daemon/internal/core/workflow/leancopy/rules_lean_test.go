@@ -3193,6 +3193,53 @@ func TestLean_Witnesses_NarrowedMainGate_narrow_wait_progresses(t *testing.T) {
 	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_wait_progresses")
 }
 
+var witnessesGateFixes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GateFixes",
+	"Workflow.Witnesses.GateFixes.inputDone_iff",
+	"Workflow.Witnesses.GateFixes.stepP_faithful",
+	"Workflow.Witnesses.GateFixes.a_tester_after_no_stall",
+	"Workflow.Witnesses.GateFixes.a_done_tester_no_stall",
+	"Workflow.Witnesses.GateFixes.b_tester_after_no_stall",
+	"Workflow.Witnesses.GateFixes.b_done_tester_no_stall",
+	"Workflow.Witnesses.GateFixes.stuck_rejoins",
+	"Workflow.Witnesses.GateFixes.wait_progresses",
+	"Workflow.Witnesses.GateFixes.b_on_main_attester_cannot_fail")
+
+func TestLean_Witnesses_GateFixes_inputDone_iff(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.inputDone_iff")
+}
+
+func TestLean_Witnesses_GateFixes_stepP_faithful(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.stepP_faithful")
+}
+
+func TestLean_Witnesses_GateFixes_a_tester_after_no_stall(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.a_tester_after_no_stall")
+}
+
+func TestLean_Witnesses_GateFixes_a_done_tester_no_stall(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.a_done_tester_no_stall")
+}
+
+func TestLean_Witnesses_GateFixes_b_tester_after_no_stall(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.b_tester_after_no_stall")
+}
+
+func TestLean_Witnesses_GateFixes_b_done_tester_no_stall(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.b_done_tester_no_stall")
+}
+
+func TestLean_Witnesses_GateFixes_stuck_rejoins(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.stuck_rejoins")
+}
+
+func TestLean_Witnesses_GateFixes_wait_progresses(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.wait_progresses")
+}
+
+func TestLean_Witnesses_GateFixes_b_on_main_attester_cannot_fail(t *testing.T) {
+	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.b_on_main_attester_cannot_fail")
+}
+
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
 	"Workflow.Faults.MainGateStalls.rule",
 	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",
