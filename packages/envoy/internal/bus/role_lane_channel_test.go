@@ -415,7 +415,8 @@ func roleChannelNativeLockCut(t *testing.T, prefix string) {
 	r.send(t, 4)
 	testwait.Receive(t, prefix+": first callback entry", entered)
 	conn := r.client.Connection()
-	callbackDone := make(chan struct{}, 64)
+	callbackDone := make(chan struct{})
+	callbackRan := sync.OnceFunc(func() { close(callbackDone) })
 	releaseCallback := make(chan struct{})
 	letCallback := sync.OnceFunc(func() { close(releaseCallback) })
 	t.Cleanup(letCallback)
@@ -423,8 +424,19 @@ func roleChannelNativeLockCut(t *testing.T, prefix string) {
 	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
 		callback(nc, sub, err)
 		if errors.Is(err, nats.ErrSlowConsumer) {
-			callbackDone <- struct{}{}
+			callbackRan()
 			<-releaseCallback
+		}
+	})
+	// The drain begin starts can read the clock before the cut, so its delivery share is spent
+	// when the native lock is let go, and it then closes the connection at once, which can come
+	// before nats.go queues the post-cut drop's callback: nats.go runs no callback queued after
+	// its close. The drain runs its hooks before any close, so this one holds the close until that
+	// callback has run.
+	r.client.AddDrainHook(func(ctx context.Context) {
+		select {
+		case <-callbackDone:
+		case <-ctx.Done():
 		}
 	})
 	r.client.subscriptionsMu.Lock()
