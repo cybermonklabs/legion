@@ -845,6 +845,13 @@ var indexPasses = map[string]string{
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":    "the version's render, each decision's stored decided_by, the document's published positions for target moves, and each found named row's authoritative tuple publication",
 	"refs/block_nodes.go#queueCopied":       "the authoritative tuple publication each found named row copied",
+	// The block index's delete of the block_refs rows a version no longer holds
+	// (store.DeleteDroppedBlockRefs, which queueBlockRefs queues before its insert): the version's
+	// render, as the pairs queueBlockRefs passes it, decides which rows go; it reads the document's
+	// stored rows only to drop those the render does not hold, as queueBlockRefs' own delete did
+	// before the statement moved to the store, never a side mended. First it takes the locks of the
+	// render's targets, which read no projected row.
+	"store/block_refs_drop.go#": "the version's render, as its block_refs pairs, and the document's block_refs rows the render no longer holds",
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
 	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
 	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move

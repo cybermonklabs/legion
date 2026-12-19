@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -148,8 +149,9 @@ func TestASuggestionWrittenBesideItsTargetsWriteTakesItsKey(t *testing.T) {
 // commits first and the move re-keys its committed row. Either way the suggestion ends on the
 // issue's new project.
 //
-// Control: the for key share put back before the two shared locks fails the first row, the move
-// finishing while the suggestion is open and the suggestion keeping PRIV.
+// Controls: the for key share put back before the two shared locks fails the first row, the move
+// finishing while the suggestion is open and the suggestion keeping PRIV; the two shared locks
+// taken out fail both rows at once, the suggestion's insert finishing while the issue's is open.
 func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.T) {
 	t.Parallel()
 	const (
@@ -191,6 +193,13 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 			suggestionPID := make(chan int, 1)
 			written := make(chan error, 1)
 			release := make(chan struct{})
+			// letGo ends the suggestion's wait. It runs on every way out of the row: a row that fails
+			// before it lets the suggestion go leaves the goroutine holding its connection, and the
+			// store's cleanup waits for every connection to come back (openDatabaseCopy), so the cleanup
+			// below, registered after the store's and so run before it, lets it go first.
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
 			committed := make(chan error, 1)
 			go func() {
 				tx, err := database.Pool.Begin(ctx)
@@ -226,9 +235,20 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 				}
 				return blocked
 			}
-			testwait.Until(t, "the suggestion to wait on the open insert", func() (string, bool) {
-				return "not yet waiting", blockedBy(pid, insertPID)
+			// The wait also watches the suggestion's insert, so a suggestion that takes no lock the
+			// issue's insert holds fails the row at once rather than at the binary's deadline.
+			var wroteEarly error
+			ranPast := testwait.Until(t, "the suggestion to wait on the open insert, or its insert to finish", func() (bool, bool) {
+				select {
+				case wroteEarly = <-written:
+					return true, true
+				default:
+				}
+				return false, blockedBy(pid, insertPID)
 			})
+			if ranPast {
+				t.Fatalf("the suggestion's insert finished while the issue's insert was open (%v): it took no lock the insert holds, so it read its target before the issue existed", wroteEarly)
+			}
 			if err := insert.Commit(ctx); err != nil {
 				t.Fatalf("commit the issue's insert: %v", err)
 			}
@@ -237,7 +257,7 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 			}
 
 			if !row.moveWhileOpen {
-				close(release)
+				letGo()
 				if err := testwait.Receive(t, "the suggestion to commit", committed); err != nil {
 					t.Fatalf("commit the suggestion: %v", err)
 				}
@@ -266,7 +286,7 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 				if ranPast {
 					t.Errorf("the move finished while the suggestion was open (%v): the suggestion held no lock on the issue it read, so the move's re-key could not see its row", movedErr)
 				}
-				close(release)
+				letGo()
 				if err := testwait.Receive(t, "the suggestion to commit", committed); err != nil {
 					t.Fatalf("commit the suggestion: %v", err)
 				}

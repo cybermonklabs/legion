@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -489,56 +488,78 @@ func TestABlockIndexThatDropsAndAddsACitationBesideItsTargetsWriteCommits(t *tes
 	}
 }
 
-// TestThePlacementsSuggestionUpdateReadsTheSourceIndex: the statement a session's placement runs to
-// write project_key again on the suggestions sourced on its files (dispatch_rekey_session_documents)
-// reads them through main's write_suggestions_source_artifact_id (20261125120103), over 5,000
-// suggestions of PUB-1 and three sourced on an ask on PUB's document; once that index is dropped,
-// the same statement walks the table. These are the plan read with the index and without it.
+// TestThePlacementsSuggestionUpdateReadsTheSourceIndex: placing session ses_index in PUB, which
+// re-keys its conversation file and then the three write suggestions sourced on an ask on that
+// file (dispatch_rekey_session_documents), walks write_suggestions not once in the placement's
+// transaction, over 5,000 other suggestions of PUB-1: pg_stat_xact_user_tables reads 0 sequential
+// scans of the table, and the three suggestions store PUB. It reads the trigger's own statement,
+// so an edit of that statement that stops reading main's write_suggestions_source_artifact_id
+// (20261125120103) fails it.
+//
+// Control, in the test: once write_suggestions_source_artifact_id is dropped, placing a second
+// session, ses_walk, the same way reads at least one sequential scan of write_suggestions.
 func TestThePlacementsSuggestionUpdateReadsTheSourceIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
-	keyExec(t, ctx, database.Pool, "seed 5,000 suggestions of an issue and three of an ask on a document",
+	seed := []string{
 		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
 			values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001')`,
-		`insert into artifacts (project_key, slug, name, kind, created_by)
-			values ('PUB', 'asking', 'asking', 'doc', '{"kind":"user","id":"alice"}')`,
-		`insert into asks (artifact_id, author, question)
-			select id, '{"kind":"user","id":"alice"}', 'Which?' from artifacts where ref_key = 'PUB/asking'`,
 		`insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 			select 'issue', 'PUB-1', 'user', 'alice', 'related', g, 'issue', 'PUB-1' from generate_series(1, 5000) g`,
-		`insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
-				role, rank, suggested_kind, suggested_id)
-			select 'ask', null, k.artifact_id, k.id, 'user', 'alice', 'related', g, 'issue', 'PUB-1'
-			from asks k cross join generate_series(1, 3) g where k.question = 'Which?'`,
-		`analyze write_suggestions`)
-	var document string
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where ref_key = 'PUB/asking'`).Scan(&document); err != nil {
-		t.Fatalf("read the document's id: %v", err)
 	}
-	plan := func() string {
+	for _, session := range []string{"ses_index", "ses_walk"} {
+		seed = append(seed,
+			`insert into agent_sessions (id) values ('`+session+`')`,
+			`insert into artifacts (session_id, slug, name, kind, created_by)
+				values ('`+session+`', 'asking', 'asking', 'doc', '{"kind":"user","id":"alice"}')`,
+			`insert into asks (artifact_id, author, question)
+				select id, '{"kind":"session","id":"`+session+`"}', 'Which?' from artifacts where ref_key = 'agent/`+session+`/asking'`,
+			`insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
+					role, rank, suggested_kind, suggested_id)
+				select 'ask', null, k.artifact_id, k.id, 'user', 'alice', 'related', g, 'issue', 'PUB-1'
+				from asks k join artifacts a on a.id = k.artifact_id cross join generate_series(1, 3) g
+				where a.ref_key = 'agent/`+session+`/asking'`)
+	}
+	keyExec(t, ctx, database.Pool, "seed 5,000 suggestions of PUB-1 and three on each session's file", append(seed, `analyze write_suggestions`)...)
+	place := func(session string) int64 {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, `explain (costs off)
-			update public.write_suggestions w
-			set project_key = public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id)
-			where w.source_artifact_id = any($1::uuid[])
-			  and w.project_key is distinct from public.dispatch_project_of_suggestion_source(
-				w.source_issue_key, w.source_artifact_id, w.source_ask_id)`, []string{document})
+		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("explain the placement's suggestion update: %v", err)
+			t.Fatalf("place %s: begin: %v", session, err)
 		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the plan: %v", err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(ctx, `update agent_sessions set project_key = 'PUB' where id = $1`, session); err != nil {
+			t.Fatalf("place %s in PUB: %v", session, err)
 		}
-		return strings.Join(lines, "\n")
+		var scans int64
+		if err := tx.QueryRow(ctx, `select coalesce(sum(seq_scan), 0) from pg_stat_xact_user_tables where relname = 'write_suggestions'`).Scan(&scans); err != nil {
+			t.Fatalf("place %s: read the transaction's scans of write_suggestions: %v", session, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("place %s: commit: %v", session, err)
+		}
+		return scans
 	}
-	if indexed := plan(); !strings.Contains(indexed, "write_suggestions_source_artifact_id") {
-		t.Errorf("with write_suggestions_source_artifact_id, the placement's suggestion update reads the plan\n%s\nwhich names no read of that index", indexed)
+	keyedPUB := func(session string) int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from write_suggestions
+			where source_artifact_id = (select id from artifacts where ref_key = 'agent/'||$1||'/asking') and project_key = 'PUB'`,
+			session).Scan(&count); err != nil {
+			t.Fatalf("count the suggestions on %s's file keyed PUB: %v", session, err)
+		}
+		return count
+	}
+	if scans := place("ses_index"); scans != 0 {
+		t.Errorf("with write_suggestions_source_artifact_id, placing ses_index walks write_suggestions %d times, want none", scans)
+	}
+	if got := keyedPUB("ses_index"); got != 3 {
+		t.Errorf("after the placement, %d of the three suggestions on ses_index's file store PUB, want all three", got)
 	}
 	keyExec(t, ctx, database.Pool, "drop write_suggestions_source_artifact_id", `drop index write_suggestions_source_artifact_id`)
-	if walked := plan(); !strings.Contains(walked, "Seq Scan on write_suggestions") {
-		t.Errorf("without write_suggestions_source_artifact_id, the placement's suggestion update reads the plan\n%s\nwhich does not walk the table, so the first plan's index read proves nothing", walked)
+	if scans := place("ses_walk"); scans < 1 {
+		t.Errorf("without write_suggestions_source_artifact_id, placing ses_walk walks write_suggestions %d times, want at least once, so the first count proves nothing", scans)
 	}
 }
