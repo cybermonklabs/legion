@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // keptServers is two processes of one database, each a server and its kept count worker.
@@ -277,6 +282,91 @@ func askReadCount(t *testing.T, body []byte) *int {
 	return read.Ask.ReferencedByCount
 }
 
+// keptCountRow is an ask's stored count as a worker wrote it: the count, each reader key with its
+// delta, and the storage identity it was counted under.
+type keptCountRow struct {
+	count   int64
+	keys    []string
+	deltas  []int64
+	storage string
+}
+
+// stored is ask's row of backlink_counts.
+func (k *keptServers) stored(ask string) keptCountRow {
+	k.t.Helper()
+	var row keptCountRow
+	if err := k.database.Pool.QueryRow(k.t.Context(), `select count, keys, deltas, storage from backlink_counts where target_kind = 'ask' and target_id = $1`,
+		ask).Scan(&row.count, &row.keys, &row.deltas, &row.storage); err != nil {
+		k.t.Fatalf("read ask %s's stored count: %v", ask, err)
+	}
+	return row
+}
+
+// liveCount is ask's count by the live statement, as alice reads it.
+func (k *keptServers) liveCount(ask string) int {
+	k.t.Helper()
+	counted, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: "alice"}, "ask", []string{ask}, refs.AskBacklinkExclusions)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return counted[ask]
+}
+
+// dump is a pg_dump of the whole database in the custom format, and answers its file's path.
+func (k *keptServers) dump() string {
+	k.t.Helper()
+	program, err := exec.LookPath("pg_dump")
+	if err != nil {
+		testdb.SkipOutsideCI(k.t, "pg_dump is not on PATH, and this test dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	path := filepath.Join(k.t.TempDir(), "dump")
+	if output, err := exec.Command(program, "--format=custom", "--file="+path, "--dbname="+k.database.Pool.Config().ConnString()).CombinedOutput(); err != nil {
+		k.t.Fatalf("pg_dump: %v: %s", err, output)
+	}
+	return path
+}
+
+// restore runs pg_restore --clean --if-exists of path over the database while both servers run,
+// going on past the errors a restore over a database whose extensions another role owns meets, and
+// answers the database's clock once it has.
+func (k *keptServers) restore(path string) time.Time {
+	k.t.Helper()
+	program, err := exec.LookPath("pg_restore")
+	if err != nil {
+		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	output, err := exec.Command(program, "--clean", "--if-exists", "--dbname="+k.database.Pool.Config().ConnString(), path).CombinedOutput()
+	k.t.Logf("pg_restore --clean --if-exists: %v: %s", err, output)
+	var restored time.Time
+	if err := k.database.Pool.QueryRow(k.t.Context(), `select now()`).Scan(&restored); err != nil {
+		k.t.Fatal(err)
+	}
+	return restored
+}
+
+// requireNewStorage holds every row a worker counted since since, a restore's end, to a storage
+// other than kept, the one the ask's row was counted under before that restore, and requires at
+// least one such row.
+func (k *keptServers) requireNewStorage(kept string, since time.Time, when string) {
+	k.t.Helper()
+	rows, err := k.database.Pool.Query(k.t.Context(), `select target_id, storage from backlink_counts where counted_at > $1`, since)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	counted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Ask, Storage string }])
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	if len(counted) == 0 {
+		k.t.Fatalf("%s, no worker counted a row since the restore", when)
+	}
+	for _, row := range counted {
+		if row.Storage == kept {
+			k.t.Fatalf("%s, ask %s's row was counted under the storage %q, the one the ask's row was counted under before the restore", when, row.Ask, kept)
+		}
+	}
+}
+
 // Each route write that changes what an ask's count reads - a comment citing it, edited and
 // deleted, a message, another ask citing it, edited, and a document citing it, edited - leaves the
 // ask read and each list of asks that answers its count (the issue's asks, the Inbox, the issue
@@ -369,4 +459,90 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	if count := askReadCount(t, k.read(handler, "/api/v1/asks/"+ask+"?as_of="+cut, "alice")); count != nil {
 		t.Fatalf("a read of the ask at a cut counts %d, want no count", *count)
 	}
+}
+
+// Two servers of one database answer every read of an ask's count as a server started after the
+// last write does, across a pg_restore --clean of a dump taken before later writes, restored while
+// both run. Each of two trials first writes through server 1 a comment citing the ask, lets the
+// workers count it, and reads every route through both. In the first, both are read after the
+// restore before any write, then again with the ask's row as it stood before the restore, its
+// count and its storage, put back over the restored one, which a read that skipped the storage
+// check would answer. In the second, nothing is read after the restore until a write citing the
+// ask has been counted; then both are read, and again before and after one more write is counted.
+//
+// A stored count's change marker is the storage identity it was counted under, and a restore gives
+// every table a new oid, so the identity the restored database answers differs from every one a
+// row was counted under before it: each row a worker counts after a restore holds a storage other
+// than the one the ask's row held before it, and no write brings the marker back to the value a
+// row kept. That invariant stands in place of the read at an equal marker with other rows;
+// refs' case "pg_restore --clean of a dump that left the marks' rows out" is the unit that holds
+// it.
+func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
+	t.Parallel()
+	k := newKeptServers(t)
+	handler := k.handlers[0]
+	createReferenceAPIProject(t, handler, "KEEP")
+	issue := createSpecIssue(t, handler, "KEEP", ":::ask{#restored}\nWhich store?\n:::\n")
+	waitForOpenQuestions(t, handler, issue.Key, 1)
+	ask := blockAskID(t, handler, issue.Key, "restored")
+	cited := "dispatch://" + issue.Key + "/ask/" + ask
+	cite := func(what string) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Waiting on " + cited + "."}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+	}
+	cite("a comment citing the ask")
+	createProjectDocument(t, handler, "KEEP", "Rollout notes", "# Rollout notes\n\nWaiting on "+cited+".\n")
+	awaitSettledDocuments(t, k.database)
+	lists := []string{
+		"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/inbox", "/api/v1/issues/" + issue.Key,
+		"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/asks",
+	}
+	asks := []string{ask}
+	k.settle()
+	k.requireAsLive(asks, lists, "before the dump")
+	k.requireStored(ask, "before the dump")
+	dumped := k.liveCount(ask)
+	dump := k.dump()
+
+	establish := func(when string) keptCountRow {
+		t.Helper()
+		cite("a comment citing the ask " + when)
+		k.settle()
+		k.requireAsLive(asks, lists, when)
+		k.requireStored(ask, when)
+		if count := k.liveCount(ask); count == dumped {
+			t.Fatalf("%s, the ask counts %d, as in the dump", when, count)
+		}
+		return k.stored(ask)
+	}
+
+	before := establish("before the first restore")
+	restored := k.restore(dump)
+	k.requireAsLive(asks, lists, "after the first restore, before any write")
+	if count := k.liveCount(ask); count != dumped {
+		t.Fatalf("after the first restore the ask counts %d, want the dump's %d", count, dumped)
+	}
+	k.asWorker(`update backlink_counts set count = $2, keys = $3, deltas = $4, storage = $5 where target_kind = 'ask' and target_id = $1`,
+		ask, before.count, before.keys, before.deltas, before.storage)
+	if put := k.stored(ask); put.count != before.count || put.storage != before.storage {
+		t.Fatalf("the ask's row after the first restore is %+v, want the one it was before, %+v", put, before)
+	}
+	k.requireAsLive(asks, lists, "after the first restore, with the ask's row as it stood before the restore")
+
+	second := establish("before the second restore")
+	k.requireNewStorage(before.storage, restored, "after the first restore")
+	restored = k.restore(dump)
+	cite("a comment citing the ask after the second restore")
+	k.settle()
+	k.requireNewStorage(second.storage, restored, "after the second restore")
+	k.requireAsLive(asks, lists, "after the second restore and the first write after it counted")
+	k.requireStored(ask, "after the second restore and the first write after it counted")
+	cite("one more comment citing the ask after the second restore")
+	k.requireAsLive(asks, lists, "before the workers count one more write after the second restore")
+	k.settle()
+	k.requireAsLive(asks, lists, "after the workers count one more write after the second restore")
+	k.requireStored(ask, "after the workers count one more write after the second restore")
 }
