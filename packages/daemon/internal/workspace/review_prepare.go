@@ -174,6 +174,14 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			if !errors.As(err, &rejected) || ctx.Err() != nil {
 				return err
 			}
+			// Git keeps a pack refused by its connectivity check. Retry only if the
+			// requested commits arrived, not for an unrelated failure that brought nothing.
+			for _, id := range targets {
+				result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
+				if checkErr != nil || result.ExitCode != 0 {
+					return err
+				}
+			}
 			if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
 				return err
 			}

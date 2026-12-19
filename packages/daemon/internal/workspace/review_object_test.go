@@ -594,20 +594,16 @@ func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T
 		{gitBase, gitBase + "/" + f.ws.Repo.String()},
 	} {
 		run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) != 2 {
-			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want two refused fetches", missing, tc.gitBase, err, len(run.fetches))
+		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) != 1 {
+			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want one refused fetch", missing, tc.gitBase, err, len(run.fetches))
 		}
-		for _, fetch := range run.fetches {
-			if !slices.Contains(fetch.Argv, tc.url) || !slices.Contains(fetch.Argv, missing) {
-				t.Errorf("under base %q the fetch ran %q, want %s of %s", tc.gitBase, fetch.Argv, missing, tc.url)
-			}
-			ca, trusted := configPair(fetch.Env, caKey(gitBase))
-			if want := tc.gitBase != ""; trusted != want || (want && ca != kept) {
-				t.Errorf("under base %q the fetch trusts %q (%v) for %s, want the kept copy %s: %v", tc.gitBase, ca, trusted, gitBase, kept, want)
-			}
+		fetch := run.fetches[0]
+		if !slices.Contains(fetch.Argv, tc.url) || !slices.Contains(fetch.Argv, missing) {
+			t.Errorf("under base %q the fetch ran %q, want %s of %s", tc.gitBase, fetch.Argv, missing, tc.url)
 		}
-		if !slices.Contains(run.fetches[1].Argv, "--refetch") || !slices.Contains(run.fetches[1].Argv, base) {
-			t.Errorf("retry = %q, want a refetch of both commits", run.fetches[1].Argv)
+		ca, trusted := configPair(fetch.Env, caKey(gitBase))
+		if want := tc.gitBase != ""; trusted != want || (want && ca != kept) {
+			t.Errorf("under base %q the fetch trusts %q (%v) for %s, want the kept copy %s: %v", tc.gitBase, ca, trusted, gitBase, kept, want)
 		}
 	}
 	run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
@@ -1158,7 +1154,7 @@ func (r *reviewFailedFetchRunner) Run(ctx context.Context, command Command) (Res
 	return r.Runner.Run(ctx, command)
 }
 
-func TestReviewPreparationDoesNotRetryFetchTimeoutOrStartFailure(t *testing.T) {
+func TestReviewPreparationDoesNotRetryUnrepairableFetchFailures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -1167,6 +1163,7 @@ func TestReviewPreparationDoesNotRetryFetchTimeoutOrStartFailure(t *testing.T) {
 	}{
 		{name: "timeout", result: Result{TimedOut: true, ExitCode: -1}},
 		{name: "start failure", err: errors.New("could not start")},
+		{name: "rejected without requested commit", result: Result{ExitCode: 128, Stderr: "fetch refused"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1184,6 +1181,38 @@ func TestReviewPreparationDoesNotRetryFetchTimeoutOrStartFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// reviewRepairConnectivity runs the fetch's connectivity walk once more after a successful
+// repair, while the fetch's temporary refs and object directory are still in place.
+type reviewRepairConnectivity struct {
+	Runner
+	trace, tips string
+	fetches     int
+	probeErr    error
+}
+
+func (r *reviewRepairConnectivity) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if !slices.Contains(command.Argv, "fetch") {
+		return result, err
+	}
+	r.fetches++
+	if err != nil || result.ExitCode != 0 || result.TimedOut {
+		return result, err
+	}
+	if !slices.Contains(command.Argv, "--refetch") {
+		r.probeErr = fmt.Errorf("repair fetch lacks --refetch: %q", command.Argv)
+		return result, err
+	}
+	argv := append(slices.Clone(reviewGit), "rev-list", "--objects", "--stdin", "--not",
+		"--exclude-hidden=fetch", "--all", "--quiet", "--alternate-refs")
+	probe, probeErr := r.Runner.Run(ctx, Command{
+		Argv: argv, Env: append(slices.Clone(command.Env), "GIT_TRACE_PACK_ACCESS="+r.trace),
+		Dir: command.Dir, Stdin: r.tips, Timeout: command.Timeout,
+	})
+	_, r.probeErr = checkedResult(argv, probe, probeErr)
+	return result, err
 }
 
 func TestReviewRepairFetchDoesNotWalkTheClonesHistory(t *testing.T) {
@@ -1210,23 +1239,18 @@ func TestReviewRepairFetchDoesNotWalkTheClonesHistory(t *testing.T) {
 	if whole < commits*3 {
 		t.Fatalf("full-history control read %d entries, want at least %d", whole, commits*3)
 	}
-	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+	trace := filepath.Join(t.TempDir(), "connectivity")
+	run := &reviewRepairConnectivity{Runner: h.run, trace: trace, tips: h.base + "\n" + h.head + "\n"}
 	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, h.originRead()); err != nil {
 		t.Fatalf("repair the head's missing blob: %v", err)
 	}
-	fetches, reads := 0, 0
-	for i, argv := range run.argv {
-		if slices.Contains(argv, "fetch") {
-			fetches++
-			if !slices.Contains(argv, "--refetch") {
-				t.Errorf("repair fetch = %q, want --refetch", argv)
-			}
-			reads += packReads(t, run.trace(i), pack)
-		}
+	if run.probeErr != nil {
+		t.Fatalf("the post-fetch connectivity probe failed: %v", run.probeErr)
 	}
-	t.Logf("repair fetch read %d pack entries; full history read %d", reads, whole)
-	if fetches != 1 || reads == 0 || reads >= whole/4 {
-		t.Errorf("repair ran %d fetches reading %d entries, want one reading some and under a quarter of %d", fetches, reads, whole)
+	reads := packReads(t, trace, pack)
+	t.Logf("repair connectivity walk read %d pack entries; full history read %d", reads, whole)
+	if run.fetches != 1 || reads == 0 || reads >= whole/4 {
+		t.Errorf("repair ran %d fetches; connectivity read %d entries, want one fetch and some reads under a quarter of %d", run.fetches, reads, whole)
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt"); err != nil || string(data) != "reviewed\n" {
 		t.Errorf("head file after repair = %q, %v", data, err)
