@@ -780,6 +780,9 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			server.listener.postCheckRun(t, rulesRepo, rerunHead, rerunLate, "completed", run)
 		}
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: rerunHead, Check: "c-build", Want: attemptsAmbiguous})
+		// The listener's settlement of the check runs must land first: a settle it asks for after the
+		// attempt's delivery would pass the check without the record watch marking that write.
+		server.attemptsSettled(t, records, issue, rerunLate, rerunHead)
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "requested", rerunSecond)
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "completed", rerunSecond)
 		server.requireStoredAsResults(t, issue, "c-build", rerunHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(rerunLate, 2), 10))

@@ -1840,6 +1840,13 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		server.requireStoredAsRead(t, key, rulesRepo, newHead, "c-test")
 	})
 
+	// The listener's settlement of each head's check runs must land before the import: a settle it
+	// asks for after the import would move the stored state with no mark from the map's change.
+	records := ciStateBucket(t, server.natsURL)
+	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead} {
+		server.attemptsSettled(t, records, key, number, head)
+	}
+
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
