@@ -365,6 +365,50 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	}
 }
 
+// The repositories the bundle's leases name are the root's own file (RepositoriesFile), one
+// `<owner>/<name>` a line, lowercased and sorted: WriteBundle writes it beside the owners'
+// directories and keeps it where it prunes the root, and a bundle that names none has no such
+// file, since an empty list would read as a claim of no repository. ReadRepositories reads back
+// what was written, and a root with no file, or an empty one, names none: a pod launched before the
+// file existed, whose wrappers then say nothing of a repository outside the claim.
+func TestWriteBundleWritesTheRepositoriesItsLeasesName(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "gh")
+	bundle := twoOwnerBundle("ghs_acme_write")
+	bundle.Repositories = []string{"sjawhar/ygo", "acme/widgets", "Acme/Widgets"}
+	if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
+		t.Fatalf("WriteBundle: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(root, RepositoriesFile))
+	if err != nil || string(written) != "acme/widgets\nsjawhar/ygo\n" {
+		t.Fatalf("%s holds %q (%v), want each repository once, lowercased and sorted", RepositoriesFile, written, err)
+	}
+	if repos, err := ReadRepositories(root); err != nil || !slices.Equal(repos, []string{"acme/widgets", "sjawhar/ygo"}) {
+		t.Fatalf("ReadRepositories = %v, %v, want the two repositories written", repos, err)
+	}
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
+		t.Fatalf("second WriteBundle: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, RepositoriesFile)); !os.IsNotExist(err) {
+		t.Fatalf("a bundle that names no repository left %s in place: %v", RepositoriesFile, err)
+	}
+	if repos, err := ReadRepositories(root); err != nil || repos != nil {
+		t.Fatalf("ReadRepositories with no %s = %v, %v, want none and no error", RepositoriesFile, repos, err)
+	}
+	empty := filepath.Join(t.TempDir(), "older-pod")
+	if err := os.MkdirAll(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(empty, RepositoriesFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if repos, err := ReadRepositories(empty); err != nil || repos != nil {
+		t.Fatalf("ReadRepositories of an empty %s = %v, %v, want none and no error", RepositoriesFile, repos, err)
+	}
+	if RenderRepositories(nil) != "" {
+		t.Fatalf("RenderRepositories(nil) = %q, want empty", RenderRepositories(nil))
+	}
+}
+
 // ParsePairs reads the file WriteBundle wrote and refuses a line that is no pair, naming the line
 // and its number: a caller routing a request by these pairs must fail rather than route by half of
 // them. Validate refuses a pair naming no repository on a side, which no line could hold.

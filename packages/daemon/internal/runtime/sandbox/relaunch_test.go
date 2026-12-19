@@ -115,7 +115,7 @@ func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 			for _, role := range podKindFor(spec.Role).roles(g.r.issueRoles) {
 				secret := g.secret(roleSecretName(name, role))
 				wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
-					GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, PrepushRepositoriesKey}
+					GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, GitHubRepositoriesKey, PrepushRepositoriesKey}
 				slices.Sort(wantKeys)
 				if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
 					string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||

@@ -19,9 +19,10 @@ import (
 // Bundle is one role's gh directories: Default, the lowercased owner whose directory GH_CONFIG_DIR
 // names (the one the issue's own repository routes to, RouteDir; the controller's asked-for or
 // first owner), Dirs, each directory's Rendered files keyed by the directory's name under the
-// bundle root, and Pairs, the configured renames that route a request by repository. A
-// directory's name is a lowercased owner login (IsOwner) and nothing narrower, whose token is that
-// account's installation lease and reaches every repository it holds. A workflow role's every
+// bundle root, Pairs, the configured renames that route a request by repository, and
+// Repositories, the repositories the directories' leases name (RepositoriesFile). A directory's
+// name is a lowercased owner login (IsOwner) and nothing narrower, whose token is that account's
+// installation lease narrowed to the claim's repositories of it (Repositories). A workflow role's every
 // directory carries that lease at the role's own permissions, cut to what the installation is
 // granted and so read-only where it grants reads alone; a controller's bundle is the one made of
 // reading leases (appauth's GitHubCredential and ControllerCredential, INFRA-2543). The name
@@ -43,9 +44,10 @@ import (
 // no lease of this bundle reaches that repository, and answering the `from` owner's token
 // instead would be a push that cannot land.
 type Bundle struct {
-	Default string
-	Dirs    map[string]Rendered
-	Pairs   []ghrepo.Rename
+	Default      string
+	Dirs         map[string]Rendered
+	Pairs        []ghrepo.Rename
+	Repositories []string
 }
 
 // ownerLogin is a lowercased GitHub login, ghrepo's ownerName lowercased: a letter or digit and
@@ -148,6 +150,55 @@ func ReadPairs(root string) ([]ghrepo.Rename, error) {
 	return ParsePairs(data)
 }
 
+// RepositoriesFile is a gh bundle's file of its own in the root, beside PairsFile: the repositories
+// the bundle's leases name, each `<owner>/<name>` of the owner whose installation minted the lease,
+// lowercased, once, sorted, one a line (Bundle.Repositories). A token names the repositories of
+// the role's claim alone (dispatch://INFRA-4192/spec#b-d-repo-scope), so `legion gh` and `legion
+// git-credential` read this file to say a repository a request names is outside the claim, and how
+// a repository joins it, beside GitHub's own refusal (ghroute.ClaimNote). A bundle that names no
+// repository has no such file, since an empty one would read as a claim of none. Its name holds a
+// dot, which no GitHub login does, so it can never collide with an owner's directory.
+const RepositoriesFile = "repositories.txt"
+
+// RenderRepositories is repositories as RepositoriesFile holds them: each lowercased, once, sorted,
+// one a line ending in a newline, and "" for none.
+func RenderRepositories(repositories []string) string {
+	var text strings.Builder
+	for _, repository := range normalRepositories(repositories) {
+		text.WriteString(repository)
+		text.WriteString("\n")
+	}
+	return text.String()
+}
+
+// normalRepositories is repositories lowercased, sorted, each once, and nil for none.
+func normalRepositories(repositories []string) []string {
+	var normal []string
+	for _, repository := range repositories {
+		if repository = strings.ToLower(strings.TrimSpace(repository)); repository != "" {
+			normal = append(normal, repository)
+		}
+	}
+	slices.Sort(normal)
+	return slices.Compact(normal)
+}
+
+// ReadRepositories is the repositories the bundle at root lists (RepositoriesFile), lowercased and
+// sorted, and nil where the root has no such file or an empty one: a bundle written before the
+// file existed, or a role Secret whose bundle named none, which says nothing of the claim. It reads
+// as ReadPairs does, following the link a pod's Secret volume makes of a file at its top and
+// waiting on no pipe (readRegularFollowing).
+func ReadRepositories(root string) ([]string, error) {
+	data, err := readRegularFollowing(filepath.Join(root, RepositoriesFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return normalRepositories(strings.Split(string(data), "\n")), nil
+}
+
 // PrepushRepositoriesFile is a pod's gh bundle's second file of its own in the root, beside
 // PairsFile: the deployment's trusted list (`prepush_repositories` in `legion.yaml`), the
 // repository URLs a push from the pod runs the push step for, one URL a line, in configured order
@@ -228,7 +279,7 @@ func RouteDir(pairs []ghrepo.Rename, owner, name string) (dir string, pair ghrep
 // movedGhDirs). A zero recorded keeps b's Default: a controller's is the owner it asked for. b is
 // not changed.
 func (b Bundle) RoutedByOwner(recorded ghrepo.Repository) Bundle {
-	routed := Bundle{Default: b.Default, Dirs: maps.Clone(b.Dirs), Pairs: b.Pairs}
+	routed := Bundle{Default: b.Default, Dirs: maps.Clone(b.Dirs), Pairs: b.Pairs, Repositories: b.Repositories}
 	for _, pair := range b.Pairs {
 		from := strings.ToLower(pair.From.Owner())
 		if lease, held := b.Dirs[strings.ToLower(pair.To.Owner())]; held {
@@ -279,14 +330,15 @@ func (b Bundle) Validate() error {
 }
 
 // WriteBundle brings root to bundle: root made 0700, each owner's directory as Write brings one,
-// the bundle's pairs written into the root as PairsFile, and both levels cleaned of what the
-// bundle does not hold. An entry of the root that is neither an owner of the bundle nor that file
-// goes — an owner no longer served, the two files of a directory written before bundles, which
-// held one role's files at its top, and anything else — and so does every subdirectory of an
-// owner's directory, the `<owner>/<repo>` directories a run of before INFRA-2543 cut a token per
+// the bundle's pairs written into the root as PairsFile and the repositories its leases name as
+// RepositoriesFile where it names any, and both levels cleaned of what the bundle does not hold.
+// An entry of the root that is neither an owner of the bundle nor one of those files goes — an
+// owner no longer served, the two files of a directory written before bundles, which held one
+// role's files at its top, and anything else — and so does every subdirectory of an owner's
+// directory, the `<owner>/<repo>` directories a run of before INFRA-2543 cut a token per
 // repository into, so none of them is left holding a stale token; the owner's own hosts.yml and
 // config.yml stay. root is the bundle's alone, and it records nothing of the bundle but the gh
-// files and those pairs: the pane's own user can write it, so a reader of the bundle's default or
+// files, those pairs and that list: the pane's own user can write it, so a reader of the bundle's default or
 // write owner reads the daemon's own record instead. It returns the directories whose hosts.yml
 // changed, sorted, and writes nothing for a bundle Validate refuses.
 //
@@ -322,6 +374,14 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs), modes); err != nil {
 		return nil, fmt.Errorf("write the gh bundle's %s: %w", PairsFile, err)
 	}
+	// The repositories file is written only for a bundle that names one, and goes with the rest of
+	// the root otherwise: an empty file would read as a claim of no repository (ReadRepositories).
+	listed := RenderRepositories(bundle.Repositories)
+	if listed != "" {
+		if _, err := replaceFile(filepath.Join(root, RepositoriesFile), listed, modes); err != nil {
+			return nil, fmt.Errorf("write the gh bundle's %s: %w", RepositoriesFile, err)
+		}
+	}
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the gh bundle's root %s: %w", root, err)
@@ -331,7 +391,7 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 		return nil, err
 	}
 	for _, entry := range entries {
-		if entry.Name() == PairsFile && !entry.IsDir() {
+		if (entry.Name() == PairsFile || (entry.Name() == RepositoriesFile && listed != "")) && !entry.IsDir() {
 			continue
 		}
 		if _, owned := bundle.Dirs[entry.Name()]; !owned || !entry.IsDir() {

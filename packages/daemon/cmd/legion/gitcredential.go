@@ -34,14 +34,17 @@ var gitCredentialStdin io.Reader = os.Stdin
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
 // served repository, the one below; it is never a directory outside the bundle. A role's
-// bundle holds at most one directory per owner the role's App is installed on, and the lease in it
-// reaches every repository that installation holds, so the owner's own directory answers for
-// every repository of that owner but one a configured rename moved to another owner: that one is
-// answered from the directory of the owner it moved to, which the bundle's pairs file names, and
-// the path's second segment is what tells the two apart.
+// bundle holds at most one directory per owner of a repository of the role's claim that the
+// role's App is installed on, and the lease in it names the claim's repositories of that owner, so
+// the owner's own directory answers for every repository of that owner but one a configured rename
+// moved to another owner: that one is answered from the directory of the owner it moved to, which
+// the bundle's pairs file names, and the path's second segment is what tells the two apart. A
+// repository the claim's list does not hold is answered all the same, with a line on stderr that
+// names it and how a repository joins the claim (ghroute.ClaimNote): GitHub refuses that token a
+// write there, and a read unless the repository is public.
 //
-// A path whose owner the bundle holds no directory for, an owner the role's App is not installed
-// on, may still name a fork of a repository the bundle serves: an outside author's fork that holds
+// A path whose owner the bundle holds no directory for, an owner no repository of the claim is of
+// or that the role's App is not installed on, may still name a fork of a repository the bundle serves: an outside author's fork that holds
 // the head of a pull request to it. For such a path `get` reads the repository from GitHub once,
 // with GH_CONFIG_DIR's token and within forkReadBound and ctx (forkUpstreamDir). Where the bundle
 // holds a directory for the owner of the fork's parent, `get` answers what a request for the
@@ -146,6 +149,16 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
+	}
+	// A repository the request's own path routed, that the claim's list does not hold, is still
+	// answered, since a public one reads with any token and GitHub decides what the token reaches;
+	// git shows what this says on stderr beside GitHub's own refusal (ghroute.ClaimNote).
+	if route == "" {
+		if note, err := ghroute.ClaimNote(ownersDir, owner, name); err != nil {
+			fmt.Fprintf(stderr, "legion git-credential: the claim's repositories could not be read: %v\n", err)
+		} else if note != "" {
+			fmt.Fprintf(stderr, "legion git-credential: %s\n", note)
+		}
 	}
 	fmt.Fprintf(stdout, "username=%s\npassword=%s\n", ghconfig.GitUser, token)
 	return 0

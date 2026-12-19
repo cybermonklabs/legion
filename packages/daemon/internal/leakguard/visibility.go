@@ -740,8 +740,11 @@ func (g *Guard) tellTLSTimeout(host string, event tlstimeout.Event) {
 }
 
 // OwnerNotServedError is the refusal `legion gh` makes of a call naming a repository of Owner, an
-// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): the
-// role's GitHub App is not installed on Owner, so no directory of the bundle is Owner's own.
+// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir). A
+// bundle names the repositories of the role's claim alone, so it holds no directory for an owner no
+// repository of the claim is of, even where the role's App is installed on that owner, nor for an
+// owner the App is not installed on: the words name both, and how a repository of the project
+// joins the claim, a link on the issue (dispatch://INFRA-4192/spec#b-d-repo-scope).
 // `legion gh` prints it after `legion gh: `, alone, and exits 2, and the GhRead of `legion gh` and
 // `legion leak-check` answers it alone (Options.GhRead). It is exported because the guard reads
 // exactly that answer to its REST read as such an owner (Guard.unservedOwner,
@@ -754,7 +757,18 @@ type OwnerNotServedError struct {
 }
 
 func (e *OwnerNotServedError) Error() string {
-	return fmt.Sprintf("the role's GitHub App is not installed on %q: %s holds no gh directory for it", e.Owner, e.OwnersDir)
+	return fmt.Sprintf("%s holds no gh directory for %q: no repository of this role's claim is of that owner, or the role's GitHub App is not installed on it. %s",
+		e.OwnersDir, e.Owner, JoinClaimAdvice(e.Owner+"/<name>"))
+}
+
+// JoinClaimAdvice is how the refusals of a repository outside the claim say it can be reached
+// (OwnerNotServedError, ghroute.ClaimNote): a repository of the project joins the claim when the
+// role's own issue links it (Dispatch refuses the link of any other, naming who adds it to the
+// project), and a repository outside the project is reached through a secrets-broker profile that
+// names it, never through the role's own token. repo is `<owner>/<name>`, or a placeholder of it.
+func JoinClaimAdvice(repo string) string {
+	return `A repository of the project joins the claim when the issue links it: dispatch issue-update --issue "$LEGION_ISSUE" --external-link https://github.com/` +
+		repo + `. A repository outside the project is reached through a secrets-broker profile that names it, not through this token.`
 }
 
 // ownerNotServedLine is the one line `legion gh` prints for its refusal of a repository of owner

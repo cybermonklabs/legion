@@ -298,6 +298,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	call.command = strings.Join(target.Command, " ")
 	if target.Owner != "" && target.Repo != "" {
 		call.repository = target.Owner + "/" + target.Repo
+		// A repository the claim's list does not hold runs all the same, since a public one reads
+		// with any token and GitHub decides what the token reaches; the role is told before gh runs
+		// that it is outside the claim and how a repository joins it (ghroute.ClaimNote).
+		if note, err := ghroute.ClaimNote(env["LEGION_GH_OWNERS_DIR"], strings.ToLower(target.Owner), ghconfig.RepositoryName(target.Repo)); err != nil {
+			fmt.Fprintf(stderr, "legion gh: the claim's repositories could not be read: %v\n", err)
+		} else if note != "" {
+			fmt.Fprintf(stderr, "legion gh: %s\n", note)
+		}
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays

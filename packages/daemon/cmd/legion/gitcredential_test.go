@@ -261,6 +261,52 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 	}
 }
 
+// A role's token names its claim's repositories alone, which the bundle lists
+// (ghconfig.RepositoriesFile). A credential request for a repository of an owner the bundle holds a
+// directory for, but that the list does not hold, is still answered with that directory's token,
+// since GitHub decides what the token reaches and a public repository reads with any token; and
+// the helper says on stderr, where git shows it, that the repository is outside the claim and how a
+// repository of the project joins it. A repository the list holds is answered with no word, and so
+// is any repository of a bundle with no list.
+func TestGitCredentialNamesARepositoryOutsideTheClaim(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process and gitCredentialStdin.
+	root := filepath.Join(t.TempDir(), "gh")
+	expires := time.Now().Add(time.Hour)
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "cybermonklabs", Dirs: map[string]ghconfig.Rendered{
+		"cybermonklabs": ghconfig.Render("ghs_cml_write", "implement", expires),
+		"sjawhar":       ghconfig.Render("ghs_cml_write", "implement", expires),
+	}, Repositories: []string{"cybermonklabs/legion"}}, paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_CONFIG_DIR", ghconfig.Dir(root, "cybermonklabs"))
+	t.Setenv("LEGION_GH_OWNERS_DIR", root)
+	const answer = "username=x-access-token\npassword=ghs_cml_write\n"
+	for _, tc := range []struct{ path, outside string }{
+		{"cybermonklabs/legion.git", ""},
+		{"cybermonklabs/oh-my-pi.git", "cybermonklabs/oh-my-pi"},
+		{"sjawhar/.knives-ledger.git", "sjawhar/.knives-ledger"},
+	} {
+		code, stdout, stderr := runGitCredentialHere(t, "protocol=https\nhost=github.com\npath="+tc.path+"\n\n", "get")
+		if code != 0 || stdout != answer {
+			t.Fatalf("legion git-credential get %s = exit %d, stdout %q, stderr %q; want the directory's token", tc.path, code, stdout, stderr)
+		}
+		if tc.outside == "" {
+			if stderr != "" {
+				t.Errorf("legion git-credential get %s said %q, want nothing: the claim holds it", tc.path, stderr)
+			}
+			continue
+		}
+		for _, want := range []string{
+			"legion git-credential: " + tc.outside + " is no repository of this role's claim (cybermonklabs/legion)",
+			`dispatch issue-update --issue "$LEGION_ISSUE" --external-link https://github.com/` + tc.outside,
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("legion git-credential get %s said %q, want it to say %q", tc.path, stderr, want)
+			}
+		}
+	}
+}
+
 // Each operation the usage line names answers --help, exit 0, with its own usage, and reads no
 // request: git-credential reads its own arguments (passThrough), so a help request is its own.
 func TestGitCredentialOperationsAnswerHelp(t *testing.T) {

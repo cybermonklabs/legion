@@ -344,6 +344,66 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 }
 
+// A role's token names its claim's repositories alone, which the bundle lists
+// (ghconfig.RepositoriesFile). `legion gh` runs a command naming a repository of a directory's
+// owner that the list does not hold as it runs any other, since GitHub decides what the token
+// reaches and a public repository reads with any token, and says on stderr, before gh runs, that
+// the repository is outside the claim and how a repository of the project joins it. A command
+// naming a repository the list holds, or none, says nothing of the claim.
+func TestLegionGhNamesARepositoryOutsideTheClaim(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "gh")
+	expires := time.Now().Add(time.Hour)
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+		"acme":    ghconfig.Render("ghs_acme_write", "implement", expires),
+		"sjawhar": ghconfig.Render("ghs_sjawhar_write", "implement", expires),
+	}, Repositories: []string{"acme/widgets", "sjawhar/legion-smoke"}}, paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "gh")
+	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+"printf '%s|%s\\n' \"$LEGION_GH_ROUTED_DIR\" \"$*\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR": root,
+		"PATH": ghWrapperDir(t) + ":" + os.Getenv("PATH"), "PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+	}
+	for _, tc := range []struct {
+		args    []string
+		dir     string
+		outside string
+	}{
+		{[]string{"pr", "view", "1", "-R", "acme/widgets"}, "acme", ""},
+		{[]string{"api", "repos/sjawhar/legion-smoke/pulls/1"}, "sjawhar", ""},
+		{[]string{"pr", "list"}, "acme", ""},
+		{[]string{"pr", "create", "-R", "acme/gadgets", "--fill"}, "acme", "acme/gadgets"},
+		{[]string{"api", "repos/sjawhar/.knives-ledger/contents/x"}, "sjawhar", "sjawhar/.knives-ledger"},
+	} {
+		code, stdout, stderr := legionGh(t, env, tc.args...)
+		if want := ghconfig.Dir(root, tc.dir) + "|" + strings.Join(tc.args, " ") + "\n"; code != 0 || stdout != want {
+			t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and %q", tc.args, code, stdout, stderr, want)
+		}
+		if tc.outside == "" {
+			if strings.Contains(stderr, "claim") {
+				t.Errorf("legion gh %q said %q, want nothing of the claim: it names a repository of it or none", tc.args, stderr)
+			}
+			continue
+		}
+		for _, want := range []string{
+			"legion gh: " + tc.outside + " is no repository of this role's claim (acme/widgets, sjawhar/legion-smoke)",
+			`dispatch issue-update --issue "$LEGION_ISSUE" --external-link https://github.com/` + tc.outside,
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("legion gh %q said %q, want it to say %q", tc.args, stderr, want)
+			}
+		}
+	}
+}
+
 // The git gh runs makes pushes of its own (`gh repo create --source=. --push`), and git runs the
 // pre-push hook for each, `legion leak-check pre-push`, under the environment gh was handed. So
 // gh keeps every variable of its caller's that the hook's guard reads, each with its value: the

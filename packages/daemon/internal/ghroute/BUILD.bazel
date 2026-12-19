@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghroute",
     srcs = [
+        "claim.go",
         "dir.go",
         "help.go",
         "reads.go",
@@ -26,6 +27,7 @@ go_library(
 go_test(
     name = "ghroute_test",
     srcs = [
+        "claim_test.go",
         "help_read_test.go",
         "help_walk_test.go",
         "main_test.go",
@@ -47,8 +49,10 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ghroute/ghroutetest",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",

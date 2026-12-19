@@ -108,6 +108,26 @@ func TestTheIssuesOwnerFallsBackToTheIssuesRepositoryAlone(t *testing.T) {
 	}
 }
 
+// The bundle lists the repositories its leases name (ghconfig.Bundle.Repositories), which
+// `legion gh` and `legion git-credential` read to say a repository is outside the claim: each
+// repository as `<owner>/<name>` of the owner whose installation minted the lease, once, sorted,
+// and only those a lease the bundle holds names, so a repository a refused lease left out, and a
+// directory left out whole, list none.
+func TestTheBundleListsTheRepositoriesItsLeasesName(t *testing.T) {
+	tokens := &installationTokens{holds: map[string][]string{"staleowner": {"gadgets", "widgets"}, "otherowner": {"a"}}}
+	log, _ := bundleLog()
+	credential := GitHubCredential(sourceOf(tokens, installedOnOwners("staleowner", "otherowner")),
+		servesOneOf("staleowner/widgets", "staleowner/gadgets", "staleowner/gone", "otherowner/a"), ghrepo.Renames{}, nil, nil,
+		RoleApps{}, claimsOf("staleowner/gone", "StaleOwner/Gadgets", "otherowner/a"), log)
+	bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("staleowner/widgets"))
+	if err != nil {
+		t.Fatalf("credential = %v, want the bundle served", err)
+	}
+	if want := []string{"otherowner/a", "staleowner/gadgets", "staleowner/widgets"}; !slices.Equal(bundle.Repositories, want) {
+		t.Fatalf("the bundle lists %q, want %q: each repository a lease it holds names, and not the one left out", bundle.Repositories, want)
+	}
+}
+
 // What the retry reads of a refusal is the refusal itself, never the words it is said in: a
 // deployment's checks read those words in the daemon's log, and a change to them changes no
 // bundle. The case is the first one above, with every reason's words replaced.

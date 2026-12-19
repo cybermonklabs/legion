@@ -262,3 +262,30 @@ func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
 		})
 	}
 }
+
+// The refusal of an owner the bundle holds no directory for says both reasons the bundle can lack
+// it: since a role's token names only its claim's repositories, an owner no repository of the claim
+// is of has no directory even where the role's App is installed on it, so the line never says the
+// App is not installed as the one reason. It names how a repository of the project joins the claim,
+// the link on the issue, and it stays one line, which the guard matches whole (ownerNotServedLine).
+func TestTheUnservedOwnerLineNamesTheClaimAndHowARepositoryJoinsIt(t *testing.T) {
+	t.Parallel()
+	line := ownerNotServedLine("sjawhar", "/var/run/legion/gh")
+	for _, want := range []string{
+		`legion gh: /var/run/legion/gh holds no gh directory for "sjawhar"`,
+		"no repository of this role's claim is of that owner",
+		"or the role's GitHub App is not installed on it",
+		`dispatch issue-update --issue "$LEGION_ISSUE" --external-link https://github.com/sjawhar/<name>`,
+		"A repository outside the project is reached through a secrets-broker profile that names it, not through this token.",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the line %q does not say %q", line, want)
+		}
+	}
+	if strings.HasPrefix(line, "legion gh: the role's GitHub App is not installed on") {
+		t.Errorf("the line %q says the App is not installed as the one reason", line)
+	}
+	if strings.ContainsAny(line, "\r\n") {
+		t.Errorf("the line %q is more than one line", line)
+	}
+}
