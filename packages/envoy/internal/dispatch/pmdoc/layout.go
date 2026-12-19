@@ -41,6 +41,10 @@ type Layout struct {
 	// Unlike records, it belongs to one edit's own copy of a layout and is never shared with the
 	// room's.
 	partial *partialRecords
+	// census is, where records are not measured, the carry units of the top-level blocks holding a
+	// typed block, which a carry census read (WithCarryCensus), and nil otherwise. It belongs to
+	// the copy the census made.
+	census *[]blockCarryUnit
 	// emptyRootAttrs records the root projection no per-block comparison can see.
 	emptyRootAttrs bool
 	// labels is, for each top-level block that defines footnote labels, the labels it defines,

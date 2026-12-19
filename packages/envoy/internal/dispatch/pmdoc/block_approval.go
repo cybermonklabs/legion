@@ -183,7 +183,7 @@ func askAttributeMask(names []string) (uint32, bool) {
 func (l *Layout) MarkedCheckBlocks() (blocks []int, ok bool) {
 	records := l.measuredRecords()
 	if records == nil {
-		return nil, false
+		return l.censusMarkedChecks()
 	}
 	if len(records.checkMarks) == 0 {
 		return nil, true
@@ -203,7 +203,10 @@ func (l *Layout) MarkedCheckBlocks() (blocks []int, ok bool) {
 func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
 	records := l.measuredRecords()
 	if records == nil {
-		return nil, false
+		if l == nil || l.census == nil {
+			return nil, false
+		}
+		return l.censusMarkedIDs(index), true
 	}
 	for _, marks := range records.checkMarks {
 		if marks.block > int32(index) {
@@ -214,6 +217,44 @@ func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
 		}
 	}
 	return nil, true
+}
+
+// censusMarkedChecks is MarkedCheckBlocks over a carry census (WithCarryCensus), whose units hold
+// every check block, each with its marks (carryNode.marks), and false for a layout holding no
+// census either.
+func (l *Layout) censusMarkedChecks() ([]int, bool) {
+	if l == nil || l.census == nil {
+		return nil, false
+	}
+	var blocks []int
+	for _, held := range *l.census {
+		if len(markedCheckIDsOf(held.unit)) > 0 {
+			blocks = append(blocks, int(held.block))
+		}
+	}
+	return blocks, true
+}
+
+// censusMarkedIDs is MarkedCheckIDs of top-level block index over a carry census.
+func (l *Layout) censusMarkedIDs(index int) []string {
+	if l == nil || l.census == nil {
+		return nil
+	}
+	if unit := censusUnit(*l.census, index); unit != nil {
+		return markedCheckIDsOf(unit)
+	}
+	return nil
+}
+
+// markedCheckIDsOf is the id of each check block unit holds that carries a mark, in order.
+func markedCheckIDsOf(unit *carryUnit) []string {
+	var ids []string
+	for _, node := range unit.nodes {
+		if node.typ == "check" && node.marks != 0 {
+			ids = append(ids, node.id)
+		}
+	}
+	return ids
 }
 
 // AskWording is the canonical wording extracted while rendering an ask. Its fields and Options
