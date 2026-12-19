@@ -92,6 +92,15 @@ const rhrBulk = 50
 // comes every outboxLease, with room for the PUT.
 const rhrDoneBound = outboxLease + 15*time.Second
 
+// rhrR4Linger is how long a tree whose root is done lingers in mode r4. Each r4 step makes its
+// issue done and then boots the daemon again, and the boot's pass publishes the set of an issue
+// whose claim is over only while its tree is shown, which a closed root's tree is while it lingers
+// (record.Store.RecentClaimIssues, storetext.ShownRoots). The test configuration's linger ends
+// the tree before the reboot, which no deployment's does: linger_hours is 72 by default. An hour
+// outlasts the whole run, so each step's reboot finds its tree lingering, as a production restart
+// inside the linger does.
+const rhrR4Linger = time.Hour
+
 // rhrRun is one run of the proof.
 type rhrRun struct {
 	liveAgentProof
@@ -187,6 +196,9 @@ func newRHRRun(t *testing.T) *rhrRun {
 	case "", "owed", "r4", "landed", "stale":
 	default:
 		t.Fatalf("RH_MODE %q is none of \"\", owed, r4, landed, stale", r.mode)
+	}
+	if r.mode == "r4" {
+		r.cfg.Linger = rhrR4Linger
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
