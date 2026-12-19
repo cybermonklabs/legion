@@ -691,7 +691,9 @@ function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
  * through a frame this build did not know to refuse.
  */
 export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results" | "subagents" | "turn">
+  state: Pick<AgentConversation, "messages" | "results" | "turn"> & {
+    readonly subagents?: Pick<AgentStreamSubagentsFrame, "subagents">;
+  }
 ): StreamMessage[] {
   const noTurnRuns = state.turn?.running === false;
   const later = laterTurns(state.messages);

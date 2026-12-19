@@ -267,6 +267,7 @@ export function PinnedBar({
               cursor={opened.transcript}
               label={`Transcript of ${opened.title}`}
               sessionId={sessionId}
+              subagents={subagents}
             />
           )}
         </div>

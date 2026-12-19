@@ -1319,8 +1319,8 @@ export function AgentThread({
   const questions = useMemo(() => (asking === "" ? [] : asking.split("\n")), [asking]);
   const announcement = useLiveAnnouncement({ plan, questions, subagents, turn }, announceAs);
   const reads = useMemo<AgentReads>(
-    () => ({ sessionId, Transcript: SubagentTranscript }),
-    [sessionId]
+    () => ({ sessionId, subagents, Transcript: SubagentTranscript }),
+    [sessionId, subagents]
   );
   const windowed = useAuiState((state) =>
     windowsThread(state.thread.messages.length, earlierPages ?? 0)

@@ -1448,6 +1448,71 @@ test("a task card whose transcript cursor is answered by an image's piece says i
   }
 });
 
+// A subagent's own subagent is listed in the session's list under the subagent's call that started
+// it, which only that subagent's own page holds, so its page draws the card under that call.
+test("a subagent's page draws its own subagent's card under its call, with the state and the transcript the session's list gives it", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
+    async (_session, before) =>
+      (before === "child:latest"
+        ? {
+            frames: [
+              turnFrame(1, "c10", 10, [
+                callPart("child-agent", {
+                  kind: "subagent",
+                  title: "Starting a helper",
+                  view: { kind: "subagent", tasks: [{ title: "Read the logs" }] },
+                }),
+              ]),
+            ],
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+          }
+        : {
+            frames: [childRow("g1", 20, "assistant", "The logs are clean.")],
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+          }) as never
+  );
+  const child = subagent("Child", "task", { transcript: "child:latest" });
+  const grandchild = subagent("Grandchild", "child-agent", {
+    state: "completed",
+    title: "Read the logs",
+    transcript: "grandchild:latest",
+  });
+  try {
+    render(
+      <Harness
+        {...viewOf([
+          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
+          { kind: "subagents", seq: 2, subagents: [child, grandchild], v: 1 },
+        ])}
+      />
+    );
+    const card = within(callOf("task")).getByTestId("agent-task-card");
+    await user.click(within(card).getByRole("button", { name: "Show its transcript" }));
+    const rows = within(card).getByTestId("agent-subagent-transcript");
+    const call = await waitFor(() => {
+      const drawn = rows.querySelector<HTMLElement>('[data-tool-call-id="child-agent"]');
+      if (drawn === null) throw new Error("the child's page draws no call of its own");
+      return drawn;
+    });
+    const helper = within(call).getByTestId("agent-task-card");
+    expect(helper).toHaveAttribute("data-subagent-id", "Grandchild");
+    expect(helper).toHaveAttribute("data-state", "completed");
+    await user.click(within(helper).getByRole("button", { name: "Show its transcript" }));
+    expect(await within(helper).findByText("The logs are clean.")).toBeTruthy();
+    expect(read.mock.calls.map(([, before]) => before)).toEqual([
+      "child:latest",
+      "grandchild:latest",
+    ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // The follow hook keeps the reader's place in the thread, so the page's own scroll there is
 // recorded as the page's (`placeInView`, `features/doc/readers-place.ts`), not as the reader's.
 test("selecting a subagent in the bar whose starting call a loaded turn holds brings its task card to the middle of the thread, as the page's own move", async () => {

@@ -41,6 +41,7 @@ import {
   ThreadPrimitive,
   useAuiState,
 } from "@assistant-ui/react";
+import type { AgentStreamSubagent } from "@legion/contracts";
 import type { AgentStreamHistoryPageRead } from "@legion/contracts/agent-stream";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef } from "react";
@@ -79,16 +80,20 @@ function NestedMessage(): ReactNode {
 const renderNested = () => <NestedMessage />;
 
 /** A subagent's own rows from `cursor`, the cursor its entry carries, with a control for the page
- *  before the oldest drawn. `label` names the box the rows scroll in while they run past it, when
- *  it becomes a Tab stop of its own (`useNamedScrollers`). */
+ *  before the oldest drawn. Each of its calls draws the subagents the session's list (`subagents`)
+ *  names for it, since a subagent's own subagents are listed there under its call that started
+ *  them. `label` names the box the rows scroll in while they run past it, when it becomes a Tab
+ *  stop of its own (`useNamedScrollers`). */
 export function SubagentTranscript({
   cursor,
   label,
   sessionId,
+  subagents,
 }: {
   cursor: string;
   label: string;
   sessionId: string;
+  subagents: readonly AgentStreamSubagent[] | undefined;
 }): ReactNode {
   const pages = useInfiniteQuery({
     getNextPageParam: (page: AgentStreamHistoryPageRead) => page.earlier,
@@ -101,10 +106,11 @@ export function SubagentTranscript({
   useNamedScrollers(box, { name: label, selfOnly: true });
   const messages = useMemo(() => {
     const frames = pages.data?.pages.flatMap((page) => page.frames) ?? [];
-    return toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames)).map((message) =>
-      fromThreadMessageLike(message, message.id, WRITTEN)
-    );
-  }, [pages.data]);
+    const state = applyFrames(EMPTY_CONVERSATION, frames);
+    return toThreadMessages(
+      subagents === undefined ? state : { ...state, subagents: { subagents } }
+    ).map((message) => fromThreadMessageLike(message, message.id, WRITTEN));
+  }, [pages.data, subagents]);
   let rows: ReactNode;
   if (pages.isPending) {
     rows = <p className={textMutedOnCanvas}>Loading its transcript…</p>;

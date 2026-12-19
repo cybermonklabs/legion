@@ -170,6 +170,7 @@ export function TaskCard({ subagent }: { subagent: TaskCardSubject }): ReactNode
                 cursor={subagent.transcript}
                 label={`Transcript of ${title}`}
                 sessionId={reads.sessionId}
+                subagents={reads.subagents}
               />
             </div>
           ) : null}
