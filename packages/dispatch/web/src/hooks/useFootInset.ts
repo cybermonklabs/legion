@@ -292,8 +292,7 @@ import { type RefObject, useLayoutEffect } from "react";
  *   leaves reads either. A box whose text React holds - a composer's `<textarea>` - replaces its
  *   own text node at each keystroke, as React writes the box's default value, and lays that text
  *   out nowhere; a pass for it would hit-test the page under every float at each key, in the
- *   frame before the key paints: on an issue's Conversation of 66,000 to 78,000 elements with
- *   `Jump to latest` up, 14 to 61ms a key at full speed and 49 to 310ms at a quarter of it.
+ *   frame before the key paints, which on a long Conversation costs more than the key itself.
  * - What listens with no float shown. The measures of the foot elements listen whatever the
  *   floats (`useFootInset`): each registered element keeps its own `ResizeObserver` and a window
  *   resize listener, and each page element that has a box and is neither fixed nor sticky to the
