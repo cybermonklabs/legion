@@ -94,7 +94,7 @@ unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
 # The nats-server the run builds when the caller names none: v2.15.4, the version
 # packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
-# listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
+# listener refuses a nats-server below v2.14.0 (packages/envoy/natsversion).
 nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
