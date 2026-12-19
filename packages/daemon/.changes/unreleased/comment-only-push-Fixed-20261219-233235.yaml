@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Workers and mergers push changes that only edit comments or prose without running local tests first.
+time: 2026-12-19T23:32:35Z
+custom:
+    Issue: comment-only-push
