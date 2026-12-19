@@ -37,8 +37,8 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 	// connection at that hook's ClientPublish point.
 	skipOnARefusedServer(t)
 	// A route parser can be parked only on a cluster started with trace on
-	// (testnats.WithholdRoutedSubscription).
-	cluster := testnats.StartClusterConfig(t, 3, "trace: true\n")
+	// (testnats.WithholdRoutedSubscription). Its stores are in memory, as forcedorder.Start's are.
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3, "trace: true\n")
 	r := startForcedRigOn(t, &forcedorder.Servers{
 		Topology: forcedorder.Topologies[1], Servers: cluster.Servers, Cluster: cluster, URL: cluster.URL(), Hooks: testnats.Hook(t),
 	})
