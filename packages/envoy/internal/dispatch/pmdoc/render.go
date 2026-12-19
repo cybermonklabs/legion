@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -124,7 +125,10 @@ type renderer struct {
 	blockOffsets  []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
-	layout                      *Layout
+	layout *Layout
+	// carrySources is the document's top-level blocks as the tree held them, where the render
+	// records each one's carry unit in its layout's census (renderer.blocks), and nil otherwise.
+	carrySources                []*Node
 	carryStart                  int
 	carryFlips                  []uint32
 	carryRecording, carryOpaque bool
@@ -257,6 +261,7 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
+	sources := doc.Children
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
@@ -266,14 +271,14 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, sources)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, except in a document holding a shape this parser reads only as the browser editor
 	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
 	// with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, sources)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -284,10 +289,14 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+// renderBlocks writes doc's blocks. Where it records a layout, it records each top-level block's
+// carry unit too (renderer.blocks), sources being doc's blocks as the tree held them.
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources []*Node) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
+		r.layout.census = &[]blockCarryUnit{}
+		r.carrySources = sources
 	}
 	r.blocks(doc.Children, "")
 	if r.err != nil {
@@ -387,9 +396,20 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		if r.carrySources != nil {
+			// The block's carry unit is read off this writing (Layout.recordCarryUnit).
+			r.beginCarryBlock()
+		}
 		r.block(n, prefix)
 		if r.layout != nil {
+			start := r.carryStart
 			r.layout.record(r, n, otherMarkers[i], spans)
+			if r.carrySources != nil {
+				// The unit reads the block's bytes and keeps none of them, so they are read in
+				// place rather than copied: the buffer does not change while it reads them.
+				own := r.b.Bytes()[start:]
+				r.layout.recordCarryUnit(i, n, r.carrySources[i], r, unsafe.String(unsafe.SliceData(own), len(own)))
+			}
 		}
 	}
 	if len(nodes) > 0 {

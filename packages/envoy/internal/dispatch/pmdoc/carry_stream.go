@@ -333,10 +333,6 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 	if !held {
 		return stream, &CarryWholeError{Cause: causeBlocksNotMeasured}
 	}
-	// A carry census holds the units of the typed blocks alone (WithCarryCensus): a plain block it
-	// holds none of is written from its own bytes, and where the carry's drops would write one
-	// otherwise the carry is answered whole (censusPlainChange).
-	census := l.measuredRecords() == nil
 	removed := make(map[string]struct{})
 	var labels []string
 	labelsChanged := false
@@ -400,9 +396,6 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		other := markers.next(flags & blockMarkerClass)
 		flip := other != (flags&blockOtherListMarker != 0)
 		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
-		if census && unit == nil && l.censusPlainChange(flip, labelsChanged, (index == 0) != (survivors == 1), text[l.start(index):l.ends[index]]) {
-			return CarryStream{}, &CarryWholeError{Cause: causeCensusPlainBlock}
-		}
 		if unit != nil && unit.leading != nil && (index == 0) != (survivors == 1) {
 			variant := unit.leading
 			if variant.err != nil {
@@ -482,14 +475,6 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		return stream, nil
 	}
 	stream.pieces = append(stream.pieces, carryPiece{text: "\n"})
-	if census && firstIndex >= 0 && censusUnit(units, firstIndex) == nil {
-		// A rule first takes its spelling from what follows it (the first-rule rewrite below),
-		// which the census holds no unit to say: a plain rule the drops left first is answered
-		// whole.
-		if own := text[l.start(firstIndex):l.ends[firstIndex]]; own == "---" || own == "***" || own == "___" {
-			return CarryStream{}, &CarryWholeError{Cause: causeCensusPlainBlock}
-		}
-	}
 	if firstIndex >= 0 {
 		for _, held := range units {
 			if int(held.block) != firstIndex {

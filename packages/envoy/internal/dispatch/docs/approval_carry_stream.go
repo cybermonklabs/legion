@@ -22,45 +22,6 @@ func holdsMarkedCheck(rendered renderedTree) bool {
 	return holdsCheckMark(rendered.tree)
 }
 
-// withCarryCensus is rendered with its layout replaced by a carry census of it
-// (pmdoc.Layout.WithCarryCensus) where that layout's records are not measured - an agent edit's,
-// which measured only the blocks it touched - so the carry reads the units of the blocks that hold
-// a typed block from the census and composes every other block from its own bytes. Each block the
-// census names is taken from rendered.tree, or read through read where the tree stands it in. A
-// census that cannot be taken leaves rendered as it is, whose carry then takes its whole path.
-func withCarryCensus(rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (renderedTree, error) {
-	indexes := rendered.layout.CarryCensusBlocks(rendered.offsets)
-	if len(indexes) == 0 && (rendered.layout == nil || rendered.layout.BlocksMeasured()) {
-		return rendered, nil
-	}
-	blocks := make(map[int]*pmdoc.Node, len(indexes))
-	unread := map[int]struct{}{}
-	for _, index := range indexes {
-		if index < len(rendered.tree.Children) && !rendered.tree.Children[index].Unfilled() {
-			blocks[index] = rendered.tree.Children[index]
-		} else {
-			unread[index] = struct{}{}
-		}
-	}
-	if len(unread) > 0 {
-		if read == nil {
-			return rendered, nil
-		}
-		held, err := read(unread)
-		if err != nil {
-			return rendered, err
-		}
-		for index := range unread {
-			blocks[index] = held[index]
-		}
-	}
-	census, err := rendered.layout.WithCarryCensus(rendered.markdown, rendered.offsets, func(index int) (*pmdoc.Node, error) { return blocks[index], nil })
-	if err == nil {
-		rendered.layout = census
-	}
-	return rendered, nil
-}
-
 func holdsRenderedDecision(rendered renderedTree) bool {
 	if rendered.layout != nil {
 		for _, offset := range rendered.offsets {
@@ -146,13 +107,6 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	if err != nil || !input.approvedOtherRenderer && !approved.rendersAsStored {
 		return "", false, err
 	}
-	// A caller that took no census of the new version's layout (carryNewestApproval takes one) has
-	// it taken here, from the version's tree or through its reader.
-	census, err := withCarryCensus(renderedTree{tree: input.version, markdown: input.markdown, offsets: input.offsets, layout: input.layout}, input.read)
-	if err != nil {
-		return "", false, err
-	}
-	input.layout = census.layout
 	compare := func(mask pmdoc.CarryMask) (pmdoc.CarryStream, pmdoc.CarryStream, error) {
 		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: approved.typed}
 		a, err := approved.layout.CarryStream(approved.text, approved.offsets, opts)

@@ -1,55 +1,41 @@
 package pmdoc
 
 import (
-	"errors"
 	"reflect"
 	"testing"
 )
 
-// A carry census of an unmeasured layout (WithCarryCensus) answers every carry read as the
-// measured layout of the same rendering does, over every shape of the corpus: the ask nodes, the
-// typed facts, the marked checks, and the carry stream under each mask - or, for the stream, the
-// whole carry where the carry's drops would change a plain block the census holds no unit of
-// (causeCensusPlainBlock). It reads no block that holds no typed block.
+// The carry census a render records (renderer.blocks) holds the carry units MeasureBlocks
+// measures of the same rendering, block by block, over every shape of the corpus, and every carry
+// read answers from it what it answers from the measured layout: the ask nodes, the typed facts,
+// the marked checks, and the carry stream under each mask. A splice keeps it: the census of the
+// layout a splice answers is the census a render of the new document records, over every
+// single-block change the splice takes.
 func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 	t.Parallel()
-	shapes, typed, streams, whole, spliced := 0, 0, 0, 0, 0
+	shapes, units, streams, spliced := 0, 0, 0, 0
 	mint := countingMint("census")
 	for _, shape := range editCostCorpus(t) {
 		measured := renderingOf(t, shape.tree)
-		markdown, offsets, plain, err := RenderWithLayout(shape.tree)
+		markdown, offsets, census, err := RenderWithLayout(shape.tree)
 		if err != nil {
 			t.Fatalf("%s: render: %v", shape.name, err)
 		}
-		if plain.carryWholeCause != "" || !plain.measuredBlocks || plain.census == nil {
+		if census.census == nil {
+			// A layout whose records the render measured itself (an empty document) holds them.
 			continue
 		}
-		// The census a reader takes of the same rendering reads only the blocks holding a typed
-		// block, and holds what the render recorded.
-		bare := *plain
-		bare.census = nil
-		var read []int
-		census, err := bare.WithCarryCensus(measured.markdown, measured.offsets, func(index int) (*Node, error) {
-			read = append(read, index)
-			return shape.tree.Children[index], nil
-		})
-		if err != nil {
-			t.Fatalf("%s: census: %v", shape.name, err)
-		}
 		shapes++
-		for _, index := range read {
-			if !holdsTypedBlock(shape.tree.Children[index]) {
-				t.Errorf("%s: the census read block %d, which holds no typed block", shape.name, index)
-			}
+		records := measured.layout.measuredRecords()
+		if records == nil {
+			t.Fatalf("%s: the measured layout holds no records", shape.name)
 		}
-		typed += len(read)
-		if !reflect.DeepEqual(*census.census, *plain.census) {
-			t.Errorf("%s: the render's census differs from the census a reader takes", shape.name)
+		units += len(*census.census)
+		if !reflect.DeepEqual(*census.census, records.carryUnits) && (len(*census.census) > 0 || len(records.carryUnits) > 0) {
+			t.Errorf("%s: the render's census differs from the units MeasureBlocks measures", shape.name)
 		}
-		// A splice keeps the census: the kept blocks' units and the rendered blocks' own, which
-		// are the census a render of the new document records.
 		for _, change := range editCostChanges(t, shape.tree, mint) {
-			_, _, next, ok, _, _ := plain.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+			_, _, next, ok, _, _ := census.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
 			if !ok {
 				continue
 			}
@@ -58,7 +44,7 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 				continue
 			}
 			spliced++
-			if next.census == nil || !reflect.DeepEqual(*next.census, *fresh.census) {
+			if next.census == nil || !reflect.DeepEqual(*next.census, *fresh.census) && (len(*next.census) > 0 || len(*fresh.census) > 0) {
 				t.Errorf("%s: %s: the splice's census differs from a render's of the new document", shape.name, change.name)
 			}
 		}
@@ -81,11 +67,6 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 			opts := CarryOptions{Mask: mask, ApproverAnswered: answeredAll(wantNodes), Answered: answeredAll(wantNodes)}
 			got, gotErr := census.CarryStream(measured.markdown, measured.offsets, opts)
 			want, wantErr := measured.layout.CarryStream(measured.markdown, measured.offsets, opts)
-			var censusWhole *CarryWholeError
-			if errors.As(gotErr, &censusWhole) && censusWhole.Cause == causeCensusPlainBlock {
-				whole++
-				continue
-			}
 			if (gotErr == nil) != (wantErr == nil) {
 				t.Errorf("%s, mask %d: the census's stream answers %v; the measured layout's %v", shape.name, mask, gotErr, wantErr)
 				continue
@@ -96,9 +77,9 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 			streams++
 		}
 	}
-	t.Logf("shapes %d, typed blocks read %d, streams compared %d, whole carries %d, splices keeping the census %d", shapes, typed, streams, whole, spliced)
-	if shapes == 0 || typed == 0 || streams == 0 || spliced == 0 {
-		t.Fatalf("the corpus gave %d shapes, %d typed blocks, %d streams and %d splices: the test compares nothing", shapes, typed, streams, spliced)
+	t.Logf("shapes %d, units recorded %d, streams compared %d, splices keeping the census %d", shapes, units, streams, spliced)
+	if shapes == 0 || units == 0 || streams == 0 || spliced == 0 {
+		t.Fatalf("the corpus gave %d shapes, %d units, %d streams and %d splices: the test compares nothing", shapes, units, streams, spliced)
 	}
 }
 

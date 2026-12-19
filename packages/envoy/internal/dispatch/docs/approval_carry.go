@@ -324,12 +324,6 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
 // service's, which its lines go to (logTo).
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
-	// The carry reads the units of the blocks holding a typed block; an agent edit's layout holds
-	// none it did not touch, so a census reads them, and only them (withCarryCensus).
-	rendered, err := withCarryCensus(rendered, read)
-	if err != nil {
-		return err
-	}
 	tree := rendered.tree
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, rendered, read)
 	if err != nil || !agrees {

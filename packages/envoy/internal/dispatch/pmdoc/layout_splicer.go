@@ -31,9 +31,9 @@ type splicer struct {
 	// where the splice cannot keep it exact.
 	partial *partialRecords
 	// census is the new layout's carry census where the old layout's records are not measured and
-	// it holds one (renderWithLayout), and oldCensus the old layout's: a kept block keeps its unit
-	// (carry), a rendered block holding a typed block takes one read off the writing the splice
-	// makes (measure). censused says the splice keeps one.
+	// it holds one (renderer.blocks), and oldCensus the old layout's: a kept block keeps its unit
+	// (carry), and each rendered block takes the one read off the writing the splice makes
+	// (measure). censused says the splice keeps one.
 	census, oldCensus []blockCarryUnit
 	censused          bool
 	markers           listMarkers
@@ -407,7 +407,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	spans := r.spanBudget
 	start := r.b.Len()
 	r.breakLineHTML = htmlOnBreakLines(node, written)
-	if s.records != nil || s.censused && holdsTypedBlock(written) {
+	if s.records != nil || s.censused {
 		// The block's carry unit is read off this writing (splicer.measure).
 		r.beginCarryBlock()
 	}
@@ -474,7 +474,7 @@ func (s *splicer) measure(written, source *Node, start int) string {
 			s.partial.totals.add(block, s.next.flags[index]&blockEmptyParagraph == 0, 1)
 			s.partial.blocks[index] = block
 		}
-		if s.censused && holdsTypedBlock(written) {
+		if s.censused {
 			if unit := carryUnitOf(index, written, source, s.r, own); unit != nil {
 				s.census = append(s.census, blockCarryUnit{block: int32(index), unit: unit})
 			}
