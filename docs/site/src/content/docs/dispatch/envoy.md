@@ -37,8 +37,7 @@ GitHub sends webhooks to the listener's public route `/webhook/github`, for exam
   App's key, asks GitHub to redeliver deliveries that failed. `scripts/github-apps/envoy.json` is
   that App's manifest, with its events and read permissions.
   [Running Legion](/legion/legion/running-legion/#the-github-apps) describes registration.
-  The merge window needs a separate permission grant before it can post a `merge-window` check
-  run (`packages/envoy/cmd/dispatch/README.md`, "The `merge-window` check run").
+  The merge window needs a separate permission grant before it can post a [`merge-window` check run](/legion/dispatch/server/merge-window/#the-merge-window-check-run).
   A Dispatch that sets `DISPATCH_CLOSE_PULL_REQUESTS=on` closes stale pull requests, and for that
   the installation also needs `pull_requests: write`, which Dispatch uses through a token of one
   repository alone.
