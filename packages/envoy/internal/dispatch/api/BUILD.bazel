@@ -958,8 +958,9 @@ ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The tests that count their statements in the counted test binary (countedWalkBinary,
 # spec_form_terms_counted_test.go), which the declared go builds in the tree of the files its part
-# declares (source_tree): they run in api_norace_counted_test, in the sandbox. This list is the one
-# place that names them.
+# declares (source_tree): they run in api_norace_counted_test, in the sandbox. test_groups.bzl
+# names them too, in the race legs' groups, whose race build checks their answers and counts no
+# work (raceEnabled).
 NORACE_COUNTED = [
     "TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
