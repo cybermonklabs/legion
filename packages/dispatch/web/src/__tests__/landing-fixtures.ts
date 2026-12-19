@@ -336,6 +336,12 @@ export function readsBehindTheLanding() {
     listIssueAskThreads: spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     listIssueMessages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
     listIssues: spyOn(api, "listIssues").mockResolvedValue([]),
+    listMyAnswers: spyOn(api, "listMyAnswers").mockResolvedValue({
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 9,
+    }),
     listMyReplies: spyOn(api, "listMyReplies").mockResolvedValue({ ...threads, total: 9 }),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue({
       ...prioritySummary,

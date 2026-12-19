@@ -130,7 +130,8 @@ export function preloadableLazy(load: () => Promise<RouteComponent>): Preloadabl
 }
 
 /** Every lazy route but the held three, each preloadable (`preloadRouteAt`): a held route loads
- *  through `HELD_ROUTE_COMPONENTS`, which the entry's `preloadRouteChunk` starts. */
+ *  through `HELD_ROUTE_COMPONENTS`, whose `load` both the entry's `preloadRouteChunk` and
+ *  `preloadRouteAt` start. */
 const LAZY_ROUTES = Object.fromEntries(
   (Object.keys(ROUTE_LOADERS) as LazyRouteId[])
     .filter((id) => !(id in HELD_ROUTE_COMPONENTS))
@@ -145,18 +146,26 @@ function isLazyRoute(id: string): id is PreloadedRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
 }
 
+function isHeldRoute(id: string): id is HeldRouteId {
+  return Object.hasOwn(HELD_ROUTE_COMPONENTS, id);
+}
+
 /** Each path of each entry of ROUTES with its entry's id, for the router's own matcher. */
 const ROUTE_PATHS = ROUTES.flatMap((entry) => entry.paths.map((path) => ({ id: entry.id, path })));
 
 /**
  * Starts the load of the page the router draws at `pathname` when that page is a lazy entry's,
- * and answers it; undefined for an eager entry's page. Called before the app's first render, the
- * load runs beside the sign-in read, so a page whose code the browser holds has loaded when the
- * shell first draws it and draws in that render (`preloadableLazy`).
+ * held or not, and answers it; undefined for an eager entry's page. Called before the app's first
+ * render, the load runs beside the sign-in read, so a page whose code the browser holds has loaded
+ * when the shell first draws it and draws in that render (`preloadableLazy`, `heldLazy`). For a
+ * held route it starts the same `load` the entry's `preloadRouteChunk` starts, which costs no
+ * second download.
  */
 export function preloadRouteAt(pathname: string): Promise<RouteComponent> | undefined {
   const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
-  return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
+  if (id === undefined) return undefined;
+  if (isHeldRoute(id)) return HELD_ROUTE_COMPONENTS[id].load().then((module) => module.default);
+  return isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
 }
 
 /**

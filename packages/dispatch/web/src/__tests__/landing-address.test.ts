@@ -11,8 +11,14 @@ import { CancelledError, InfiniteQueryObserver } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { dispatchOrigins } from "../api/origins";
-import { dismissedThreadsQuery, landingReadOf, readLanding, whoAmIQuery } from "../api/queries";
-import type { LandingResponse, MyRepliesResponse } from "../api/types";
+import {
+  dismissedThreadsQuery,
+  landingReadOf,
+  myAnswersQuery,
+  readLanding,
+  whoAmIQuery,
+} from "../api/queries";
+import type { LandingResponse, MyAnswersResponse, MyRepliesResponse } from "../api/types";
 import { referenceRouteFromHref } from "../features/refs/routes";
 import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { replyRow } from "../features/threads/replies-fixture";
@@ -43,7 +49,9 @@ test("an inbox landing under show=done seeds dismissedThreadsQuery as its first 
     total: 1,
   };
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { inbox: [], dismissed, opened: null, opened_reads: null, threads } })
+    landing({
+      inbox: { inbox: [], answers: null, dismissed, opened: null, opened_reads: null, threads },
+    })
   );
   const reads = readsBehindTheLanding();
   reads.listMyReplies.mockResolvedValue(secondPage);
@@ -77,6 +85,64 @@ test("an inbox landing under show=done seeds dismissedThreadsQuery as its first 
     getLanding.mockRestore();
     reads.restore();
     client.clear();
+  }
+});
+
+// Done reads two sets (`useInboxThreadRows`): the dismissed threads above and the reader's answers.
+// A Done landing carries the answers' first page as `myAnswersQuery` reads it, so Done's list
+// draws from the landing with neither read sent; an Inbox landing carries none, and its key stays
+// unseeded for Done to read when the reader opens it.
+test("an inbox landing under show=done seeds myAnswersQuery as its first page", async () => {
+  const answers: MyAnswersResponse = { limit: 50, offset: 0, rows: [], total: 0 };
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      inbox: { inbox: [], answers, dismissed: null, opened: null, opened_reads: null, threads },
+    })
+  );
+  const reads = readsBehindTheLanding();
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/", "?show=done"),
+    });
+
+    expect(await client.fetchInfiniteQuery(myAnswersQuery())).toEqual({
+      pageParams: [0],
+      pages: [answers],
+    });
+    expect(reads.whatWentOut()).toEqual([]);
+  } finally {
+    getLanding.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+
+  const inboxLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      inbox: {
+        inbox: [],
+        answers: null,
+        dismissed: null,
+        opened: null,
+        opened_reads: null,
+        threads,
+      },
+    })
+  );
+  const inboxReads = readsBehindTheLanding();
+  const inboxClient = dashboardClient();
+  try {
+    await inboxClient.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/"),
+    });
+    expect(inboxClient.getQueryData(myAnswersQuery().queryKey)).toBeUndefined();
+    expect(inboxReads.whatWentOut()).toEqual([]);
+  } finally {
+    inboxLanding.mockRestore();
+    inboxReads.restore();
+    inboxClient.clear();
   }
 });
 

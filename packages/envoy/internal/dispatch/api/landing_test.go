@@ -993,6 +993,51 @@ func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	}
 }
 
+// Under show=done, the Inbox's landing carries the first page of the caller's answers
+// (page.inbox.answers) as GET /api/v1/me/answers?limit=50&offset=0 answers it, Done's own first
+// read of them (myAnswersQuery), with and without display trees, so a cold Done draws its answered
+// asks from the landing. Without show=done, or under a narrowing that lists asks alone, answers
+// is null, as dismissed is.
+func TestLandingDoneCarriesTheAnswersRoutesFirstPage(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Done's answers on the landing", "A spec")
+	ask := createChangeableAsk(t, handler, issue.Key)
+	answerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+
+	const answersRoute = "/api/v1/me/answers?limit=50&offset=0"
+	for _, target := range []string{"/api/v1/landing?page=inbox&show=done", "/api/v1/landing?page=inbox&show=done&column=1"} {
+		for _, withTrees := range []bool{false, true} {
+			label := fmt.Sprintf("%s, trees %t", target, withTrees)
+			inbox := landingFrom(t, target, treesRequest(t, handler, target, withTrees)).partOf(t, "inbox")
+			route := treesRequest(t, handler, answersRoute, withTrees).Body.Bytes()
+			assertSameJSONExcept(t, "page.inbox.answers ("+label+")", inbox["answers"], route)
+			var decoded struct {
+				Rows []struct {
+					AskID string `json:"ask_id"`
+					Kind  string `json:"kind"`
+				} `json:"rows"`
+			}
+			if err := json.Unmarshal(inbox["answers"], &decoded); err != nil {
+				t.Fatalf("decode page.inbox.answers (%s): %v", label, err)
+			}
+			if len(decoded.Rows) != 1 || decoded.Rows[0].AskID != ask.ID || decoded.Rows[0].Kind != "answer" {
+				t.Fatalf("page.inbox.answers rows (%s) = %+v, want alice's answer to %s", label, decoded.Rows, ask.ID)
+			}
+		}
+	}
+
+	for _, target := range []string{
+		"/api/v1/landing?page=inbox",
+		"/api/v1/landing?page=inbox&column=1",
+		"/api/v1/landing?page=inbox&show=done&section=needs-you&column=1",
+	} {
+		if answers := readLanding(t, handler, target).partOf(t, "inbox")["answers"]; string(answers) != "null" {
+			t.Errorf("GET %s: page.inbox.answers = %s, want null", target, answers)
+		}
+	}
+}
+
 // Only the Inbox landing reads credentials. It and the direct route relay the same pending
 // and expired values, including every field and timestamp.
 func TestLandingCredentialRequestsEqualTheirDirectRouteOnlyOnInbox(t *testing.T) {

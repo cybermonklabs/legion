@@ -929,7 +929,7 @@
       "id": "T13",
       "reads": "the web app's landing read (getLanding, GET /api/v1/landing) and its seeds: readLanding seeds each part of the answer under the key of the route it stands in for, as the JSON came, with no contract parser, so it drops no member of an approval. seedIssuePage seeds the issue (IssueDetails) and its unread threads (MyRepliesResponse), and seedIssueDocument the primary and tab documents; seedInboxPage seeds the Inbox's rows (InboxRow), its threads and dismissed threads (MyRepliesResponse), and seedInboxOpenedReads the opened row's issue and document; seedDocumentPage seeds the project document under its address. seedDocument seeds each document whole under its id, so a page drawn from the landing reads the approval, its reason tree and carries_version that the document's own route answers",
       "anchors": [
-        ["dispatch/web/src/api/client.ts", "getLanding(read: Query<\"/api/v1/landing\", \"get\">"],
+        ["dispatch/web/src/api/client.ts", "async getLanding("],
         ["dispatch/web/src/api/queries.ts", "export async function readLanding("],
         ["dispatch/web/src/api/queries.ts", "function seedIssuePage("],
         ["dispatch/web/src/api/queries.ts", "function seedIssueDocument("],

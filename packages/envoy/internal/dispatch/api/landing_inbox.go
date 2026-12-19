@@ -11,10 +11,11 @@ import (
 )
 
 // landingInboxThreads is the Inbox page's threads on their way (startLandingInboxThreads): every
-// thread of its two kinds, and under show=done the first page of the dismissed ones, nil where
-// the page reads none.
+// thread of its two kinds, and under show=done the first page of the dismissed ones and the first
+// page of the caller's answers, nil where the page reads none.
 type landingInboxThreads struct {
 	threads, dismissed *landingDatabasePart[*displaymodel.MyRepliesResponse]
+	answers            *landingDatabasePart[*displaymodel.MyAnswersResponse]
 }
 
 type landingCommentRead struct {
@@ -76,7 +77,8 @@ func (s *server) readLandingComments(ctx context.Context, owner owner, trees boo
 // of its two kinds, unpaged, as the page itself asks for them, each row carrying its subject's
 // tree where the request asked for trees, as the route's rows do; and under show=done (unless
 // narrowed to asks alone), the first page of the caller's dismissed threads, read with the same
-// kinds, page size and trees as the page's own first dismissed read.
+// kinds, page size and trees as the page's own first dismissed read, and the first page of the
+// caller's answers and ask replies, read as GET /api/v1/me/answers reads Done's first page.
 func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller model.Actor, narrowing inboxNarrowing, trees bool) landingInboxThreads {
 	started := landingInboxThreads{
 		threads: startLandingDatabasePart(parts, "inbox.threads", func(ctx context.Context) (*displaymodel.MyRepliesResponse, error) {
@@ -92,6 +94,9 @@ func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller mo
 				reply: true, agent: true, state: myRepliesStateDismissed, limit: &limit, trees: trees,
 			}))
 		})
+		started.answers = startLandingDatabasePart(parts, "inbox.answers", func(ctx context.Context) (*displaymodel.MyAnswersResponse, error) {
+			return landingAddressed(s.readMyAnswers(ctx, caller, myAnswersDefaultLimit, 0, historyFilters{}, trees))
+		})
 	}
 	return started
 }
@@ -102,7 +107,12 @@ func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller mo
 // with what the reading column reads of that
 // row, in the form and with the trees the request asked for (kept and trees, getLanding).
 func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Actor, inbox *landingDatabasePart[[]inboxAsk], started landingInboxThreads, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
-	page := &landingInboxPage{Inbox: inbox.wait(), Threads: started.threads.wait(), Dismissed: started.dismissed.wait()}
+	page := &landingInboxPage{
+		Inbox:     inbox.wait(),
+		Threads:   started.threads.wait(),
+		Dismissed: started.dismissed.wait(),
+		Answers:   started.answers.wait(),
+	}
 	if narrowing.column {
 		if opened := s.landingInboxOpened(caller.ID, page.Inbox, page.Threads, page.Dismissed, narrowing); opened.id != "" {
 			page.Opened = &opened.id

@@ -299,7 +299,16 @@ test("a board landing seeds the project's open issues, its sources and the reade
 
 test("an inbox landing seeds the threads the Inbox lists", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { inbox: [], dismissed: null, opened: null, opened_reads: null, threads } })
+    landing({
+      inbox: {
+        inbox: [],
+        answers: null,
+        dismissed: null,
+        opened: null,
+        opened_reads: null,
+        threads,
+      },
+    })
   );
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
@@ -387,7 +396,14 @@ test("only an Inbox landing seeds the credential factory and suppresses its init
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
     landing({
       credential_requests: credentialPart,
-      inbox: { inbox: [], dismissed: null, opened: null, opened_reads: null, threads },
+      inbox: {
+        inbox: [],
+        answers: null,
+        dismissed: null,
+        opened: null,
+        opened_reads: null,
+        threads,
+      },
     })
   );
   const direct = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -477,7 +493,9 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
   const clients: QueryClient[] = [];
   const landed = async (opened: string, part: LandingInboxOpenedReads): Promise<QueryClient> => {
     const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-      landing({ inbox: { inbox: [], dismissed: null, opened, opened_reads: part, threads } })
+      landing({
+        inbox: { inbox: [], answers: null, dismissed: null, opened, opened_reads: part, threads },
+      })
     );
     const client = dashboardClient();
     clients.push(client);
@@ -607,7 +625,14 @@ test("an inbox landing's later comment list answers the column's first read of i
     ...viewerAndShell,
     page: {
       ...otherPages,
-      inbox: { dismissed: null, inbox: [], opened: "reply:comment-root", threads, opened_reads },
+      inbox: {
+        answers: null,
+        dismissed: null,
+        inbox: [],
+        opened: "reply:comment-root",
+        threads,
+        opened_reads,
+      },
     },
   });
   const body = `${written.slice(0, -4)}\n,"comments":${JSON.stringify([comment])}}}}}\n`;

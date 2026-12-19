@@ -41,9 +41,10 @@ installChunkFailureRecovery();
 // download then overlaps that read's round trip, and the page's own reads follow the landing's
 // answer instead of waiting on a chunk as well (`app.tsx`, `preloadRouteChunk`). It is started
 // after the recovery above, so a chunk that fails to come down is reported as any other is. It
-// starts the three held routes' chunks (`HELD_ROUTE_COMPONENTS`); every other page at this
-// address loads here too, beside the sign-in read, so a page whose code the browser holds draws
-// in the shell's first render (`preloadRouteAt`, `route-table.tsx`).
+// starts the three held routes' chunks (`HELD_ROUTE_COMPONENTS`) and the chunks that page draws
+// with; the page at this address, held or not, also loads through `preloadRouteAt`
+// (`route-table.tsx`), beside the sign-in read, so a page whose code the browser holds draws in the
+// shell's first render.
 preloadRouteChunk(window.location.pathname);
 void preloadRouteAt(window.location.pathname);
 

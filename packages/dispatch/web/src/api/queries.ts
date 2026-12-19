@@ -1948,6 +1948,12 @@ function seedInboxPage(
       pages: [dismissed],
     });
   }
+  // Done's answers, its first page as `myAnswersQuery` reads it (`limit=50&offset=0`), so a cold
+  // Done draws its answered asks from the landing.
+  const answers = page.answers ?? null;
+  if (answers !== null) {
+    client.setQueryData(myAnswersQuery().queryKey, { pageParams: [0], pages: [answers] });
+  }
   const opened = page.opened_reads ?? null;
   if (opened !== null) seedInboxOpenedReads(client, opened, laterComments);
   seedCited(client, page.cited ?? null);

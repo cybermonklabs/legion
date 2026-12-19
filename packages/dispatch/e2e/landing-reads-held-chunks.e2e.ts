@@ -33,8 +33,13 @@
  * What it holds. For each landing: each read of the free load's first two waves that the held
  * load did not send, a read that waits on a chunk; and each read the held load sent that the free
  * load never sent, which is waste. It fails where either list is not empty for any landing, and
- * first where it drove other landings than `PAGES` names. What a READ and a WAVE are is what
- * `e2e/landing-reads.e2e.ts` says they are (`e2e/landing-waves.ts`).
+ * first where it drove other landings than `PAGES` names. A read that waits on a chunk fails only
+ * a landing the page-wave bound covers: the landing row marks the one it does not
+ * (`wavesUnbounded`, Settings, whose page reads go out once its chunk has loaded, beside the
+ * landing read since the entry preloads the page at its address, `preloadRouteAt`); the report
+ * still lists that landing's waits, and the shell's reads, which every landing makes, are held
+ * by every other one. What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they
+ * are (`e2e/landing-waves.ts`).
  *
  * @stack real it loads each cold landing free and with its lazy chunks held against the real
  * server, whose answers decide when each read can start, which a recording cannot answer for
@@ -604,9 +609,10 @@ function reportOf({ free, held, landing, waits, waste }: Comparison): string {
     .join("\n");
 }
 
-/** What fails one landing: either list not empty, a held load that never went quiet, a hold that
- *  reached no route chunk of a page that has one, which would leave the check holding nothing that
- *  page draws with, and a load that closed its context with a write its route had not refused. */
+/** What fails one landing: either list not empty (the waits only where the page-wave bound covers
+ *  the landing, `wavesUnbounded`), a held load that never went quiet, a hold that reached no route
+ *  chunk of a page that has one, which would leave the check holding nothing that page draws with,
+ *  and a load that closed its context with a write its route had not refused. */
 function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entry): string[] {
   const faults: string[] = [];
   if (JSON.stringify(free.scope.initial) !== JSON.stringify(held.scope.initial)) {
@@ -637,7 +643,7 @@ function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entr
       );
     }
   }
-  if (waits.length > 0) {
+  if (waits.length > 0 && !landing.wavesUnbounded) {
     faults.push(
       `the ${landing.name} sent ${waits.length} read(s) of its free load's first two waves ` +
         "that its held load did not send before a chunk came, reads that wait on a chunk, which " +

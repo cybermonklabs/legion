@@ -161,7 +161,17 @@ test("a document and an inbox landing seed the summaries of what their texts cit
     ],
     [
       "/",
-      { inbox: { inbox: [], cited, dismissed: null, opened: null, opened_reads: null, threads } },
+      {
+        inbox: {
+          inbox: [],
+          answers: null,
+          cited,
+          dismissed: null,
+          opened: null,
+          opened_reads: null,
+          threads,
+        },
+      },
     ],
   ];
   try {

@@ -1,5 +1,15 @@
 {
   "properties": {
+    "answers": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MyAnswersResponse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "cited": {
       "$ref": "#/components/schemas/LandingCited"
     },
@@ -54,6 +64,7 @@
     "inbox",
     "threads",
     "dismissed",
+    "answers",
     "opened",
     "opened_reads"
   ],

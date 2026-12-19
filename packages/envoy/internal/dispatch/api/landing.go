@@ -276,6 +276,10 @@ type landingInboxPage struct {
 	// when the Inbox's address asks for Done, show=done (unless narrowed to asks alone by agent or
 	// section=needs-you), and null otherwise or when that read failed.
 	Dismissed *displaymodel.MyRepliesResponse `json:"dismissed"`
+	// Answers is the first page of GET /api/v1/me/answers?limit=50&offset=0, Done's other read
+	// (myAnswersQuery in web/src/api/queries.ts), on the same condition as Dismissed, so a cold
+	// Done draws its answered asks from the landing; null otherwise or when that read failed.
+	Answers *displaymodel.MyAnswersResponse `json:"answers"`
 	// Opened is the id of the row the Inbox opens in its reading column at the address the query
 	// names, for this reader (inboxOpenRow), when the query asks for column=1: an ask's id, or
 	// reply:<thread id> or agent:<thread id>. It is null where column=1 is absent, where the

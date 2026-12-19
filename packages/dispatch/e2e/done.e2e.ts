@@ -57,6 +57,7 @@ import {
 import { replyRowId } from "./inbox-threads";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
+import { LANDING_PATH } from "./landing";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -760,6 +761,79 @@ test("done items at 768x1024", async ({ browser }) => {
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 test("done items at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneItems(browser, PHONE);
+});
+
+/** What one cold load of Done read: each GET under `/api/`, by path and query, from navigation
+ *  until every loaded row of the list has drawn, and the rows it drew, by id. */
+interface ColdDone {
+  readonly reads: readonly string[];
+  readonly ids: readonly string[];
+}
+
+/** A cold load of Done at 768 px, which has no reading column, as alice: with its landing as the
+ *  server answers it, or with that landing's answers taken out (`withoutAnswers`), which is the
+ *  landing of before the landing carried them. */
+async function coldDone(browser: Browser, withoutAnswers: boolean): Promise<ColdDone> {
+  const { context, page } = await aliceAt(browser, TABLET);
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname.startsWith("/api/")) {
+      reads.push(`${url.pathname}${url.search}`);
+    }
+  });
+  if (withoutAnswers) {
+    await page.route(
+      (url) => url.pathname === LANDING_PATH,
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as { page: { inbox: { answers: unknown } } };
+        body.page.inbox.answers = null;
+        await route.fulfill({ json: body, response });
+      }
+    );
+  }
+  try {
+    await page.goto("/?show=done");
+    const ids = await loadedDoneIds(page);
+    return { ids, reads: [...reads] };
+  } finally {
+    await context.close();
+  }
+}
+
+// A cold Done draws its answered asks and its dismissed threads from its landing alone: the
+// landing at `?show=done` carries both of Done's first pages (`page.inbox.answers` and
+// `page.inbox.dismissed`), so the page sends neither `GET /api/v1/me/answers` nor the dismissed
+// read of `GET /api/v1/me/replies`. The control loads the same Done with the landing's answers
+// taken out: the page then reads them itself, so the row sees the read whose absence it asserts.
+// SLOW(>=2s): the c-done-items seed, then two cold loads of Done, each in a context of its own.
+test("a cold Done draws its answered asks from its landing alone", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const seed = await seedDoneItems();
+  const answersRead = (read: string) => read.startsWith("/api/v1/me/answers");
+  const dismissedRead = (read: string) =>
+    read.startsWith("/api/v1/me/replies?") &&
+    new URLSearchParams(read.slice(read.indexOf("?"))).get("state") === "dismissed";
+
+  const cold = await coldDone(browser, false);
+  expect(cold.ids, "Done drew the answer alice gave in the browser").toContain(seed.browser);
+  expect(cold.ids, "Done drew the thread alice dismissed").toContain(seed.thread);
+  expect(
+    cold.reads.filter((read) => read.startsWith(`${LANDING_PATH}?`)),
+    "the one landing read is Done's"
+  ).toEqual([expect.stringMatching(/[?&]page=inbox(&|$)/u)]);
+  expect(
+    cold.reads.filter((read) => answersRead(read) || dismissedRead(read)),
+    `Done's own reads besides its landing, of ${cold.reads.join(", ")}`
+  ).toEqual([]);
+
+  const control = await coldDone(browser, true);
+  expect(control.ids, "the control drew the same answer").toContain(seed.browser);
+  expect(
+    control.reads.filter(answersRead),
+    `the control's answers reads, of ${control.reads.join(", ")}`
+  ).toEqual([expect.stringMatching(/^\/api\/v1\/me\/answers\?/u)]);
 });
 
 /** Picks the Assignee filter's people as a reader does: ticks `pick`, unticks `untick`, and

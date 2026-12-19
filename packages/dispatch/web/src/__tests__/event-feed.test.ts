@@ -2701,7 +2701,14 @@ test("an event over a landed Inbox body, with no read of it in flight, marks the
   const inboxKey = inboxQuery().queryKey;
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
     landing({
-      inbox: { inbox: rows, dismissed: null, opened: null, opened_reads: null, threads: null },
+      inbox: {
+        inbox: rows,
+        answers: null,
+        dismissed: null,
+        opened: null,
+        opened_reads: null,
+        threads: null,
+      },
     })
   );
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
