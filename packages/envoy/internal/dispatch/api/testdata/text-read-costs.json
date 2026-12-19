@@ -1721,30 +1721,30 @@
   },
   "GET /api/v1/reference-targets": {
     "cold": {
-      "statements": 4,
-      "round_trips": 8
+      "statements": 5,
+      "round_trips": 10
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/reference-targets trees": {
     "cold": {
-      "statements": 4,
-      "round_trips": 8
+      "statements": 5,
+      "round_trips": 10
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/references [a comment on a project document]": {
@@ -3013,30 +3013,30 @@
   },
   "GET /api/v2/reference-targets": {
     "cold": {
-      "statements": 4,
-      "round_trips": 8
+      "statements": 5,
+      "round_trips": 10
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v2/reference-targets trees": {
     "cold": {
-      "statements": 4,
-      "round_trips": 8
+      "statements": 5,
+      "round_trips": 10
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v2/references [a comment on the reserved document]": {
