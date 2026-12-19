@@ -357,7 +357,7 @@ func goClientTimeout() time.Duration {
 // the request's context ends (heldReads).
 func stalledRelease(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newStallProbe()
 	ts.machine.Secrets = heldReads{Reader: ts.machine.Secrets, entered: probe.entered}
@@ -396,7 +396,7 @@ func (h heldDescribes) Describe(ctx context.Context, id string, opts secretstore
 func stalledReread(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	probe := newStallProbe()
-	ts := newTestServerOf(t, "", clk, func(d *api.Deps) {
+	ts := newTestServerOf(t, "", clk, nil, func(d *api.Deps) {
 		cur, err := policy.NewCurrent(t.Context(), policytest.Loader(heldDescribes{stallingDescriber{Store: memory.New()}, probe.entered}), time.Hour)
 		if err != nil {
 			t.Fatal(err)
@@ -487,7 +487,7 @@ func (p *lockProbe) reset(t *testing.T) {
 // credential_requests table locked for the row's whole run.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "credential_requests")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
@@ -512,7 +512,7 @@ func stalledPendingList(t *testing.T) stalledCall {
 // client relays it, with the grants table locked for the row's whole run.
 func stalledGrantRevoke(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
@@ -548,7 +548,7 @@ var formHeader = http.Header{"Content-Type": {"application/x-www-form-urlencoded
 // the device login, so the one signed request object serves both.
 func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	form := signedDeviceForm(t, ts).Encode()
 	probe := newLockProbe(t, ts, "oauth_device_codes")
 	tr := newStartedTransport(nil)
@@ -570,7 +570,7 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 // from, locked for the row's whole run.
 func stalledTokenRequest(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	key := newSigningKey(t)
 	status, body := ts.deviceLogin(t, key, testApprover, "example-host-devbox", "")
 	code, _ := body["device_code"].(string)
@@ -602,7 +602,7 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 	// Hold POST /v1/oauth/revoke's real bound against being mistyped short (e.g. 8 instead of
 	// 8*time.Second): on a real-clock server with nothing locked, the same revocation must answer
 	// 200.
-	realTS := newTestServerWith(t, func(*api.Deps) {})
+	realTS := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	realHeader := formHeader.Clone()
 	realHeader.Set("Authorization", "Bearer "+realTS.uiToken)
 	realClient := &http.Client{Timeout: oauthCallerTimeout()}
@@ -612,7 +612,7 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 	}
 
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "oauth_access_tokens")
 	header := formHeader.Clone()
 	header.Set("Authorization", "Bearer "+ts.uiToken)
@@ -651,7 +651,7 @@ func (r *deadlineRecordingReader) Read(ctx context.Context, source string, opts 
 
 func TestABoundedRouteArmsItsBoundOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	recorder := &deadlineRecordingReader{Reader: ts.machine.Secrets}
 	ts.machine.Secrets = recorder

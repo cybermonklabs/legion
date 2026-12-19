@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // expiredClaims is iapClaims with its exp past the skew, then change applied.
@@ -97,7 +98,7 @@ func TestIAPVerifierJudgesTheExpAtItsClocksPresent(t *testing.T) {
 	rig := newIAPRig(t)
 	exp := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(exp.Add(IAPClockSkew))
-	verifier := NewIAPVerifierOn(iapTestAudience, NewKeysAt(rig.server.URL()+"/keys"), fake)
+	verifier := NewIAPVerifierOn(iapTestAudience, NewKeysAt(rig.server.URL()+"/keys", WithWaitArm(testwait.BoundArm(t))), fake)
 	claims := iapClaims()
 	claims["iat"] = exp.Add(-10 * time.Minute).Unix()
 	claims["exp"] = exp.Unix()

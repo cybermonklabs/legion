@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // iapTestAudience is the audience IAP signs for a load balancer's backend service, in the form
@@ -28,7 +29,7 @@ func newIAPRig(t *testing.T) iapRig {
 	server := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "iap-key")
 	server.Publish(signing)
-	keys := NewKeysAt(server.URL() + "/keys")
+	keys := NewKeysAt(server.URL()+"/keys", WithWaitArm(testwait.BoundArm(t)))
 	return iapRig{server: server, signing: signing, keys: keys, verifier: NewIAPVerifier(iapTestAudience, keys)}
 }
 
