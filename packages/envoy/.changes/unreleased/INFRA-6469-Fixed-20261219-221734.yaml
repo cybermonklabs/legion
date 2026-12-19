@@ -6,7 +6,7 @@ body: |-
   The webhook listener's startup uses the same create for the CI events stream: each create now
   waits at most ten seconds for its answer, while startup keeps its 36-second guard. If the guard
   allows another attempt after an unanswered create, the listener reads the stream and sends another
-  create only if it is missing.
+  create only if that read reports it missing.
 time: 2026-12-19T22:17:34Z
 custom:
   Issue: INFRA-6469
