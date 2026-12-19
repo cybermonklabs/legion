@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -68,17 +69,11 @@ type hub struct {
 	admin nats.JetStreamContext
 }
 
-// topologyInbox is the inbox prefix of the topology's connection. Each request that connection
-// sends carries a reply under it, and no request nats-server sends itself does: a stream's leader
-// sends the consumer create that sets up a source on the JetStream API's subjects (nats-server's
-// stream.go, trySetupSourceConsumer), which is no write of the topology's.
-const topologyInbox = "_INBOX_TOPOLOGY"
-
 // startHub starts a test's hub.
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(topologyInbox))
+	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -297,8 +292,7 @@ var writeSubjects = []string{
 }
 
 // writeWatch is a subscriber of writeSubjects on member 0, the member the topology's connection
-// sends through. It counts only the requests whose reply is under topologyInbox, so a consumer
-// create nats-server sends itself is never counted as the topology's.
+// sends through.
 type writeWatch struct {
 	conn   *nats.Conn
 	writes chan *nats.Msg
@@ -322,10 +316,14 @@ func (h *hub) watchWrites(t *testing.T) *writeWatch {
 }
 
 // requireNone fails t naming each write request of the topology's connection that the watch
-// received during call. Member 0 sends the watch a copy of each request the topology's connection
-// sends as it takes the request, before JetStream answers it, and the call returned only after
-// every answer it waited for. So a flush of the watch's connection, which member 0 answers after
-// every copy it queued for it, leaves each copy in the channel.
+// received during call: each request whose reply is under natsgrant.TopologyInbox, the inbox
+// prefix of that connection. nats-server's own requests carry other replies, and a stream's leader
+// itself sends the consumer create that sets up a source on the JetStream API's subjects
+// (nats-server's stream.go, trySetupSourceConsumer), which is no write of the topology's. Member
+// 0 sends the watch a copy of each request the topology's connection sends as it takes the
+// request, before JetStream answers it, and the call returned only after every answer it waited
+// for. So a flush of the watch's connection, which member 0 answers after every copy it queued for
+// it, leaves each copy in the channel.
 func (w *writeWatch) requireNone(t *testing.T, call string) {
 	t.Helper()
 	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -335,7 +333,7 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	for {
 		select {
 		case msg := <-w.writes:
-			if strings.HasPrefix(msg.Reply, topologyInbox+".") {
+			if strings.HasPrefix(msg.Reply, natsgrant.TopologyInbox+".") {
 				subjects = append(subjects, msg.Subject)
 			}
 			continue
