@@ -657,8 +657,8 @@ func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage
 }
 
 // A message that reaches a relay's pull after the relay's term ended is neither forwarded nor
-// answered: the pull drops it where it arrives (bus.PullBound), and the session takes it once, from
-// the pod that holds the lease next, whose restart of the consumer at its ack floor hands the
+// answered: the pull drops it where it arrives (bus.ConsumerBound), and the session takes it once,
+// from the pod that holds the lease next, whose restart of the consumer at its ack floor hands the
 // message to it again. The old pod's term ends by its lease's loss deadline passing on the fake
 // clock, with the term's context still live: the pull's wait, which runs on the real clock and was
 // timed to the 30 s then left, does not wake, so the run neither unsubscribes its pull nor is

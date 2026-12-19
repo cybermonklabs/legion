@@ -322,10 +322,11 @@ func (m *sessionRelays) fencedTerm() (*relayTerm, context.Context, time.Duration
 	return term, follows, term.untilLoss()
 }
 
-// pullBound is how long a pull of this task's relays may still take messages (bus.PullBound): how
-// long its term may still act on a session's consumer (currentTerm). So no pull request is sent
-// once the term is cleared, its context or its fence has ended, or the lease's loss deadline has
-// passed, and a message that arrives after that is neither forwarded nor answered (relayNATS).
+// pullBound is how long a pull of this task's relays may still take messages
+// (bus.ConsumerBound): how long its term may still act on a session's consumer (currentTerm). So
+// no pull request is sent once the term is cleared, its context or its fence has ended, or the
+// lease's loss deadline has passed, and a message that arrives after that is neither forwarded nor
+// answered (relayNATS).
 func (m *sessionRelays) pullBound() time.Duration {
 	_, left := m.currentTerm()
 	return left
@@ -376,18 +377,18 @@ func (m *sessionRelays) giveBackLeft() time.Duration {
 // (bus.SessionConsumers.Flush), within the hand-over bound (handOverLeft) and the relays' reply
 // read wait (replyReadWait), since a flush needs a deadline. A nak only buffers in nats.go, so one
 // sent just inside the bound can reach the server after it, and only this answer says none did.
-// A flush the bound ran out under answers bus.ErrSessionPullBound: the hand-back was not
+// A flush the bound ran out under answers bus.ErrSessionConsumerBound: the hand-back was not
 // confirmed while no other pod could act on the consumer.
 func (m *sessionRelays) confirmGiveBack() error {
 	left := m.handOverLeft()
 	if left <= 0 {
-		return fmt.Errorf("%w: its hand-over bound ran out before the server confirmed its naks", bus.ErrSessionPullBound)
+		return fmt.Errorf("%w: its hand-over bound ran out before the server confirmed its naks", bus.ErrSessionConsumerBound)
 	}
 	ctx, cancel := context.WithTimeout(m.handOverCtx, min(left, m.replyReadWait))
 	defer cancel()
 	err := m.delivery.consumers.Flush(ctx)
 	if err != nil && m.handOverLeft() <= 0 {
-		return fmt.Errorf("%w: its hand-over bound ran out before the server confirmed its naks: %w", bus.ErrSessionPullBound, err)
+		return fmt.Errorf("%w: its hand-over bound ran out before the server confirmed its naks: %w", bus.ErrSessionConsumerBound, err)
 	}
 	return err
 }

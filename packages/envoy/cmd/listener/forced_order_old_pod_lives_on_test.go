@@ -164,7 +164,7 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 	if row.readsPullPastDeadline {
 		realPublish := old.relays.delivery.consumers.Publish
 		var published atomic.Int32
-		old.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+		old.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
 			err := realPublish(ctx, msg, bound)
 			if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == oldPodFrames {
 				close(lastFramePublished)

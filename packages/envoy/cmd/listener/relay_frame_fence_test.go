@@ -150,7 +150,7 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	t.Cleanup(letGo)
 	realPublish := old.relays.delivery.consumers.Publish
 	var holding atomic.Bool
-	old.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+	old.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
 		if msg.Subject == bus.DeliverSubject(sessionID) && msg.Header.Get(relayHeaderStreamSeq) == strconv.FormatUint(firstSeq, 10) && holding.CompareAndSwap(false, true) {
 			reached <- struct{}{}
 			<-release

@@ -1409,7 +1409,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
-// A pull on a held pull clock still ends at its bound (PullBound): the bound is its caller's
+// A pull on a held pull clock still ends at its bound (ConsumerBound): the bound is its caller's
 // reading, and take times its wait for it on the real clock, while the stall alone waits on the
 // pull clock. Here the pull clock is a fake nothing moves, the server sends the pull nothing, and
 // the pull request's expiry is an hour and its idle heartbeat 20 minutes, so neither an expiry
@@ -1432,11 +1432,11 @@ func TestAPullOnAHeldPullClockStillEndsAtItsBound(t *testing.T) {
 		t.Fatalf("pull %s: %v", session, err)
 	}
 	t.Cleanup(func() { pull.Stop() })
-	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullBound) {
-		t.Fatalf("Next of the pull on a held pull clock answered %v, want ErrSessionPullBound once its bound passed", err)
+	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionConsumerBound) {
+		t.Fatalf("Next of the pull on a held pull clock answered %v, want ErrSessionConsumerBound once its bound passed", err)
 	}
 	if time.Now().Before(deadline) {
-		t.Fatalf("Next of the pull ended with ErrSessionPullBound before its bound passed")
+		t.Fatalf("Next of the pull ended with ErrSessionConsumerBound before its bound passed")
 	}
 }
 
@@ -4243,7 +4243,7 @@ func (a *returnAcker) NakWithDelay(time.Duration) error {
 }
 
 // ReturnMessages reads its bound just before each nak, and once the bound has run out it naks none
-// of the messages left and says how many it left (ErrSessionPullBound), beside any nak that
+// of the messages left and says how many it left (ErrSessionConsumerBound), beside any nak that
 // failed. A nil bound bounds nothing.
 func TestReturnMessagesNaksOnlyWhileItsBoundHolds(t *testing.T) {
 	t.Parallel()
@@ -4270,7 +4270,7 @@ func TestReturnMessagesNaksOnlyWhileItsBoundHolds(t *testing.T) {
 			if row.failFirst {
 				ackers[0].err = refused
 			}
-			var bound PullBound
+			var bound ConsumerBound
 			if row.left != nil {
 				reads := 0
 				bound = func() time.Duration {
@@ -4293,7 +4293,7 @@ func TestReturnMessagesNaksOnlyWhileItsBoundHolds(t *testing.T) {
 			if !slices.Equal(naked, row.naked) || returned != row.returned {
 				t.Fatalf("ReturnMessages naked %v and returned %d, want %v and %d", naked, returned, row.naked, row.returned)
 			}
-			if past := errors.Is(err, ErrSessionPullBound); past != row.pastBound {
+			if past := errors.Is(err, ErrSessionConsumerBound); past != row.pastBound {
 				t.Fatalf("ReturnMessages answered %v, past its bound %t, want %t", err, past, row.pastBound)
 			}
 			if failed := errors.Is(err, refused); failed != row.naksFailed {

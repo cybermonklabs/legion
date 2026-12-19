@@ -201,7 +201,7 @@ type SessionConsumers struct {
 	// wait by (SessionPull.take), measures how long ago it last heard the server on
 	// (SessionPull.HeardServer) and reads the minute of its line for a dropped message on
 	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real
-	// clock. The bound (PullBound) is its caller's reading, and take times its wait for that bound
+	// clock. The bound (ConsumerBound) is its caller's reading, and take times its wait for that bound
 	// on the real clock, so a fake here holds no pull past its bound. A test that holds a pull
 	// waiting across heartbeats, or moves past that minute, sets a fake it moves itself, and a
 	// test of a program over this package a fake nothing moves, so how long the machine takes
@@ -447,21 +447,21 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
 // store, so it travels on the connection the frame's message was pulled and is answered on.
 //
-// bound, nil for none, is the bound of the pull that handed out the frame's message (PullBound).
+// bound, nil for none, is the bound of the pull that handed out the frame's message (ConsumerBound).
 // It is read once the connection is usable, and a frame past it is not sent: Publish returns
-// ErrSessionPullBound. So a frame whose wait for the connection outlasts the bound sends nothing
+// ErrSessionConsumerBound. So a frame whose wait for the connection outlasts the bound sends nothing
 // once the connection is back, as a message that arrives past the bound is not handed out.
 //
 // A frame whose headers and data together are past the server's max payload is refused before it
 // is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
 // make such a frame once the relay adds its headers, and every send of it is refused again. A
 // frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
-func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg, bound PullBound) error {
+func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg, bound ConsumerBound) error {
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
 	if bound != nil && bound() <= 0 {
-		return ErrSessionPullBound
+		return ErrSessionConsumerBound
 	}
 	conn := s.client.Connection()
 	err := conn.PublishMsg(msg)

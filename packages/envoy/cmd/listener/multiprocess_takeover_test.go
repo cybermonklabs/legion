@@ -1334,7 +1334,7 @@ func mpReceiving(t *testing.T, pod *mpPod, within time.Duration) time.Time {
 // published may still be one its relays took. Nothing in the code waits there: joinTerm clears the
 // relays' term (sessionRelays.setOwned) in its next step after that line, on the receive loop's
 // goroutine, and from then on no relay's pull hands out a message (sessionRelays.pullBound,
-// bus.PullBound). The durable's subscription, which goes relayFormerSettle (1 s) later, takes no
+// bus.ConsumerBound). The durable's subscription, which goes relayFormerSettle (1 s) later, takes no
 // part: the durable path skips what a session's consumer holds, and from the decision on its
 // handler forwards and acks nothing (durableReceiver.holding). So the grace covers the clear's lag
 // behind the line, and a publisher's stamp, taken once the stream has acked the message, coming

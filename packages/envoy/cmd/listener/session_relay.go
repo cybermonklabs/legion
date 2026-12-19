@@ -469,13 +469,13 @@ type sessionRelays struct {
 	// publish passes (publishFrame): a method value made at each frame escapes to the heap.
 	// giveBackBound is giveBackLeft as one value, which each hand-over passes to the naks it sends
 	// (release, bus.SessionPull.Release), for the same reason.
-	frameBound    bus.PullBound
-	giveBackBound bus.PullBound
+	frameBound    bus.ConsumerBound
+	giveBackBound bus.ConsumerBound
 	// publish, when a test sets it before the first relay starts, sends each relay frame in place
 	// of delivery.consumers.Publish (publishFrame), with the frame's bound, so a row can fail a
 	// frame's publish on a connection error without racing the pull's own connection watch, or hold
 	// it before the real publish. Nil sends on delivery.consumers, the session-consumer connection.
-	publish func(ctx context.Context, msg *nats.Msg, bound bus.PullBound) error
+	publish func(ctx context.Context, msg *nats.Msg, bound bus.ConsumerBound) error
 	// reMarkMu guards reMarking and reMarkAgain, which hold one re-mark in flight per session:
 	// onReply runs each nak'd gap-marked frame's re-mark off its callback (scheduleReMark), and a
 	// re-mark asked while one runs for the session is folded into a single further run after it, so
@@ -1184,7 +1184,7 @@ type relayRun struct {
 	// its connection (relayReconnected) or failed (relayRetry), or a frame publish on its
 	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it or a frame's
 	// publish was ended by the term it was held to, at its bound, past which another pod may hold
-	// the lease (bus.ErrSessionPullBound), or at the term's end (relayNATS): kept with the run's
+	// the lease (bus.ErrSessionConsumerBound), or at the term's end (relayNATS): kept with the run's
 	// frames until the run's next restart starts a pull, which forgets those frames and stops it
 	// (relayNATS), or until the run returns, which hands them over when the run lost its session
 	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. It is detached at once where
@@ -2390,7 +2390,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	switch {
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
-	case errors.Is(err, bus.ErrSessionPullBound):
+	case errors.Is(err, bus.ErrSessionConsumerBound):
 		m.logger.Info("session relay started no pull of the session's consumer: this pod's receive term is over, or another pod may hold the machine's lease; it tries again after its retry wait while the session is still this listener's",
 			slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayRetry
@@ -2620,8 +2620,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	m.pruneRefusals(run, start)
 	// The pull's waits, and a frame's wait for its connection, end with the term's fence as well as
 	// the run's context (termContext), so a term that is cleared or ends wakes the run at once; the
-	// pull itself wakes at the loss deadline (bus.PullBound), and a frame's publish reads that bound
-	// once its connection is usable.
+	// pull itself wakes at the loss deadline (bus.ConsumerBound), and a frame's publish reads that
+	// bound once its connection is usable.
 	pullCtx, cancelPull := context.WithCancel(ctx)
 	defer cancelPull()
 	if _, fence, left := m.fencedTerm(); left > 0 {
@@ -2658,7 +2658,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if ctx.Err() != nil {
 				return relayEnded
 			}
-			if errors.Is(err, bus.ErrSessionPullBound) || pullCtx.Err() != nil {
+			if errors.Is(err, bus.ErrSessionConsumerBound) || pullCtx.Err() != nil {
 				endedByPull = true
 				return m.pastTerm(ctx, sessionID, pull)
 			}
@@ -2742,7 +2742,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if ctx.Err() != nil {
 				return relayEnded
 			}
-			if errors.Is(err, bus.ErrSessionPullBound) || pullCtx.Err() != nil {
+			if errors.Is(err, bus.ErrSessionConsumerBound) || pullCtx.Err() != nil {
 				endedByPull = true
 				return m.pastTerm(ctx, sessionID, pull)
 			}
@@ -2883,7 +2883,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 		slog.Int("returned", returned),
 	}
 	switch {
-	case errors.Is(err, bus.ErrSessionPullBound):
+	case errors.Is(err, bus.ErrSessionConsumerBound):
 		m.logger.Info(relayHandOverPastBoundLine, append(fields, slog.String("error", err.Error()))...)
 	case err != nil:
 		m.logger.Warn(failed, append(fields, slog.String("error", err.Error()))...)
@@ -3283,7 +3283,7 @@ func (m *sessionRelays) outstanding(run *relayRun) int {
 // before the restarted next owner's pull request does, the count and the ladder start again at 1;
 // handOver says when a later nak brings the message back as delivery 2. Each nak is sent only
 // while the hand-over bound holds, read just before it (giveBackBound, handOverLeft): past it the
-// frames left are not naked and the error says so (bus.ErrSessionPullBound). It returns how many
+// frames left are not naked and the error says so (bus.ErrSessionConsumerBound). It returns how many
 // messages it returned, and the naks that failed or the bound refused as one error, so that the
 // run's one hand-over line can say whether the hand-over was whole rather than claiming it was.
 func (m *sessionRelays) release(sessionID string, dropped []*relayFrame) (int, error) {

@@ -2176,7 +2176,7 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 	t.Cleanup(letGo)
 	realPublish := rig.relays.delivery.consumers.Publish
 	var published atomic.Int32
-	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
 		if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == 2 {
 			select {
 			case reached <- struct{}{}:
@@ -2296,10 +2296,11 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 // minute away until the row runs it out, once the run waits in its pull for its next message and
 // just before it cuts the session-consumer link: the pull waits with that minute armed, the cut
 // wakes it (nats.go's report of the drop), and each pass of the pull reads its bound before its
-// connection (bus.SessionPull.take), so the bound, not the drop, ends it (bus.ErrSessionPullBound)
-// with its connection down. The link stays cut until the run waits in its term poll, which it
-// reaches only once a detach where the bound ended the pull has returned. Only then does the link
-// come back, and once the connection has reconnected the row ends the term.
+// connection (bus.SessionPull.take), so the bound, not the drop, ends it
+// (bus.ErrSessionConsumerBound) with its connection down. The link stays cut until the run waits in
+// its term poll, which it reaches only once a detach where the bound ended the pull has returned.
+// Only then does the link come back, and once the connection has reconnected the row ends the
+// term.
 func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the run wait in its term poll
 	// (relayInTermPoll), and the relay of a row beside it could be waiting there too.
@@ -3628,7 +3629,7 @@ func TestARelayStoppedPastItsLeaseGivesBackNothingAndOneStoppedInsideItGivesBack
 			_, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			_, secondSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			reached := make(chan struct{}, 1)
-			rig.relays.publish = func(ctx context.Context, _ *natsgo.Msg, _ bus.PullBound) error {
+			rig.relays.publish = func(ctx context.Context, _ *natsgo.Msg, _ bus.ConsumerBound) error {
 				select {
 				case reached <- struct{}{}:
 				default:
@@ -3907,7 +3908,7 @@ func relayAnswersOnceTheSessionLeft(t *testing.T, answered, prefix, why string, 
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
 	realPublish := rig.relays.delivery.consumers.Publish
-	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
 		if msg.Subject == bus.DeliverSubject(sessionID) && armed.CompareAndSwap(true, false) {
 			close(reached)
 			<-ctx.Done()
