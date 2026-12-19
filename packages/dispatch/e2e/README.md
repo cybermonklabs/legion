@@ -1147,7 +1147,7 @@ The mark is read from the element's computed outline: its style, width and colou
 An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
 After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`).
 Every read step is recorded in the row's evidence.
-CI's multiprocess job runs the file with its other multiprocess specs (`e2e/multiprocess-run.sh`'s second run, `bun run e2e:multiprocess:run`); to run it alone:
+CI's multiprocess job runs the file with its other multiprocess specs in two concurrent one-worker dashboard shards (`e2e/multiprocess-run.sh`); to run it alone:
 
 ```bash
 cd packages/dispatch
