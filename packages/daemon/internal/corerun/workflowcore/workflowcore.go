@@ -226,8 +226,11 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 // Effect: an owed task is carried to the start queue and kept until its delivery or the close or
 // moot of its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent),
 // which opens no wait and is carried alone; every effect that writes or tells is carried; an
-// obligation effect is kept for the composed step, which holds the obligation table; a refusal is
-// the answer alone.
+// obligation effect is kept for the composed step, which holds the obligation table, a round's
+// Moot among them; a refusal is the answer alone. A round effect is neither carried nor kept: the
+// composed route turns it into the Open of its round obligation in the same step (core/daemon's
+// coreEffect, LEGION 2026-12-19 07:21:25Z), so none reaches the runner from it, and its words go to
+// no one.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {

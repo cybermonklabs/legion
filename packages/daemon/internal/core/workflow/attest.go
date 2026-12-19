@@ -1099,7 +1099,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	// The open round episode ends with the round the rejoin leaves (the copy's rejoinAttester;
 	// INFRA-6532 R7 revised 2026-12-19), before the join.
 	if t.Round != 0 {
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: roundSubject(st.s.Issue, t.ID), Episode: t.Round,
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
 			By: core.NoLongerWanted}})
 	}
 	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its
