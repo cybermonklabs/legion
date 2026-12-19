@@ -198,7 +198,7 @@ func readAsOfWindow(ctx context.Context, tx pgx.Tx, parameters searchParameters,
 		return nil, nil, false, err
 	}
 	defer func() {
-		if rollbackErr := step.Rollback(ctx); err == nil && rollbackErr != nil {
+		if rollbackErr := step.Commit(ctx); err == nil && rollbackErr != nil {
 			ids, seqs, whole, err = nil, nil, false, rollbackErr
 		}
 	}()
