@@ -22,6 +22,20 @@ var (
 	upsertPayload = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?outbox\b[^;]*\bdo\s+update\s+set\b[^;]*\bpayload\s*=`)
 )
 
+// RunRewrite runs a rewrite case and records its source site only if it ran and did not fail.
+// Rewrite cases must not call t.Parallel: RequireRewriteCases reads ran after this returns.
+func RunRewrite(t *testing.T, ran *[]string, site, name string, test func(*testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		defer func() {
+			if !t.Skipped() && !t.Failed() {
+				*ran = append(*ran, site)
+			}
+		}()
+		test(t)
+	})
+}
+
 // rewriteOwners are the packages whose rewrite tests hold cases for the payload-writing statements
 // in them. A statement in any other package has no test that can hold a case for it.
 var rewriteOwners = []string{"internal/record/", "internal/store/"}
