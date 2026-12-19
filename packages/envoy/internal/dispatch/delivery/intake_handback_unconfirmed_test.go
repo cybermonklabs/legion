@@ -36,10 +36,9 @@ func lossWatchers(durable *heldDurable) int {
 //   - every create refused by the grant (bus.ErrPublishDenied, which the take-over does not try
 //     again): the holder takes the durable over at each of its tries and stops each delivery with
 //     nothing handed back. Its tries run on a fake hold clock the row moves one durableBindInterval
-//     at a time (holdTries), each try ending before the next move, past the hold's renewals, so the
-//     holder's rows last a day on the database's clock (startIntakeProcessWithDayLongRows). After six
-//     creates under one hold, which still names the holder, at most one watcher is left running:
-//     the latest attempt's, until its stop.
+//     at a time (holdTries), each try ending before the next move, past the hold's renewals
+//     (startIntakeProcessWithDayLongRows). After six creates under one hold, which still names the
+//     holder, at most one watcher is left running: the latest attempt's, until its stop.
 //   - a create that succeeds (the control): the bound delivery's watcher runs, one, which shows the
 //     count sees a watcher.
 //
@@ -141,9 +140,9 @@ type unconfirmedHandBack struct {
 //
 // The holder's stop deadline and its flushes' bounds and waits are on its two fakes, which stand
 // where the holder started until the row moves them (passStop, finalize), and the standby tries for
-// the hold only where the row moves its own (holdTries). The holder's hold clock renews nothing
-// meanwhile, so once the take has ended the row keeps the hold's row live on the database's clock as
-// the renewals would (keepHoldRowLive), past anything it waits for. Both intakes' ack wait is past
+// the hold only where the row moves its own (holdTries). The holder's takes and renewals give its row
+// a day on the database's clock (startHolderAndStandby), so the row stays live past anything the row
+// waits for, and only the holder frees it. Both intakes' ack wait is past
 // the run (ackWaitPastTheRun): the hand-back is what must bring the message to the standby, so the
 // server's own redelivery at the ack wait never comes inside the run.
 func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) unconfirmedHandBack {
@@ -332,9 +331,9 @@ func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 // mark: the -NAK arrives after the creation.
 //
 // The stop's deadline and the flushes' bounds and ticks pass where the row moves the holder's fakes
-// (passStop, finalize). The holder's hold is not renewed meanwhile, since the row moves its hold
-// clock less than intakeHoldRenew, and its row stays live on the database's clock because the row
-// keeps it so as the renewals would (keepHoldRowLive), until the holder releases it.
+// (passStop, finalize). The holder's row stays live on the database's clock through any renewal those
+// moves bring, since its takes and renewals give it a day (startHolderAndStandby), until the holder
+// frees it.
 func TestAHandBackUnconfirmedInTheSocketAtShutdownNeverReachesTheStandbysDurable(t *testing.T) {
 	t.Parallel()
 	row := stopWithAnUnconfirmedHandBack(t)
@@ -409,10 +408,10 @@ func TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable(t *t
 //
 // The holder's hold, its stop's flush bound and its finalizer's and loss watcher's flush ticks run
 // on its hold clock (heldDurable.holdClock), a fake the row moves one intakeFlushWait at a time
-// (moveTicks) to what they arm, which renews nothing: the row keeps the hold's row live on the
-// database's clock as the renewals would (keepHoldRowLive), until the holder releases it. The
-// standby tries for the hold only where the row moves its own (holdTries), once the holder has
-// released the hold.
+// (moveTicks) to what they arm. The holder's takes and renewals give its row a day on the database's
+// clock (dayLongHoldRows), so the row stays live through any renewal a move brings, until the holder
+// frees it. The standby tries for the hold only where the row moves its own (holdTries), once the
+// holder has freed the hold.
 func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -428,8 +427,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	t.Cleanup(client.Close)
 	handed := make(chan *natsgo.Msg, 1)
-	// Its hold renews on a fake clock the row moves, so the row lasts a day on the database's clock
-	// (dayLongHoldRows): no span of the wall clock between the moves lapses it.
 	durable := newHeldDurable(tuningFor(t), client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig, intakeKeyWithoutWindow,
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
@@ -442,7 +439,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	keepHoldRowLive(t, pool, durable.holder)
 	first := durable.config(durable.tuning)
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
@@ -559,9 +555,10 @@ func delivering(durable *heldDurable) *intakeDelivery {
 // The stop's drain and its connected read wait for NATS with no bound (callWait, which the tests'
 // tuning holds at no bound: tuningFor), so a loaded machine cannot have the stop withhold the
 // hand-back. The holder's finalizer flushes once each intakeFlushWait tick of its hold clock, a fake
-// the row moves (finalizeHandBacks), which renews nothing, so the row keeps the hold's row live on
-// the database's clock as the renewals would (keepHoldRowLive), until the holder releases it; and the
-// standby tries for the released hold only where the row moves its own (holdTries).
+// the row moves (finalizeHandBacks). The holder's takes and renewals give its row a day on the
+// database's clock (dayLongHoldRows), so the row stays live through any renewal a move brings, until
+// the holder frees it; and the standby tries for the freed hold only where the row moves its own
+// (holdTries).
 func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -578,8 +575,6 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	releaseKeying := sync.OnceFunc(func() { close(letKeyingGo) })
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
-	// Its hold renews on a fake clock the row moves, so the row lasts a day on the database's clock
-	// (dayLongHoldRows): no span of the wall clock between the moves lapses it.
 	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig,
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
@@ -591,7 +586,6 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	keepHoldRowLive(t, pool, durable.holder)
 	first := durable.config(durable.tuning)
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)

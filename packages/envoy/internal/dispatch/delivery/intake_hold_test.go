@@ -92,6 +92,10 @@ func (l *cuttableLeases) afterNextRenewal(then func()) { l.afterRenewal.Store(&t
 // hold sets its expiry inside a with clause.
 const holdRenewal = "update duty_holds set expires_at = now() + "
 
+// holdTake opens the statement a hold is taken with, duty.TryHold's, which the duty package keeps
+// to itself. No other statement of a hold's inserts a row.
+const holdTake = "insert into duty_holds "
+
 // holdRowDay is how long dayLongHoldRows keeps a hold's row live on the database's clock.
 const holdRowDay = 24 * time.Hour
 
@@ -1713,7 +1717,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	// The standby tries on a fake hold clock the row moves one durableBindInterval at a time
 	// (holdTries): its try at its start, which takes the hold, and three after it have each ended
 	// standing by before the message is published, as #4445 brought them. The moves pass the hold's
-	// renewals, so its rows last a day on the database's clock (startIntakeProcessWithDayLongRows).
+	// renewals (startIntakeProcessWithDayLongRows).
 	tries := newHoldTries()
 	standby := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby while the previous build is bound", 3)
@@ -1874,9 +1878,8 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 // the take-over returns. No moment of theirs is a retry's: those fall a quarter second off the
 // loop's 2 s and 5 s grids, and a renewal's bound and the hold's loss deadline are no sooner than
 // 10 s past start. Nor is a try's own call deadline, takeOverCallTimeout past it, ever pending
-// beside its retry: the try's call has ended before its retry is armed. The intake must run as a
-// process of startIntakeProcessWithDayLongRows's with holdClock: its hold's row then lasts a day on the
-// database's clock, so each renewal the moves pass lands however long the tries took.
+// beside its retry: the try's call has ended before its retry is armed. The moves pass the hold's
+// renewals, so the intake runs in a process startIntakeProcessWithDayLongRows started.
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
