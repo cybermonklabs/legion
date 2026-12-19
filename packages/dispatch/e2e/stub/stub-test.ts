@@ -45,13 +45,7 @@ import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
-import {
-  type LiveClientFrame,
-  answerTo,
-  liveRecorder,
-  liveRecordingOf,
-  liveReplay,
-} from "./live-frames";
+import { liveRecorder, liveRecordingOf, liveReplay } from "./live-frames";
 import {
   type Har,
   READS_ROUTE,
