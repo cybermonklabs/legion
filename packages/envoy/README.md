@@ -158,11 +158,24 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
+
+The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
+`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
+it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
+files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
+file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
+vet with `GOOS=linux` as the Bazel test
+`//packages/envoy:code_rules_vet`, once for each tag set that
+`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
+that linux builds under some tags. It starts from an empty `GOCACHE` under its own
+`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
+root).
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

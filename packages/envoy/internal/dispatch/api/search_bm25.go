@@ -381,8 +381,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // takes a bare `project_key = 'X'` as an equivalence class and adds it back after a scan's other
 // tests, behind the test of the row's vector, which reads the vector, where written so it stays
 // where it is. The label is the owner's project when the item was written and nothing moves an item
-// or its owner afterwards (TestNothingMovesASearchItemToAnotherProject), so it drops no row the
-// owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
+// or its owner afterwards (the code-rule analyzer searchlabel holds the Go code to that, and
+// TestNoMigrationOrScriptMovesASearchItemToAnotherProject the migrations and scripts), so it drops
+// no row the owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
 // TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout); the README's keyword search
 // section holds why pg_textsearch 1.5.1 makes this matter for the read, and the production
 // measurements of the read and of the count.
