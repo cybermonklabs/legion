@@ -752,12 +752,15 @@ func (w *editorWorkload) waitSchedules() { w.schedules.Wait() }
 // ended.
 func (w *editorWorkload) wait() { w.all.Wait() }
 
-// durableProbeQuery finds a marker's row and the commit time of the transaction that wrote it
-// (pg_xact_commit_timestamp, which needs track_commit_timestamp on): $1 the document, $2 the
-// version floor, $3 the marker. Nothing rewrites a row before compaction folds it, compactTail (2
-// min) after it is written, and the probe gives up at durableGiveUp (1 min), so the xmin it reads
-// is the transaction that stored the update.
-const durableProbeQuery = `select version, pg_xact_commit_timestamp(xmin) from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
+// durableProbeQuery finds a marker's row and the commit time of the transaction that stored it:
+// $1 the document, $2 the version floor, $3 the marker. The time is pg_xact_commit_timestamp
+// (track_commit_timestamp on) of the row's copy in public.loadtest_doc_update_commits, which
+// commit-trigger.sql's trigger inserts in the storing transaction and nothing rewrites. The
+// doc_updates row's own xmin is no store time: Dispatch rewrites the row in place when a guarded
+// landing moves parked bytes out of it (landedGuardRewrites) or a refusal cuts bytes out of it
+// (RefuseGuarded), which gives it the rewrite's xmin, and compaction folds it after compactTail.
+// A marker row with no copy matches nothing, so its marker stays pending and is counted not found.
+const durableProbeQuery = `select d.version, pg_xact_commit_timestamp(c.xmin) from doc_updates d join public.loadtest_doc_update_commits c on c.artifact_id = d.artifact_id and c.version = d.version where d.artifact_id = $1::text::uuid and d.version > $2 and position($3 in d.update) > 0`
 
 // durableGiveUp is how long the probe looks for a marker before it counts it not found.
 const durableGiveUp = 60 * time.Second
@@ -788,8 +791,8 @@ type pendingMarker struct {
 }
 
 // newDurableProbe connects over url, the direct Postgres URL, checks that the server keeps commit
-// times (track_commit_timestamp on), and reads each document's highest version, before any editor
-// sends.
+// times (track_commit_timestamp on) and that commit-trigger.sql's doc_updates trigger is installed,
+// and reads each document's highest version, before any editor sends.
 func newDurableProbe(ctx context.Context, url string, docs []string) (*durableProbe, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -805,6 +808,15 @@ func newDurableProbe(ctx context.Context, url string, docs []string) (*durablePr
 	if commitTimes != "on" {
 		conn.Close(context.Background())
 		return nil, fmt.Errorf("track_commit_timestamp is %s on this Postgres: the probe times each marker to its row's commit (pg_xact_commit_timestamp)", commitTimes)
+	}
+	var copies bool
+	if err := conn.QueryRow(connectCtx, `select exists (select 1 from pg_trigger where tgname = 'loadtest_doc_update_commits' and tgrelid = 'public.doc_updates'::regclass and tgenabled <> 'D') and to_regclass('public.loadtest_doc_update_commits') is not null`).Scan(&copies); err != nil {
+		conn.Close(context.Background())
+		return nil, fmt.Errorf("read whether commit-trigger.sql's doc_updates trigger is installed: %w", err)
+	}
+	if !copies {
+		conn.Close(context.Background())
+		return nil, fmt.Errorf("this Postgres has no public.loadtest_doc_update_commits trigger on doc_updates (commit-trigger.sql, which loadgen seed-finish installs and loadgen trigger-sql prints): the probe reads each marker's store commit from it, since a rewrite of a doc_updates row moves the row's own xmin")
 	}
 	p := &durableProbe{conn: conn, floors: map[string]int64{}, foundByMarker: map[int64]float64{}}
 	rows, err := conn.Query(connectCtx, `select artifact_id::text, max(version) from doc_updates where artifact_id = any($1::text[]::uuid[]) group by artifact_id`, docs)

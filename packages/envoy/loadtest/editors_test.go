@@ -317,13 +317,18 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 	}
 }
 
-// The probe on a real doc_updates reads the commit time of the row that holds a marker: the store
-// wait falls between the send-relative times just before and just after the insert that committed
-// the row, though the probe's look waits 300 ms behind a lock taken after that commit. On a
-// Postgres that keeps no commit times (track_commit_timestamp off) the probe refuses to start and
-// names the setting, so the editors report the durable latency as not measured, with that reason.
-// Needs LEGION_TEST_PG_DSN; a server with the setting on runs the first case, one with it off the
-// second.
+// The probe on a real doc_updates reads the commit time of the transaction that stored the row
+// holding a marker: each store wait falls between the send-relative times just before and just
+// after the insert that committed its row, though the probe's look waits 300 ms behind a lock taken
+// after those commits. That holds for a row Dispatch rewrote before the probe read it, as a guarded
+// landing (landedGuardRewrites) or a refusal (RefuseGuarded) rewrites one, which gives the
+// doc_updates row the rewrite's xmin: here marker 2's row is rewritten 200 ms after its insert,
+// and its store wait is still its insert's. The probe refuses to start, naming what is missing, on
+// a Postgres that keeps no commit times (track_commit_timestamp off), and on one without
+// commit-trigger.sql's doc_updates trigger, so the editors report the durable latency as not
+// measured, with that reason. Needs LEGION_TEST_PG_DSN; a server with the setting on runs the first
+// cases, one with it off the last. Control: read the doc_updates row's own xmin in
+// durableProbeQuery, and marker 2's store wait reads about 200 ms.
 func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	pool, dsn := loopTestDBAt(t)
 	ctx := testwait.Context(t)
@@ -333,33 +338,53 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
+	// The two tables commit-trigger.sql puts its triggers on, with the columns it and the probe read.
 	exec(`create table doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`)
+	exec(`create table events (id bigserial primary key, type text not null, payload jsonb not null)`)
 	const doc = "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
 	exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, 1, $2)`, doc, []byte("seed"))
 	var commitTimes string
 	if err := pool.QueryRow(ctx, `select current_setting('track_commit_timestamp')`).Scan(&commitTimes); err != nil {
 		t.Fatal(err)
 	}
-	if commitTimes != "on" {
+	refused := func(name string) {
+		t.Helper()
 		p, err := newDurableProbe(ctx, dsn, []string{doc})
 		if err == nil {
 			p.conn.Close(context.Background())
-			t.Fatalf("the probe started on a Postgres with track_commit_timestamp %s, so it would time markers by its looks", commitTimes)
+			t.Errorf("the probe started on a Postgres without %s, so it would time markers by a commit a rewrite can move", name)
+			return
 		}
-		if !strings.Contains(err.Error(), "track_commit_timestamp") {
-			t.Fatalf("the probe's refusal %q does not name track_commit_timestamp", err)
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the probe's refusal %q does not name %s", err, name)
 		}
+	}
+	if commitTimes != "on" {
+		refused("track_commit_timestamp")
 		return
 	}
+	refused("public.loadtest_doc_update_commits")
+	exec(commitTriggerSQL)
 	p, err := newDurableProbe(ctx, dsn, []string{doc})
 	if err != nil {
 		t.Fatalf("start the probe: %v", err)
 	}
 	sent := time.Now()
 	p.add(doc, editorMarker(1), 1, sent, true)
-	before := time.Now()
-	exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, 2, $2)`, doc, []byte(" "+editorMarker(1)))
-	after := time.Now()
+	p.add(doc, editorMarker(2), 2, sent, true)
+	insert := func(version int64, marker int64) (low, high float64) {
+		t.Helper()
+		before := time.Now()
+		exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, $2, $3)`, doc, version, []byte(" "+editorMarker(marker)))
+		after := time.Now()
+		// The commit time is Postgres's clock and the bounds loadgen's; on one box they agree to
+		// well under the 2 ms of slack.
+		return float64(before.Sub(sent))/1e6 - 2, float64(after.Sub(sent))/1e6 + 2
+	}
+	low1, high1 := insert(2, 1)
+	low2, high2 := insert(3, 2)
+	time.Sleep(200 * time.Millisecond)
+	exec(`update doc_updates set update = $2 where artifact_id = $1::uuid and version = 3`, doc, []byte(" "+editorMarker(2)+" "))
 	lock, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -376,20 +401,25 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if _, found = p.foundByMarkerMs()[1]; found {
-			break
+	for end := time.Now().Add(10 * time.Second); len(p.foundByMarkerMs()) < 2 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	found := p.foundByMarkerMs()
+	for _, c := range []struct {
+		marker    int64
+		low, high float64
+		what      string
+	}{
+		{1, low1, high1, "its row's commit"},
+		{2, low2, high2, "its row's insert's commit, though the row was rewritten 200 ms later"},
+	} {
+		got, ok := found[c.marker]
+		if !ok {
+			t.Errorf("the probe did not find marker %d's row in 10 s", c.marker)
+			continue
 		}
-	}
-	if !found {
-		t.Fatal("the probe did not find the marker's row in 10 s")
-	}
-	// The commit time is Postgres's clock and the bounds loadgen's; on one box they agree to well
-	// under the 2 ms of slack.
-	got, low, high := p.foundByMarkerMs()[1], float64(before.Sub(sent))/1e6-2, float64(after.Sub(sent))/1e6+2
-	if got < low || got > high {
-		t.Fatalf("store wait %.1f ms, want the row's commit, between %.1f and %.1f ms after the send (the look answered about 300 ms later)", got, low, high)
+		if got < c.low || got > c.high {
+			t.Errorf("marker %d's store wait %.1f ms, want %s, between %.1f and %.1f ms after the send (the look answered about 500 ms later)", c.marker, got, c.what, c.low, c.high)
+		}
 	}
 }
 
