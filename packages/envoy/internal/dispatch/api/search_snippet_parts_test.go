@@ -137,11 +137,14 @@ func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 // The second headline is cut only from a text that holds a lexeme of the query, in any case
 // (searchPartsGateSQL): a hit the meaning list found for words its text does not hold pays no
 // second ts_headline, however many names its text joins, while a joined name that holds the
-// query's word still gets one. A stem that is not the start of its word (`happi` of `happy`)
-// admits nothing, which leaves that part unmarked, as before the second headline.
+// query's word still gets one. The stemmer writes a final `y` after a consonant as `i`, so a stem
+// ending in `i` is tested with that `i` written back as `y` as well, which admits `query`,
+// `policy`, `registry` and their like. A word neither form reaches (`die` of `dying`) leaves its
+// part unmarked, as before the second headline.
 //
-// Negative control: the gate as the joined name alone (`src.text ~ '[[:alnum:]][.:/][[:alnum:]]'`)
-// admits the unrelated text and the `happy.go` text.
+// Negative controls, each seen failing: the gate as the joined name alone
+// (`p.text ~ '[[:alnum:]][.:/][[:alnum:]]'`) admits the unrelated text; the gate without the `y`
+// form refuses the query, policy and registry rows.
 func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -154,11 +157,17 @@ func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 		{"Notes on Slub.Cache sizing", "slub cache", true},
 		{"open example.com/x at 12:30 for the notes", "wibbleflorp", false},
 		{"plain words only, nothing joined", "plain", false},
-		{"see happy.go", "happy", false},
+		{"see happy.go", "happy", true},
+		{"read internal/query/plan.go first", "query", true},
+		{"the policy.yaml file", "policy", true},
+		{"registry/auth.go holds it", "registry", true},
+		{"the dying.go file", "dying", false},
 	} {
 		var admitted bool
-		if err := database.Pool.QueryRow(ctx, `select `+searchPartsGateSQL+`
-			from (select $1::text as text) src, (select websearch_to_tsquery('english', $2) as tsq) q`,
+		if err := database.Pool.QueryRow(ctx, `
+			with q as (select websearch_to_tsquery('english', $2) as tsq)
+			select `+searchPartsGateSQL+`
+			  from (select $1::text as text, true as is_free, ''::text as headline, 'S'::text as start_sel) p`,
 			row.text, row.query).Scan(&admitted); err != nil {
 			t.Fatalf("read the gate for %q and %q: %v", row.text, row.query, err)
 		}
