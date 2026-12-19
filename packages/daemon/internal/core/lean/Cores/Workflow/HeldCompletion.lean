@@ -362,16 +362,13 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
   cases hb : agentBusy (forgetRunningAgent X T'.id).s T' (stepAt T' T'.«at»).1
       (claimOf (forgetRunningAgent X T'.id).s T' T'.«at»)
   · rw [enterRest_ready _ _ _ _ _ _ ha hb]
-    have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s) = false := by
+    have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s T') = false := by
       simp [hmerge]
-    have hmb : ((stepAt T' T'.«at»).1.phase == Merging &&
-        (forgetRunningAgent X T'.id).s.pullRequest.state == PullRequestMerged &&
-        (forgetRunningAgent X T'.id).s.pullRequest.mergedIntoIssueBase) = false := by
+    have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
+        T'.pullMergedIntoIssueBase) = false := by
       simp [hmerge]
     rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb]
-    have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging &&
-        (forgetRunningAgent X T'.id).s.pullRequest.state == PullRequestMerged &&
-        !(forgetRunningAgent X T'.id).s.pullRequest.mergedIntoIssueBase) = true) := by
+    have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging && onMainByOwnPullRequest T') = true) := by
       simp [hmerge]
     dsimp only
     rw [if_neg hcm, tellEnded_spec]

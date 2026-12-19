@@ -881,7 +881,7 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
         T'.state ∨
       ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } : Task).state ≠
         TaskDone :=
-    Or.inr (by decide)
+    Or.inr (show TaskVerifying ≠ TaskDone by decide)
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
@@ -901,8 +901,8 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
         obtain ⟨j6, j7⟩ := hr
         exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
           (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (by decide))
-  · rw [hout (h1 hh)]; exact hw _ (Or.inr (by decide))
+    · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
+  · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
 
 /-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
 merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a
