@@ -2,6 +2,7 @@ import type { CodeHighlighter, CodeToken } from "@legion/proof-editor";
 import type { HighlightAnswer, HighlightRequest } from "./code-highlighting.worker";
 import { type CodeLanguage, codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
+import { shareAuthoredAttributes } from "./reconcile-markdown";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
@@ -97,7 +98,8 @@ function colorCode(code: HTMLElement, tokens: readonly CodeToken[]): void {
   }
 }
 
-/** Counts `block`'s text before a point; a clone's text is the same, so the count fits it too. */
+/** Counts `block`'s text before a point; its coloured words are the same text, so the count fits
+ *  them too. */
 function textOffset(block: HTMLElement, node: Node, offset: number): number {
   const range = block.ownerDocument.createRange();
   range.setStart(block, 0);
@@ -105,7 +107,8 @@ function textOffset(block: HTMLElement, node: Node, offset: number): number {
   return range.toString().length;
 }
 
-/** Finds where `textOffset`'s count falls in a clone's text; a node's end stays in that node. */
+/** Finds where `textOffset`'s count falls in `block`'s coloured words; a node's end stays in that
+ *  node. */
 function textPoint(block: HTMLElement, offset: number): [Node, number] {
   const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   let left = offset;
@@ -118,8 +121,9 @@ function textPoint(block: HTMLElement, offset: number): [Node, number] {
   return [block, block.childNodes.length];
 }
 
-/** Holds a selection touching `source`, inner points as text offsets, for its clone to take. */
-function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | undefined {
+/** Holds a selection touching `source`, inner points as text offsets, for `source` to take back
+ *  once its words are coloured. */
+function keepSelection(source: HTMLElement): (() => void) | undefined {
   const selection = source.ownerDocument.getSelection();
   if (selection === null) return undefined;
   const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
@@ -131,12 +135,13 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
     ? textOffset(source, focusNode, focusOffset)
     : undefined;
   if (anchorText === undefined && focusText === undefined) return undefined;
-  return (colored) => {
-    // A point outside the block keeps its node and offset: `replaceWith` leaves both valid.
+  return () => {
+    // A point outside the block keeps its node and offset: moving the block's words leaves both
+    // valid.
     const anchor: [Node, number] =
-      anchorText === undefined ? [anchorNode, anchorOffset] : textPoint(colored, anchorText);
+      anchorText === undefined ? [anchorNode, anchorOffset] : textPoint(source, anchorText);
     const focus: [Node, number] =
-      focusText === undefined ? [focusNode, focusOffset] : textPoint(colored, focusText);
+      focusText === undefined ? [focusNode, focusOffset] : textPoint(source, focusText);
     // Anchor first, then focus: a selection made backwards stays backwards.
     selection.setBaseAndExtent(...anchor, ...focus);
   };
@@ -164,16 +169,17 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
         const colored = source.cloneNode(true) as HTMLElement;
         // Proof's block serializer draws pre with one code child; previews draw code alone.
         colorCode(source === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
-        drawnSources.set(colored, source);
-        // The clone starts unscrolled and unselected; the reader's sideways scroll and selection carry over.
-        const { scrollLeft } = source;
-        const putSelectionOn = keepSelection(source);
-        // A wide block is a Tab stop: a reader on it stays there once its colours arrive.
-        const heldFocus = source.contains(source.ownerDocument.activeElement);
-        source.replaceWith(colored);
-        if (heldFocus) colored.focus({ preventScroll: true });
-        putSelectionOn?.(colored);
-        if (scrollLeft !== 0) colored.scrollLeft = scrollLeft;
+        const putSelectionBack = keepSelection(source);
+        // The block itself stays, and only its words change: a wide block is a Tab stop, and the
+        // reader on it keeps the focus, the sideways scroll and a scroll the browser is still
+        // animating from her last key, all of which belong to the element. The authored words
+        // move to a detached copy, which a repaint compares in the block's place.
+        const authored = source.cloneNode(false) as HTMLElement;
+        authored.append(...source.childNodes);
+        source.append(...colored.childNodes);
+        shareAuthoredAttributes(source, authored);
+        drawnSources.set(source, authored);
+        putSelectionBack?.();
       })
     );
   }

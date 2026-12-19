@@ -1,8 +1,8 @@
 /**
- * The wait for the code highlighter. A reading surface replaces each `<pre>` it highlights with a
- * coloured clone once the highlighter's tokens come (`drawCodeHighlights`,
- * `features/refs/code-highlighting.ts`), so a code block a test reads, holds or focuses before
- * then can leave the page while the test still holds it.
+ * The wait for the code highlighter. A reading surface colours each code block in place once the
+ * highlighter's tokens come (`drawCodeHighlights`, `features/refs/code-highlighting.ts`): the block
+ * stays, but its words are replaced, so a test that holds a block's words, or reads what the
+ * replacement starts, waits for this first.
  */
 
 import { act } from "@testing-library/react";

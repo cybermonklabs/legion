@@ -34,6 +34,14 @@ function rememberAttributes(node: Element): void {
   if (attributes !== undefined) authoredAttributes.set(node, attributes);
 }
 
+/** Lets `copy` answer for `node`'s authored attributes: a code block coloured in place keeps its
+ *  element live and moves its authored words to `copy`, its `drawnSources` entry
+ *  (`drawCodeHighlights`), which a repaint then compares in the block's place. */
+export function shareAuthoredAttributes(node: Element, copy: Element): void {
+  const attributes = authoredAttributes.get(node);
+  if (attributes !== undefined) authoredAttributes.set(copy, attributes);
+}
+
 function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | undefined {
   return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }

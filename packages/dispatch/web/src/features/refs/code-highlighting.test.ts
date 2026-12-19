@@ -166,7 +166,12 @@ test("matching aliases share jobs and successes, preserving authored search mark
     expect(root.textContent).toBe("const x = 1");
     expect(root.querySelector("mark")?.textContent).toBe("x =");
     expect(root.querySelector("mark .proof-code-token")?.textContent).toBe("x =");
-    expect(drawnSources.get(root.firstChild as Node)).toBe(source);
+    // The block stays, coloured, and the next paint compares its authored words in its place.
+    expect(root.firstChild).toBe(source);
+    const authored = drawnSources.get(source);
+    expect(authored?.firstElementChild).toBe(code);
+    expect(authored?.querySelector(".proof-code-token")).toBeNull();
+    expect(authored?.textContent).toBe("const x = 1");
     const cached = body("const x = 1");
     const cancelCached = drawCodeHighlights(cached);
     expect(colours(cached)).toEqual(["const x = 1"]);
@@ -228,7 +233,7 @@ for (const [kind, build, tag] of [
   ["code block", body, "PRE"],
   ["compact-preview code", preview, "CODE"],
 ] as const) {
-  test(`a focused ${kind} keeps the focus once its colours arrive`, () => {
+  test(`a focused ${kind} keeps the focus, on its own element, once its colours arrive`, () => {
     const root = build("focused");
     const source = root.firstElementChild as HTMLElement;
     source.tabIndex = 0;
@@ -240,12 +245,10 @@ for (const [kind, build, tag] of [
       const worker = FakeWorker.created[0];
       worker.reply({ ready: true });
       succeed(worker, 0);
-      const focused = document.activeElement as HTMLElement;
-      expect(focused).not.toBe(document.body);
-      expect(focused).not.toBe(source);
-      expect(focused.tagName).toBe(tag);
-      expect(root.contains(focused)).toBe(true);
-      expect(colours(focused)).toEqual(["focused"]);
+      expect(document.activeElement).toBe(source);
+      expect(root.firstElementChild).toBe(source);
+      expect(source.tagName).toBe(tag);
+      expect(colours(source)).toEqual(["focused"]);
     } finally {
       cancel();
       root.remove();
@@ -266,7 +269,7 @@ test("colouring a code block leaves the focus on a control outside it", () => {
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    expect(root.firstElementChild).not.toBe(source);
+    expect(root.firstElementChild).toBe(source);
     expect(colours(root)).toEqual(["beside"]);
     expect(document.activeElement).toBe(button);
   } finally {
@@ -292,12 +295,11 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    const colored = root.lastElementChild as HTMLElement;
-    expect(colored).not.toBe(source);
+    expect(root.lastElementChild).toBe(source);
     expect(colours(root)).toEqual(["const x = 1"]);
     expect(selection.anchorNode).toBe(said);
     expect(selection.anchorOffset).toBe(5);
-    expect(colored.contains(selection.focusNode)).toBe(true);
+    expect(source.contains(selection.focusNode)).toBe(true);
     expect(selection.toString()).toBe(selected);
   } finally {
     selection.removeAllRanges();
@@ -306,7 +308,9 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
   }
 });
 
-test("a scrolled code block keeps its sideways scroll once its colours arrive", () => {
+// A key that scrolls the block sideways can still be animating when the colours arrive: the scroll
+// belongs to the block's element, so the element stays and only its words are replaced.
+test("a scrolled code block keeps its sideways scroll, on its own element, once its colours arrive", () => {
   const root = body("const wide = 1");
   const source = root.firstElementChild as HTMLElement;
   document.body.append(root);
@@ -317,11 +321,9 @@ test("a scrolled code block keeps its sideways scroll once its colours arrive", 
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    const colored = root.firstElementChild as HTMLElement;
-    expect(colored).not.toBe(source);
-    expect(colored.tagName).toBe("PRE");
-    expect(colours(colored)).toEqual(["const wide = 1"]);
-    expect(colored.scrollLeft).toBe(40);
+    expect(root.firstElementChild).toBe(source);
+    expect(colours(source)).toEqual(["const wide = 1"]);
+    expect(source.scrollLeft).toBe(40);
   } finally {
     cancel();
     root.remove();
