@@ -28,8 +28,13 @@ import (
 // prefix of the dump's bucket (manifest.json and its parts), into an empty database, and records
 // the dump as the copy's source. It refuses before it loads anything: a manifest that lacks a
 // field, has another format or names other masked columns than the masking decision's; a part
-// whose SHA-256 or size differs; and a dump whose snapshot is more than restoreMaxAge before the
-// run's start.
+// whose SHA-256 or size differs; a dump whose snapshot is more than restoreMaxAge before the
+// run's start; and an extension the dump creates that the target's server does not offer.
+//
+// The dump's extensions load first, from its custom-format parts' own entries, so the masked
+// tables' structure and every later part can use their types whatever the target's template1
+// holds. An extension's comment is left out: only the extension's owner may set it, and where the
+// target's template1 already holds the extension, the restore's login need not own it.
 
 // restoreManifestFile is the manifest's name under the dump's prefix, which the writer writes last.
 const restoreManifestFile = "manifest.json"
@@ -363,7 +368,8 @@ type restoreOptions struct {
 }
 
 // restoreDump checks dir's dump (readDumpManifest, checkMaskedColumns, checkDumpFresh,
-// verifyDumpParts), refuses a target that holds a table in public, then loads the parts in the
+// verifyDumpParts), refuses a target that holds a table in public or whose server does not offer
+// an extension the dump creates, then creates the dump's extensions, loads the parts in the
 // manifest's order into the target and records the source there. Nothing loads before every
 // check has passed.
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
@@ -398,12 +404,45 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if tables > 0 {
 		return copySource{}, fmt.Errorf("the target database holds %d tables in public; the restore loads an empty database", tables)
 	}
+	listDir, err := os.MkdirTemp("", "loadgen-restore-toc-")
+	if err != nil {
+		return copySource{}, err
+	}
+	defer func() { _ = os.RemoveAll(listDir) }()
+	tocs, err := readDumpTOCs(ctx, opts.Dir, m, listDir)
+	if err != nil {
+		return copySource{}, err
+	}
+	var extensions []string
+	for _, toc := range tocs {
+		extensions = append(extensions, toc.extensions...)
+	}
+	slices.Sort(extensions)
+	extensions = slices.Compact(extensions)
+	missing, err := missingExtensions(ctx, conn, extensions)
+	if err != nil {
+		return copySource{}, err
+	}
+	if len(missing) > 0 {
+		return copySource{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
+	}
+	for _, part := range sortedKeys(tocs) {
+		if len(tocs[part].extensions) == 0 {
+			continue
+		}
+		path := filepath.Join(opts.Dir, filepath.FromSlash(part))
+		if err := target.run(ctx, logger, "pg_restore", "--use-list="+tocs[part].extensionList, "--no-owner", "--no-privileges",
+			"--exit-on-error", "--dbname="+target.database, path); err != nil {
+			return copySource{}, fmt.Errorf("create the extensions of %s: %w", part, err)
+		}
+	}
+	logger.Printf("created the dump's extensions: %s", strings.Join(extensions, ", "))
 	for i, step := range m.Load {
 		path := filepath.Join(opts.Dir, filepath.FromSlash(step.Part))
 		started := time.Now()
 		switch {
 		case step.Section != "":
-			args := []string{"--section=" + step.Section, "--no-owner", "--no-privileges", "--exit-on-error"}
+			args := []string{"--section=" + step.Section, "--use-list=" + tocs[step.Part].restList, "--no-owner", "--no-privileges", "--exit-on-error"}
 			if opts.Jobs > 1 {
 				args = append(args, "--jobs="+strconv.Itoa(opts.Jobs))
 			}
@@ -440,6 +479,72 @@ func sectionSuffix(section string) string {
 		return ""
 	}
 	return " --section=" + section
+}
+
+// tocExtension and tocExtensionComment match a custom-format part's table-of-contents lines
+// (pg_restore --list) of an extension and of its comment.
+var (
+	tocExtension        = regexp.MustCompile(`^\d+; \d+ \d+ EXTENSION - (\S+)`)
+	tocExtensionComment = regexp.MustCompile(`^\d+; \d+ \d+ COMMENT - EXTENSION \S+`)
+)
+
+// dumpTOC is one custom-format part's table of contents split for the restore: extensionList, a
+// pg_restore --use-list file of its extensions alone, restList, one of every other entry but the
+// extensions' comments, and the extensions' names.
+type dumpTOC struct {
+	extensionList, restList string
+	extensions              []string
+}
+
+// readDumpTOCs reads the table of contents of each custom-format part that the load order
+// restores by section, and writes its two lists under listDir.
+func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir string) (map[string]dumpTOC, error) {
+	tocs := map[string]dumpTOC{}
+	for _, step := range m.Load {
+		if _, read := tocs[step.Part]; read || step.Section == "" {
+			continue
+		}
+		out, err := exec.CommandContext(ctx, "pg_restore", "--list", filepath.Join(dir, filepath.FromSlash(step.Part))).Output()
+		if err != nil {
+			return nil, fmt.Errorf("pg_restore --list %s: %w", step.Part, err)
+		}
+		var toc dumpTOC
+		var extensionLines, restLines []string
+		for line := range strings.Lines(string(out)) {
+			switch {
+			case tocExtension.MatchString(line):
+				extensionLines = append(extensionLines, line)
+				toc.extensions = append(toc.extensions, tocExtension.FindStringSubmatch(line)[1])
+			case tocExtensionComment.MatchString(line):
+			default:
+				restLines = append(restLines, line)
+			}
+		}
+		base := filepath.Join(listDir, strconv.Itoa(len(tocs)))
+		toc.extensionList, toc.restList = base+"-extensions.list", base+"-rest.list"
+		if err := os.WriteFile(toc.extensionList, []byte(strings.Join(extensionLines, "")), 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(toc.restList, []byte(strings.Join(restLines, "")), 0o600); err != nil {
+			return nil, err
+		}
+		tocs[step.Part] = toc
+	}
+	return tocs, nil
+}
+
+// missingExtensions is each of names that the target's server does not offer.
+func missingExtensions(ctx context.Context, conn *pgx.Conn, names []string) ([]string, error) {
+	rows, err := conn.Query(ctx, `select n from unnest($1::text[]) n
+		where not exists (select from pg_available_extensions a where a.name = n) order by n`, names)
+	if err != nil {
+		return nil, fmt.Errorf("read the target's available extensions: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the target's available extensions: %w", err)
+	}
+	return missing, nil
 }
 
 // copyPartInto streams a .copy part, COPY text format, into its table's named columns.
@@ -515,9 +620,11 @@ copied: its manifest.json and every part it lists.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or names
 other masked columns than the masking decision's; a part whose SHA-256 or size differs, naming it;
-and a dump whose snapshot is more than 24 hours before -run-start, printing both times. It then
-loads the parts in the manifest's load order: pg_restore --section for a custom-format part, psql
--v ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
+a dump whose snapshot is more than 24 hours before -run-start, printing both times; and an
+extension the dump creates that the target's server does not offer, naming it. It then creates the
+dump's extensions from its custom-format parts, leaving out their comments, and loads the parts in
+the manifest's load order: pg_restore --section for a custom-format part, psql -v ON_ERROR_STOP=1
+for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
