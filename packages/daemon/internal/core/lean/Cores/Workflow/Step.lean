@@ -994,8 +994,9 @@ GitHub's merge state (`roundWaits`; "A round that waits on GitHub's merge-state 
 controller's hourly list", INFRA-3570 ask d5dc55fd), the task left its round (`roundStands` false: a decision at the
 head moved or returned it, R7's "the round is answered by a decision at the head"), or the task no longer runs free at
 it (`roundDue` false: a decision whose failed inputs return keeps it at its review waiting for their attestation). The
-core moots that episode (kind `round`, `roundSubject`, the task's `round`) by `NoLongerWanted`, since the shared leaf has
-no Close outcome for kind `round` (`Core.validOutcome`) and no closer withdrawal word, and clears the task's `round`. -/
+core moots that episode (kind `round`, `roundSubject`, the task's `round`) by `NoLongerWanted`, R7's moot close (the
+leaf's one Close outcome of kind `round`, `answered`, is the reviewer's next report, which the composed route closes),
+and clears the task's `round`; the composed route gives the table that Moot (`Daemon.coreEffect`). -/
 def endRound (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if t.round != 0 && !(roundDue st ti && roundStands t && !roundWaits st.s t) then
@@ -1006,8 +1007,9 @@ def endRound (st : Stepping) (ti : Nat) : Stepping :=
     { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } }
   else st
 
-/-- The task at `ti` holds no round obligation: the composed route closes the open episode on the reviewer's report it
-takes (`core/workflow/doc.go:305-306`), so the completion clears the task's `round` before its round settles. -/
+/-- The task at `ti` holds no round obligation: the composed route closes the open episode `answered` on the reviewer's
+report it takes (`Daemon.answerRound`: the episode the core's step cleared), so the completion clears the task's
+`round` before its round settles. -/
 def clearRound (st : Stepping) (ti : Nat) : Stepping :=
   { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
 

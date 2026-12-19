@@ -5,7 +5,7 @@ import Cores.Workflow.Proofs
 
 LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
 nothing moves no task and returns none, so the step opens the round (`openRound`), on which the composed route opens
-an obligation that tells the reviewer at its work point and the architect at its deadline.
+the round obligation, whose points tell the issue's architect (LEGION 2026-12-19 07:21:25Z, `Daemon.coreEffect`).
 
 `settleRoundSilent` is the copy's `settleRound` with its one change from f3e2446f (`origin/infra-6532/row7-row8-fix`),
 which opened no round: every exit that moves nothing leaves the stepping as it is (no `roundOpens`), so the completion

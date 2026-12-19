@@ -324,6 +324,9 @@ MODULES = {
     "Cores.Daemon.Faults.RouteOwnerOnly": [
         "Cores.Daemon.WorkflowProofs",
     ],
+    "Cores.Daemon.Faults.RouteRound": [
+        "Cores.Daemon.WorkflowRound",
+    ],
     "Cores.Daemon.Faults.RouteShift": [
         "Cores.Daemon.WorkflowProofs",
     ],
@@ -405,6 +408,10 @@ MODULES = {
         "Cores.Daemon.TableRules",
         "Cores.Daemon.Workflow",
         "Cores.Workflow.C5",
+    ],
+    "Cores.Daemon.WorkflowRound": [
+        "Cores.Daemon.WorkflowRun",
+        "Cores.Workflow.RoundObligation",
     ],
     "Cores.Daemon.WorkflowRun": [
         "Cores.Daemon.WorkflowProofs",
@@ -1397,6 +1404,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.RouteLaterInt64",
             "Cores.Daemon.Faults.RouteOpenNotice",
             "Cores.Daemon.Faults.RouteOwnerOnly",
+            "Cores.Daemon.Faults.RouteRound",
             "Cores.Daemon.Faults.RouteShift",
             "Cores.Daemon.Faults.RouteTellAnyway",
             "Cores.Daemon.Faults.RouteTellTwice",
@@ -1415,6 +1423,7 @@ ENTRIES = {
             "Cores.Daemon.WorkflowFrame",
             "Cores.Daemon.WorkflowOnce",
             "Cores.Daemon.WorkflowProofs",
+            "Cores.Daemon.WorkflowRound",
             "Cores.Daemon.WorkflowRun",
             "Cores.Daemon.WorkflowWitnesses",
         ],
