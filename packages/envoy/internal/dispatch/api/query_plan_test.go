@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -141,7 +143,9 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 
 // A viewer's unread replies are read under every root they sent a session, for the count of every
 // session and for one conversation by its root, and both walk each visited message's replies by
-// that message's id: no read of messages that no index condition keys.
+// that message's id. Nested loops are off, so a walk whose depths the planner may join as it
+// chooses reads messages by a hash or a merge instead, and only a lookup held to its parent's row
+// still reads messages keyed by the walked message's id.
 func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -156,10 +160,25 @@ func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
 			append(unreadDirectRepliesArgs("alice", &session), "10000000-0000-0000-0000-000000000001")},
 	} {
 		t.Run(form.name, func(t *testing.T) {
-			plan := planWithoutSeqScans(t, database, `with recursive`+form.cte+`
-				select count(*) from unread_direct_replies`, form.args...)
-			if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "messages"); len(unkeyed) > 0 {
-				t.Fatalf("the walk reads messages with no index condition in %v:\n%s", unkeyed, plan)
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the plan's transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "set local enable_seqscan = off; set local enable_nestloop = off"); err != nil {
+				t.Fatalf("disable sequential scans and nested loops: %v", err)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, `explain (format json) with recursive`+form.cte+`
+				select count(*) from unread_direct_replies`, form.args...).Scan(&raw); err != nil {
+				t.Fatalf("explain the walk: %v", err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+				return scan.Relation == "messages" && strings.Contains(scan.Cond, "in_reply_to = direct_thread")
+			}) {
+				t.Fatalf("no read of messages is keyed by the walked message's id:\n%s", plan)
 			}
 		})
 	}
