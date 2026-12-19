@@ -510,15 +510,15 @@ func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgent(t *te
 }
 
 // GET /api/v1/agents/known judges a title by the roles the stored registry copy lists beside it,
-// the copy the title itself comes from, so what the listener answers when the known read is made
-// decides nothing. The stored copy lists priv-held-session, the holder of PRIV-1's reviewer, and
-// test-held-session, the holder of TEST-1's, and its life has ended, so a read of the listener's
-// sessions made now asks the listener again. In one row the listener does not answer (503); in
-// the other it answers a list that names neither session, as a read made after both ended does.
-// Carol, restricted and listed on TEST alone, reads test-held-session's title and no title for
-// priv-held-session; bob's same read, the control, reads both titles. The copy is written again
-// before each read, since a read of the listener's sessions stores what the listener answered in
-// its place.
+// the copy the title itself comes from, so a listener that does not answer, or whose newer list no
+// longer names the session, shows no title those roles hide. The stored copy lists
+// priv-held-session, the holder of PRIV-1's reviewer, and test-held-session, the holder of
+// TEST-1's, and its life has ended, so a read of the listener's sessions made now asks the listener
+// again. In one row the listener does not answer (503); in the other it answers a list that names
+// neither session, as a read made after both ended does. Carol, restricted and listed on TEST
+// alone, reads test-held-session's title and no title for priv-held-session; bob's same read, the
+// control, reads both titles. The copy is written again before each read, since a read of the
+// listener's sessions stores what the listener answered in its place.
 func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgentWhateverTheListenerAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -543,23 +543,55 @@ func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgentWhatev
 			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 			seedRestrictedCarol(t, handler, database, deps)
 			holders := privateAndPublicHolders()
-			copied, err := json.Marshal([]map[string]any{
-				liveRow("priv-held-session", holders["priv-held-session"]),
-				liveRow("test-held-session", holders["test-held-session"]),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			requireKnownTitlesSeenByReader(t, func(reader string) map[string]string {
-				seedExec(t, database, "a stored registry copy whose life has ended", `insert into route_roster (answered, sessions, sent_at, expires_at)
-					values (true, $1::jsonb, now(), now() - interval '1 second')
-					on conflict (id) do update
-					set answered = excluded.answered, sessions = excluded.sessions,
-					    sent_at = excluded.sent_at, expires_at = excluded.expires_at`, string(copied))
+				seedStaleRegistryCopy(t, database,
+					liveRow("priv-held-session", holders["priv-held-session"]), liveRow("test-held-session", holders["test-held-session"]))
 				return knownTitles(t, handler, reader)
 			})
 		})
 	}
+}
+
+// GET /api/v1/agents/known hides a title too where the listener's current list, which it answered,
+// names the session the holder of a Legion role of a project the caller does not see, though the
+// stored copy the title comes from names no such role: the copy took the session after it
+// registered its title and before it claimed its role. The stored copy, whose life has ended, lists
+// priv-held-session and test-held-session titled and holding no role; the listener now lists each as
+// the holder of its issue's reviewer. Carol, restricted and listed on TEST alone, reads
+// test-held-session's title and no title for priv-held-session; bob's same read, the control, reads
+// both titles. The copy is written again before each read, since a read of the listener's sessions
+// stores what the listener answered in its place.
+func TestARestrictedMembersKnownSessionsNameNoTitleOfAnAgentWhoseStoredEntryPredatesItsRole(t *testing.T) {
+	t.Parallel()
+	holders := privateAndPublicHolders()
+	listener := newQueueingListener(t, holders)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	unclaimed := func(id string) map[string]any {
+		session := holders[id]
+		session.roles = nil
+		return liveRow(id, session)
+	}
+	requireKnownTitlesSeenByReader(t, func(reader string) map[string]string {
+		seedStaleRegistryCopy(t, database, unclaimed("priv-held-session"), unclaimed("test-held-session"))
+		return knownTitles(t, handler, reader)
+	})
+}
+
+// seedStaleRegistryCopy writes rows, each a session as GET /v1/sessions lists it (liveRow), as the
+// stored registry copy the known read takes its titles from (the route_roster row), with its life
+// ended, so the next read of the listener's sessions asks the listener again.
+func seedStaleRegistryCopy(t *testing.T, database *store.Store, rows ...map[string]any) {
+	t.Helper()
+	copied, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, database, "a stored registry copy whose life has ended", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, $1::jsonb, now(), now() - interval '1 second')
+		on conflict (id) do update
+		set answered = excluded.answered, sessions = excluded.sessions,
+		    sent_at = excluded.sent_at, expires_at = excluded.expires_at`, string(copied))
 }
 
 // knownTitles is what GET /api/v1/agents/known answers reader for priv-held-session and

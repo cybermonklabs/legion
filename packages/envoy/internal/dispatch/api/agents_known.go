@@ -97,9 +97,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 //
 // The record of a session belongs to no project, so every authenticated caller reads it, as every
 // caller reads the people list (listUsers). Its title is the listener's word on the session, so a
-// session that is the agent of a project the caller does not see answers with none
-// (knownTitlesSeenBy). The route takes no `session` parameter, so one a request sends is read by
-// nothing.
+// session that is the agent of a project the caller does not see, by the stored copy the title
+// comes from or by the listener's current list, answers with none (knownTitlesSeenBy). The route
+// takes no `session` parameter, so one a request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -202,13 +202,28 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 
 // knownTitlesSeenBy blanks the title of each of sessions that the caller of r may not read
 // (hiddenSessions): a session that holds a Legion role of a project the caller does not see, by
-// listed, the roles the registry copy lists beside the title (knownSessionsOf). The title and its
-// roles are one entry of one stored copy, so the listener decides nothing here: while it does not
+// listed, the roles the registry copy lists beside the title (knownSessionsOf), or by the roles the
+// listener's current list names for it where the listener answered (routeRosterOrUnknown). The
+// title and the copy's roles are one entry of one stored copy, so while the listener does not
 // answer, and when its newer list no longer names the session, a title still shows only where the
-// copy it came from says its session held no such role. The title is the listener's word on that
-// project's agent; the session's id, which the caller asked about, stays. Where no session asked
-// about holds a Legion role, nothing more is read, so the batch stays one statement.
+// copy it came from says its session held no such role; and a copy taken after the session
+// registered its title and before it claimed its role shows no title once the listener names that
+// role. The title is the listener's word on that project's agent; the session's id, which the
+// caller asked about, stays. Where no session asked about has a title nothing more is read, and
+// where no session holds a Legion role by either list the caller's projects are not read.
 func (s *server) knownTitlesSeenBy(r *http.Request, sessions []knownSession, listed []envoy.Session) error {
+	if !slices.ContainsFunc(sessions, func(known knownSession) bool { return known.Title != nil }) {
+		return nil
+	}
+	if roster := s.routeRosterOrUnknown(r.Context()); roster.answered {
+		for index := range listed {
+			if at, held := roster.entries[listed[index].SessionID]; held {
+				// The roster's sessions are shared and read-only, so the two lists join in a
+				// slice of this read's own.
+				listed[index].Roles = append(slices.Clone(listed[index].Roles), roster.sessions[at].Roles...)
+			}
+		}
+	}
 	if !holdALegionRole(listed) {
 		return nil
 	}
