@@ -78,13 +78,7 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // delivery row is deleted; an unmerged pull request's head, then a push deleting its branch, which
 // leaves the head unread; a review's window facts. A review of a repository the window does not
 // take, a workflow of a repository the settings do not deliver and a message the intake has no
-// store time for add none. Then: the merge of a pull request whose final head has CI runs, which
-// writes its head and keeps the runs; a settlement of its checks, which marks its check states owed
-// and keeps the run its record gained; the same settlement again, which marks alone; a CI-results
-// run's read; a merge group event the merge-group cancel records once for each of its two workflows
-// of the repository, two samples; a run of one of those workflows on a merge queue branch; a GitHub
-// authority event's apply. The same CI-results run, merge group delivery, run and authority
-// delivery again add none. A merged pull request GitHub cannot be read for adds its head alone, a
+// store time for add none. A merged pull request GitHub cannot be read for adds its head alone, a
 // comment adds nothing, and a deploy run whose production deploys' write fails adds no deploy.
 func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	t.Parallel()
