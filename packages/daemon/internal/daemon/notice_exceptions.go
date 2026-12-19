@@ -170,7 +170,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 
 // noticeAnswered is what the listener's answer to one notice publish decides for its row:
 // published is that answer, payload the row's own Notice, which gives the notice as it went out
-// and its dedupe key (Notice.Published), and tree the snapshot the row was routed against.
+// and the key of its row's marks (Notice.Published; the publish itself goes under
+// Notice.PublishKey), and tree the snapshot the row was routed against.
 //
 // A publish the listener took writes one line naming the architect it reached (noticePublished).
 //
@@ -203,9 +204,9 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
-	// The same pair the publish went out as (Notice.Published): the notice as it was sent and the
-	// dedupe key it was sent under, derived here rather than passed in, so no caller can hand this
-	// answer one notice's text under another's key.
+	// The notice as the publish sent it, and the key of its row's marks (Notice.Published; the
+	// publish itself went under Notice.PublishKey), derived here rather than passed in, so no
+	// caller can hand this answer one notice's text under another's key.
 	notice, key := payload.Published(row.ID)
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
@@ -220,16 +221,18 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			r.wakeRan(row, payload)
 		}
 		// The decisions the catch-up named and this row claims are told: the telling is recorded
-		// under the key it went out on, before anything forgets them, and the settle after this
-		// run forgets them, but for a kept approval that a text published under the key withheld,
-		// which the delivery marked before that publish (toldKept, settleTold, withheldKept).
+		// under the key of its row (Notice.Published), before anything forgets them, and the settle
+		// after this run forgets them, but for a kept approval that a text published under the key
+		// withheld, which the delivery marked before that publish (toldKept, settleTold,
+		// withheldKept).
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
 		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
-		// The notice went out under the key of the row it copies, or of this row (Notice.Published).
-		// The copy takes over this row's claims on the decisions it names (claims).
+		// The notice went out under the key of the row it copies, or of this row
+		// (Notice.PublishKey). The copy takes over this row's claims on the decisions it names
+		// (claims).
 		source := cmp.Or(payload.ResendOf, row.ID)
 		// Nothing woke the architect here — its session never took the notice — so the wake this
 		// row is waits for the copy, and the copy carries the account the pacing gave this row to
@@ -391,9 +394,10 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 	return nil
 }
 
-// reholdMark is the processed mark of one publish of a notice, under the dedupe key it went out on
-// (record.Notice.Published) and the copies sent before it: the mark reholdNotice takes for the
-// report of that publish's failed forward, and noReaderNoticeDelivered reads.
+// reholdMark is the processed mark of one publish of a notice, under the key of the row its publish
+// names (record.OutboxKey, as record.Notice.Published gives it) and the copies sent before it: the
+// mark reholdNotice takes for the report of that publish's failed forward, and
+// noReaderNoticeDelivered reads.
 func reholdMark(key string, resends int) string {
 	return fmt.Sprintf("%s#%d", key, resends)
 }
