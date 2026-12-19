@@ -3,6 +3,7 @@
 // `GET /api/v1/issues/{key}/results`, of the GitHub requests a read made, and of the credential
 // table. Everything here is pure over its arguments, so the checker's own negative controls (cell
 // 8) hand it planted answers and read what it says.
+import { sortQueryParameters } from "./lib/url-query";
 import type { Manifest } from "./results-many-heads-fixture";
 
 export type JsonValue =
@@ -47,23 +48,6 @@ const printedTimePattern =
 const agePattern =
   /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
 
-/** A URL with a query, as the base and the query: the query runs from `?` to whitespace, a quote,
- *  `#`, `)`, `,` or `:`, so the punctuation of a sentence or a `GET <url>: 500` detail stays out. */
-const urlQueryPattern = /(https?:\/\/[^\s"'<>?#]+\?)([^\s"'<>#),:]+)/g;
-
-/** Puts the parameters of each URL query in `text` in sorted order, each `name=value` kept byte for
- *  byte, and changes nothing else. A query's order carries no meaning, and two builds may write the
- *  same request's query in either order: since #9595 (6261507a) githubapp builds it with net/url,
- *  whose Encode sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline
- *  wrote it by hand (`?filter=all&per_page=100&page=1`). A trailing `.` or `;` stays after it. */
-export function sortQueryParameters(text: string): string {
-  return text.replace(urlQueryPattern, (_match, base: string, query: string) => {
-    const trailing = /[.;]+$/.exec(query)?.[0] ?? "";
-    const parameters = query.slice(0, query.length - trailing.length).split("&");
-    return `${base}${[...parameters].sort().join("&")}${trailing}`;
-  });
-}
-
 /** One normalized value with what the normalization replaced: each id to the name it took, in the
  *  order the walk met them, and how many times it replaced. */
 export interface Normalized<T> {
@@ -74,7 +58,11 @@ export interface Normalized<T> {
 
 /** Replaces the generated parts of a string: each UUID with `<id:n>`, n its place among the ids
  *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. Each
- *  URL's query parameters are put in sorted order first (sortQueryParameters). */
+ *  URL that has a query is put in its normalized form first (sortQueryParameters, lib/url-query.ts):
+ *  a query's order carries no meaning, and two builds may write the same request's query in either
+ *  order, as since #9595 (6261507a) githubapp builds it with net/url, whose Encode sorts the keys
+ *  (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand
+ *  (`?filter=all&per_page=100&page=1`). */
 function normalizeString(
   text: string,
   ids: Map<string, string>,
@@ -96,13 +84,14 @@ function normalizeString(
   });
 }
 
-/** An answer with its generated ids and times replaced, the parameters of each URL query in sorted
- *  order, and its object keys sorted, so two answers of one state are equal as JSON text. A string
+/** An answer with its generated ids and times replaced, each URL that has a query in its normal
+ *  form, and its object keys sorted, so two answers of one state are equal as JSON text. A string
  *  field holding a UUID anywhere (a result's id, a document's id, a reference that carries one)
  *  takes `<id:n>`; one holding a time (`created_at`, a basis's `learned_at.at`, a retraction's time)
- *  takes `<time>`; a URL's query keeps every parameter as it is and only their order moves (a CI
- *  detail naming a failed GitHub request). Nothing else changes: an answer, a reason, a commit, a
- *  pull request's number, an array's order and a count all compare as they are. */
+ *  takes `<time>`; a URL with a query takes `<url …>` with its parameters sorted by name, its values
+ *  as they are (a CI detail naming a failed GitHub request; lib/url-query.ts). Nothing else
+ *  changes: an answer, a reason, a commit, a pull request's number, an array's order and a count all
+ *  compare as they are. */
 export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
