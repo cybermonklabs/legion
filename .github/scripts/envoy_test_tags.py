@@ -63,21 +63,22 @@ the way that runs the Envoy module, and the check cannot tell that way from the 
 A word that expands a variable ("${flags[@]}", $flags) passes, in its place among the command's
 values, the -tags value of its assignments' words, read by ways. Each plain assignment is a way the
 variable may stand (the unset variable, where it has none); a way is its words, then the appends
-(+=) after it in their order, up to the next plain assignment not under a guard, which replaces
-them; go applies the way's last -tags. A guarded append may not run, so the value it adds may not
-be passed, and after it both that value and the one before it must hold testhooks. The variable
-holds testhooks where it does in each way that passes a -tags, so flags="-tags testhooks"; [ -n
-"$E2E" ] && flags="-tags e2e" fails as $flags: a flag variable carries a whole -tags word, and a way
-whose word lacks testhooks runs the command without it (value variables are judged apart, for the
-module reason above). A way that passes no -tags decides nothing, so flags="-race"; [ -n "$X" ] &&
-flags="-tags testhooks"; go test -tags e2e $flags passes: red-at-base.sh's module_tags assigns the
-name tags a comma list, which passes no -tags, and its callers assign the same name the -tags words
-module_tags prints. Its words read as a command's (a=(-tags testhooks "${b[@]}") applies b's), and
-a variable a command fills (mapfile -t line_tags < <(module_tags "$dir")) reads through the shell
-functions it runs, whose value holds testhooks where one of their commands' does. A name=(go test
-...) array takes the -tags values of the appends after its own assignment, by the same bound.
-Variables and functions that read one another in a cycle are solved together, once. A word that
-merely holds the text testhooks (bin=$work/testhooks.test) passes no tag.
+(+=) after it in their order, those after a later plain assignment not under a guard optional, since
+that assignment may replace the array or change it in place; go applies the way's last -tags. A
+guarded append may not run, so the value it adds may not be passed, and after it both that value and
+the one before it must hold testhooks. The variable holds testhooks where it does in each way that
+passes a -tags, so flags="-tags testhooks"; [ -n "$E2E" ] && flags="-tags e2e" fails as $flags: a
+flag variable carries a whole -tags word, and a way whose word lacks testhooks runs the command
+without it (value variables are judged apart, for the module reason above). A way that passes no
+-tags decides nothing, so flags="-race"; [ -n "$X" ] && flags="-tags testhooks"; go test -tags e2e
+$flags passes: red-at-base.sh's module_tags assigns the name tags a comma list, which passes no
+-tags, and its callers assign the same name the -tags words module_tags prints. Its words read as a
+command's (a=(-tags testhooks "${b[@]}") applies b's), and a variable a command fills (mapfile -t
+line_tags < <(module_tags "$dir")) reads through the shell functions it runs, whose value holds
+testhooks where one of their commands' does. A name=(go test ...) array takes the -tags values of
+the appends after its own assignment, read the same way. Variables and functions that read one
+another in a cycle are solved together, once. A word that merely holds the text testhooks
+(bin=$work/testhooks.test) passes no tag.
 
 A go command in a shell function that passes on the function's arguments ("$@") is read once for
 each call, at the call's line, with the call's -tags values in the place of the arguments (run() {
@@ -134,7 +135,7 @@ body over a list that may be empty. It judges an array where it is defined, so a
 later plain assignment of the same name replaces before any read fails on its own words: a false
 failure, which fails closed (cmd=(go test ./...), then cmd=(go test -tags testhooks ./...)). Arrays
 that expand one another in a cycle are solved in rounds that need not settle on one answer, so
-their verdict can turn on the order of the file; a chain of about 130 arrays, each expanding the
+their verdict can turn on the order of the file; a chain of about 125 arrays, each expanding the
 next, raises a RecursionError, which fails closed.
 
 --base REV compares the tree with REV, a revision of the root's git history, in place of the check.
@@ -422,7 +423,8 @@ class ShellUnit:
 
         def open_scope(kind, func=None):
             """A brace group or subshell runs in the directory of the commands around it and under
-            their guard, the && or || before it among them; a function body, where it is called."""
+            their guard, the && or || before it among them; a function body runs under the guard
+            of where it is defined, its calls being read apart (call_chains)."""
             top = stack[-1]
             if func is None:
                 stack.append(Scope(top.cd, top.func, kind, top.guard or andor))
@@ -715,15 +717,10 @@ class ShellUnit:
             self._callers[func] = calls
         return self._callers[func]
 
-    def command_modules(self, cmd, args, cdir):
-        """The modules of a go command, args the words after its subcommand: its directory's
-        (directory_modules), with the import paths among its package arguments (with_imports)."""
-        return with_imports(args, self.directory_modules(cmd, args, cdir))
-
     def directory_modules(self, cmd, args, cdir):
-        """Its -C directory's, the explicit directory's of the commands that run its array, its
-        cd's, else the file's location's. A directory it names but cannot read leaves the module
-        unknown."""
+        """The modules of a go command's directory, args the words after its subcommand: its -C
+        directory's, the explicit directory's of the commands that run its array, its cd's, else
+        the file's location's. A directory it names but cannot read leaves the module unknown."""
         if cdir is not None:
             return self.dir_modules(cd_state(self.expand_self(cdir), cmd.cd), args)
         if cmd.array_of:
@@ -910,7 +907,7 @@ class ShellUnit:
             own = self.tag_values(values[gi:])
             if cmd.array_of:
                 own = self.with_appends(own, appends_after(self.assigns[cmd.array_of], cmd.array_at), read=True)
-            modules = self.command_modules(cmd, values[si + 1 :], cdir)
+            modules = with_imports(values[si + 1 :], self.directory_modules(cmd, values[si + 1 :], cdir))
             if cmd.func and ARGUMENTS in own:
                 chains, passes = self.call_chains(cmd.func, own, goflags, len(self.func_cmds))
                 if passes:
@@ -1114,14 +1111,16 @@ def ways(assigns):
 
 
 def appends_after(assigns, i):
-    """The appends after assignment i, up to the next plain assignment that is not under a guard,
-    which replaces what they would add to."""
-    out = []
+    """The appends after assignment i, in their order. One that follows a later plain assignment
+    of the name, not under a guard, is optional: that assignment may replace the array
+    (cmd=(...)) or change it in place (cmd[0]=x, or an assignment in a function body or a
+    subshell), which the check does not tell apart, so the append may not add to it."""
+    out, replaced = [], False
     for a in assigns[i + 1 :]:
         if a.append:
-            out.append(a)
+            out.append(Assign(a.values, a.raw, True, True) if replaced else a)
         elif not a.guarded:
-            break
+            replaced = True
     return out
 
 

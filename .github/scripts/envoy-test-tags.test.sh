@@ -698,6 +698,8 @@ script "$s/no-tags-way.sh" 'flags="-race"' '[ -n "$X" ] && flags="-tags testhook
 script "$s/array-reassigned.sh" 'cmd=(go test ./...)' 'cmd+=(-tags e2e)' 'cmd=(go test -tags testhooks ./...)' '"${cmd[@]}"'
 script "$s/array-appended.sh" 'cmd=(go test -tags testhooks ./...)' 'cmd+=(-tags e2e)' '"${cmd[@]}"'
 script "$s/array-later.sh" 'cmd=(go test ./...)' '"${cmd[@]}"' 'cmd=(go vet ./...)' 'cmd+=(-tags testhooks)'
+script "$s/array-index.sh" 'cmd=(go test -tags testhooks -count=1 ./...)' 'cmd[0]=$go' \
+  'if [ -n "$E2E" ]; then cmd+=(-tags e2e); fi' '"${cmd[@]}"'
 script "$s/guard-newline.sh" 'a=()' '[ -n "$X" ] &&' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
 script "$s/guard-comment.sh" 'a=()' '[ -n "$X" ] &&' '  # why' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
 script "$s/guard-blank.sh" 'a=()' '[ -n "$X" ] &&' '' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
@@ -733,8 +735,10 @@ check "it is the first array's, which fails as e2e" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/array-reassigned.sh:2: go test ./...: tags e2e: lacks testhooks$')"
 check "control: an append after the array is the array's" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/array-appended.sh:2: go test -tags testhooks ./...: tags e2e: lacks testhooks$')"
-check "an append after a later reassignment is not the earlier array's, which ran untagged" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/array-later.sh:2: go test ./...: tags none: lacks testhooks$')"
+check "an append after a later reassignment may not be the earlier array's, which ran untagged" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/array-later.sh:2: go test ./...: tags testhooks: lacks testhooks$')"
+check "an assignment in place (cmd[0]=x) does not end the array's appends, so a guarded e2e after it fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/array-index.sh:2: go test -tags testhooks -count=1 ./...: tags e2e: lacks testhooks$')"
 check "an append on the line after && is guarded" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/guard-newline.sh:5: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
 check "and after a comment line below the &&" \
@@ -751,7 +755,7 @@ check "an append in a brace group || opens is guarded" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/guard-brace-or.sh:6: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
 check "control: an append after such a brace group closes is not" \
   "$(is "$(grep -c '^FAIL packages/envoy/scripts/guard-brace-or-control.sh' <<<"$out" || true)" 0)"
-check "those 15 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 15)"
+check "those 16 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 16)"
 
 echo "case: variables that read one another in a cycle are solved once"
 root=$(tree cycle)
@@ -790,6 +794,23 @@ func TestSpawn(t *testing.T) {
 GO
 mkdir -p "$root/packages/envoy/internal/x"
 cp "$root/packages/daemon/internal/x/spawn_test.go" "$root/packages/envoy/internal/x/spawn_test.go"
+put "$root/packages/daemon/internal/w/import_test.go" <<'GO'
+package w
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestSpawn(t *testing.T) {
+	cmd := exec.Command("go", "test", "github.com/sjawhar/envoy/internal/x/")
+	cmd.Dir = t.TempDir()
+	_ = cmd.Run()
+}
+GO
+put "$root/packages/envoy/scripts/infra.ts" <<<'const r = Bun.spawnSync(["go", "test", "./...", "github.com/sjawhar/envoy/infra/..."]);'
+put "$root/scripts/root-infra.ts" <<<'const r = Bun.spawnSync(["go", "test", "./packages/envoy/...", "github.com/sjawhar/envoy/infra/..."]);'
+put "$root/packages/envoy/infra/scripts/alone.ts" <<<'const r = Bun.spawnSync(["go", "test", "github.com/sjawhar/envoy/infra/..."]);'
 put "$root/packages/daemon/internal/y/names_test.go" <<'GO'
 package y
 
@@ -839,6 +860,14 @@ check "an import path of the Envoy module names it whatever the directory" \
   "$(contains "$out" '^FAIL scripts/import-path.sh:3: go test github.com/sjawhar/envoy/internal/x/: tags none: lacks testhooks$')"
 check "control: an import path of its infra module names that module, which passes" \
   "$(is "$(grep -c '^FAIL scripts/import-path.sh:4:' <<<"$out" || true)" 0)"
+check "a daemon test's spawn that names an Envoy import path runs in the Envoy module, and fails" \
+  "$(contains "$out" '^FAIL packages/daemon/internal/w/import_test.go:9: go test github.com/sjawhar/envoy/internal/x/: tags none: lacks testhooks$')"
+check "a spawn in packages/envoy with ./... and an infra import path stays in the Envoy module, and fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/infra.ts:1: go test ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
+check "a spawn from the root with no directory, ./packages/envoy/... and an infra import path stays unknown, and fails" \
+  "$(contains "$out" '^FAIL scripts/root-infra.ts:1: go test ./packages/envoy/... github.com/sjawhar/envoy/infra/...: tags none: module unknown$')"
+check "control: a spawn of the infra import path alone, from packages/envoy/infra, is the infra module's, which passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/infra/scripts/alone.ts' <<<"$out" || true)" 0)"
 check "an infra import path beside a package of the directory adds infra, and the Envoy module stays" \
   "$(contains "$out" '^FAIL scripts/import-mixed.sh:2: go test ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
 check "in either order" \
@@ -847,7 +876,7 @@ check "an import path that is a flag's value is no package argument" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/coverpkg.sh:2: go test -coverpkg github.com/sjawhar/envoy/infra/... ./...: tags none: lacks testhooks$')"
 check "a with_tools_test's args read the same" \
   "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:3: go vet ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
-check "those 8 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 8)"
+check "those 11 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 11)"
 
 echo "case: a usage error exits 2"
 run_check "$work/no-such-tree"
