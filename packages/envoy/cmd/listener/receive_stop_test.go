@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,24 +26,27 @@ func TestTheHandBackFitsInsideTheReceiveStopsShareOfTheStop(t *testing.T) {
 	}
 }
 
-// A graceful stop gives the message in hand its grace and then cancels its handling, NAKs every
-// message it has not handled with the hand-back delay, in stream order, marks the lease released
-// and unsettled, and drains its subscription: the standby takes the lease at its next poll,
-// settles, and delivers the stopped pod's messages in the order they were published once the
-// hand-back delay has run, with no ack wait.
+// A graceful stop gives the message in hand its grace and then cancels its handling, whose handler
+// NAKs it with the hand-back delay (handBackCancel); it NAKs every message it has not handled with
+// the same delay, in stream order, marks the lease released and unsettled, and drains its
+// subscription. No message is due again while the subscription goes, so the server pushes none at
+// a deliver subject with no subscriber, which would leave it to its ack wait: the standby takes the
+// lease at its next poll, settles, and delivers the stopped pod's messages in the order they were
+// published once the hand-back delay has run, with no ack wait.
 func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-handover"
+	acks := watchAcks(t, uri)
 	inHand := make(chan context.Context, 1)
 	var activeHandled atomic.Int32
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		activeHandled.Add(1)
 		inHand <- ctx
 		// A delivery that never answers: it ends only when the stop cancels it, and the handler
-		// then NAKs it, as the delivery handler does a cancelled delivery.
+		// then asks for its retry, as the delivery handler does a cancelled delivery.
 		<-ctx.Done()
-		_ = msg.Nak()
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.retryAfter(durableRetryDelay)
 	}, testReceiveTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
@@ -51,8 +55,10 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 		return standby.lease.Status().ActiveInstance == "pod-a"
 	})
 
-	for _, data := range []string{"first", "second", "third"} {
-		publishDurable(t, active.client, data)
+	published := []string{"first", "second", "third"}
+	sequences := make([]uint64, len(published))
+	for i, data := range published {
+		sequences[i] = publishDurable(t, active.client, data)
 	}
 	var handling context.Context
 	select {
@@ -79,11 +85,16 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 		t.Fatal("the stopped pod still holds the lease")
 	}
 	end := handBackEnd(t, active)
-	if end["handed_back"] != float64(3) {
-		t.Fatalf("the stopped pod's hand-back ended %v, want all three handed back", end)
+	if end["handed_back"] != float64(2) {
+		t.Fatalf("the stopped pod's hand-back ended %v, want the two messages it had not handled handed back", end)
+	}
+	for i, data := range published {
+		if answer := acks.answer(t, active.consumer, sequences[i], 1); !answer.waited(handBackDelay) {
+			t.Fatalf("the stopped pod answered %q with %s, want a NAK with the %s hand-back delay", data, answer, handBackDelay)
+		}
 	}
 
-	for _, want := range []string{"first", "second", "third"} {
+	for _, want := range published {
 		message := awaitReceived(t, received, 5*time.Second, "the standby's "+want)
 		if message.data != want || message.delivered < 2 {
 			t.Fatalf("the standby received %q as delivery %d, want %q redelivered", message.data, message.delivered, want)
@@ -92,13 +103,102 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 			t.Fatalf("the standby received %q %s after the stop, want it after the hand-back delay rather than the ack wait", want, after)
 		}
 	}
-	noneReceived(t, received, time.Second, "after the three handed back")
+	noneReceived(t, received, time.Second, "after the three messages")
 	if status := standby.lease.Status(); !status.Holding || status.How != leaseTakenReleased || !status.Settle {
 		t.Fatalf("the standby's lease after the stop: %+v, want held, taken from a released record, settling", status)
 	}
 	if got := activeHandled.Load(); got != 1 {
 		t.Fatalf("the stopped pod handled %d messages, want only the first", got)
 	}
+}
+
+// The retry a handler asks for of a message whose handling the receiver cancelled waits the delay
+// the cancel carries (deliveryMessage.retryAfter, cancelledRetryDelay): a holder's graceful stop
+// cancels with the hand-back delay (handBackCancel), any other shutdown with none, and a handling
+// nobody cancelled keeps the delay its path asked for.
+func TestARetryOfACancelledHandlingWaitsTheDelayItsCancelCarries(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	acks := watchAcks(t, uri)
+	sub := ackBoundSubscription(t, uri)
+	const consumer = "listener-box-retry"
+	for _, row := range []struct {
+		name   string
+		stream uint64
+		cancel func(context.CancelCauseFunc)
+		want   time.Duration
+	}{
+		{"not cancelled", 1, func(context.CancelCauseFunc) {}, durableRetryDelay},
+		{"cancelled by a shutdown", 2, func(cancel context.CancelCauseFunc) { cancel(nil) }, 0},
+		{"cancelled by a hand-back", 3, func(cancel context.CancelCauseFunc) { cancel(handBackCancel{delay: handBackDelay}) }, handBackDelay},
+	} {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		row.cancel(cancel)
+		deliveryMessage{mode: durableDelivery, msg: ackedDelivery(sub, consumer, row.stream, 1), ctx: ctx}.retryAfter(durableRetryDelay)
+		cancel(nil)
+		if answer := acks.answer(t, consumer, row.stream, 1); !answer.waited(row.want) {
+			t.Errorf("%s: the retry answered %s, want a NAK with a delay of %s", row.name, answer, row.want)
+		}
+	}
+}
+
+// A term handing its messages back NAKs each message that reaches its intake from then on with the
+// hand-back delay rather than queue it (receiveTerm.intake, handBackLocked): a stream sequence's
+// first arrival counts as handed back and each repeat as renaked, up to handBackNaksMax NAKs of
+// one sequence, and a repeat past that is dropped with neither ack nor NAK, to come back at its
+// ack wait. It leaves nothing queued or unsettled.
+func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	acks := watchAcks(t, uri)
+	sub := ackBoundSubscription(t, uri)
+	const consumer = "listener-box-hand-back"
+	term := &receiveTerm{queue: make(chan *natsgo.Msg, 8), unsettled: map[*natsgo.Msg]struct{}{}, closing: make(chan struct{})}
+	term.handBack(handBackDelay)
+	for delivered := uint64(1); delivered <= handBackNaksMax+1; delivered++ {
+		term.intake(ackedDelivery(sub, consumer, 7, delivered))
+	}
+	term.intake(ackedDelivery(sub, consumer, 8, 1))
+	if naked, renaked, dropped := term.handBackCounts(); naked != 2 || renaked != handBackNaksMax-1 || dropped != 1 {
+		t.Fatalf("the term counts %d handed back, %d renaked and %d dropped, want 2, %d and 1", naked, renaked, dropped, handBackNaksMax-1)
+	}
+	if queued, unsettled := len(term.queue), term.unsettledCount(); queued != 0 || unsettled != 0 {
+		t.Fatalf("the term left %d messages queued and %d unsettled, want none", queued, unsettled)
+	}
+	// The term answered on one connection, in order, and the last answer is stream sequence 8's:
+	// once it is read, every answer to sequence 7 the term sent has been read before it.
+	if answer := acks.answer(t, consumer, 8, 1); !answer.waited(handBackDelay) {
+		t.Fatalf("the term answered stream sequence 8 with %s, want a NAK with the %s hand-back delay", answer, handBackDelay)
+	}
+	answers := acks.of(consumer, 7)
+	if len(answers) != handBackNaksMax {
+		t.Fatalf("the term answered stream sequence 7 %d times (%v), want %d NAKs and the repeat past them dropped", len(answers), answers, handBackNaksMax)
+	}
+	for i, answer := range answers {
+		if answer.delivered != uint64(i+1) || !answer.waited(handBackDelay) {
+			t.Fatalf("the term's answer %d to stream sequence 7 is %s, want a NAK of delivery %d with the %s hand-back delay", i+1, answer, i+1, handBackDelay)
+		}
+	}
+}
+
+// ackBoundSubscription is a subscription on a connection of the test's own to the NATS server at
+// uri, which a message built by ackedDelivery answers on, as a delivery answers on the connection
+// that received it.
+func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	sub, err := conn.SubscribeSync("receive-test.answers")
+	if err != nil {
+		t.Fatalf("subscribe for the answers' connection: %v", err)
+	}
+	return sub
+}
+
+// ackedDelivery is delivery delivered of the message at stream sequence stream on consumer, as the
+// durable pushes it: its reply is the ack subject an answer to it is published on (ackWatch).
+func ackedDelivery(sub *natsgo.Subscription, consumer string, stream, delivered uint64) *natsgo.Msg {
+	return &natsgo.Msg{Sub: sub, Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.%d.%d.0.0", bus.Stream, consumer, delivered, stream, delivered)}
 }
 
 // handBackEnd waits for the rig's log record of its hand-back's end and returns it.

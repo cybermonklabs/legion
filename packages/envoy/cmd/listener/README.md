@@ -116,6 +116,9 @@ it fails with messages missing on v2.10.29.
 - **Graceful stop** (SIGTERM on the active pod):
   the stopping pod stops handing messages to the handler, gives the message in hand its grace, and hands back everything it has not handled:
   it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, and releases the lease marked `unsettled`.
+  A message in hand whose grace runs out has its handling cancelled, and its handler's retry NAKs it with the same delay (`handBackCancel`).
+  So no message is due again while the subscription goes:
+  the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
   Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).
   Until the drain ends, each repeat of a handed-back message that reaches it is NAKed again with the same delay, up to three NAKs of one message (`handBackNaksMax`);
   a repeat past that is dropped and comes back at its ack wait.
@@ -193,7 +196,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, the handler takes no more messages, the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled (a cancelled handling is a retryable failure:
-   the handler's next retry NAKs the message with no delay, while a delivery call already under way runs to its own time limit) and a second more (`inflightCancelWait`) for its handler to return, every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, and the subscription drains (2 s at most):
+   the handler's next retry NAKs the message with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit) and a second more (`inflightCancelWait`) for its handler to return, every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, and the subscription drains (2 s at most):
    9 s at most with the flush (1 s) and the release (2 s), besides a lease call that hangs (`handBackMax`).
    The session relays are not in that sum: the term's end only cancels them.
    The budget bounds none of those waits: it is how long the shutdown waits for the receive stop.

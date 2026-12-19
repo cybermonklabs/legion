@@ -406,8 +406,8 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 // sendAgentMessageBack asks the stream to deliver an agent message again after the agent wait. The
 // attempt entry agentSubjectDelivery recorded goes first, or the redelivery would be skipped as one
 // already on its way, and the message is counted NAKed. A message whose handling the receiver
-// cancelled on a shutdown comes back at once (retryAfter), so the pod that takes the lease next
-// decides it first.
+// cancelled on a shutdown comes back at once, or with a graceful stop's hand-back delay
+// (retryAfter), so the pod that takes the lease next decides it first.
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	cfg.attemptCache.Clear(item.DedupeKey, sessionID)
 	cfg.messagesNAKed.Inc()

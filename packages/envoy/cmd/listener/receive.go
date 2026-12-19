@@ -81,12 +81,17 @@ import (
 // settled, queued or in hand, so none waits out the ack wait while this pod is alive. On a
 // shutdown the message in hand gets inflightGrace to finish before its handling context is
 // cancelled. The cancel stops no delivery call: each runs to its own time limit. It changes what
-// the handler decides next (message.cancelled): a retry is NAKed with no delay, and an agent
-// delivery skips its wait. inflightCancelWait bounds the wait for the handler to return after
+// the handler decides next (message.cancelled): an agent delivery skips its wait, and a retry is
+// NAKed with no delay, or with handBackDelay when a holder's graceful stop cancelled it
+// (handBackCancel). inflightCancelWait bounds the wait for the handler to return after
 // the cancel, and a handler still in a delivery call is left running past it.
 //
 // A holder's graceful stop hands its messages back (durableReceiver.handBack). It NAKs what it
-// holds with handBackDelay, so the durable redelivers it once the next holder has subscribed,
+// holds with handBackDelay, so the durable redelivers it once the next holder has subscribed, and
+// the handler's retry of the message in hand waits the same delay. No message is then due again
+// while the stopping pod's subscription goes: the server pushes a message due at once at the
+// deliver subject, and a push that lands after the drain's unsubscribe and before the next holder
+// subscribes reaches no subscriber, so the server leaves that message to its ack wait. The stop
 // releases the lease unsettled, so the next holder settles, and then drains its subscription,
 // waiting handBackDrainWait at most for the server's word that it sends no more.
 // handBackReleaseWait bounds the wait for the lease's loop to stop before the release. The grace,
@@ -779,12 +784,12 @@ func (r *durableReceiver) begin(subject string, hold time.Duration, term uint64)
 		leaseTerm: term,
 		holding:   hold > 0,
 	}
-	handling, cancel := context.WithCancel(context.Background())
+	handling, cancel := context.WithCancelCause(context.Background())
 	t.handling, t.cancel = handling, cancel
 	r.mu.Lock()
 	if err := r.subscribeLocked(t, subject); err != nil {
 		r.mu.Unlock()
-		t.cancel()
+		t.cancel(nil)
 		return err
 	}
 	r.term, r.state = t, receiveActive

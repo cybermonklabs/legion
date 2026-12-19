@@ -225,13 +225,16 @@ func describeReceived(msg *natsgo.Msg) receivedMessage {
 	return message
 }
 
-// publishDurable stores data on receiveTestSubject. The publish is the test's setup, not what it
-// measures, so it waits until the test's give-up (testwait.Context), not nats.go's own 5 s bound.
-func publishDurable(t *testing.T, client *bus.Client, data string) {
+// publishDurable stores data on receiveTestSubject and returns its stream sequence. The publish is
+// the test's setup, not what it measures, so it waits until the test's give-up
+// (testwait.Context), not nats.go's own 5 s bound.
+func publishDurable(t *testing.T, client *bus.Client, data string) uint64 {
 	t.Helper()
-	if _, err := client.JS().Publish(receiveTestSubject, []byte(data), natsgo.Context(testwait.Context(t))); err != nil {
+	ack, err := client.JS().Publish(receiveTestSubject, []byte(data), natsgo.Context(testwait.Context(t)))
+	if err != nil {
 		t.Fatalf("publish %q: %v", data, err)
 	}
+	return ack.Sequence
 }
 
 func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Duration, what string) receivedMessage {

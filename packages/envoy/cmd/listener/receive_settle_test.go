@@ -141,15 +141,25 @@ func (rig *receiverRig) awaitRecord(t *testing.T, what string, cond func(leaseRe
 // unsettledCount is how many messages the rig's term counts unsettled (receiveTerm.unsettled),
 // as its intake counts each it queues (receiveTerm.intake), and 0 while it has no term.
 func (rig *receiverRig) unsettledCount() int {
+	return rig.term().unsettledCount()
+}
+
+// term is the rig's receive term, nil while it has none. A term's end takes it off the receiver
+// first (durableReceiver.end), so a row that reads a term during its end reads one it took earlier.
+func (rig *receiverRig) term() *receiveTerm {
 	rig.receiver.mu.Lock()
-	term := rig.receiver.term
-	rig.receiver.mu.Unlock()
-	if term == nil {
+	defer rig.receiver.mu.Unlock()
+	return rig.receiver.term
+}
+
+// unsettledCount is how many messages t counts unsettled, and 0 for a nil t.
+func (t *receiveTerm) unsettledCount() int {
+	if t == nil {
 		return 0
 	}
-	term.mu.Lock()
-	defer term.mu.Unlock()
-	return len(term.unsettled)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.unsettled)
 }
 
 // A pod that takes the lease over an expired record nobody released subscribes at once, beside the
@@ -572,22 +582,33 @@ func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
 
 // A message that comes back to a stopping pod after its handler's NAK is handed back once, NAKed
 // with the hand-back delay rather than dropped (receiveTerm.handBackLocked), and the pod that takes
-// the lease next delivers it within an ack wait. The message here is the one in hand: its handler
-// NAKs it once the shutdown's grace runs out and cancels its handling, and the server delivers it
-// again at once, to the stopping pod alone, since no other pod has subscribed yet; that redelivery
-// is the repeat the row's name means. With no linger the stopping pod never hands it back a second
-// time: the hand-back's delay outlasts the drain that follows it (handBackDrainWait). The repeat
-// rule of handBackLocked, a NAK again for a message already handed back (naks > 0, up to
-// handBackNaksMax), is a lingering pod's case, and this row does not reach it.
+// the lease next delivers it within an ack wait. The message here is the one in hand, and its
+// handler asks for its retry at once whatever cancelled its handling, as the delivery handler does
+// on every shutdown but a hand-back (cancelledRetryDelay): the server delivers it again at once,
+// to the stopping pod alone, since no other pod has subscribed yet; that redelivery is the repeat
+// the row's name means. The handler returns only once the repeat is queued at the stopping pod's
+// intake, so the hand-back after it finds the repeat there: a repeat the server pushed after the
+// drain's unsubscribe would reach no subscriber and wait out its ack wait, which is why the
+// delivery handler's retry of a message in hand waits the hand-back's delay. With no linger the
+// stopping pod never hands it back a second time: the hand-back's delay outlasts the drain that
+// follows it (handBackDrainWait). The repeat rule of handBackLocked, a NAK again for a message
+// already handed back (naks > 0, up to handBackNaksMax), is a lingering pod's case, and this row
+// does not reach it.
 func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	// Not parallel: the message, due 2.3 s after the stop, must come within 6 s of it.
 	uri := testnats.URL(t)
 	const machineID = "box-repeat"
 	inHand := make(chan struct{}, 1)
+	var held atomic.Pointer[receiveTerm]
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		inHand <- struct{}{}
 		<-ctx.Done()
 		_ = msg.Nak()
+		// The repeat is queued beside the message in hand, which stays unsettled until this
+		// returns. The stop waits inflightCancelWait at most for the return.
+		for until := time.Now().Add(inflightCancelWait); held.Load().unsettledCount() < 2 && time.Now().Before(until); {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}, testReceiveTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	// pod-b runs its lease alone at first: it takes the released record and subscribes only once
@@ -604,6 +625,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("pod-a never took the message")
 	}
+	held.Store(active.term())
 
 	stopped := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
