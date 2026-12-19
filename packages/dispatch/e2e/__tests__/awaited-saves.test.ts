@@ -1,8 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Route } from "@playwright/test";
 import * as ts from "typescript";
 
 import { AWAITED_SAVE_ROWS, type AwaitedSaveRow, type IssuePageKind } from "../awaited-saves";
+import {
+  failedRequestsSince,
+  resetTurn,
+  type TurnResetPage,
+} from "../backlink-count-awaited-reset";
+import { accessLinesSince, serverLogOffset } from "../backlink-count-pages-helpers";
 
 const PACKAGE_ROOT = resolve(import.meta.dir, "../..");
 const WEB_SRC = join(PACKAGE_ROOT, "web/src");
@@ -81,12 +91,6 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason:
         "Deleting a document writes its artifact_deletions mark and resolves its open asks, and keeps every row; the count reads neither the mark nor an ask's status.",
-    },
-  "features/artifacts/DocumentWayBack.tsx#RestoreDocument|api.restoreArtifact|POST /api/v1/artifacts/{id}/restores|<none>":
-    {
-      countChanging: false,
-      reason:
-        "Restoring a document clears its artifact_deletions mark and reopens the asks its delete resolved; the count reads neither the mark nor an ask's status.",
     },
   "features/doc/ProofDocument.tsx#ProofDocument|api.createArtifactVersion|POST /api/v1/artifacts/{id}/versions|summary":
     {
@@ -1167,5 +1171,77 @@ describe("AwaitedSaveInventory", () => {
     );
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain(planted.id);
+  });
+});
+
+/** One access line of the server's log for `method path` answered `status`, as the server's
+ *  text handler writes it (`accesslog.go`'s `write`). */
+function accessLine(method: string, path: string, status: number): string {
+  return `time=${new Date().toISOString()} level=INFO msg="dispatch: request" method=${method} path=${path} status=${status} elapsed_ms=1 bytes=0 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0\n`;
+}
+
+/**
+ * A turn's page and the server log of what it sends, as the real ones behave at a turn's end. The
+ * server writes a request's line once its answer ends, and the line of a request whose client
+ * went (499) once its handler sees the close, which comes after the page has gone. A read the page
+ * sends while a route aborts it never reaches the server. The page's refresh sends one more read
+ * as soon as it has nothing in flight, as the inbox's does.
+ */
+function endingTurn(log: string) {
+  const writes: Promise<void>[] = [];
+  const inFlight = new Set<string>();
+  const routes = new Set<(route: Route) => unknown>();
+  const send = (path: string, answerMs: number) => {
+    if (routes.size > 0) return;
+    inFlight.add(path);
+    writes.push(
+      sleep(answerMs).then(() => {
+        if (inFlight.delete(path)) appendFileSync(log, accessLine("GET", path, 200));
+      })
+    );
+  };
+  const page: TurnResetPage = {
+    goto: async () => {
+      for (const path of inFlight) {
+        writes.push(sleep(30).then(() => appendFileSync(log, accessLine("GET", path, 499))));
+      }
+      inFlight.clear();
+      appendFileSync(log, accessLine("GET", "/ws/live", 101));
+      return null;
+    },
+    route: async (_url, handler) => {
+      routes.add(handler);
+    },
+    unroute: async (_url, handler) => {
+      routes.delete(handler);
+    },
+  };
+  const settled = async () => {
+    while (inFlight.size > 0) await sleep(5);
+    send("/api/v1/inbox", 50);
+  };
+  return { done: () => Promise.all(writes), page, send, settled };
+}
+
+describe("the reset between two turns", () => {
+  test("a turn's reset leaves no failed request-trace event of the turn before", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "turn-reset-"));
+    const log = join(directory, "dispatch.log");
+    writeFileSync(log, "");
+    const before = process.env.DISPATCH_E2E_SERVER_LOG;
+    process.env.DISPATCH_E2E_SERVER_LOG = log;
+    try {
+      const turn = endingTurn(log);
+      const from = serverLogOffset();
+      turn.send("/api/v1/inbox", 50);
+      const next = await resetTurn({ from, page: turn.page, settled: turn.settled, sockets: 1 });
+      await turn.done();
+      expect(failedRequestsSince(from)).toEqual([]);
+      expect(accessLinesSince(next)).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.DISPATCH_E2E_SERVER_LOG;
+      else process.env.DISPATCH_E2E_SERVER_LOG = before;
+      rmSync(directory, { force: true, recursive: true });
+    }
   });
 });

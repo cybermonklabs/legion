@@ -22,6 +22,7 @@ import {
   requireClockValues,
 } from "./backlink-count-awaited-clock";
 import { largeIssueArms, NOTHING, recordMoves } from "./backlink-count-awaited-helpers";
+import { failedRequestsSince, resetTurn } from "./backlink-count-awaited-reset";
 import {
   type AccessLine,
   AWAITED_MARK_STATS,
@@ -51,7 +52,11 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
-import { watchInFlight } from "./traffic";
+import { expectLoadSettled, watchInFlight } from "./traffic";
+
+/** How long the page must have had nothing in flight, with its API requests held, before a turn's
+ *  reset leaves it. */
+const RESET_QUIET_MS = 100;
 
 const AWAITED_SAVE_RUNS = 10;
 
@@ -83,6 +88,9 @@ test.describe("awaited saves", () => {
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
         const isolateTurns = row.id === "answer-decline-clarify-ask";
+        // The server log's offset after the reset of this side's turn before, from which its next
+        // turn reads that the turn before left no failed request in the log.
+        let resetAt: number | undefined;
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
         // Today's request window ends no earlier than the event feed's 100 ms batch flush after
         // the act. Observe that flush on every document load of today's page, identically on both
@@ -101,12 +109,20 @@ test.describe("awaited saves", () => {
           const { run } = scheduled;
           const name = `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px)`;
           await turns?.take(scheduled);
+          if (resetAt !== undefined) {
+            const failed = failedRequestsSince(resetAt);
+            if (failed.length > 0) {
+              throw new Error(
+                `${name}: the turn before left failed requests in the server's log after its reset: ${failed.map((line) => `${line.method} ${line.path} ${line.status}`).join(", ")}`
+              );
+            }
+          }
           if (run > 1) {
             await corpus.verify();
           }
           const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
           const atStart = await largeIssueArms();
-          const socketLogOffset = isolateTurns ? serverLogOffset() : 0;
+          const turnFrom = isolateTurns ? serverLogOffset() : 0;
           const socketsFrom = liveSockets.opened.length;
           const prepared = await act.prepare({
             liveSockets,
@@ -296,13 +312,17 @@ test.describe("awaited saves", () => {
           if (!AWAITED_ON_MAIN) await countWorkQuiet(`${name} after the run`);
           const pageIssue = /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null;
           if (isolateTurns) {
-            await page.goto("about:blank");
-            // Playwright drops a socket's close event when its document goes; the server logs
-            // the upgrade's completion only once its handler and socket have closed.
-            await awaitAccessLines(
-              socketLogOffset,
-              liveSockets.opened.slice(socketsFrom).map(() => ({ method: "GET", path: "/ws/live" }))
-            );
+            resetAt = await resetTurn({
+              from: turnFrom,
+              page,
+              settled: () =>
+                expectLoadSettled(
+                  traffic,
+                  RESET_QUIET_MS,
+                  `${name}: the page never went quiet before its turn's reset`
+                ),
+              sockets: liveSockets.opened.length - socketsFrom,
+            });
           }
           turns?.pass(scheduled);
 
