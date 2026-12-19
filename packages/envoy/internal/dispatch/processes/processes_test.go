@@ -124,7 +124,8 @@ func driveRegister(t *testing.T, fake *clocktest.Fake, beside int, results <-cha
 	}
 }
 
-// mustRegister is register for a process that must be accepted.
+// mustRegister registers a process holding setting, which must be accepted, with its registry's
+// timers on the real clock, and deregisters it when the test ends.
 func mustRegister(t *testing.T, database *store.Store, commit, setting string) *Registration {
 	t.Helper()
 	return mustRegisterHolding(t, database, commit, setting, nil)
@@ -693,13 +694,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	peer, err := Register(context.Background(), database.Pool, Instance{
-		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K9"), Clock: clocktest.New(time.Now()),
-	})
-	if err != nil {
-		t.Fatalf("register the peer holding K9: %v", err)
-	}
-	t.Cleanup(func() { _ = peer.Deregister(context.Background()) })
+	peer := mustRegisterHolding(t, database, "c1", "K9", clocktest.New(time.Now()))
 	heartbeatADayAhead(t, database, peer.ID)
 
 	waits := clocktest.New(time.Now())
