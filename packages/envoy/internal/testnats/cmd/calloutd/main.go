@@ -65,7 +65,8 @@ func main() {
 
 // run starts the service on the server -nats names with the keys in -keys, admitting the services
 // -services lists by the tokens of -service-tokens, prints "calloutd: ready" once its subscription
-// has reached the server, and returns once a signal has stopped it.
+// has reached the server, and returns once a signal has stopped it. -streams-operator-made answers
+// every client as a broker whose BROKER_NATS_STREAMS_OPERATOR_MADE is true does.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
@@ -74,6 +75,7 @@ func run(args []string) error {
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after the ready line every service is refused")
+	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator without a stream create, update, delete or restore")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -104,9 +106,10 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 	}, natscallout.Deps{
-		Introspect:   sessions,
-		ServiceToken: tokens.caller,
-		Log:          slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Introspect:          sessions,
+		ServiceToken:        tokens.caller,
+		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		StreamsOperatorMade: *operatorMade,
 	})
 	if err != nil {
 		return err

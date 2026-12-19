@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/listenerwire:__pkg__",  # keep
     ],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
@@ -20,6 +21,7 @@ go_library(
 
 go_test(
     name = "notify_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "credential_tail_test.go",
         "cut_answer_test.go",

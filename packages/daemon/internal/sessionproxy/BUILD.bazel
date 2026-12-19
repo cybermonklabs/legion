@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "sessionproxy_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 39.6 s
     srcs = [
         "close_race_test.go",
         "connector_test.go",

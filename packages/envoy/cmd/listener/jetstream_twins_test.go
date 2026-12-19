@@ -234,3 +234,36 @@ func (j *bucketWriteProbeJS) Delete(ctx context.Context, key string, opts ...jet
 	_, err := j.p.write("Delete", key, nil, func() (uint64, error) { return bustest.LegacyNamed(0, j.KeyValue.Delete(ctx, key, opts...)) })
 	return err
 }
+
+func (f *causeWriteFault) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &causeWriteFaultJS{KeyValue: inner, f: f}
+}
+
+// causeWriteFaultJS is causeWriteFault's jetstream twin: the next put, create or update of the
+// armed key fails with the armed error, sending nothing, taken with the wrapper's
+// (causeWriteFault.refusal).
+type causeWriteFaultJS struct {
+	jetstream.KeyValue
+	f *causeWriteFault
+}
+
+func (j *causeWriteFaultJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if err := j.f.refusal(key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Put(ctx, key, value)
+}
+
+func (j *causeWriteFaultJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := j.f.refusal(key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j *causeWriteFaultJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if err := j.f.refusal(key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}

@@ -72,7 +72,7 @@ go_test_part(
 # keep
 step_test(
     name = "airlock_model",
-    timeout = "long",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 88.8 s
     command = [
         "bash",
         "-c",
@@ -100,6 +100,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_airlock",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 243.2 s
     command = [
         "bash",
         "tests/models/matrix-leg.sh",

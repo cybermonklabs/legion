@@ -108,7 +108,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// before the window opens.
 	//
 	// Every rung holds more blocks than a write indexes in its own request (docs'
-	// deferBlockIndexBlocks, 2,000; the quote is a block of its own), so each rung's replacement
+	// deferBlockIndexBlocks, 1,600; the quote is a block of its own), so each rung's replacement
 	// leaves its blocks to the block-index reconciliation and every window does the same kinds of
 	// work. A first rung of 682 blocks would index its blocks in the request where the larger rungs
 	// do not, so it would time work they leave out, and the bound on them, a multiple of its time,

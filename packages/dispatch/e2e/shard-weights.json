@@ -1803,7 +1803,7 @@
       "handoffs.e2e.ts": {
         "a handoff written while the Conversation is open arrives without a reload": 2.94,
         "the Activity list has one line per recorded handoff version": 1.77,
-        "the Conversation lists each handoff version, and expanding one shows its fields and every proof entry @pr": 1.96
+        "the Conversation lists each handoff version, and expanding one shows its fields and every proof entry": 1.96
       },
       "header-only-table.e2e.ts": {
         "a drag across a short row of a table in a priority's description, which its editor holds unrepaired › a drag from b to d across a short row after a full row selects those two cells alone and writes nothing, and Backspace empties them alone": 4.33,
@@ -2866,7 +2866,7 @@
       "phone-landing.e2e.ts": {
         "on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list @phone": 4.08,
         "on a phone, a reader who leaves the Conversation while it loads lands on its newest message when they come back @phone": 2.75,
-        "on a phone, the Conversation opens with its newest message in view whichever read answers last @phone @pr": 8.54
+        "on a phone, the Conversation opens with its newest message in view whichever read answers last @phone": 8.54
       },
       "phone.e2e.ts": {
         "a long name ends in an ellipsis wherever a link or control truncates it @phone": 5.3,
@@ -4246,7 +4246,7 @@
       "phone-landing.e2e.ts": {
         "on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list @phone": 3.4,
         "on a phone, a reader who leaves the Conversation while it loads lands on its newest message when they come back @phone": 2.69,
-        "on a phone, the Conversation opens with its newest message in view whichever read answers last @phone @pr": 6.47
+        "on a phone, the Conversation opens with its newest message in view whichever read answers last @phone": 6.47
       },
       "phone.e2e.ts": {
         "a long name ends in an ellipsis wherever a link or control truncates it @phone": 4.86,

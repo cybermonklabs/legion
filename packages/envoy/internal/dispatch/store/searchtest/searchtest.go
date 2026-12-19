@@ -38,12 +38,22 @@ func DistinctWords(n int, paragraph string) string {
 // for a document the vector of its latest version with document text, which document_search
 // holds a copy of; a document's name and slug are in its text and not in its vector. A version's
 // text and vector are read through the accessor (versions.TextOf, versions.SearchOf,
-// versions.IsDocument). It is written apart from the store's own read (store.searchItemSources)
-// so that the two do not share a mistake: an issue's spec by its own join of the primary
-// document's latest version, a document's latest version with document text by a lateral over
-// artifact_versions rather than through document_search, a project by scalar reads rather than
-// joins.
+// versions.IsDocument). Each text and each vector then hold the words of the text's slash-joined
+// tokens and URLs, after the text on lines of their own and after the vector's lexemes, as
+// search_items' trigger adds them, unless the text already ends with them. The rows are written
+// apart from the store's own read (store.searchItemSources) so that the two do not share a
+// mistake: an issue's spec by its own join of the primary document's latest version, a
+// document's latest version with document text by a lateral over artifact_versions rather than
+// through document_search, a project by scalar reads rather than joins. The words are not: the
+// expression calls the trigger's own functions, search_token_words and search_vector_with_words,
+// so a fault in either is caught by their own tests in the store package, not by this one. The
+// `offset 0` keeps the planner from inlining the words' subquery into each of their three uses,
+// so search_token_words runs once a row.
 var ExpectedItemsQuery = `
+	select e.kind, e.id, e.project_key, e.issue_key, e.author, e.written_at, e.node_kind, e.node_id, e.first, e.second,
+	       e.text || case when w.adds then E'\n' || w.words else '' end as text,
+	       case when w.adds then search_vector_with_words(e.search::tsvector, w.words) else e.search::tsvector end::text as search
+	  from (
 	select 'issue' as kind, i.key as id, i.project_key as project_key, i.key as issue_key, i.created_by::text as author,
 	       i.created_at as written_at, 'issue' as node_kind, i.key as node_id, i.key as first, i.title as second,
 	       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || search_document_text(coalesce((
@@ -84,4 +94,8 @@ var ExpectedItemsQuery = `
 	       m.author::text, coalesce(m.edited_at, m.created_at), 'message', m.id::text, '', '',
 	       search_text(m.body), coalesce(m.search, ''::tsvector)::text
 	  from messages m
-	 where m.issue_key is not null`
+	 where m.issue_key is not null
+	) e
+	 cross join lateral (
+	   select t.words, t.words <> '' and right(e.text, length(t.words) + 1) <> E'\n' || t.words as adds
+	     from (select search_token_words(e.text) as words offset 0) t) w`

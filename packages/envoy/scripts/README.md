@@ -102,6 +102,9 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
 Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A mention, `@<login>` as the corpus generator's scan reads one, makes its login such a login too, numbered after the `login` and `username` values and the emails' local parts, so one login in any letter case takes one value in a login field, in a mention and in every other word of it.
+The scrub reads a mention where the scan does (`mentionRE` in `loadtest/cmd/webhook-corpus/scan.go`), so the scan finds no mention the scrub did not map: outside a URL's scheme, host and userinfo and an email, an `@` at a text's start or after a character other than a letter, a digit, `_`, `.`, `@`, `/` or `-`, then a letter or digit and the letters, digits and `-` after it, with no `.` and letter or digit after those.
+So an email, a URL's userinfo, a git address's `git@`, an `@` glued to the word before it (`ci.yaml@main`) and an `@` before a dotted name, which the scan's host rule judges (`@api.github.com`), are no mentions and keep their own rules, and the `@biomejs` of `@biomejs/biome` is one.
 A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
 Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
@@ -138,8 +141,10 @@ The scan converts the name with `golang.org/x/net/idna` before the public-suffix
 The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
 The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
 A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
+The list holds exact tokens alone, each with the committed payloads and fields that hold it: `README.md`, and the file names that the retained captures' texts name, such as `AGENTS.md`, `ci.md` and `cost.py`.
+No pattern or suffix is exempt, so `notes.md`, `docs.md` and `README.MD` stay hosts.
 A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
-It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix, or a mention's login), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no login and no email: the scrub cannot tell such a word from a number.
 Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
@@ -151,7 +156,8 @@ A URL glued to the character before it (`-https://user@host`) is refused for its
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the
-same body on standard input, checks a comment's text, and checks each refusal and exit status.
+same body on standard input, checks a comment's text and the mentions in a text, and checks each
+refusal and exit status.
 It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
 Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
 The `test-x86_64` legs of `.github/workflows/ci.yaml` run that target wherever a change reaches it.
@@ -727,6 +733,54 @@ under a bound of their own, up to 30 minutes. The stack runs in a session of its
 is stopped as one process group, so a stop during the build ends that build with the
 stack.
 
+## proxy-role-check.sh
+
+Runs a Legion role's GitHub access through its forwarder (`legion forwarder`, built from
+this tree) and the broker's proxy on `dev-airlock.sh`'s stack, and says whether each step
+worked. It is the driver of `runtime.kubernetes.agent_secrets.github`
+(`docs/kubernetes.md`).
+
+```bash
+DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-role-check.sh
+# on a machine whose loopback port 443 this user may not bind:
+DEV_BROKER_POSTGRES_URL=postgres://<user>:<password>@127.0.0.1:<port>/<db> packages/envoy/scripts/proxy-role-check.sh --isolate
+```
+
+It starts `dev-airlock.sh --one-broker`, a minting stand-in GitHub with the App installed
+on two accounts, a TLS stand-in GitHub (`proxy-role/github_standin.py`) on port 443 of
+127.0.0.20 for `api.github.com`, `github.com` and `uploads.github.com`, whose certificate the
+stand-ins' authority signs, a broker of its own on the stack's database whose profiles add
+`PROXY_ROLE_APP` (behind the proxy) and `PROXY_ROLE_PLAIN` (the same App, released as its
+tokens) and whose memory store adds their two sources, after it gives the ca stand's policy
+that profiles file's hosts, and `legion forwarder` asking that broker with the stack's enrolled
+session's key. It checks `gh api`, `gh pr list`,
+`gh api graphql`, `gh stack --help`, `git ls-remote` and `git push --dry-run`, the stand-in
+recording each account's installation token for a call naming that account, from one grant;
+a revocation, after which the role's gh works again within 60 seconds and no placeholder
+reached the stand-in; a renewal, in which a second forwarder asks for `PROXY_ROLE_RENEW`, whose
+first grant a trigger back-dates in the broker's database to 49 min 45 s of its hour, so the
+forwarder renews 15 seconds in, and a new connection carrying the previous grant's placeholder,
+read before the renewal, must still get the account's token while that grant lives, then that
+forwarder's stop must leave neither of its grants live in the broker's grants table; a public
+fetch while the broker's proxy port answers nothing, with the control that a bound host fails
+then; and that the role's `hosts.yml` files and `legion git-credential` hold placeholders
+alone (`proxy-role/assert.sh`). The renewal check passes only on a broker that swaps the
+placeholder of another live grant of the session on one connection.
+
+Its negative control runs that placeholder assertion over a `hosts.yml` holding the token
+the daemon reads without the role map (`agent-secrets PROXY_ROLE_PLAIN -- printenv
+PROXY_ROLE_PLAIN`), which must fail. It prints a `PASS` or `FAIL` line for each property,
+then `proxy-role-check: passed (<n> of <n>)` or `failed (<k> of <n>)` and a last line naming
+the scenario's outcome, the head commit and the run's duration. It exits 0 only when every
+property passed, 1 when one did not, and 2 on a usage error. No line it prints is a
+credential: the stand-in records each credential by kind and the first 16 hex digits of its
+SHA-256. `--isolate` runs it in a user and network namespace of its own, bridging the
+database's port in through a unix socket, and needs `unshare`, `ip` and `socat`; `--keep`
+leaves the work directory, each step's output under `steps/`. It needs bash, curl, jq, go,
+python3, openssl, git and a gh binary with the `gh-stack` extension (`PROXY_ROLE_GH`, else
+the first gh on `PATH` that is no script). `proxy-role-check.test.sh` tests its usage, its
+placeholder assertion and its stand-in with no stack.
+
 ## project-secrets-check.sh
 
 Shows on the local stack that a private Dispatch project's secret goes only to a
@@ -821,11 +875,12 @@ answer `natsprobe` exits 4 for; the hub lists the listener's connection authoriz
 `listener/<its machine id>`; and with one broker killed, three new sessions are each
 admitted within 2 s, the first counted from the kill. A session opened before the hub has
 read the killed broker's close can be routed to the dead replica and refused at the hub's
-authorization timeout, so the check opens the first session once the hub lists one
-`envoy-broker-callout` connection fewer (both brokers' connections carry that name, with the
-broker's build after it when the binary names one), and says how long the drop took. The last
-line is `all 6 assertions passed` (exit 0) or `<k> of 6 assertions failed` (exit 1); a probe that
-reports nothing reads `UNKNOWN` and fails.
+authorization timeout, so the check opens the first session once the hub lists one auth service
+connection fewer (each broker's is named `envoy-auth <build>`, or `envoy-auth <build> hold-aware`
+when it reads the hold row, the name the NATS writer hold's report requires, with the broker's
+build after it when the binary names one; the dev stack's brokers read no hold row), and says
+how long the drop took. The last line is `all 6 assertions passed` (exit 0) or
+`<k> of 6 assertions failed` (exit 1); a probe that reports nothing reads `UNKNOWN` and fails.
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://... bash scripts/callout-check.sh   # starts and stops its own stack
@@ -964,13 +1019,16 @@ fails at its own deadline, since the stop then waits for the parked goroutine. A
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
-events and replaces a skip-only package's `ok` with `FAIL`.
+events and replaces a skip-only package's `ok` with `FAIL`. With `-noskip` it also fails a package
+where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only
+the writer hold's forced-order targets pass it, since other callers' tests skip by design where a
+nats-server version has no hook point they hold at.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-The refusal harness and the two server targets can run concurrently; none is exclusive.
+`forced-order.test.sh` checks twelve cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, a failing package whose `--- FAIL` event follows another package's output chunk with no newline, and one skipped test beside a passing one, which fails the run under `-noskip` and only under it.
+The refusal harness and the server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
@@ -979,9 +1037,11 @@ It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
+`forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` run the script with `-C packages/envoy/infra -noskip` over `./writerhold/ ./streams/`, on the linked server and on v2.10.29: every row of the writer hold and the census barrier must run on both.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's, the infra module's and the daemon's, fail until the hooks are ported.
+Every other forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included; the writer hold's two take 15 minutes and 1,200 seconds.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
@@ -1939,10 +1999,13 @@ test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs i
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
+the web app take the steps of that commit's own image build. The server does not: the image builds
+it untagged, as production runs it, and a two-build test starts the testhooks build, as every
+launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 

@@ -61,11 +61,12 @@ func reconnectDelay(attempt int, r *rand.Rand) time.Duration {
 }
 
 // refetchRoutes are the routes a dashboard tab refetches when a reconnect's subscription did not
-// replay in full: every route of the mix whose caller is the dashboard's.
+// replay in full: every plain GET route of the mix whose caller is the dashboard's. A GET-IF
+// route is left out: a refetch reads its routes plain, never with a kept validator.
 func refetchRoutes(m routeMix) []route {
 	var out []route
 	for _, r := range m.Routes {
-		if r.Caller == dashboardCaller {
+		if r.Caller == dashboardCaller && !r.Conditional {
 			out = append(out, r)
 		}
 	}

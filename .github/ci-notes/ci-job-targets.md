@@ -70,7 +70,7 @@ The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a
 ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
 The run's title is `merge-bot check <intent>`, which the bot binds its run by; every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
-The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
+The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, and its concurrency group is its own, never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -190,7 +190,7 @@ That leg's part is empty: `ci-leg.sh restores`, its first step after the downloa
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
 A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on each attempt of a merge group), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
@@ -204,6 +204,22 @@ The pull-request and references browser shards are selected by graph reach on pu
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
+
+## Test timeouts
+
+Each test that no tag `manual` takes out of CI carries its Bazel `timeout` in its BUILD call (or the `.bzl` call that declares it), by the rule INFRA-6469's owner session decided: the shortest category that holds twice its longest passing attempt in CI's runs of the last 7 days, so a timeout goes down only where that maximum is at most half the new category; a test those runs never passed keeps main's timeout. A passing attempt the cache served counts, once per stored execution: it reports the time of the CI execution that stored it.
+The timeouts of 2026-12-18 come from the build-event files of 292 `ci.yaml` runs of 2026-12-13 to 18 that ran tests (pull requests, merge groups that passed, failed or were cancelled, dispatches and scheduled runs), every such file on the box that measured them. A target written in a loop takes the longest of its group, and its line says so; 18 tests whose cache-served or own-run times reached more than half a shorter category keep main's timeout, as that session decided.
+A measurement holds only for the tree it ran on: a test whose package (its directory or one under it) main changed after the window ended, 2026-12-18 01:42:38Z, keeps main's timeout, since no run has passed its current tree; its line says so. That held back 308 of the lowerings, `dispatch_alone_test` among them, whose seven HNSW freeze rows #8940 added after the window and which a 300 s timeout failed in run 50319847239.
+A merge group's legs run at a load where a test takes two to three times its quiet time, so every lowered timeout also holds twice the slowest time its target recorded in any CI run in the data, any status, merge-group and pull-request legs included; the one target that fell short, `registry_test` (a failed attempt of 870.2 s in run 49518205898), keeps main's long.
+A test whose call gives neither a timeout nor a size runs under `short`, 60 s, not Bazel's `moderate` (`bazel/timeouts.bzl`), so a new test that runs longer fails by name as Bazel's TIMEOUT, as does a test that slows past its timeout.
+A `deadline` never raises the timeout: deadline.sh runs the test under the lesser of the two.
+`.bazelrc` gives each category the same seconds everywhere: 60, 300, 900 and 4200.
+
+On the `pull_request` route, `targets` runs `.github/scripts/ci-targets/timeout_raises.py` after `impacted.sh`, which writes the base's tests (`bazel query 'tests(//...)'` in the base's worktree, its server loaded by bazel-diff).
+It compares each test's timeout at the head (its `timeout`, or the one its `size` implies) with the base's, or with `short` for a test the base does not hold, and fails the job by name for each raise whose line that sets it carries no comment: `timeout = "long",  # <why>`, or a comment on the line above.
+It finds that line through the head rule's instantiation stack: the first `timeout =` line, from the BUILD file's call inward, past the macros under `bazel/`, which set no test's timeout.
+Where `impacted.sh` wrote no base, the check says UNKNOWN and passes, as the selection then runs every test.
+A lowered timeout needs no reason.
 
 ## The check-state targets
 
@@ -279,14 +295,14 @@ No script fetches the checkout's history after that: `edited-migrations-base.sh`
 Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
 Git honours that variable from the 2024-04 security releases on (2.39.4, 2.43.4, 2.45.0, and Ubuntu's 2.43.0-1ubuntu7.x among them).
 A test that reads a file of the base or of another older commit gets it from origin through git's lazy fetch, so it runs outside Bazel's sandbox, which denies the network: every such reader is tagged `no-sandbox`, and the macros that run a test in the checkout (`step_test`, `harness_test` with `checkout = True`, `bun_test` and `bun_script_test` with `checkout = True`, `dispatch_build_test`) refuse a target without that tag.
-A sandboxed test reads no older commit's file: those that touch the checkout's git read its index alone (`bazel/bun/runner.sh`, `git_index = True`).
+A sandboxed test reads no older commit's file: those that touch the checkout's git read its index alone (`bazel/bun/runner.sh`, `git_index`).
 The x86_64 legs ran this way before the one fetch: their history step made the checkout a blobless partial clone, so validate's fetch of the base brought no file either.
 `actions/checkout`'s own `fetch-depth: 0` is not used for this: it fetches every branch and every tag of the repository, 9,736 branches and 6,473 tags on 2026-12-16, and release.yaml's `legion_build`, which checks out that way with `filter: blob:none`, spent 68 to 86 s in its checkout step in runs 49700963666, 49706653580 and 49732607768, where the one fetch of HEAD, main and the release tags took 4.4 s and 33 MB from a development machine against 52.8 s and 403 MB for every ref.
 
 A test that compares files at the base can read them from a change-base repository (`bazel/change_base.bzl`) instead of the checkout's history.
-The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, read from the checkout's objects.
+The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, a file's or each file below a directory's, read from the checkout's objects.
 The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
-`//packages/dispatch:check_clones` reads the clone baseline that way.
+`//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` the Dispatch store's migrations, with which its apply-order test pairs the head's.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -334,14 +350,35 @@ Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `contents: read` alone; the `gate` job, before it on a pull request, holds `pull-requests: read` for its read of the pull request and `actions: write` for `cancel-runs.sh` alone, which cancels runs of its own pull request.
+`targets` uses `contents: read` alone, and no step of it sets GH_TOKEN; the `gate` job, before it on a pull request, holds `pull-requests: read` for its read of the pull request and `actions: write` for `cancel-runs.sh` alone, which cancels runs of its own pull request. The jj pin-change step below verifies attestations committed beside the pin, so it needs no token.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
+
+## A jj pin change proves its archive's provenance
+
+`.github/actions/install-jj` fetches the jj that the `jj` and `jj-aarch64` rows of `.github/ci-tools.yaml` pin by its release download address, holds the tarball to the row's `primary_digest` and the binary to its `digest`, and reads no GitHub API.
+A digest proves only that CI installs the bytes a person pinned, so `targets`' step "Verify the attestation of each archive a changed jj pin names" proves once, when a pin moves, which build made them.
+Its script, `.github/scripts/jj-pin-attestation.sh`, reads both rows at the run's base ([the comparison base](#the-comparison-base)) and at the head.
+A row's pin is the release it names, the binary its `digest` holds, and the archive its `primary` and `primary_digest` name: where none of them moved, the step says that the jj pin did not change and reads no archive and no attestation.
+Where a pin moved, the row must name `signer_workflow`, the path of the workflow that publishes its repository's releases, and `source_ref`, the ref that workflow publishes from (for `sjawhar/jj`, `.github/workflows/sami-build.yml` and `refs/heads/sami`); a changed row that names either not at all fails before any read.
+Then the script fetches the row's archive from its `primary`, held to its `primary_digest`, and verifies it against the attestations committed beside the pin, `.github/ci-tools-attestations/sha256-<archive's sha256>.jsonl`, GitHub's attestations of that archive one bundle a line, and the trusted root the base commit holds beside them, `.github/ci-tools-attestations/trusted-root.jsonl` (what `gh attestation trusted-root` writes), read from the base as the base's manifest is: `gh attestation verify <archive> --bundle <that file> --custom-trusted-root <the base's root> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref> --deny-self-hosted-runners`, as the repository's other verify steps do.
+An attestation of the repository alone is one any of its workflows could have made on any ref, and a `workflow_dispatch` of the fork's release workflow on another branch publishes a release too.
+`--cert-identity` compares the certificate's whole SubjectAlternativeName, its workflow and the ref of its run, where gh 2.98.0's `--signer-workflow` accepts any workflow whose path begins with the one named, and `--source-ref` is the ref the run was started on.
+A bundle is signed data, pinned as the archive's sha256 is: a changed bundle, or one of another archive, does not verify.
+gh answers an attestation that another workflow made in the words it answers one that does not verify, so where that verification fails, a second of the same bundle, `--repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`, tells them apart.
+The step fails on an attestation that does not verify, in gh's own words; on one that a run on another ref made, in gh's words, which name both refs; on one that another workflow made, naming its identity beside the one the row holds it to; and on an archive with no bundle committed, naming the release and the command that writes the bundle, `b=$(gh api repos/<owner>/<repo>/attestations/sha256:<archive's sha256> --jq '.attestations[].bundle | tojson') && printf '%s\n' "$b" > <the bundle's path>`, which writes nothing where gh fails, and saying that where GitHub holds none, a person decides that release; and, before any gh call, on a base commit that holds no trusted root, naming the command that writes it.
+So a change that moves a jj pin commits the new archives' bundles beside it; no script moves a jj pin.
+Both archives of the pinned release, `v0.46.0-sami.20261209-063922`, carry an attestation that `.github/workflows/sami-build.yml` made on `refs/heads/sami`, and their bundles are committed.
+The step reads `signer_workflow` and `source_ref` from the head, so a change that moves a jj pin and rewrites either field proves the build the change itself names: a reviewer checks by hand any change to those two fields. It reads the trusted root from the base commit, not the head: a change that committed its own root, with bundles signed under it, would verify with neither field changed. So a root lands in a change of its own, which moves no pin, and its reviewer checks it with `gh attestation trusted-root | cmp - .github/ci-tools-attestations/trusted-root.jsonl`.
+No step sets GH_TOKEN, and gh reads nothing over the network: it holds the committed bundle to the base's trusted root, so neither a GitHub API rate limit nor a Sigstore or GitHub TUF outage can fail a valid pin change. #10104's ci-route test requires that no step of `targets` sets GH_TOKEN. The root holds the keys Sigstore and GitHub published on the day it was written, and changes only when it is written again: a key Sigstore later withdraws stays trusted until then. A release whose attestation was signed under keys the root does not hold fails as one that does not verify; a change of its own writes the root again with `gh attestation trusted-root`, before the change that moves the pin to that release.
+Its six minutes cover two archive fetches of at most 124 s each against a host that hangs (`ci_tools_curl`'s ladder) and, for each of the two rows, at most two verifications of about 4 s.
+The checkout holds the base's commit (fetch-main-history.sh) and HEAD's files but no file of an older commit, so where the base's manifest or trusted root differs from HEAD's, the script's read of it fetches that blob from origin, and git's and the server's text from each fetch prints inside a stop-commands block.
+`.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its ten cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape: an unchanged pin, a verified attestation, one that does not verify, one another workflow or ref made, a row that names neither, gh's words that carry a carriage return, which the refusal quotes on its own line with each carriage return a space, an archive with no bundle committed, an archive replaced under the same release and binary, which is verified, a base that holds no trusted root while the change commits one, and a change that commits a root of its own, which is held to the base's; it runs under the declared pyyaml tool, since ci-tools.sh reads the manifest with PyYAML; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
 
 ## The selection and the verdict
 
 The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`.
 It runs on every route that starts every job, and on no dispatch that names a job or a release.
-A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
+A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry ("Re-run failed jobs", `gh run rerun <run-id> --failed`): its re-run attempt runs `pr-title`, `private-names` and `ci-ok` as attempt 1 does, but for ci-ok's step that accepts failures the group did not cause, which judges attempt 1 alone ([below](#a-failure-the-group-did-not-cause)), and keeps the jobs attempt 1 passed on the same tree, since a group's head does not move. A re-run helps only a group the queue still holds: a failed group stays while a later group that holds it can still pass, and is removed otherwise (CONTRIBUTING.md), and a group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)). Only the merge bot's staging run refuses its re-run attempts, since the bot reads attempt 1 alone.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
@@ -353,7 +390,7 @@ Under `always()` on every route, as #9174 left it, a cancelled pull-request run 
 Over the day above, 89 cancelled runs ran such a `ci-ok`, 101 billed minutes (each job rounded up to a whole minute), each waiting for a runner 5.4 minutes at the median and 16.6 at most.
 The count is every first-attempt `ci-ok` of a cancelled ci.yaml run that started and ended neither `skipped` nor `cancelled`: `ci-ok` needs every other job, so in a run that ended `cancelled` such a `ci-ok` can only have started after the cancel, since one that started before it is cancelled with the run.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
-Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+Its first step fails it on any attempt but the first of the merge bot's staging dispatch, whose attempt 1 alone the bot reads.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.

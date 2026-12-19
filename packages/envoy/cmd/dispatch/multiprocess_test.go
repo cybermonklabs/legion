@@ -84,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -3022,7 +3021,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// stand-by wait below. A `go build` of envoy-dispatch took 14 s on an idle two-core host and
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
@@ -3439,6 +3438,9 @@ func (f *mergedPullRequestFake) handled() map[int][]pullRequestHandling {
 func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run string, first, count int, every time.Duration) []int {
 	t.Helper()
 	numbers := make([]int, 0, count)
+	// Each publish waits for its acknowledgement under the test's give-up, not nats.go's 5 s
+	// MaxWait, which a loaded machine's acknowledgement can pass (connectEventPublisher).
+	acknowledged := natsgo.Context(testwait.Context(t))
 	for index := range count {
 		if index > 0 && every > 0 {
 			time.Sleep(every)
@@ -3470,7 +3472,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 		if err != nil {
 			t.Fatalf("encode the envelope of pull request %d: %v", number, err)
 		}
-		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id)); err != nil {
+		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id), acknowledged); err != nil {
 			t.Fatalf("publish %s: %v", envelope.Topic, err)
 		}
 		numbers = append(numbers, number)
@@ -3687,7 +3689,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("encode the merged pull request's envelope: %v", err)
 	}
 	publishedAt := time.Now()
-	if _, err := js.Publish(subject, envelope); err != nil {
+	if _, err := js.Publish(subject, envelope, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
@@ -5185,7 +5187,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	pair := newPair(t)
 	// Every process of the walk runs the same unstamped build, and only its DISPATCH_SIGNING_KEY
 	// differs, so the binary is built once rather than once per start.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5308,8 +5310,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -8252,7 +8254,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {
@@ -8389,12 +8391,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 

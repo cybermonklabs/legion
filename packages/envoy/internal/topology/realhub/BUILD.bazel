@@ -12,10 +12,10 @@ alias(
     }),
 )
 
+# The timed admission cases take more than five minutes in a slow run, so the test takes long.
 go_test(
     name = "realhub_test",
-    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 163.6 s
     srcs = [
         "commands_test.go",
         "fixture_test.go",

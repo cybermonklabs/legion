@@ -3,6 +3,7 @@ package session
 import (
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -24,8 +25,13 @@ func (c knownCache) BeginRead(read kvwatch.Read) {
 // chunks, and its marker, when the record is one, into the markers the marker pass purges
 // (purgeChunkMarkers); anything else into the copy of the records, which joins a manifest from the
 // chunks delivered before it (decodeKnownLocked). It logs a value it could not decode, which
-// removed the session's record.
+// removed the session's record. The hold barrier's key (kvrecords.HoldBarrierKey), which a held
+// command puts with its hold id as the plain value, is no record: no copy takes it and nothing is
+// logged.
 func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	if kvchunk.IsChunkKey(entry.Key) {

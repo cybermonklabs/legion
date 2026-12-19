@@ -401,7 +401,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	}
 	var agentSecrets *sandbox.AgentSecrets
 	if a := k.AgentSecrets; a != nil {
-		agentSecrets = &sandbox.AgentSecrets{URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second, ExchangeAudience: a.ExchangeAudience}
+		agentSecrets = &sandbox.AgentSecrets{URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second, ExchangeAudience: a.ExchangeAudience,
+			GitHub: a.GitHub, GitHubHosts: a.GitHubHosts}
 	}
 	cache, err := repositoryCache(k.RepositoryCache)
 	if err != nil {
@@ -419,6 +420,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	// The pair this daemon pins, read where specs.plugins is (ResolvedPlugins over the same
+	// configuration), nil where it knows none; sandbox.Options.Plugins says where the runtime
+	// installs it.
+	plugins, _ := ResolvedPlugins(cfg)
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -442,6 +447,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
+		Plugins:                 plugins,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
@@ -572,7 +578,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 }
 
 // secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
-// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// a 30 s bound on each call, over clientBase with a record of each TLS handshake
 // timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
 // client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
 // by the broker, or by anyone who can answer for it - must not hand that proof to a host this
@@ -581,7 +587,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 func secretsBrokerClient() *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		Transport:     tlstimeout.Transport(clientBase, tlsTimeouts),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -739,6 +745,9 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		// reaches the daemon through the kill holder (memoryGuardKills).
 		opts.MemoryGuardKilled = kills.killed
 		opts.ControllerMemoryGuardKilled = kills.controllerKilled
+		opts.GitHubRoute = func(repo ghrepo.Repository) (string, []ghrepo.Rename) {
+			return appauth.Route(served, renames, repo)
+		}
 		if apps != nil {
 			// Two records per project, written by the two credentials and read by the directory
 			// set for the Apps of the pod it answers for: the owners each App's last bundle read

@@ -99,6 +99,9 @@ var subcommands = []subcommand{
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{"meaning-fill", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return meaningFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -107,6 +110,9 @@ var subcommands = []subcommand{
 	}},
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {

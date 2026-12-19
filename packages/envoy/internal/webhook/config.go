@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -28,7 +29,7 @@ type WebhookConfig struct {
 	GitHub *GitHubWebhook
 	Slack  *SlackWebhook
 	// BodyBudget is the bytes of webhook body the listener holds at once across every route
-	// (BodyBudget), from BodyBudgetEnvVar: a positive whole number of bytes, DefaultBodyBudget
+	// (bodybudget.BodyBudget), from BodyBudgetEnvVar: positive whole bytes, bodybudget.DefaultBodyBudget
 	// when unset or blank.
 	BodyBudget int64
 }
@@ -58,10 +59,11 @@ type GitHubWebhook struct {
 	// it. The pair is one-way — a current name is published under its former name, never the
 	// other way round — and the zero value configures none.
 	RepositoryRenames ghrename.Renames
-	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream when the hub
-	// lacks it and the route stores each workflow_job delivery there (WithCILane). Unset or
-	// blank, the route takes workflow_job as it did before the lane; any other value refuses the
-	// start.
+	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream and each
+	// consumer its row declares when the hub lacks them, and the route stores each workflow_job and
+	// workflow_run delivery there, after the GitHub lane's publish (WithCILane). Unset or blank, the
+	// route takes workflow_job as any other event it does not record and publishes workflow_run on
+	// the GitHub lane alone; any other value refuses the start.
 	CILane bool
 }
 
@@ -184,17 +186,17 @@ func loadSlack(cfg *WebhookConfig) error {
 	return nil
 }
 
-// parseBodyBudget reads BodyBudgetEnvVar: unset or blank is DefaultBodyBudget, and otherwise a
+// parseBodyBudget reads BodyBudgetEnvVar: unset or blank is bodybudget.DefaultBodyBudget, and otherwise a
 // positive whole number of bytes. 0, a negative number or a word is refused naming the variable
 // and the value, and the listener does not start: an operator who wrote a value meant a budget.
 func parseBodyBudget(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
-		return DefaultBodyBudget, nil
+		return bodybudget.DefaultBodyBudget, nil
 	}
 	budget, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || budget < 1 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, DefaultBodyBudget)
+		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, bodybudget.DefaultBodyBudget)
 	}
 	return budget, nil
 }

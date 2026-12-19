@@ -8,7 +8,6 @@
 package main
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer: the edge's server keeps an idle
@@ -314,30 +314,29 @@ func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
 // has returned.
 //
 // The named reverts: drop edgeAnswer's Flush, and the caller reads nothing until the handler
-// returns, so the handler gives up waiting for that read; drop its Unwrap, and SetWriteDeadline
-// answers http.ErrNotSupported.
+// returns, while the handler waits for that read until the request ends, so the caller's read
+// fails when the test's waits give up; drop its Unwrap, and SetWriteDeadline answers
+// http.ErrNotSupported.
 func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	read := make(chan struct{})
-	released := make(chan bool, 1)
 	controlled := make(chan error, 1)
+	// The handler's writes may wait as long as the test's waits do, and no longer (no deadline
+	// under -timeout 0).
+	writeDeadline, _ := testwait.GiveUpAt(t)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /streams", func(w http.ResponseWriter, _ *http.Request) {
-		controlled <- http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute))
+	mux.HandleFunc("GET /streams", func(w http.ResponseWriter, r *http.Request) {
+		controlled <- http.NewResponseController(w).SetWriteDeadline(writeDeadline)
 		_, _ = io.WriteString(w, "first\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-read:
-			released <- true
-		case <-time.After(5 * time.Second):
-			released <- false
+		case <-r.Context().Done():
 		}
 		_, _ = io.WriteString(w, "second\n")
 	})
 	rig := newEdgeLogRig(t, mux)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.url+"/streams", nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, rig.url+"/streams", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,9 +350,6 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 		t.Fatalf("read %q, %v; want the flushed first line", first, err)
 	}
 	close(read)
-	if !<-released {
-		t.Fatal("the caller read the first line only once the handler had returned: its flush did not reach the server")
-	}
 	rest, _ := io.ReadAll(response.Body)
 	if string(rest) != "second\n" {
 		t.Fatalf("read %q after the first line, want %q", rest, "second\n")

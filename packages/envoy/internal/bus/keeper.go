@@ -79,14 +79,16 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 // (ensureStreamWithConfig), which keeps buckets (WithKeptBuckets) at cfg's copies too: the
 // constructor's start once install has returned, and the first connection's on a client that
 // connects in the background (ensureStreamOnce), which a Close or Drain can stop first. A client
-// already stopped starts none. The client's stop ends it (Close and Drain wait for it:
+// already stopped starts none, and so does a client beside the auth service
+// (StreamsOperatorMadeEnvVar), which changes no stream: the deploy raises its streams and buckets
+// (envoy-infra streams update). The client's stop ends it (Close and Drain wait for it:
 // awaitKeeper). The check and keeperDone's write are one step under mu, and Close and Drain stop
 // the client before awaitKeeper reads keeperDone under mu, so a keeper either sees the stop or is
 // waited for.
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
@@ -288,11 +290,11 @@ func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error)
 
 // serverAnswered reports whether err is the server's own answer to a JetStream request: an API
 // error, a stream that is not there among them (nats.ErrStreamNotFound unwraps to its
-// *nats.APIError). A wait that ran out (unanswered) is no answer, and neither is any other error a
+// *nats.APIError). A wait that ran out (Unanswered) is no answer, and neither is any other error a
 // client makes up for itself.
 func serverAnswered(err error) bool {
 	var apiErr *nats.APIError
-	return !unanswered(err) && errors.As(err, &apiErr)
+	return !Unanswered(err) && errors.As(err, &apiErr)
 }
 
 // grantRefused reports whether err is the server's refusal of a keeper request under the

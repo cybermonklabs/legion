@@ -113,7 +113,7 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 	}
 	t.Cleanup(delivery.close)
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
-		outcome, refusal, unlock := delivery.consumerFor(context.Background(), listenerwire.SubscribeRequest{
+		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
 		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)

@@ -21,7 +21,7 @@ import {
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
-import { statusGlyphElement } from "../../components/status-glyph";
+import { statusGlyphElement } from "../../components/list/status-glyph";
 import { framesByHand, type HeldFrames, waitInAct } from "../issue-page/outline-fixtures";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";

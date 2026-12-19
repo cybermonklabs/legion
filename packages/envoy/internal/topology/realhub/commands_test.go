@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the six items an initial fixed-mode apply must report, in table order.
+// madeLines are the seven items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -26,6 +26,7 @@ var madeLines = []string{
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
+	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -39,15 +40,15 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
 	version.want(t, 0, "nats-server: v2.15.4")
-	// The operator-made case and its control exist only where calloutd takes
-	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
-	// takes that flag, and the change that brings the flag adds both.
-	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
-		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
-			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
-		}
-		t.Log("calloutd takes no -streams-operator-made, so case (10) of rev-v-surface and its control are no cases")
-	})
+	for _, cut := range []struct {
+		name         string
+		operatorMade bool
+	}{
+		{"step_10_operator_made_topology_reads_but_cannot_update", true},
+		{"control_10_without_operator_made_topology_updates", false},
+	} {
+		t.Run(cut.name, func(t *testing.T) { stepOperatorMade(t, bin, cut.operatorMade) })
+	}
 
 	t.Run("fixed_steps_01_to_07", func(t *testing.T) {
 		h := newHub(t, bin, false)
@@ -93,7 +94,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -192,7 +193,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
+	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"}}, durables,
 		"the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -246,6 +247,30 @@ func stepDrift(t *testing.T, h *hub) {
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
 	h.topology(t, "check", service("topology"), "").want(t, 0)
+}
+
+// stepOperatorMade is case (10) when operatorMade and its control otherwise: only calloutd's
+// -streams-operator-made differs, so a pass of both shows the cut is what refuses the update.
+func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
+	h := appliedHub(t, bin)
+	h.stopCallout(t)
+	var flags []string
+	if operatorMade {
+		flags = append(flags, "-streams-operator-made")
+	}
+	h.startCallout(t, false, flags...)
+	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 512 << 10 })
+	h.topology(t, "check", service("topology"), "").want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
+	applied := h.topology(t, "apply", service("topology"), "")
+	reader := h.open(t, service("jsread"))
+	if operatorMade {
+		applied.want(t, 1)
+		require.Contains(t, applied.stderr, `Permissions Violation for Publish to "`+jsAPI+"STREAM.UPDATE."+topology.MeasureStream+`"`)
+		require.Equal(t, int64(512<<10), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	} else {
+		applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+		require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	}
 }
 
 func stepRevisions(t *testing.T, h *hub) {
@@ -558,7 +583,8 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
+// settle waits until each declared stream and ClickHouse's durable, which an apply makes in both
+// consumer-name modes, and Dispatch's durable if withConsumer, hold settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
@@ -566,6 +592,7 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
+	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.ClickHouseCIDurable, 3)
 	if withConsumer {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}

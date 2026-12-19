@@ -484,6 +484,61 @@
       "jj": true
     },
     {
+      "script": "adoption-delivery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "ADOPTION_DELIVERY_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, the worker image's jj, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/adoption-delivery.sh; install-omp gives it the pinned Oh My Pi, install-jj the worker image's jj, CI's service is the PostgreSQL, the driver makes its own origin, clones and jj workspaces under TMPDIR, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container",
+      "jj": true
+    },
+    {
+      "script": "turn-hold-delivery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "TURN_HOLD_DELIVERY_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, the worker image's jj, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/turn-hold-delivery.sh; install-omp gives it the pinned Oh My Pi, install-jj the worker image's jj, CI's service is the PostgreSQL, the driver makes its own origin, clones and jj workspaces under TMPDIR, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container",
+      "jj": true
+    },
+    {
+      "script": "long-hold-told.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LONG_HOLD_TOLD_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, the worker image's jj, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/long-hold-told.sh; install-omp gives it the pinned Oh My Pi, install-jj the worker image's jj, CI's service is the PostgreSQL, the driver makes its own origin, clones and jj workspaces under TMPDIR, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container",
+      "jj": true
+    },
+    {
+      "script": "relaunch-plugin-contract.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["jq"],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR",
+      "timeout_minutes": 50,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3, bun (after bun install), node and /usr/bin/flock, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/relaunch-plugin-contract.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the driver builds legion and the launch adapter, packs the plugins and lays out every pod root under the runner's TMPDIR, which is outside the pod paths the adapter moves, and every role's model and memory backend are HTTP stand-ins of the driver's own, so it needs no secret, no model route, no cluster and no tmux",
+      "jj": true
+    },
+    {
+      "script": "silent-worker-stopped.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "SILENT_WORKER_STOPPED_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, python3 and node, as LEGION_TEST_PG_DSN=... bash scripts/e2e/silent-worker-stopped.sh; CI's service is the PostgreSQL, the driver builds legion, the launch adapter and the scripted agent every role runs as its Oh My Pi and lays out every pod root under the runner's TMPDIR, which is outside the pod paths the adapter moves, so it needs no Oh My Pi, no bun, no secret, no model route, no cluster and no tmux",
+      "jj": true
+    },
+    {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -978,7 +1033,7 @@
     },
     {
       "script": "check-states.sh",
-      "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one built into a directory of the run's own. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
+      "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git, tmux, libpq and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one built into a directory of the run's own. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
     },
     {
       "script": "mode-switch.sh",
@@ -1086,7 +1141,7 @@
     },
     {
       "script": "envoy-session-states.sh",
-      "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
+      "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), which every check that has an agent take a model turn needs and unchanged-heartbeats, whose sessions take none, does not, the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
       "script": "forward-count.sh",
@@ -1099,6 +1154,10 @@
     {
       "script": "leak-guard-image-probe.sh",
       "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against scratch repositories on the Job's emptyDir, which it pushes to through a git daemon it serves on 127.0.0.1 or, for a push that can only write to a local path, by their path, and judges nothing a runner could give it"
+    },
+    {
+      "script": "adopt-large-checkout-job.sh",
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), kubectl, git and jq, a commit of this repository pushed to GitHub (--commit), which the Job clones, an image by digest, a multi-platform image by its index digest, that carries bash, coreutils, awk, grep, gzip, curl, git 2.42 or later and a GNU tar gVisor runs (--image), and the deployment's namespace, compute class, storage class, labels and annotations (--namespace, --node-selector, --storage-class, --label, --annotation); it starts one gVisor Job, bounded by its deadline (7200 s by default), that writes a repository of 342,000 files and runs TestAdoptionOnALargeCheckout over it, and nothing of its own"
     },
     {
       "script": "merger-queued-conflict.sh",
@@ -1126,7 +1185,7 @@
     },
     {
       "script": "dispatch-spec-job.sh",
-      "needs": "a pod whose Kubernetes credential may create and delete a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs and auth can-i delete jobs answer yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq, tar and gzip, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the browser CI image digest (--image, the one the alone job of .github/workflows/dispatch-browser.yaml runs), the spec file (--spec packages/dispatch/e2e/<file>.e2e.ts) and the commit it runs at (--commit, with --merge-main or --base <commit>), and the deployment's namespace, compute class, storage class, labels and annotations (--namespace, --node-selector, --storage-class, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, downloads Go and Bun as that tree pins them and runs the spec alone in Chromium, seven minutes for a spec of ten rows, and nothing of its own"
+      "needs": "a pod whose Kubernetes credential may create and delete a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs and auth can-i delete jobs answer yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq, tar and gzip, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the browser CI image digest (--image, the one the alone job of .github/workflows/dispatch-browser.yaml runs), the spec file (--spec packages/dispatch/e2e/<file>.e2e.ts, with --project <name> where it runs in a project other than chromium and --grep <regex> where only some of its rows run), the commit it runs at (--commit, alone, with --merge-main or with --base <commit>) and, for a negative control of the client alone, the commit whose web client it serves (--client <commit>, with --commit alone or with --merge-main, never with --base or a stub project), and the deployment's namespace, compute class, storage class, labels and annotations (--namespace, --node-selector, --storage-class, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, downloads Go and Bun as that tree pins them, builds the web client of --client where one is given, and runs the spec alone in its Playwright project, seven minutes for a spec of ten rows and about two more with --client, and nothing of its own; with --expect-fail <regex> it reads the run as a negative control from the JSON report"
     },
     {
       "script": "role-holders-real-sessions.sh",

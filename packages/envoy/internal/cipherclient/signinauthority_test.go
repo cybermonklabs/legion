@@ -361,8 +361,9 @@ func TestARefusedCredentialIsTradedAgain(t *testing.T) {
 // on to its own answer. Refused, which an enrolment calls on the same context, waits the same
 // way.
 //
-// The named revert: put a sync.Mutex back as mu, and each wait runs until the trade is let go,
-// which this test does only once it has failed.
+// The named revert: put a sync.Mutex back as mu, and each wait runs until the trade ends, which
+// it does only once the row lets it go or at the product's tradeTimeout (30 s), so the wait
+// returns with the trade already over: the row fails naming that.
 func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 	t.Parallel()
 	trading, release := make(chan struct{}), make(chan struct{})
@@ -404,20 +405,24 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), bound)
 		answered := make(chan error, 1)
 		go func() { answered <- waiter.wait(ctx) }()
+		// The trade the wait stands behind answers only once the row lets it go, or ends at the
+		// product's own tradeTimeout (30 s): a wait that outlived its context returns only once the
+		// trade has ended, so its answer comes with the trade already over, and the row names that
+		// below and where it reads the trade's answer.
+		if err := testwait.Receive(t, waiter.name+" behind a trade that has not answered to end with its "+bound.String()+" context", answered); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s behind a trade, its context ended: %v; want the context's own error", waiter.name, err)
+		}
 		select {
-		case err := <-answered:
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("%s behind a trade, its context ended: %v; want the context's own error", waiter.name, err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("%s was still waiting 5 s after its %s context ended, behind a trade that has not answered", waiter.name, bound)
+		case err := <-traded:
+			t.Fatalf("%s answered only after the trade it stood behind had ended (%v), though the row had not let the trade go: the wait ran until the trade's end, not its own context's", waiter.name, err)
+		default:
 		}
 		cancel()
 	}
 
 	letGo.Do(func() { close(release) })
 	if err := testwait.Receive(t, "the trade the waits stood behind to answer once it was let go", traded); err != nil {
-		t.Fatalf("the trade the waits stood behind: %v", err)
+		t.Fatalf("the trade the waits stood behind: %v; a trade that ended before the row let it go ended at tradeTimeout, so a wait behind it ran until then, not until its own context ended", err)
 	}
 	if n := len(rig.broker.Requests()); n != 1 {
 		t.Fatalf("%d trades; want the one the waits stood behind, and none of their own", n)

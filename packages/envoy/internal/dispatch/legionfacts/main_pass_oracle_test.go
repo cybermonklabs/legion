@@ -26,9 +26,15 @@ package legionfacts
 // legionProjectsQuery) and the server registry's read (processes.Live) as this head sends them,
 // each in the place of 6fe28d84's text, which a recording writes and which is replaced again after
 // it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
-// reads as 0) and whether it registered a row in server_process_excerpts_owed_by_document. These
-// registrations have their own tables so their migrations take no lock on server_processes.
-// Neither read is one of the eight rewritten reads, so the comparison counts each among the rest.
+// reads as 0), whether it registered a row in server_process_excerpts_owed_by_document, and the
+// graph transaction protocol its build advertises (graph_transaction_protocol, migration
+// 20261217103958; an earlier row reads 0, the column's default). Live reads the protocol into
+// Process.GraphTransactionProtocol because a later graph publication waits until every live process
+// advertises 1, which only the release whose graph close is active does. The two registrations have
+// tables of their own so their migrations take no lock on server_processes; the protocol is a column
+// of server_processes, which its migration adds with a constant default and so without rewriting the
+// table. Neither read is one of the eight rewritten reads, so the comparison counts each among the
+// rest.
 
 import (
 	"bytes"
@@ -158,6 +164,25 @@ var rewrittenReads = []rewrittenRead{
 		order by event.id
 		limit $3
 	`)},
+}
+
+// addedRead is one statement this head's narrow pass sends that main's never sent: the function
+// that sends it, its text, normalized (normalizedSQL), how many times the narrow pass sends it and
+// why.
+type addedRead struct {
+	read, head string
+	times      int
+	why        string
+}
+
+// addedReads is the statements this head adds to a narrow pass. The narrow pass of the test is the
+// process's first computation after the whole read, which keeps no input (computeProjectWork), so
+// it holds no observation of any issue and reads the newest id of legion_observations once, the
+// id its kept marks cover from then on, where a computation that holds marks reads the rows
+// written after it instead (metrics' readObservationsSince).
+var addedReads = []addedRead{
+	{"metrics' readObservationsSince, the newest id", normalizedSQL(`select coalesce(max(observation.id), 0) from legion_observations observation`), 1,
+		"one computation, whose process holds no mark"},
 }
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
@@ -426,13 +451,14 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
-// and no other. Each statement is normalized (normalizedSQL). Each rewritten read must be sent in
+// and the reads this head adds (addedReads), each as often as its row says, and no other. Each
+// statement is normalized (normalizedSQL). Each rewritten read must be sent in
 // this head's text as many times as mainPassFile holds main's text of it, and in main's text never
 // (rewrittenDifference); a file that holds no statement of one of them is no recording of every
 // statement main's pass sent, and fails the test rather than be counted. The rest, what the pass
-// sent less this head's eight texts and the file's statements less main's eight, must be equal as
-// multisets. A recording writes every statement main's pass sent, and fails unless main's pass
-// sent each of the eight exactly as its file holds it.
+// sent less this head's eight texts and its added reads, and the file's statements less main's
+// eight, must be equal as multisets. A recording writes every statement main's pass sent, and fails
+// unless main's pass sent each of the eight exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, and, for each rewritten read, the pass's statements with one more of it.
@@ -479,6 +505,15 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		heads, taken = append(heads, read.head), append(taken, normalizedSQL(mains[read.mainFile]))
 		t.Logf("%s: this head's statement sent %d times, main's %d times in %s", read.read,
 			occurrences(normalized, read.head), occurrences(recorded, normalizedSQL(mains[read.mainFile])), mainPassFile)
+	}
+	for _, added := range addedReads {
+		if sent := occurrences(normalized, added.head); sent != added.times {
+			t.Errorf("%s: sent %d times, want %d (%s): %s", added.read, sent, added.times, added.why, added.head)
+		}
+		if occurrences(recorded, added.head) != 0 {
+			t.Errorf("%s: %s holds it, so it is no read this head adds", added.read, mainPassFile)
+		}
+		heads = append(heads, added.head)
 	}
 	rest := statementsWithout(normalized, heads)
 	want := statementsWithout(recorded, taken)

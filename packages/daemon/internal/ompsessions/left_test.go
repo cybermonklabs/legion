@@ -161,7 +161,7 @@ func startLeftServers(t *testing.T, docker string, fixtures ...postgresFixture) 
 			log: filepath.Join(dir, "log", "server.json"),
 		}
 		servers[i].container = runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none",
-			"--cpus", "1", "--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
+			"--cpus", "1", "--memory", "256m", "--shm-size", "1g", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
 			"--entrypoint", "sh", fixture.image, "-c", postgresStart)
 	}
 	for i, fixture := range fixtures {

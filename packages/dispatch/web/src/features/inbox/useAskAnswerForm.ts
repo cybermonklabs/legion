@@ -610,7 +610,7 @@ export function useAskAnswerForm({
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
     },
     onError: (error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
@@ -619,10 +619,16 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press, focus) => {
+    onSuccess: (written, press, focus) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       settlePress(press.at);
       const changed = changesAnswer(press);
+      // The write's answer leaves out the document the ask's text belongs to for this reader
+      // (`question_document`), which an answer does not move: the read's stays, a `null` (the read
+      // named none for this reader) as much as an id, so the record draws its `#id`s from that
+      // document's map rather than asking which document it is.
+      const updatedAsk =
+        written === null ? null : { ...written, question_document: press.ask.question_document };
       if (drawnFor(press)) {
         justAnsweredByReader.current = true;
         replacing.current = undefined;
@@ -651,7 +657,15 @@ export function useAskAnswerForm({
               : {
                   ...current,
                   answers: [...(current.answers ?? []), changedAnswer],
-                  ask: updatedAsk,
+                  ask: {
+                    ...updatedAsk,
+                    // The thread's own read stands in only where no read of the press's ask named
+                    // the document (absent); a `null` is that read naming none, and stays.
+                    question_document:
+                      updatedAsk.question_document === undefined
+                        ? current.ask.question_document
+                        : updatedAsk.question_document,
+                  },
                 }
           );
         }

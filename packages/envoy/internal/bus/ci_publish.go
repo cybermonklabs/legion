@@ -16,7 +16,7 @@ import (
 // again must end well inside that, before the route's other work.
 const ciPublishBound = 2 * time.Second
 
-// PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope or
+// PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or
 // contracts.GithubCIMarkerEnvelope), on its own topic to topology.CIEventsStream under the message
 // id of GitHub's delivery GUID (item.SourceEventID), so the stream keeps one copy of a delivery sent
 // again within its duplicate window, and returns the stream's acknowledgement. The publish expects
@@ -62,6 +62,10 @@ func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return r.client.requestConfirmed(ctx, subject, data)
 }
+
+// StreamsOperatorMade reports whether c started beside the auth service with its streams made by
+// the operator (StreamsOperatorMadeEnvVar), a start that makes no stream.
+func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
 
 // StartHangGuard is the start's hang guard of c, the bound of each step of a start that waits on
 // the cluster (WithStartHangGuard): 36 s in every deployed build.

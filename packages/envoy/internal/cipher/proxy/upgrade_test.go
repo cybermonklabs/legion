@@ -287,9 +287,9 @@ func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 const watchFast = 20 * time.Millisecond
 
 // cutWait is the span the rows still on the wall clock (enrollment_test.go and held_test.go) take
-// their read deadline, their select's give-up and their request's context (twice it) from while
-// they wait for an event they expect, and in enrollment_test.go's cut row the bound its verdict
-// holds the cut to (took > cutWait).
+// their bounds from while they wait for a cut they expect: held_test.go's read deadline, and in
+// enrollment_test.go's cut row its request's context (twice it) and the bound its verdict holds
+// the cut to (took > cutWait).
 const cutWait = 5 * time.Second
 
 // frameStand is the stand-in service the rows below pass frames to. proxyrulestest's own stand

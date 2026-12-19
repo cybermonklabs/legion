@@ -51,7 +51,7 @@ rig_binaries(
 # keep
 step_test(
     name = "worker_image",
-    timeout = "eternal",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 925.1 s
     command = [
         "bash",
         "packages/daemon/worker-image.sh",
@@ -146,6 +146,7 @@ sh_library(
 # keep
 harness_test(
     name = "worker_image_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "worker-image.test.sh",
     data = [
         "worker-image.sh",
@@ -164,7 +165,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 156.4 s
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -197,7 +198,7 @@ bun_script_test(
 # keep
 step_test(
     name = "go_vet_e2e",
-    timeout = "long",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "go",
         "vet",
@@ -225,6 +226,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -237,6 +239,7 @@ go_vet_darwin(
 # keep
 harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [
@@ -490,6 +493,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlaunch:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
@@ -641,6 +645,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:context_files",
         "//packages/daemon/internal/testgolden:context_files",
         "//packages/daemon/internal/testkernel:context_files",
+        "//packages/daemon/internal/testlaunch:context_files",
         "//packages/daemon/internal/testlog:context_files",
         "//packages/daemon/internal/testnats:context_files",
         "//packages/daemon/internal/testnkeys:context_files",
@@ -670,8 +675,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go a test leg installs from it (.github/scripts, scripts).
+# The module's go.mod, which a host go reads (bazel/go/srcs.bzl); `visibility` names its readers.
 # keep
 exports_files(
     ["go.mod"],
@@ -691,11 +695,9 @@ exports_files(
     ],
 )
 
-# The daemon's legion, which the legion release path check
-# (//.github/scripts:check_legion_release_paths), packages/pi-legion's rebuild tests, and the tests
-# of internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build
-# with the host go
-# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
+# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
+# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
+# `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
 # keep
 go_srcs(
     name = "legion_go_srcs",

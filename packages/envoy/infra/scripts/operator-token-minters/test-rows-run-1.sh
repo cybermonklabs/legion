@@ -2,8 +2,8 @@
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
 # operator-token-minters/test-rows-run-1.sh: the rows of operator-token-minters.test.sh on the run
 # as a whole: a clean world, the permission names, reads that saw nothing, each step's witness, a
-# refused identity, the admin tag, and the report and its fixture. Sourced by the test after its
-# world and helpers; its header says what the fakes model. The rows:
+# refused identity, the admin tag, and the report. Sourced by the test after its world and helpers;
+# its header says what the fakes model. The rows:
 #
 #   (a)  a world of people, system namespaces and the Workload Identity member alone exits 0, and a
 #        project with the operator's cluster alone prints that it has no other;
@@ -22,12 +22,11 @@
 #        a stubbed UNKNOWN step listed under unknown;
 #   (v)  the report's findings carry role, resource, permissions and granted_at beside principal
 #        and right, on an IAM finding and on an RBAC finding;
-#   (z)  the fixture testdata/operator-token-minters-report.json is the --report of fence_check (the
-#        script whose contract holds the test's example workload policies) in the broker's pod
-#        fence's world (fence_world) with an IAM finding, grade-ci's RBAC findings, the fence's
-#        credits and residuals and an UNKNOWN, run_at fixed; the row fails when the committed file
-#        differs (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it, and OPERATOR_MINTERS_FIXTURE names
-#        another file to compare, as the row's control does);
+#   (z)  the --report of fence_check (the script whose contract holds the test's example workload
+#        policies) in the broker's pod fence's world (fence_world), with an IAM finding, grade-ci's
+#        RBAC findings and an UNKNOWN, holds an IAM finding, an RBAC finding of grade-ci, the fence's
+#        credit and residual and the UNKNOWN, and each RBAC finding's permissions are its one label,
+#        whole, though a guarded label holds a comma;
 #   (al) a run that stops mid-way leaves an UNKNOWN report, never the old one, and a usage error
 #        leaves none.
 
@@ -212,27 +211,17 @@ if row z; then
   grade_member
   cluster_admin grade-cluster "$(user_subject "$grade_ci")"
   : >"$world/refuse-secret-show"
-  fence_run --guarded "$route_pair" --report "$temporary_dir/fixture-run.json"
-  want_status 1 "the fixture's world"
-  # run_at is the one field a run's clock sets; the fixture fixes it at the epoch, so no reader
-  # takes it for a time something happened.
-  jq '.run_at = "1970-01-01T00:00:00Z"' "$temporary_dir/fixture-run.json" >"$temporary_dir/fixture-fresh.json"
+  report="$temporary_dir/report.json"
+  fence_run --guarded "$route_pair" --report "$report"
+  want_status 1 "an IAM finding, grade-ci's RBAC findings and an UNKNOWN in the fence's world"
   jq -e 'any(.findings[]; .role | startswith("roles/")) and any(.findings[]; (.principal | startswith("serviceAccount:grade-ci@")) and (.granted_at | startswith("RBAC: ")))
       and any(.credited[]; .policy == "broker-pod-connect") and any(.residuals[]; .tracked_by == "INFRA-4604")
-      and (.unknown | length) > 0' "$temporary_dir/fixture-fresh.json" >/dev/null ||
-    fail "the fixture's world gave no IAM finding, no RBAC finding of grade-ci, no credit, no residual or no UNKNOWN: $(jq -c . "$temporary_dir/fixture-fresh.json")"
+      and (.unknown | length) > 0' "$report" >/dev/null ||
+    fail "the report of the fence's world gave no IAM finding, no RBAC finding of grade-ci, no credit, no residual or no UNKNOWN: $(jq -c . "$report")"
   # An RBAC finding's permissions are its one label, whole, though a guarded label holds a comma.
-  split="$(jq -r '.findings[] | select(.granted_at | startswith("RBAC: ")) | select(.permissions != [.role]) | "\(.role): \(.permissions)"' "$temporary_dir/fixture-fresh.json")"
+  split="$(jq -r '.findings[] | select(.granted_at | startswith("RBAC: ")) | select(.permissions != [.role]) | "\(.role): \(.permissions)"' "$report")"
   [ -z "$split" ] || fail "an RBAC finding's permissions are not its label, whole: $split"
-  if [ "${OPERATOR_MINTERS_WRITE_FIXTURE:-}" = 1 ]; then
-    mkdir -p "$(dirname "$fixture")"
-    cp "$temporary_dir/fixture-fresh.json" "$fixture"
-    echo "wrote $fixture"
-  fi
-  [ -f "$fixture" ] || fail "no fixture at $fixture: run with OPERATOR_MINTERS_WRITE_FIXTURE=1 to write it"
-  cmp -s "$fixture" "$temporary_dir/fixture-fresh.json" ||
-    fail "the fixture $fixture differs from a fresh run (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it): $(diff "$fixture" "$temporary_dir/fixture-fresh.json" | sed -n '1,20p' || true)"
-  passed "(z) the committed report fixture equals a fresh --report of its world"
+  passed "(z) the report of the fence's world holds an IAM finding, grade-ci's RBAC findings, the fence's credit and residual and an UNKNOWN, each RBAC finding's permissions its label whole"
 fi
 
 # --- (al) A report is this run's or none. A copy whose webhook-backends.jq prints nothing stops the

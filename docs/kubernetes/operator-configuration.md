@@ -427,7 +427,7 @@ each issue's pod (every role of it alike) and the image probe's.
   a change of a project's mode, and turning the block on at all, reach only the trees opened after the change, and a child handed over out of such a tree is never drawn for either, since the hand-over gives it that tree's answer whether it is a draw or none.
   A root out of a tree the daemon never opened — one with no lifecycle row, whose work never ran — takes no answer with it, so its own first open draws it like any other new tree.
   The hand-over decides both, in the transaction that records it, so which of the two roots is promoted first changes nothing.
-  An operator's spawn whose tree has no issue record records no draw and runs without memory; nothing is refused and no record is invented.
+  An operator's spawn whose tree has no issue record reads no random source and records no draw, so a failing random source refuses nothing; the tree runs without memory and no record is invented.
 
 - **What a memory-group role is given.**
   In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the project's memory overlays, which outrank both;
@@ -839,6 +839,35 @@ each issue's pod (every role of it alike) and the image probe's.
     A broker of this release binds each session name to the registrar that registered it (t-e-41), so it refuses another registrar's registration of that session, and a broker before it lets any `BROKER_SERVICE_LOGINS` account register a pod, its own daemon's among them, for another claim's session (the gate above).
     [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says what that closes and what it does not.
 
+- **`runtime.kubernetes.agent_secrets.github`** puts a role's GitHub behind the secrets broker's proxy: a mapping of a role (one of Legion's, `controller`, or a role of `roles`) to the broker's secret names, each a GitHub App secret served behind the proxy, whose grant that role's gh, gh extensions and git reach GitHub under.
+  A pod's slot follows the role it is named for: a numbered agent, such as a parallel task's `implementer-2`, follows its role, and any other plan agent keeps its App tokens.
+  It needs `runtime.kubernetes.agent_secrets.github_hosts`, the hosts the broker's GitHub kind binds, as the profiles file that defines the kind lists them.
+  At each grant the forwarder logs a warning naming any host the grant binds that `github_hosts` does not cover (a `*.` entry covers every name under its domain, as when the forwarder routes), since before a forwarder's first grant a call to that host goes out directly.
+  A role it names holds no GitHub token: the daemon mints no App token for it and writes none into its role Secret, and the refresher passes it over.
+  `packages/envoy/scripts/proxy-role-check.sh` runs a role's gh and git through its forwarder on the broker's local stack.
+
+  - The role's shim starts `legion forwarder` once the role's key exists, with the flags the daemon writes into the generation's private directory (`github-forwarder.json`): the role's secret names, a reason naming the slot and its issue, the `github_hosts`, a loopback port of the slot's own (`127.0.0.1:12801` plus the slot's place among the pod's slots, below 14000, since the slots of a pod share its network; below every range the kernel takes a connection's source port from, so no outgoing connection holds one first), the bundle it writes, and the directory and renames it routes by, which are the App-token bundle's own (the configured `repository_renames` that resolve).
+    The shim removes the key directory's enrollment id before it makes the generation's key, so a kept pod's forwarder waits for the new enrollment, and it does not start the forwarder again once the role's stop has begun.
+    The role is told `HTTPS_PROXY` and `https_proxy` naming that port, `LEGION_GH_OWNERS_DIR` naming the bundle under the generation's private directory, and `GH_CONFIG_DIR` naming the bundle's directory of the issue's owner.
+
+  - The forwarder asks the broker, with the role's own key, for an hour's grant of those names with no repository target, so the grant holds one placeholder for each account the App is installed on.
+    It writes each account's placeholder where the daemon writes a token for any other role, one gh directory per account, which `legion gh` and `legion git-credential` read.
+    A `CONNECT` to a host the grant binds goes to the broker's proxy port with the grant's proxy password, and the broker swaps each placeholder for its account's token; every other `CONNECT` the forwarder opens itself, so a broker outage stops only the calls that need a credential.
+    Before the first grant, a `CONNECT` to one of the `github_hosts` waits for it while an ask can still bring it (the key awaits its enrollment, or an ask runs), and is otherwise answered `503` with the failed ask's reason; every other `CONNECT` goes out at once.
+
+  - It asks for the next grant with ten minutes of the hour left; the broker hands an automatic grant back only in the first half of its life, so the ask gets a new one and the old one lives on to its expiry.
+    When the broker's proxy answers `407`, as it does for a grant the broker ended early, the forwarder asks for a new grant at once and fails that one connection with `503`, since the client wrote it with the ended grant's placeholder; the role's next call reads the new placeholders.
+    Every connection answered `407` while that ask runs joins it, and for 10 seconds after an ask failed none asks again, so a broker that refuses the role's names gets one denied request, not one per call.
+    It owns a grant from the moment the broker names it, revokes at once a grant it cannot use (a release that fails or that it refuses), and keeps one the broker would not end for its stop to try again.
+    When the generation stops it revokes every grant it holds, then, once an ask still in flight lands or a second has passed, every grant held by then; with no ask in flight, a second pass tries again a grant the first could not end.
+    Each pass runs under a time limit of its own, and the stop takes at most 3 seconds.
+    A grant it fails to revoke, its stop cut short or its process killed, is not ended by the daemon: the daemon's revocation of the generation's enrollment carries the grant to the session's next enrollment, so it stays live until its own expiry, at most an hour.
+    The next generation holds none of its placeholders, since the bundle is the generation's own; its forwarder may be handed that grant back while it is in the first half of its life, and revokes it at its own stop.
+
+  - A pod built while the slot's gh volume projected its App's tokens has drifted once its role is named here; the drift drains, so the role keeps working on refreshed tokens and the pod is replaced at its release.
+
+  - Unset, every role's App token is minted by the daemon as before.
+
 - **`provider_keys`** (top-level) maps each variable Oh My Pi reads to a key of the providers Secret, `legion-<project>-providers`, which the operator creates.
   Every pod mounts the keys `provider_keys` names and no other key of the Secret, each at a file named for its variable, and the shim exports each into Oh My Pi's environment, never its own.
   The one other key a pod mounts is `NATS_NKEY_SEED`, when the daemon has a NATS nkey seed:
@@ -855,7 +884,7 @@ each issue's pod (every role of it alike) and the image probe's.
   In a pod a launch keeps, the list is the entries that pod was made with and holds ("What a role started in a kept pod is told" above).
   So nothing of Legion's holds a repository's settings off — they reach a pod's agent as they reach any agent session, under the operator's overlay — and nothing of Legion's turns a pinned binary's own defaults off either: background work (`async.enabled`, `bash.autoBackground.enabled`) is on for every role, as it is for `--mode rpc`.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
-  From the pinned build on, `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`: an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
+  `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`: an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
   Legion's runtime sets `OMP_SESSION_EXCLUSIVE=1` on every launch that resumes a recorded Oh My Pi session ([Resume](session-store.md#resume)), and an operator's pod may not set it either, since it holds that resume to the session the daemon recorded.
 
 - **Model roles.**

@@ -312,7 +312,7 @@ _CIPHER_BINARIES = [
 
 go_test(
     name = "cipher_test",
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 222.5 s
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
@@ -438,6 +438,7 @@ go_test(
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
+        "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
@@ -602,8 +603,14 @@ go_test(
         ],
         "//conditions:default": [],
     }) + select({
+        "@rules_go//go/platform:android_386": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:android_amd64": [
             "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm": [
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android_arm64": [
@@ -622,12 +629,42 @@ go_test(
         "@rules_go//go/platform:ios_arm64": [
             "@org_golang_x_sys//unix",
         ],
+        "@rules_go//go/platform:linux_386": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:linux_amd64": [
             "//packages/envoy/internal/testpg/testdb",
             "@org_golang_x_sys//unix",
         ],
+        "@rules_go//go/platform:linux_arm": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:linux_arm64": [
             "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mipsle": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_riscv64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_s390x": [
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -637,6 +674,7 @@ go_test(
 # keep
 go_test_part(
     name = "cipher_alone_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "cipher_test",
     args = [
         "-test.run",
@@ -653,6 +691,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "cipher_test",
     args = [
         "-test.run",
@@ -673,6 +712,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "cipher_modules_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 244.9 s
     of = "cipher_test",
     args = [
         "-test.run",
@@ -697,4 +737,11 @@ go_srcs(
         ":cipher",
         "//packages/envoy/cmd/cipherd",
     ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/settings-file-keys.json"],
+    visibility = ["//packages/cipher-client:__pkg__"],
 )

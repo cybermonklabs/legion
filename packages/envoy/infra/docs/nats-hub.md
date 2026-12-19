@@ -156,7 +156,8 @@ It refuses:
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
-  create the `ENVOY_CI_EVENTS` stream. Every other set denies GitHub's lane, and every other set
+  create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
+  set denies GitHub's lane, and every other set
   but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
   listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
   its CI-lane publishes alike.
@@ -942,6 +943,13 @@ The release that adds the CI lane adds `notifications.ci.>` to the publish deny 
 a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
 VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that declares ClickHouse's durable `clickhouse-ci` on `ENVOY_CI_EVENTS` adds its info
+and creates to `WebhookListenerHostPermissions`, which changes the rendered user of every hub with
+a `githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
+`natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
+refused the durable's info and create until its copy is taken again.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -1018,44 +1026,22 @@ Every listener that reaches it answers 503 to each write and names the missing b
 `/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
 meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
 
-The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
-its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
-on that hub, as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these
-steps against its former VM.
+The steps below are for a `gcp:NatsHub` that its clients still use.
+A deployment that has moved its clients to
+[the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket on that hub,
+as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
+against its former VM.
 
-The normal `envoy-infra buckets create` connects as a user of the hub's `users` whose
-`permissions` grant the command's subjects (`buckets.Grant`, which
-[the module README](../README.md#envoy-infra-buckets) lists), with that user's seed in
-`NATS_NKEY_SEED_FILE`. A create that makes a bucket first takes a writer proof, and refuses while
-the proof finds any listener running, the hub's own included. The proof is best effort: it covers
-only the clusters and machines its inventory names, recognizes writers by container or process
-name, and does not prevent a listener from starting after it.
-It reads the VM's processes through `--host`, over ssh or the program `--ssh` names.
-A machine it cannot reach blocks the run. So:
-
-1. Before `pulumi up`, stop every listener and envoy-dispatch that reaches the hub.
-2. `pulumi up`. The new VM starts its own listener with the VM (`envoy-listener.service`), which
-   waits for its buckets; stop it on the VM: `sudo systemctl stop envoy-listener.service`.
-3. Confirm on each host that its listener has ended, then run `envoy-infra buckets create --nats
-   nats://<h>.<tailnetDnsName>:4222` with that user's seed and the inventory of every writer
-   (`--host` for each machine, the hub's VM included). Its check is best effort; your stop in
-   steps 1 and 2 is what it confirms.
-4. Start the hub's listener (`sudo systemctl start envoy-listener.service`), then every other.
-
-A first deployment of a hub is the same from step 2: its VM's listener starts with the VM and
-creates the `ENVOY_NOTIFICATIONS` stream at its first connect, so run `create` without
-`--first-deployment`. A replacement that keeps the disk (`recreate-instances`, a new template)
-keeps every bucket, and needs none of this.
-
-An operator who holds no such user's seed creates each missing bucket with
-`envoy-infra buckets create --break-glass` instead, until the auth service's cutover gives the
-operator an identity the auth service admits
-([the module README](../README.md#until-the-cutover-create---break-glass) has the command). It
-runs as the NATS user of a listener of the same hub, with one `--bucket` for each missing bucket.
-Read that user's seed for that run alone, through a pipe, and never write it to disk. It creates
-only buckets the hub reports missing, takes no writer proof and needs no listener stopped: run it
-after `pulumi up`, with none of the stops and starts in steps 1, 2 and 4. The pull request that
-removes the listener users' create grant at the cutover deletes the flag and this paragraph.
+The VM hub runs no writer hold, and until the auth service's cutover admits an operator
+identity, the clustered hub runs no hold either.
+After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
+--break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
+bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
+Read that user's seed for that run alone, through a pipe, and never write it to disk.
+It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
+writer proof and needs no listener or Dispatch stopped.
+A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
+and needs none of this.
 
 ## What a first Google Cloud deployment proves
 
@@ -1249,40 +1235,17 @@ VM rendered, with `ListenerPermissions(envoy-hub)`, and its durable is the VM li
 `listener-envoy-hub`, so a durable restored with the streams is the one the new listener binds.
 The hub runs one listener, in a pod of its own, as that machine id.
 
-A move that restores the VM hub's streams into the clustered hub (`nats stream restore`) restores
-each key-value bucket from its snapshot, a bucket created again, so every writer of the buckets
-must have ended first: a write the old hub acknowledged after the snapshot is in no restored bucket
-(the module README's [`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
-Before you stop any writer, hold a credential the destination clustered hub accepts for each stream
-you restore:
-
-- for the copied buckets, a user granted `buckets.Grant`. That grant holds each copied bucket's
-  restore subjects, `$JS.API.STREAM.RESTORE.KV_<bucket>` and `$JS.SNAPSHOT.RESTORE.KV_<bucket>.*`,
-  and no other stream's.
-- for `ENVOY_NOTIFICATIONS`, and for each other stream you restore, a user granted that stream's
-  restore and upload subjects, `$JS.API.STREAM.RESTORE.<stream>` and
-  `$JS.SNAPSHOT.RESTORE.<stream>.*`, and the inbox its restore's replies take.
-
-Hold also a complete inventory of every place a writer of either hub runs. Do not start without
-all of them. `create --break-glass` cannot replace `check` or a restore credential. In this order:
-
-1. Stop every listener and envoy-dispatch that reaches either hub, the clustered hub's own listener
-   included (scale it to 0), and confirm on each host that it has ended.
-2. Run `envoy-infra buckets check` against the destination clustered hub as the buckets user, with
-   the complete inventory.
-   It must pass.
-3. Restore each copied bucket's stream as the buckets user, with
-   `--inbox-prefix=_INBOX_envoy_buckets`.
-4. Restore `ENVOY_NOTIFICATIONS`, and each other stream you move, under the credential granted that
-   stream's restore subjects.
-5. While every writer is still at zero, run `envoy-infra buckets create` against the same hub as
-   the buckets user, with the same inventory: it creates any copied bucket the restore did not
-   bring, and leaves the others.
-6. Start them.
-
-Nothing holds the state `check` found through the restores: a writer that starts between steps 2
-and 6 gets past it, the "unheld restore" the command warns of on every run, until
-the coming server-side hold lands, which leaves no writer but the operator a connection.
+A move from the VM hub to the clustered hub carries no key-value bucket in this build.
+`envoy-infra buckets backup` runs only inside the writer hold, and the VM hub runs none, so no
+bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
+directory whose `manifest.json` a `buckets backup` wrote (the module README's
+[`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+So the clustered hub's buckets are made new and empty, with three copies: inside its writer
+hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
+there, with `create --break-glass --replicas 3` as
+[the module README](../README.md#until-the-cutover-create---break-glass) gives.
+With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
+Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.
@@ -1393,10 +1356,13 @@ without a callout: the 2-minute default capped at `routeMaxPingInterval`, 30 s
 (`server/route.go:144`, `:152`; `client.go:6005-6010`), and the default `ping_max` of 2
 (`const.go:123`; a route falls back to the top-level value, `client.go:5983-5986`). Only client
 connections get the 20 s ping. Without a callout the cluster block is as it was. `gcp:NatsHub` and
-the AWS service run one server each, with no routes. `gcp/clusteredhub_ping_live_test.go` runs two
-servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s: with the pin,
-a 40 MB burst does not close the route as stale within 60 s of the burst's start, and without it
-the top-level 20 s ping does, within 60.5 s of the moment the sending server has queued the burst.
+the AWS service run one server each, with no routes.
+`gcp/clusteredhub_ping_live_test.go` runs two servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s.
+The sending server's top-level ping lines are cut to a 1 s interval and a `ping_max` of 5, and its write deadline is raised to an hour, so only a ping can close its route.
+It publishes a burst of 384 messages of 16 KiB, which takes at least 15.5 s to cross the proxy, and judges by which of two facts comes first: the burst drains across the route, or a server closes the route as stale.
+With the pin, the burst drains with no route closed: the routes' own ping closes an undrained route no sooner than 60 s after the burst began, and the slowest drain measured took 19.9 s.
+Without the pin, the shortened top-level ping governs the route too, and the sending server closes it as stale 5 to 6.4 s after the burst began, before the burst has drained.
+A burst sent where no subscriber listens never enters the route, and the pinned route it leaves idle is not closed as stale within 60 s of the burst.
 
 The session listener's `/v1` on 9020 is the second port a policy guards. Declared as
 `tailnet.listener` with no `clientNamespaces`, that listener carries
@@ -1648,17 +1614,22 @@ number, and one route name can hold a forged line for each likely id. The auth s
 text is the same path, for any client that reaches the client port, at any stage: so the auth
 service must put no newline a client chose into its error text, and one that does lets a client
 force exit 1 as a route peer can during `env` and `routes` (below). A forged line of either kind
-can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but
-cannot make it pass, on one condition: authorization loads more than 10 s after each pod's
-container started, which the `env` roll and the two applies after it give, each one after the one
-before has finished. Within those 10 s a reader with the password could forge a start line the
-start rule takes, so the check holds to it: when the runtime read the `Reloaded: cluster` line of
-the reload that loaded authorization within 10 s of the container's `startedAt`, it is exit 2.
-Measured in this change's review: env, the record, routes, authorization and the reader within
-4 s of the start let a forged start line pass; the same line written more than 11 s after the
-start gave exit 1. A log with any line that carries no time of the runtime's is judged by no rule,
-since which of its lines the server wrote cannot be told, and is exit 2; `routes check` always
-reads with `--timestamps`.
+can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but,
+apart from the two exit 2s it can clear (below), cannot make it pass, on one condition:
+authorization loads more than 10 s after each pod's container started, which the `env` roll and
+the two applies after it give, each one after the one before has finished. Within those 10 s a
+reader with the password could forge a start line the start rule takes, so the check holds to it:
+when the runtime read the `Reloaded: cluster` line of the reload that loaded authorization within
+10 s of the container's `startedAt`, it is exit 2. Measured in this change's review: env, the
+record, routes, authorization and the reader within 4 s of the start let a forged start line
+pass; the same line written more than 11 s after the start gave exit 1. Forged lines can clear
+two exit 2s: a `Reloaded server configuration` line a peer writes after the `Reloaded: cluster`
+marker silences the finding that the reload logged no end, and a `Trapped "hangup" signal` line a
+peer writes between the routes stage's reload and that marker silences the finding that the log
+holds no hangup, and opens the window at its own line. Neither finding is the verdict on
+authorization, which the route port's INFO read gives. A log with any line that carries no time of
+the runtime's is judged by no rule, since which of its lines the server wrote cannot be told, and
+is exit 2; `routes check` always reads with `--timestamps`.
 
 - **Every route is the hub's own.** Every route's `ip` is one of the pod IPs and every `remote_id`
   another pod's `server_id`, from that pod's own IP, and each pod has a route to each of its

@@ -481,15 +481,6 @@
 #                RBAC finding the API server's reason (`RBAC: allowed by ClusterRoleBinding "x" of
 #                ...`) or, from code, the binding; empty where there is none.
 #
-# The fixture testdata/operator-token-minters-report.json, beside this script, is the --report of a
-# copy of this script whose broker-fence.json holds operator-token-minters.test.sh's example workload
-# policies by their digests, run in that test's broker pod fence's world, with run_at fixed: an IAM
-# finding, RBAC findings of a Google service account bound on a fleet member for each of three
-# guarded pairs (the operator's, the broker's and a --guarded one), the fence's credits and
-# residuals, and an UNKNOWN. The writer hold's preflight, which reads --report, tests its reader
-# against it, and the test fails when the file differs from a fresh run
-# (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it).
-#
 #   bash packages/envoy/infra/scripts/operator-token-minters.sh --project <id> --cluster <name> \
 #     --gsa <email> --agent-namespace <ns|glob>... --broker-account <email> \
 #     --broker-workload <ns>/<sa> --sql-instance <name> --db-secret <ns>/<name> \

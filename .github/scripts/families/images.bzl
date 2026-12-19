@@ -65,6 +65,7 @@ def images_targets():
     # Job test-arm64: the Bun pin check.
     tool_harness_test(
         name = "check_bun_version_test",
+        timeout = "moderate",
         src = "check-bun-version.test.sh",
         data = [
             "check-bun-version.sh",
@@ -78,6 +79,7 @@ def images_targets():
     # lock, browser image and image list.
     tool_harness_test(
         name = "check_playwright_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-playwright-version.test.sh",
         data = [
             "check-playwright-version.sh",
@@ -93,6 +95,7 @@ def images_targets():
     # Job test-arm64: the frozen Bun workspace manifest check.
     harness_test(
         name = "check_bun_workspace_manifests_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-bun-workspace-manifests.test.sh",
         data = [
             "check-bun-workspace-manifests.sh",
@@ -103,6 +106,7 @@ def images_targets():
     # Job test-arm64: the zod version check.
     harness_test(
         name = "check_zod_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-zod-version.test.sh",
         data = [
             "check-zod-version.sh",
@@ -113,6 +117,7 @@ def images_targets():
     # Job test-arm64: the gh version check.
     harness_test(
         name = "check_gh_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-gh-version.test.sh",
         data = [
             "check-gh-version.sh",
@@ -123,6 +128,7 @@ def images_targets():
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-gitleaks-version.test.sh",
         data = [
             "check-gitleaks-version.sh",
@@ -131,11 +137,16 @@ def images_targets():
     )
 
     # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl. Its cases are parts,
+    # check-image-trigger-paths-cases-<part>.sh, one a shard (the harness stops when its list of
+    # parts and these files differ): as one process it took half of Bazel's 300 s on a free runner,
+    # and ran out of it on one about three times slower.
+    image_trigger_cases = native.glob(["check-image-trigger-paths-cases-*.sh"])
     tool_harness_test(
         name = "check_image_trigger_paths_test",
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 270.1 s
         src = "check-image-trigger-paths.test.sh",
-        data = [
+        data = image_trigger_cases + [
             "check-image-trigger-paths.sh",
             "test-lib.sh",
             "workflow_paths.py",
@@ -143,6 +154,8 @@ def images_targets():
             "//bazel:tree-aggregates.sh",
             "//bazel/go:defs.bzl",
         ],
+        parts = "--parts",
+        shard_count = len(image_trigger_cases),
         tools = _PYYAML,
     )
 
@@ -150,6 +163,7 @@ def images_targets():
     # declared Bun.
     tool_harness_test(
         name = "check_image_build_inputs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-image-build-inputs.test.sh",
         data = [
             "check-image-build-inputs.sh",
@@ -171,6 +185,7 @@ def images_targets():
     # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
+        timeout = "moderate",
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -184,6 +199,7 @@ def images_targets():
     # mode, which reads the pins of every file of CI's reach.
     harness_test(
         name = "mirror_ci_images_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "mirror-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -196,6 +212,7 @@ def images_targets():
     # case reads this repository's own tool list.
     harness_test(
         name = "ci_tools_test",
+        timeout = "moderate",
         src = "ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -209,6 +226,7 @@ def images_targets():
     # tool list.
     harness_test(
         name = "fetch_ci_tool_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "fetch-ci-tool.test.sh",
         data = [
             "ci-tools.sh",
@@ -218,9 +236,25 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the targets job's step that verifies the attestation of a changed jj pin's
+    # archives (a fixture origin cloned with its history and no blobs, and a stand-in gh that
+    # answers with gh's captured answers under testdata/jj-pin-attestation). The script reads the
+    # manifest with ci-tools.sh, which reads YAML with PyYAML.
+    tool_harness_test(
+        name = "jj_pin_attestation_test",
+        src = "jj-pin-attestation.test.sh",
+        data = native.glob(["testdata/jj-pin-attestation/**"]) + [
+            "ci-tools.sh",
+            "jj-pin-attestation.sh",
+            "test-lib.sh",
+        ],
+        tools = _PYYAML,
+    )
+
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     harness_test(
         name = "mirror_ci_tools_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 38.2 s
         src = "mirror-ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -233,6 +267,7 @@ def images_targets():
     # trees.
     tool_harness_test(
         name = "check_ci_tools_test",
+        timeout = "moderate",
         src = "check-ci-tools.test.sh",
         data = [
             "check-ci-tools.sh",
@@ -247,6 +282,7 @@ def images_targets():
     # Job test-arm64: the tool fallback rig.
     harness_test(
         name = "ci_tools_proof_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "ci-tools-proof.test.sh",
         data = [
             "ci-tools.sh",
@@ -259,6 +295,7 @@ def images_targets():
     # teardown.
     tool_harness_test(
         name = "check_action_pins_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.2 s
         src = "check-action-pins.test.sh",
         data = [
             "check-action-pins.sh",
@@ -273,6 +310,7 @@ def images_targets():
     # first on PATH hold that the check runs none of them.
     harness_test(
         name = "check_azure_cli_lock_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-azure-cli-lock.test.sh",
         data = [
             "check-azure-cli-lock.sh",
@@ -286,6 +324,7 @@ def images_targets():
     # step out of the worker image's workflow.
     harness_test(
         name = "worker_image_contract_order_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "worker-image-contract-order.test.sh",
         data = ["//:.github/workflows/worker-image.yaml"],
     )
@@ -294,6 +333,7 @@ def images_targets():
     # tag names (a stand-in docker and gh).
     harness_test(
         name = "worker_image_keep_tag_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "worker-image-keep-tag.test.sh",
         data = [
             "test-lib.sh",
@@ -307,6 +347,7 @@ def images_targets():
     # includes workflow-run-pages.jq.
     harness_test(
         name = "dispatch_worker_image_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 65.3 s
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
             "dispatch-worker-image.sh",
@@ -326,6 +367,7 @@ def images_targets():
     # the sandbox mounts that read-only, so no-sandbox.
     harness_test(
         name = "testcontainers_links_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "testcontainers_links.test.sh",
         data = [
             "go_build_tags.py",
@@ -337,33 +379,44 @@ def images_targets():
 
     # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
     # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own.
+    # own. Each fixture holds the check's two Python readers, as the checkout does.
     harness_test(
         name = "check_go_work_sum_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-go-work-sum.test.sh",
         data = [
             "check-go-work-sum.sh",
+            "shell_commands.py",
             "test-lib.sh",
+            "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
-    # that go work sync changes no go.mod of the modules go.work uses, and that go mod tidy with no
-    # workspace changes nothing in each of those modules that commits a go.sum. Not a harness: the
-    # check itself, over a copy of the root workspace's go.work, go.work.sum and the go.mod and
-    # go.sum of each module go.work uses (//:go_work), with the other files of those modules linked
-    # in, since go work sync and go mod tidy read their packages: each module's tree
-    # (//packages/envoy:tree holds packages/envoy/infra), so a new import reaches the check too. It
-    # runs in the checkout, so no runner copies those trees. The host go downloads every module, and
-    # the go.mod of each version a module's own graph names, from the proxy into the job's module
-    # cache: no-sandbox, requires-network.
+    # and every checksum a download in the worker image's workspace needs (go.work less the modules
+    # the `go work edit -dropuse` flags of the go-modules stage of
+    # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
+    # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
+    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
+    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
+    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
+    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
+    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
+    # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
+    # runner copies those trees. The host go downloads every module, and the go.mod of each version
+    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
+    # requires-network.
     harness_test(
         name = "check_go_work_sum",
+        timeout = "moderate",
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
+            "shell_commands.py",
+            "workflow_paths.py",
             "//:go_work",
+            "//packages/daemon:docker/worker.Dockerfile",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
             "//tools:tree",
@@ -385,6 +438,7 @@ def images_targets():
     # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-ci-images.sh",
         args = ["package"],
         data = _CI_IMAGES_PACKAGE_DATA,
@@ -397,6 +451,7 @@ def images_targets():
     # testcontainers_links_test, which is its harness's target.
     harness_test(
         name = "testcontainers_links",
+        timeout = "moderate",
         src = "testcontainers_links.py",
         checkout = True,
         data = [
@@ -416,7 +471,7 @@ def images_targets():
     # are part of this test; its workspace and cache are private.
     step_test(
         name = "proof_sdk_offline",
-        timeout = "long",
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         command = [
             "bash",
             ".github/scripts/proof-sdk-offline.sh",

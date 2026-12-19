@@ -101,6 +101,7 @@ go_library(
         "contract_20261215201949_stable-delivery-id.go",
         "contract_20261216100342_narrowed-github-credentials.go",
         "contract_20261217042417_failed-inputs-on-main.go",
+        "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -179,6 +180,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
@@ -198,6 +200,7 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
     name = "api_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 645.1 s
     srcs = [
         "acceptance_refusals_test.go",
         "acceptance_status_test.go",
@@ -491,6 +494,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
@@ -522,6 +526,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -543,6 +548,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",

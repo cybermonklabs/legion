@@ -2,11 +2,11 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
-  DataTableGroupRow,
   type DataTableNames,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
+import { ListGroupRow } from "../../components/list/ListFrame";
 import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
@@ -330,9 +330,10 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
             // than the group holds: "1 of 2 priorities" rather than a count of rows not here.
             const count = (shown ?? leaves) === leaves ? counted : `${shown} of ${counted}`;
             return (
-              <DataTableGroupRow
+              <ListGroupRow
                 columns={visibleColumns}
                 expanded={row.getIsExpanded()}
+                form="table"
                 heading={
                   <>
                     {heading}
