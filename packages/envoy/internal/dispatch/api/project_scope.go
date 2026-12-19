@@ -470,6 +470,12 @@ func unaddressed(err error) bool {
 // file comment says. A restricted member's token is read as restricted as a results token is, as
 // its person reads the projects it is listed on alone: its write of a public project's row it does
 // not list is refused as one outside its scope.
+//
+// The project a credential names is read from the caller the route's caller gate admitted
+// (callerProject), and a request that carries none is answered 500 before any decision
+// (admittedCaller), never taken for a credential that names no project. The check runs on writes
+// alone, inside the gate's scope part, and no write admits a request with no credential
+// (callerRuleRefusals), so every request that reaches it passed the gate.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -482,6 +488,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// what stands between that caller and a write nothing judged is this check rather
 			// than a panic somewhere else.
 			return func(w http.ResponseWriter, r *http.Request) {
+				if _, _, ok := s.admittedCaller(w, r); !ok {
+					return
+				}
 				covers, scoped := s.callerProject(r)
 				if !scoped {
 					handler(w, r)
@@ -491,6 +500,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := s.admittedCaller(w, r); !ok {
+				return
+			}
 			covers, scoped := s.callerProject(r)
 			if !scoped {
 				handler(w, r)
@@ -547,6 +559,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		}
 	case scopeDeployment:
 		return func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := s.admittedCaller(w, r); !ok {
+				return
+			}
 			covers, scoped := s.callerProject(r)
 			if !scoped {
 				handler(w, r)
@@ -665,9 +680,15 @@ func addressesOneSession(route apiRoute) bool {
 // the cost of the one header read brokerCredentialActor makes.
 //
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
-// client reads it from Dispatch rather than guessing it from the shape of who it is.
+// client reads it from Dispatch rather than guessing it from the shape of who it is. It reads the
+// caller the route's caller gate admitted, and answers 500 a request that carries none
+// (admittedCaller): it runs on writes alone, inside the gate's scope part, so every request that
+// reaches it passed the gate.
 func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := s.admittedCaller(w, r); !ok {
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)

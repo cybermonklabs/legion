@@ -446,6 +446,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "with the setting on, a person at a browser", caller: person, admitted: true},
 			{why: "with the setting on, a controller's token that holds issue-create and names one project, whatever project its body names",
 				caller: controllerToken, dpop: true, body: `{"project":"OTHER","title":"Another project's issue"}`, admitted: true},
+			{why: "with the setting on, another project's Legion daemon on its broker token, which holds legion-status and neither scope",
+				caller: daemonToken("OTHER", true), dpop: true, refusal: apicode.IssueCreateScopeRequired, challenge: issueCreateChallenge},
 		}},
 		{true, "POST /api/v2/issues", []callerCase{
 			{why: "with the setting on, the shared token, which holds neither scope", caller: shared, refusal: apicode.IssueCreateScopeRequired, challenge: issueCreateChallenge},
@@ -456,6 +458,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "with the setting off, a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
 			{why: "with the setting off, the shared token", caller: shared, admitted: true},
 			{why: "with the setting off, a session's broker token", caller: session("s-1"), dpop: true, admitted: true},
+			{why: "with the setting off, another project's Legion daemon on its broker token", caller: daemonToken("OTHER", true), dpop: true, admitted: true},
 		}},
 		{false, "POST /api/v2/issues", []callerCase{
 			{why: "with the setting off, the shared token", caller: shared, admitted: true},

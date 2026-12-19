@@ -497,13 +497,19 @@ func viewerReadRefusal(err error) error {
 // answer, the gate's own 404 (sightNotFound), before any of those reads the request. No
 // idempotency key is claimed, the route decodes no body, and no header or word of the route's own
 // answer tells the two apart. (The outer drain still reads what is left of the body while the
-// answer is written, alike for both.)
+// answer is written, alike for both.) That write branch reads the project the credential names
+// from the caller the route's caller gate admitted (callerProject), and answers 500 a request that
+// carries none (admittedCaller): it is mounted on writes alone, inside the gate's scope part, so
+// every request that reaches it passed the gate.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
 	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := s.admittedCaller(w, r); !ok {
+			return
+		}
 		if listed, scoped := s.callerProject(r); scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {

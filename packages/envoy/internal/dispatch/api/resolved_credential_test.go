@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -56,20 +58,37 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 }
 
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
-// route's caller gate that holds a limited credential to less than its route to the caller the gate
-// admitted (admittedCredential): sent a request whose caller a layer outside the gate decided
-// (resolvedCallerKey), a limited one, and which carries no caller the gate admitted, each answers
-// the server's own fault, 500, and runs nothing behind it, never the refusal or the admission that
-// decided caller would earn. The as_of gate of a row that admits no credential, where no caller
-// gate runs, still reads the caller decided before it, and serves a read-only token at its cut.
+// route's caller gate that reads a limited credential, to hold it to less than its route or to admit
+// a CI job's results token alone (gateResultsToken), or that decides on the project or the service
+// a broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
+// to the caller the gate admitted (admittedCredential, admittedCaller): sent a request whose caller
+// a layer outside the gate decided (resolvedCallerKey), and which carries no caller the gate
+// admitted, each answers the server's own fault, 500, and runs nothing behind it, never the
+// refusal or the admission that decided caller would earn. The as_of gate of a row that admits no
+// credential, where no caller gate runs, still reads the caller decided before it, and serves a
+// read-only token at its cut.
 func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{Logger: slog.New(slog.DiscardHandler)}}
 	cut := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	decided := func(credential *model.Credential, method, target string) *http.Request {
+	decidedAs := func(actor model.Actor, method, target string) *http.Request {
 		request := httptest.NewRequest(method, target, nil)
-		return request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: credential}}))
+		return request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor}))
 	}
+	decided := func(credential *model.Credential, method, target string) *http.Request {
+		return decidedAs(model.Actor{Credential: credential}, method, target)
+	}
+	// presented is a request decided as a broker token's caller, which presents its token under
+	// DPoP, as the project and sign-in checks read one (brokerCredentialActor).
+	presented := func(actor model.Actor, method, target string) *http.Request {
+		request := decidedAs(actor, method, target)
+		request.Header.Set("Authorization", "DPoP presented")
+		return request
+	}
+	namedToken := model.Actor{Kind: "session", ID: "s-job", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
+		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}
+	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
+		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
 		return withDecodedV2(request, &v2Request{bodyRead: true, members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}})
 	}
@@ -110,6 +129,28 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return served.asOfGate(apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Read: read}}, next)
 			},
 			func() *http.Request { return decided(readOnlyAtCut, http.MethodGet, "/api/v1/widgets") }},
+		{"the results token's late part, for a CI job's results token writing a result",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: callerRule{Kind: callerResultsToken}}}, next)
+			},
+			func() *http.Request {
+				results := &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}
+				return decided(results, http.MethodPost, "/api/v1/projects/ACME/results")
+			}},
+		{"the project check of a write the deployment owns, for a broker token that names one project",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.withinProjectScope(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Scope: scopeDeployment}}, next)
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
+		{"the sign-in check of a write, for a machine's broker token that names a service and no person",
+			func(next http.HandlerFunc) http.HandlerFunc { return served.writeNeedsASignedInPerson(next) },
+			func() *http.Request { return presented(machineToken, http.MethodPost, "/api/v1/widgets") }},
+		{"the sight gate of a project's write, for a broker token that names one project",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.holdToSight(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn},
+					Scope: scopeProject, Sight: sightFiltered}}, next)
+			},
+			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {
