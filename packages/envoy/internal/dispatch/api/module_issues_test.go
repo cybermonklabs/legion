@@ -124,10 +124,6 @@ var _ = AddDocumentReachingRoutes([]string{
 	"GET /api/v2/issues/{key}",
 })
 
-var _ = AddRoutesWithTheirOwnValidator(map[string]bool{
-	"GET /api/v2/issues/{key}/events": true,
-})
-
 var _ = AddP0IssueWrites(map[string]p0IssueWrite{
 	"POST /api/v2/issues":        p0Create("/api/v2"),
 	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),

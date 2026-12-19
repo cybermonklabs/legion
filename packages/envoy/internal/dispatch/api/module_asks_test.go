@@ -178,6 +178,10 @@ var _ = AddResolvedP0Filters(map[string]string{
 	"PATCH /api/v2/me/marks": "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
 })
 
+var _ = AddRoutesWithTheirOwnValidator(map[string]bool{
+	"GET /api/v2/issues/{key}/events": true,
+})
+
 var _ = AddTourRefusals(map[string][]tourRefusal{
 	"POST /api/v2/artifacts/{id}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
