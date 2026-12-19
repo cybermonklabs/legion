@@ -7,15 +7,16 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+index ec8250fbec0..bc5e5bf0b46 100644
 --- a/packages/envoy/internal/bus/refusal_reads.go
 +++ b/packages/envoy/internal/bus/refusal_reads.go
-@@ -239,6 +239,9 @@
- 	}
- 	read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
- 	_, err := r.consumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
-+	// The control counts a final operation outcome for the compound call's read as well as for the
-+	// call, one for each of its SDK requests.
-+	r.operations.operationReturned(CallerDurable, OperationAPI, err)
- 	switch {
- 	case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
- 		return r.updateConsumer(stream, cfg, opts...)
+@@ -274,6 +274,9 @@ func (r refusalReads) addConsumer(stream string, cfg *nats.ConsumerConfig, opts
+ 		}
+ 		read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
+ 		_, err := r.consumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
++		// The control counts a final operation outcome for the compound call's read as well as for the
++		// call, one for each of its SDK requests.
++		r.operations.operationReturned(CallerDurable, OperationAPI, err)
+ 		switch {
+ 		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+ 			return r.updateConsumer(stream, cfg, opts...)

@@ -7,12 +7,12 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
-index 553772b..68e14e9 100644
+index ec8250fbec0..f809d972390 100644
 --- a/packages/envoy/internal/bus/refusal_reads.go
 +++ b/packages/envoy/internal/bus/refusal_reads.go
-@@ -96,6 +96,8 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
- 	info, err := refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
- 		return r.JetStreamContext.AddStream(cfg, opts...)
+@@ -122,6 +122,8 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
+ 			return r.JetStreamContext.AddStream(cfg, opts...)
+ 		})
  	})
 +	// The control counts the SDK create's native local error as a proved refusal of the request.
 +	RawAPIAttempt{bank: r.operations, family: familyOf(jsAPI("STREAM.CREATE", cfg.Name)), caller: CallerStreamSubjects.raw()}.Refused(err)

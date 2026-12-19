@@ -394,6 +394,18 @@ func withBearer(h *http.Request, _, bearer string) error {
 	return nil
 }
 
+// refusalForwardedFor is the X-Forwarded-For line of a request the harness sends as the load
+// balancer in front of a listener forwards one: a caller's address, then the balancer's own, the
+// entry cmd/listener's forwardedCallerAddress reads the caller from being the second-to-last.
+const refusalForwardedFor = "203.0.113.7, 127.0.0.1"
+
+// withProxiedBearer authorizes a request with the run's API bearer, as withBearer does, and names
+// its caller as the load balancer would (refusalForwardedFor).
+func withProxiedBearer(h *http.Request, listenerURL, bearer string) error {
+	h.Header.Set("X-Forwarded-For", refusalForwardedFor)
+	return withBearer(h, listenerURL, bearer)
+}
+
 // withAuthorization authorizes a request with value as it is.
 func withAuthorization(value string) func(*http.Request, string, string) error {
 	return func(h *http.Request, _, _ string) error {
@@ -636,6 +648,16 @@ var refusalMakers = func() map[string]refusalMaker {
 		return r.each(ctx, func(ctx context.Context) error {
 			session := r.session()
 			return r.refuse(ctx, refusalRequest{body: registration(session, edgeBody()), session: session})
+		})
+	})
+	request("proxied_without_broker_token", http.StatusUnauthorized, func(ctx context.Context, r *refusalRun) error {
+		// The run names a listener whose build settings put the harness's loopback address in
+		// ENVOY_TRUSTED_PROXY_RANGES, so each request of the harness comes through a trusted proxy.
+		// The request names its forwarded caller, so the proxy's check answers it rather than
+		// caller_address_missing, and presents the run's bearer, which is no broker token.
+		return r.each(ctx, func(ctx context.Context) error {
+			session := r.session()
+			return r.refuse(ctx, refusalRequest{body: registration(session), credential: withProxiedBearer, session: session})
 		})
 	})
 	fault("tokens_opening", http.StatusServiceUnavailable, false, brokerRegistration(templateProjects, nil, nil))

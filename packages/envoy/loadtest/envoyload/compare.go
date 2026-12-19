@@ -677,6 +677,8 @@ var ServedSeriesExemptions = map[string]string{
 	"envoy_listener_wakes_without_project_total": mainSeriesReason,
 	"envoy_kv_buckets_missing":                   mainSeriesReason,
 	"envoy_dispatch_nats_stream_missing":         mainSeriesReason,
+	"envoy_listener_proxy_refusals_total":        mainSeriesReason,
+	"envoy_webhook_ci_lane_total":                mainSeriesReason,
 }
 
 // ErrOutsideCountExemption is a row that claims no outside count where the one owned exemption does
@@ -1657,8 +1659,11 @@ var declaredLabels = func() map[string]map[string]labelDecl {
 		"envoy_listener_oidc_issuer_discovered": {"issuer": listedLabel("cluster", "google")},
 		"envoy_kv_buckets_missing":              none,
 		"envoy_webhook_body_refused_total":      {"path": labelKeptWhole},
+		"envoy_listener_proxy_refusals_total":   {"path": labelKeptWhole},
 		"envoy_listener_wakes_without_project_total": {"kind": listedLabel("role_message", "agent_message", "followed_topic"),
 			"cause": listedLabel("not_a_legion_role", "no_entry", "unread")},
+		"envoy_webhook_ci_lane_total": {"event": listedLabel("workflow_job", "workflow_run"), "action": labelKeptWhole,
+			"result": listedLabel("stored", "duplicate", "marker", "refused", "in_process", "failed")},
 		"envoy_active_interests":                              none,
 		"envoy_active_sessions":                               none,
 		"envoy_fanout_unresponsive_skipped_total":             none,

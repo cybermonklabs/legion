@@ -94,7 +94,7 @@ var apiFamilies = []string{"INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.NAM
 // callers, and other.
 var (
 	apiRawCallers = []string{"session_consumers", "stored_publish", "async_publish", "kv", "durable", "stream_state", "stored_read",
-		"kept_lane", "census", "spent_proofs", "stream_subjects", "mcp_bridge", "tail"}
+		"kept_lane", "census", "spent_proofs", "stream_subjects", "mcp_bridge", "tail", "topology"}
 	apiCallers = append(append([]string{"none"}, apiRawCallers...), "other")
 )
 

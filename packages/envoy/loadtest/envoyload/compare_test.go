@@ -526,7 +526,8 @@ func TestConsumerRestartsUseSumAndIsolatedReasons(t *testing.T) {
 		if r := rows["window=lost"]; r.Verdict != RowIncomplete || !strings.Contains(deref(r.Reason), "kill_nats_server") {
 			t.Errorf("the contaminated lost window reads %s (%s)", r.Verdict, deref(r.Reason))
 		}
-		if r := rows["sum"]; r.Verdict != RowIncomplete || !strings.Contains(deref(r.Reason), "gap") {
+		// The sum's reason names the tap's incompleteness and what the tap said of it.
+		if r := rows["sum"]; r.Verdict != RowIncomplete || !strings.Contains(deref(r.Reason), "tap is incomplete") || !strings.Contains(deref(r.Reason), ev.TapErr.Error()) {
 			t.Errorf("the sum with an incomplete tap reads %s (%s)", r.Verdict, deref(r.Reason))
 		}
 	})
