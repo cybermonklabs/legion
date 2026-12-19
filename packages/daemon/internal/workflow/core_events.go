@@ -22,10 +22,6 @@ type CoreEvents interface {
 	// implementer's held completion is told to the architect. at is GitHub's clock of the fact, the
 	// event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
-	// Forward applies the core's widened pull_request event of the answer of the comparison of a
-	// forward merge it asked (cause forward, INFRA-3570 S3) under key to issue: pr is task's own pull
-	// request as the read found it. The core alone decides what the answer comes to.
-	Forward(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, f workflowcore.Forward) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, its own carried
 	// join waits, and the agents the fact freed.

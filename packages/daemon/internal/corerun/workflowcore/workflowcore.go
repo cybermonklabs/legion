@@ -74,9 +74,6 @@ type Engine interface {
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
 	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
-	// ReadForward queues the comparison of a forward merge the core asks (read_forward; S3): from
-	// the approved head from to head on base, of the open pull request repo#number of issue.
-	ReadForward(ctx context.Context, tx pgx.Tx, issue, repo string, number int, from, head, base string) error
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// PutPullRequestReview writes the review record the core keeps of the pull request repo#number
@@ -234,7 +231,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds, workflow.EffectReadForward:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true

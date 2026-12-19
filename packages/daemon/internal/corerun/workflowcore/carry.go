@@ -70,10 +70,6 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	case workflow.EffectReadMergeState:
 		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
 		return nil
-	case workflow.EffectReadForward:
-		// The comparison of a forward merge the core asks (S3, Q4): its answer comes back as the
-		// widened pull_request event, cause forward (Engine.forwardMergeComputed).
-		return c.flow.ReadForward(ctx, tx, subject, f.Forward.Repo, int(f.Forward.Number), f.Forward.From, f.Forward.Head, f.Forward.Base)
 	case workflow.EffectAwaitChildren:
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {

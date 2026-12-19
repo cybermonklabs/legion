@@ -1742,17 +1742,13 @@ type MergeSnapshotRead struct {
 
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
 
-// ForwardMergeComputed is one outbox delivery's answer from Dispatch's conflict worker, with who
-// wrote each commit the base lacks (Authors: an agent's claim from its Omp-Session trailer, else a
-// person's GitHub login; INFRA-3570 S3, LEGION's Q1 and N7). Read identifies the pending
-// observation, including its generation and task. Applying this fact records Answer, and hands the
-// workflow core the answer of the comparison it asked (the widened pull_request event, cause
-// forward), which alone decides what the approval comes to.
+// ForwardMergeComputed is one outbox delivery's answer from Dispatch's conflict worker.
+// Read identifies the pending observation, including its generation and task. Applying this
+// fact records Answer alone; it sends no message and changes no approval or workflow position.
 type ForwardMergeComputed struct {
-	Issue   string
-	Read    record.ForwardMergeRead
-	Answer  dispatch.ForwardMergeAnswer
-	Authors []string
+	Issue  string
+	Read   record.ForwardMergeRead
+	Answer dispatch.ForwardMergeAnswer
 }
 
 func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }

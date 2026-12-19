@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,33 +49,6 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
-	}
-	return nil
-}
-
-// Forward is the answer of the comparison of a forward merge the core asked (S3; its read_forward
-// effect): the approved head From, the Head and Base it compared, whether a read answered (Read),
-// whether every commit the base lacks is a forward merge (Carries), and who wrote each of those
-// commits (Authors).
-type Forward struct {
-	From, Head, Base string
-	Read, Carries    bool
-	Authors          []string
-}
-
-// Forward applies the core's widened pull_request event of the answer f under key to issue (cause
-// forward, INFRA-3570 S3): pr is the task's own pull request as the read found it, task its task.
-// The core alone decides what the answer comes to: the approval carried to the head, or ended.
-func (e Events) Forward(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, f Forward) error {
-	stood, err := e.core.issue(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, pr), Cause: workflow.CauseForward,
-		Forward: workflow.ForwardAnswer{Repo: pr.Repo, Number: int64(pr.Number), From: f.From, Head: f.Head, Base: f.Base,
-			Read: f.Read, Carries: f.Carries, Authors: slices.Clone(f.Authors)}}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
-		return fmt.Errorf("apply the comparison answer of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
 }

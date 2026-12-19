@@ -177,11 +177,6 @@ type outbox struct {
 	// the runtime's mergeStateRetry. A test that builds the outbox by hand leaves the callbacks
 	// nil, and a read row then fails with an error that names the missing read.
 	readPullRequest func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
-	// readCommitAuthors reads who wrote each commit a forward-merge read compares that its base
-	// lacks (workflowRuntime.readCommitAuthors; INFRA-3570 S3, LEGION's Q1 and N7). A test that
-	// builds the outbox by hand leaves it nil, and a read answer then carries no authors and reads
-	// as not read.
-	readCommitAuthors func(context.Context, record.ForwardMergeRead) ([]string, error)
 	// followHead lets a conflict confirm follow GitHub's newer open head before its first
 	// mergeability judgement there. The merge-queue read deliberately never calls it.
 	followHead              func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest) (record.PullRequest, error)
