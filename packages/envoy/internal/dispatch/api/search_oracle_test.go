@@ -2926,8 +2926,8 @@ type searchReferenceRead struct {
 // deleted (searchWithoutUnkeptWindows), once for every read, since each read finds the same
 // corpus. Each read runs under its own settings, all of them `set local`, in a savepoint of its own
 // whose rollback undoes them before the next read, so each runs under exactly its settings, as
-// runSearchStatement runs one statement. The transaction is rolled back, so the next read finds
-// every index and every window again.
+// runSearchStatement runs one statement (runSearchStatementIn). The transaction is rolled back, so
+// the next read finds every index and every window again.
 func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []statementAnswer {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -2945,28 +2945,12 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
-		for _, setting := range read.settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				t.Fatalf("%s: %v", setting, err)
-			}
-		}
 		answer := statementAnswer{rows: []string{}}
-		rows, err := tx.Query(ctx, read.statement, read.arguments...)
-		if err != nil {
-			t.Fatalf("run reference %d: %v", index, err)
-		}
-		for rows.Next() {
-			if err := answer.read(rows); err != nil {
-				rows.Close()
-				t.Fatalf("read a row of reference %d: %v", index, err)
+		runSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.read)
+		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s %d: %v", statement, index, err)
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the rows of reference %d: %v", index, err)
-		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint reference"); err != nil {
-			t.Fatalf("roll back the savepoint of reference %d: %v", index, err)
 		}
 		answers[index] = answer
 	}
@@ -3148,6 +3132,17 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Helper()
 				return slices.Sorted(slices.Values(searchKeptByKeywords(candidatesOf(t, at))))
 			}
+			// cases is every statement, project and filter row the subtests read, in their order;
+			// reference's grouping ranges over the same list, so it reads main's answer for every key
+			// a subtest asks for.
+			var cases []referenceKey
+			for at, statement := range statements {
+				for _, project := range statement.projects {
+					for filter := range filters {
+						cases = append(cases, referenceKey{at, form{project, filter}})
+					}
+				}
+			}
 			meaning := map[referenceKey]statementAnswer{}
 			reference := func(t *testing.T, key referenceKey) statementAnswer {
 				t.Helper()
@@ -3160,77 +3155,75 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				kept := keptOf(t, key.form)
 				var group []referenceKey
 				var reads []searchReferenceRead
-				for at, statement := range statements {
+				for _, other := range cases {
+					statement := statements[other.statement]
 					if !statement.meaning {
 						continue
 					}
-					for _, project := range statement.projects {
-						for filter := range filters {
-							other := referenceKey{at, form{project, filter}}
-							if _, read := meaning[other]; read || !slices.Equal(keptOf(t, other.form), kept) {
-								continue
-							}
-							through := parametersOf(project, filter)
-							offsets := offsetsOf(filters[filter])
-							through.limit += offsets[len(offsets)-1]
-							group = append(group, other)
-							reads = append(reads, searchReferenceRead{
-								statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
-								arguments: mainAt4975Arguments(bindOf(at)(through), true),
-								// Exact reference work is not a production latency check: the read
-								// keeps the live settings but lifts their bound, and the test harness
-								// bounds it.
-								settings: append(settingsOf(at, project), "set local statement_timeout = 0"),
-							})
-						}
+					if _, read := meaning[other]; read || !slices.Equal(keptOf(t, other.form), kept) {
+						continue
 					}
+					through := parametersOf(other.project, other.filter)
+					offsets := offsetsOf(filters[other.filter])
+					through.limit += offsets[len(offsets)-1]
+					group = append(group, other)
+					reads = append(reads, searchReferenceRead{
+						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
+						arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
+						// Exact reference work is not a production latency check: the read
+						// keeps the live settings but lifts their bound, and the test harness
+						// bounds it.
+						settings: append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
+					})
 				}
 				for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
 					meaning[group[at]] = answer
 				}
-				return meaning[key]
+				answer, read := meaning[key]
+				if !read {
+					t.Fatalf("no read of main's meaning statements answered %+v, so its subtests have no reference", key)
+				}
+				return answer
 			}
-			for at, statement := range statements {
-				for _, project := range statement.projects {
-					scope := "every project"
-					if project != every {
-						scope = project
-					}
-					settings := settingsOf(at, project)
-					bind := bindOf(at)
-					for filterAt, filter := range filters {
-						parameters := parametersOf(project, filterAt)
-						live := statement.selectText(parameters.kinds.statements())
-						for _, offset := range offsetsOf(filter) {
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								page := parameters
-								page.offset = offset
-								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
-								want := reference(t, referenceKey{at, form{project, filterAt}}).page(offset, page.limit)
-								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
-								switch filter.total {
-								case totalEvery:
-									matches := int64(searchResultsItems)
-									if project != every {
-										matches /= 2
-									}
-									if counted := min(matches, searchTotalCap); got.total != counted {
-										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-											got.total, counted, matches, kind.word, searchTotalCap)
-									}
-								case totalNone:
-									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
-										t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
-											kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
-									}
-								}
-								if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
-									t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
-								}
-							})
+			for _, key := range cases {
+				statement := statements[key.statement]
+				scope := "every project"
+				if key.project != every {
+					scope = key.project
+				}
+				settings := settingsOf(key.statement, key.project)
+				bind := bindOf(key.statement)
+				filter := filters[key.filter]
+				parameters := parametersOf(key.project, key.filter)
+				live := statement.selectText(parameters.kinds.statements())
+				for _, offset := range offsetsOf(filter) {
+					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+						page := parameters
+						page.offset = offset
+						arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+						want := reference(t, key).page(offset, page.limit)
+						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
+						switch filter.total {
+						case totalEvery:
+							matches := int64(searchResultsItems)
+							if key.project != every {
+								matches /= 2
+							}
+							if counted := min(matches, searchTotalCap); got.total != counted {
+								t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
+									got.total, counted, matches, kind.word, searchTotalCap)
+							}
+						case totalNone:
+							if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
+								t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
+									kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
+							}
 						}
-					}
+						if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
+							t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
+						}
+					})
 				}
 			}
 		})

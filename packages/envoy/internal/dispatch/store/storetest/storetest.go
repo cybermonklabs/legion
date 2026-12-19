@@ -475,7 +475,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
-	name := randomName(t, "dispatch_test_")
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -579,13 +579,23 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
+	return newTestDatabase(t, emptyTemplate)
+}
+
+// newTestDatabase returns the connection string of a new database of t's, a copy of template
+// (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share.
+func newTestDatabase(t testing.TB, template string) string {
+	t.Helper()
 	ready(t)
-	name := randomName(t, "dispatch_test_")
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, emptyTemplate, nil, &timing)
+	createTestDatabase(t, name, template, nil, &timing)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
+
+// testDatabasePrefix begins the name of each database this package makes for one test.
+const testDatabasePrefix = "dispatch_test_"
 
 // createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
 // off, and answers the template it copied: where template is gone and again is not nil, what again
@@ -661,7 +671,8 @@ const emptyTemplate = "template1"
 // CopyOf returns the connection string of a new database that is a file copy of source, a
 // database this package handed t (Empty's, say), dropped after t ends, with JIT off: two databases
 // that must hold the same rows take one restore and one copy rather than two restores. Postgres
-// copies a database only while no session is connected to it, so source must have none open.
+// copies a database only while no session is connected to it, so source must have none open. A
+// source on another server, or one this package did not make for a test, fails t.
 func CopyOf(t testing.TB, source string) string {
 	t.Helper()
 	ready(t)
@@ -670,11 +681,12 @@ func CopyOf(t testing.TB, source string) string {
 		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatalf("storetest.CopyOf: the source's URL does not parse")
 	}
-	name := randomName(t, "dispatch_test_")
-	var timing cloneTiming
-	defer clones.record(&timing)
-	createTestDatabase(t, name, strings.TrimPrefix(parsed.Path, "/"), nil, &timing)
-	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+	name := strings.TrimPrefix(parsed.Path, "/")
+	if parsed.Host != shared.server.Host || !strings.HasPrefix(name, testDatabasePrefix) {
+		t.Fatalf("storetest.CopyOf copies a %s database of this package's server %s, and the source is %q on %s",
+			testDatabasePrefix, shared.server.Host, name, parsed.Host)
+	}
+	return newTestDatabase(t, name)
 }
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
@@ -1061,7 +1073,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of

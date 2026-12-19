@@ -432,9 +432,11 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 
 	// A and B, from W's dump with no keyword row, each filled from no row; B swept. B is a file
-	// copy of A made before either is filled, so the dump is restored once for both.
-	keywordless := r3Dump(t, tools, w.database, "w", r3KeywordTables...)
-	a, b := r3RestoreWithCopy(t, tools, keywordless, "A", "B")
+	// copy of A made before either is opened, so the dump is restored once for both: Postgres
+	// copies only a database no session is connected to.
+	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
+	copied := storetest.CopyOf(t, keywordless)
+	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	fillTextVersionsPast(t, a, last.cut)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
@@ -450,7 +452,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, w.database)
 	}
 	// D, B dumped whole and restored.
-	d := r3Restore(t, tools, r3Dump(t, tools, b, "b"), "D")
+	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D")
 	built := time.Since(began)
 
 	databases := []r3Database{
@@ -945,34 +947,21 @@ func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name stri
 }
 
 // r3Restore restores dump into a new database of the test's own (storetest.Empty: a file copy with
-// JIT off, dropped when the test ends) with tools' pg_restore, and opens a store on it whose
-// keyword table computes its reach with asOfReachMargin. what names the database in a failure.
+// JIT off, dropped when the test ends) with tools' pg_restore, and answers its connection string.
 //
 // The restore stops at its first error, writes no owner, and writes no comment: the new database
 // is a copy of template1, which on a server can hold already an extension the dump creates, owned
 // by another role, as the issue pods' test server holds vector, so the dump's COMMENT ON EXTENSION
 // is refused to the role that restores it. No read reads a comment.
-func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Store {
+func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 	t.Helper()
 	target := storetest.Empty(t)
 	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	return r3Open(t, target, what)
+	return target
 }
 
-// r3RestoreWithCopy is r3Restore into the database what names, and a second database, copied
-// names, that is a file copy of it (storetest.CopyOf), made before either is opened, since Postgres
-// copies only a database no session is connected to: two databases of the same rows for one
-// restore.
-func r3RestoreWithCopy(t *testing.T, tools r3RestoreTools, dump, what, copied string) (*store.Store, *store.Store) {
-	t.Helper()
-	target := storetest.Empty(t)
-	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	duplicate := storetest.CopyOf(t, target)
-	return r3Open(t, target, what), r3Open(t, duplicate, copied)
-}
-
-// r3Open opens a store on databaseURL, a database r3Restore or r3RestoreWithCopy made, whose
-// keyword table computes its reach with asOfReachMargin. what names the database in a failure.
+// r3Open opens a store on databaseURL, a database r3Restore made or a copy of one, whose keyword
+// table computes its reach with asOfReachMargin. what names the database in a failure.
 func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL)
