@@ -50,8 +50,9 @@
 -- the release before reads as over, and puts back the generated column retired. A column cannot
 -- take a generation expression back, so the way back drops over and adds retired again, which
 -- rewrites claims and drops the indexes that read over; it makes claims_live again as
--- 20261205105245_claims_reads and 20261212194018_claims_without_deduplication made it, and the
--- release before builds claims_architect again while it serves. A launch this migration made
+-- 20261205105245_claims_reads and 20261212194018_claims_without_deduplication made it and
+-- claims_issue_lifecycle as 20261211045931_issues_lingering_roots made it, and the release before
+-- builds claims_architect again while it serves. A launch this migration made
 -- launching stays launching, which the release before boots as a launch under way.
 -- claims_queued_from_retired has no other reader; the release after the last one that can roll back
 -- to before this migration drops it.
@@ -74,6 +75,8 @@
 -- drop function if exists issues_left_workflow(text);
 -- alter table claims add column retired boolean generated always as (state = 'retired') stored;
 -- create index claims_live on claims (project, tree) with (deduplicate_items = off) where not retired;
+-- create index if not exists claims_issue_lifecycle on claims (retired, issue collate "C", project)
+--     where strpos(issue, '-') > 0;
 -- analyze claims;
 -- delete from schema_version where version = 20261218160511;
 -- commit;

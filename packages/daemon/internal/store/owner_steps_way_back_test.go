@@ -106,7 +106,13 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 			return `unknown field "stoppedBy"`
 		}
 	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
+		// A rollback to that release runs the claim suspension removal's way back before this one
+		// (newest first), and it names each end_session row suspend again, the op that release reads.
+		op := value.Op
+		if op == "end_session" {
+			op = "suspend"
+		}
+		if !slices.Contains(superviseOpsBeforeOwnerSteps, op) {
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
 		}
 	}

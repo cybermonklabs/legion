@@ -105,7 +105,8 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // move into over clears the mark it held (20261218160511_claims_over's triggers), so a mark left
 // from before cannot call that start late for a message Envoy dropped long before.
 //
-// It is the only write of the column. A machine writes the whole claim it holds in
+// It is the only write of the column but its two clears: PutClaim's as the claim's session ends
+// (the move into queued) and the over trigger's. A machine writes the whole claim it holds in
 // memory (PutClaim), so a mark written with the claim would be undone by the next write of a
 // machine that read the claim before the mark was made.
 //
@@ -113,7 +114,7 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // a statement of its own. An update that meets the claim's row held by another transaction waits
 // for it, and checks its condition again against the row that transaction commits; a read in the
 // update's own statement would read the claim as it stood when the update began, before that
-// commit, and answer a mark the other write cleared, a retirement's among them. The read after the
+// commit, and answer a mark the other write cleared, a session end's among them. The read after the
 // update has a snapshot of its own, taken once the update has ended, so it reads the mark that
 // stands then. tx runs at read committed: at repeatable read the update that waited fails to
 // serialize instead, and the read after it would read the claim as the transaction first saw it.
@@ -128,7 +129,7 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 		returning message_mark_at`,
 		string(token), at).Scan(&mark)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select message_mark_at from claims where token = $1 and state <> 'retired'
+		err = tx.QueryRow(ctx, `select message_mark_at from claims where token = $1
 			and message_mark_at > coalesce(last_turn_start, '-infinity')`,
 			string(token)).Scan(&mark)
 	}

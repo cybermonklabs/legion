@@ -57,7 +57,7 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 		t.Fatalf("after the upgrade the claims table still has the column %q", left)
 	}
 	if got, want := rowsAsText(t, st, `select pg_get_indexdef('claims_live'::regclass)`),
-		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items='off') WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
+		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade claims_live is %q, want %q", got, want)
 	}
 	live, err := st.LiveClaims(ctx, "legion")
