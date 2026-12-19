@@ -107,8 +107,6 @@ jobs:
   # `dispatch-browser-report-1`.
   dispatch-browser:
     needs: main-only
-    # The 02:17 cron and every dispatch of main, as main-only's own `if:` and output say: the
-    # 13:41 cron is the re-record job's.
     if: needs.main-only.outputs.is_main == 'true'
     # Only a run whose shell compare found exactly main gets here, so this group holds main's full
     # lanes alone: a second dispatch of main waits for the first one's, and the scheduled lane keeps
