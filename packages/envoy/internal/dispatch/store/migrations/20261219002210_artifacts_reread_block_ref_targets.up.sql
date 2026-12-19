@@ -1,7 +1,7 @@
 -- 20261219002210_artifacts_reread_block_ref_targets.up.sql — the target key of a block reference
 -- that names a document, or a block of one, follows the document's address: its creation after the
--- reference, its rename and its removal; and a document written with a removed one's id takes that
--- id's question revisions.
+-- reference, its rename and its removal; and a document written with a removed one's id takes the
+-- rows that id left behind.
 --
 -- block_refs.target_project_key is the project dispatch_project_of_item answers for the item a
 -- reference names, read when the reference's key trigger fires (20261218184331). A document is
@@ -22,13 +22,16 @@
 -- session. A move of the document's issue is re-read by issues_rekey_block_ref_targets
 -- (20261218184401).
 --
--- A removed document's question revisions stay, keyed owner deployment
--- (dispatch_keys_from_artifact_unlocked, 20261218184331), since its revision is the sum of their
--- weights and a key taken again keeps rising from where it stood (20261203165018). A document
--- written with a removed one's id takes them: artifacts_rekey_reused_revisions, after each insert
--- of a document, writes its key to that id's rows of question_document_revisions and
--- question_version_revisions that hold another, so every reader sums the same rows and the census
--- reads each under its standing document.
+-- A row of the five tables main gives no foreign key to artifacts (document_search,
+-- question_document_revisions, question_version_revisions, reference_excerpt_freshness and
+-- reference_excerpt_owed) whose document is gone stays, keyed owner deployment
+-- (dispatch_keys_from_artifact and its unlocked twin, 20261218184331): a removal's question
+-- revisions stay by design, since a key's revision is the sum of their weights and a key taken
+-- again keeps rising from where it stood (20261203165018). A document written with a removed one's
+-- id takes them: artifacts_rekey_reused_rows, after each insert of a document, writes its key to
+-- that id's rows of the five tables that hold another, so every reader sums the same revisions
+-- and the census reads each row under its standing document. Only these five can hold a row of an
+-- id before its document's insert, and each leads an index with artifact_id.
 --
 -- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
@@ -75,18 +78,24 @@ create trigger artifacts_reread_citations_renamed after update on public.artifac
 	for each row when (old.ref_key is distinct from new.ref_key)
 	execute function public.dispatch_reread_artifact_citations();
 
-create function public.dispatch_rekey_reused_revisions() returns trigger
+create function public.dispatch_rekey_reused_rows() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 begin
+  update public.document_search set project_key = new.subject_project, owner = new.owner, parties = new.parties
+  where artifact_id = new.id and (project_key, owner, parties) is distinct from (new.subject_project, new.owner, new.parties);
   update public.question_document_revisions set project_key = new.subject_project, owner = new.owner, parties = new.parties
   where artifact_id = new.id and (project_key, owner, parties) is distinct from (new.subject_project, new.owner, new.parties);
   update public.question_version_revisions set project_key = new.subject_project, owner = new.owner, parties = new.parties
   where artifact_id = new.id and (project_key, owner, parties) is distinct from (new.subject_project, new.owner, new.parties);
+  update public.reference_excerpt_freshness set project_key = new.subject_project, owner = new.owner, parties = new.parties
+  where artifact_id = new.id and (project_key, owner, parties) is distinct from (new.subject_project, new.owner, new.parties);
+  update public.reference_excerpt_owed set project_key = new.subject_project, owner = new.owner, parties = new.parties
+  where artifact_id = new.id and (project_key, owner, parties) is distinct from (new.subject_project, new.owner, new.parties);
   return null;
 end $$;
-revoke execute on function public.dispatch_rekey_reused_revisions() from public;
-grant execute on function public.dispatch_rekey_reused_revisions() to dispatch_app;
+revoke execute on function public.dispatch_rekey_reused_rows() from public;
+grant execute on function public.dispatch_rekey_reused_rows() to dispatch_app;
 
-create trigger artifacts_rekey_reused_revisions after insert on public.artifacts
-	for each row execute function public.dispatch_rekey_reused_revisions();
+create trigger artifacts_rekey_reused_rows after insert on public.artifacts
+	for each row execute function public.dispatch_rekey_reused_rows();

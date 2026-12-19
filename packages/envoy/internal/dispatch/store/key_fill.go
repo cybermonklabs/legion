@@ -190,15 +190,15 @@ var keyFills = []keyFill{
 	keyedFromDocument("document_blocks", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
 	keyedFromDocument("document_edit_notices", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("document_indexed_versions", []string{"artifact_id::uuid", "version::integer"}, keyFillBatch),
-	keyedFromDocument("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocumentOrDeployment("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
 	// The two revision tables have no primary key. A bump (question_document_bump,
 	// question_version_bump) writes at most one row of a key in a transaction, under that
 	// transaction's xid, so the key and xid make a row unique, and each table's index on them
 	// serves the walk.
 	keyedFromDocumentOrDeployment("question_document_revisions", []string{"artifact_id::uuid", "xid::xid8"}, keyFillBatch),
 	keyedFromDocumentOrDeployment("question_version_revisions", []string{"artifact_id::uuid", "number::integer", "xid::xid8"}, keyFillBatch),
-	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
-	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocumentOrDeployment("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocumentOrDeployment("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
 }
 
@@ -289,9 +289,7 @@ const documentKeyJoin = `join (select a.id, k.project_key, k.owner, k.parties fr
 // documentKeyCensus compares each row of table with its document's stored key, which the
 // artifacts census compares with the key the document's own columns give, so the two together read
 // every row against its true key. A row whose document is gone counts only where it holds no key:
-// a revision of a removed document is keyed deployment (keyedFromDocumentOrDeployment), and a row
-// of the three other tables main gives no foreign key to artifacts (document_search,
-// reference_excerpt_freshness and reference_excerpt_owed) keeps the key it had.
+// it is keyed owner deployment (keyedFromDocumentOrDeployment).
 func documentKeyCensus(table string) string {
 	return `select count(*) from public.` + table + ` t
 			left join public.artifacts a on a.id = t.artifact_id
@@ -310,11 +308,13 @@ func keyedFromDocument(table string, keyset []string, batch int) keyFill {
 	}
 }
 
-// keyedFromDocumentOrDeployment is keyedFromDocument for the two question revision tables, whose
-// rows outlive their document: a removal bumps the document's revisions after its row is deleted,
-// and a key's revision is the sum of its rows' weights, so they stay (20261203165018). Their fill
-// keys a row whose document is gone owner deployment with no parties, as
-// dispatch_keys_from_artifact_unlocked keys such a row at its insert.
+// keyedFromDocumentOrDeployment is keyedFromDocument for the five tables main gives no foreign key
+// to artifacts (document_search, question_document_revisions, question_version_revisions,
+// reference_excerpt_freshness and reference_excerpt_owed), whose rows can outlive their document:
+// a removal bumps the document's revisions after its row is deleted, and a key's revision is the
+// sum of its rows' weights, so they stay (20261203165018). Their fill keys a row whose document is
+// gone owner deployment with no parties, as dispatch_keys_from_artifact keys such a row at its
+// insert.
 func keyedFromDocumentOrDeployment(table string, keyset []string, batch int) keyFill {
 	return keyFill{
 		Table: table,

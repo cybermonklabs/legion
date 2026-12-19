@@ -455,8 +455,8 @@ func TestAnIssueMoveRekeysTheBlockReferencesThatNameIt(t *testing.T) {
 	}
 }
 
-// checkCensusOf fails t for each of tables whose census counts a row, or that holds no row, so a
-// census over an empty table is not read as a pass.
+// checkCensusOf fails t for each of tables whose census counts a row, that holds no row, or that
+// the census does not read, so a census over an empty or unread table is not read as a pass.
 func checkCensusOf(t *testing.T, ctx context.Context, database *Store, after string, tables ...string) {
 	t.Helper()
 	census, err := KeyCensus(ctx, database.Pool)
@@ -467,15 +467,15 @@ func checkCensusOf(t *testing.T, ctx context.Context, database *Store, after str
 	if err != nil {
 		t.Fatalf("%s: count the rows: %v", after, err)
 	}
-	for _, row := range census {
-		if !slices.Contains(tables, row.Table) {
-			continue
-		}
+	for _, table := range tables {
+		index := slices.IndexFunc(census, func(row KeyCensusRow) bool { return row.Table == table && row.Checked })
 		switch {
-		case counts[row.Table] == 0:
-			t.Errorf("%s: %s holds no row, so its census reads nothing", after, row.Table)
-		case row.Rows != 0:
-			t.Errorf("%s: the census counts %d rows of %s", after, row.Rows, row.Table)
+		case index < 0:
+			t.Errorf("%s: the census reads no count of %s", after, table)
+		case counts[table] == 0:
+			t.Errorf("%s: %s holds no row, so its census reads nothing", after, table)
+		case census[index].Rows != 0:
+			t.Errorf("%s: the census counts %d rows of %s", after, census[index].Rows, table)
 		}
 	}
 }
@@ -584,14 +584,16 @@ func TestASessionPlacedOrTiedLaterTakesItsConversationFiles(t *testing.T) {
 // TestARemovedDocumentsRevisionsStayKeyed: a document removed as removeArtifact removes one, its
 // versions and then its row, leaves its question revisions keyed: those bumped before its row's
 // delete keep its key, and its row's delete bumps its document revision to a row keyed owner
-// deployment with no parties; the census of the two revision tables counts none. A document written
-// again with the removed one's id, in PRIV, takes every row of that id to its own key, and its
-// revision keeps rising from where it stood (TestTheRevisionOfADeletedKeyKeepsRising), with the
+// deployment with no parties; a search row written for it after its removal, as a racing index
+// writes one, is keyed deployment too; the census of the three tables counts none. A document
+// written again with the removed one's id, in PRIV, takes every row of that id to its own key, and
+// its revision keeps rising from where it stood (TestTheRevisionOfADeletedKeyKeepsRising), with the
 // census still at none.
 //
 // Controls: the deployment arm removed from dispatch_keys_from_artifact_unlocked fails it at the
-// deployment row after the removal; artifacts_rekey_reused_revisions not created fails it at the
-// rows' keys after the id is written again.
+// deployment row after the removal, and removed from dispatch_keys_from_artifact at the search
+// row; artifacts_rekey_reused_rows not created fails it at the rows' keys after the id is written
+// again.
 func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -603,6 +605,7 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 			values ('`+document+`', 'PUB', 'removed', 'removed', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('`+document+`', 1, 'one', '[]')`)
 	revisionTables := []string{"question_document_revisions", "question_version_revisions"}
+	documentTables := append([]string{"document_search"}, revisionTables...)
 	revision := func() int64 {
 		t.Helper()
 		var weight int64
@@ -644,7 +647,12 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 	if deployment := rowsOf("after the removal", "question_document_revisions", ` and project_key is null and owner = 'deployment' and parties = '{}'`); deployment == 0 {
 		t.Errorf("after the removal, no row of the document's revision is keyed owner deployment: its row's delete bumps it after the row is gone")
 	}
-	checkCensusOf(t, ctx, database, "after the removal", revisionTables...)
+	keyExec(t, ctx, database.Pool, "write a search row for the removed document",
+		`insert into document_search (artifact_id, number, created_at, search) values ('`+document+`', 1, now(), to_tsvector('simple', 'late'))`)
+	if got := readKeys(t, ctx, database.Pool, "document_search", "artifact_id = '"+document+"'", []string{"project_key", "owner", "parties"}); !slices.Equal(got, []string{keyNull, "deployment", "{}"}) {
+		t.Errorf("after the removal, a search row written for the removed document holds the keys %v, want owner deployment and no parties", got)
+	}
+	checkCensusOf(t, ctx, database, "after the removal", documentTables...)
 	removed := revision()
 	if removed <= before {
 		t.Errorf("the removed document's revision is %d, want more than %d", removed, before)
@@ -653,24 +661,25 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('`+document+`', 'PRIV', 'reborn', 'reborn', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('`+document+`', 1, 'reborn', '[]')`)
-	for _, table := range revisionTables {
+	for _, table := range documentTables {
 		if other := rowsOf("after the id is written again", table, ` and (project_key, owner, parties) is distinct from ('PRIV', null::text, null::text[])`); other != 0 {
 			t.Errorf("after the id is written again, %d of its rows of %s hold a key other than the new document's, PRIV", other, table)
 		}
 	}
-	checkCensusOf(t, ctx, database, "after the id is written again", revisionTables...)
+	checkCensusOf(t, ctx, database, "after the id is written again", documentTables...)
 	if reborn := revision(); reborn <= removed {
 		t.Errorf("the reborn document's revision is %d, want more than %d", reborn, removed)
 	}
 }
 
-// TestTheRevisionFillsKeyAGoneDocumentsRowsDeployment: a row of each revision table whose document
-// is gone, stored before the key migrations and so unkeyed, is keyed owner deployment with no
-// parties by its table's fill, and the census of the two tables counts none after FillKeys.
+// TestTheFillsKeyAGoneDocumentsRowsDeployment: a row of each of the five tables main gives no
+// foreign key to artifacts whose document is gone, stored before the key migrations and so
+// unkeyed, is keyed owner deployment with no parties by its table's fill, and the census of the
+// five tables counts none after FillKeys.
 //
 // Control: the deployment case removed from keyedFromDocumentOrDeployment's set fails it at the
 // rows' keys and at the census.
-func TestTheRevisionFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
+func TestTheFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
@@ -680,21 +689,24 @@ func TestTheRevisionFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
 		t.Fatalf("begin the seed: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	keyExec(t, ctx, tx, "store a gone document's revisions as the release before stored them",
+	keyExec(t, ctx, tx, "store a gone document's rows as the release before stored them",
 		`set local session_replication_role = replica`,
+		`insert into document_search (artifact_id, number, created_at, search) values ('`+gone+`', 1, now(), to_tsvector('simple', 'gone'))`,
 		`insert into question_document_revisions (artifact_id, weight) values ('`+gone+`', 3)`,
-		`insert into question_version_revisions (artifact_id, number, weight) values ('`+gone+`', 1, 2)`)
+		`insert into question_version_revisions (artifact_id, number, weight) values ('`+gone+`', 1, 2)`,
+		`insert into reference_excerpt_freshness (artifact_id, version) values ('`+gone+`', 1)`,
+		`insert into reference_excerpt_owed (artifact_id, version) values ('`+gone+`', 1)`)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	revisionTables := []string{"question_document_revisions", "question_version_revisions"}
+	orphanTables := []string{"document_search", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}
 	if err := FillKeys(ctx, database, keyTestLog); err != nil {
 		t.Fatalf("FillKeys: %v", err)
 	}
-	for _, table := range revisionTables {
+	for _, table := range orphanTables {
 		if got := readKeys(t, ctx, database.Pool, table, "artifact_id = '"+gone+"'", []string{"project_key", "owner", "parties"}); !slices.Equal(got, []string{keyNull, "deployment", "{}"}) {
 			t.Errorf("after FillKeys, the gone document's row of %s holds the keys %v, want owner deployment and no parties", table, got)
 		}
 	}
-	checkCensusOf(t, ctx, database, "after FillKeys", revisionTables...)
+	checkCensusOf(t, ctx, database, "after FillKeys", orphanTables...)
 }
