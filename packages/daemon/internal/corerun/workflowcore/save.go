@@ -212,7 +212,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
 				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At)
+					deferRelease(ctx, issue.Key, l, task.At, task.State)
 				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
