@@ -106,11 +106,8 @@ func TestACopyStartedAsTheIAPFixtureRunsTheRealEntry(t *testing.T) {
 	cmd := exec.Command(dispatchCopy(t), "-h")
 	cmd.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=http://127.0.0.1:9/keys")
 	out, err := cmd.CombinedOutput()
+	requireLimitLineThenRefusal(t, "a copy started as the IAP fixture", out, err)
 	var exit *exec.ExitError
-	limitLine, refusal, _ := strings.Cut(string(out), "\n")
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(limitLine, "go memory limit") || !strings.HasPrefix(refusal, want) {
-		t.Fatalf("a copy started as the IAP fixture with -h: %v, want exit 2, the Go memory limit's line and then a refusal that starts %q\n%s", err, want, out)
-	}
 	keyless := exec.Command(dispatchCopy(t))
 	keyless.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=")
 	out, err = keyless.CombinedOutput()

@@ -2076,10 +2076,19 @@ func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
 	cmd := exec.Command(dispatchCopy(t), "-h")
 	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
 	out, err := cmd.CombinedOutput()
+	requireLimitLineThenRefusal(t, "a copy started as the Dispatch server", out, err)
+}
+
+// requireLimitLineThenRefusal fails t unless a copy of the binary started with -h, which ended
+// with out and err, ran the real entry: it logged its one line about the Go memory limit first
+// (setGoMemoryLimit, each of whose lines names the go memory limit), then refused -h as a
+// subcommand it does not know, and exited 2. what names the copy for the failure.
+func requireLimitLineThenRefusal(t *testing.T, what string, out []byte, err error) {
+	t.Helper()
 	var exit *exec.ExitError
 	limitLine, refusal, _ := strings.Cut(string(out), "\n")
 	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(limitLine, "go memory limit") || !strings.HasPrefix(refusal, want) {
-		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2, the Go memory limit's line and then a refusal that starts %q\n%s", err, want, out)
+		t.Fatalf("%s with -h: %v, want exit 2, the Go memory limit's line and then a refusal that starts %q\n%s", what, err, want, out)
 	}
 }
 

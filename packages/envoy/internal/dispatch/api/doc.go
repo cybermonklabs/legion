@@ -212,8 +212,10 @@
 // # Caller write bounds
 //
 // docs.WithCallerRequest records the request's arrival. The caller's document operations,
-// including waits for owner locks and the project's document lock before Join, end no later
-// than docs.WriteRequestBound, 45 seconds after that arrival. A retry has its own arrival.
+// including its waits for locks before its write takes effect (owner locks, the project's
+// document lock, the project's board rank key that a create or a move waits for, and the issue
+// dependency locks of a blocker or parent write), end no later than docs.WriteRequestBound,
+// 45 seconds after that arrival. A retry has its own arrival.
 // Ending such a wait before its write takes effect returns 503 DOC_SERVICE_UNAVAILABLE and
 // commits none of that transaction. It does not undo a transaction that already committed.
 //
@@ -228,7 +230,9 @@
 // Work handed to the server or shared with other callers removes the caller's mark at its
 // start through store.WithoutCallerWriteDeadline. Broadcast delivery, a question's answering
 // run, display-tree storage, an interrupted delivery's settlement continuation, architecture
-// synchronization, related-item bookkeeping, sign-in refresh and GitHub rate-limit records
+// synchronization, related-item bookkeeping, the near-copy gate's record (writeNearCopyCheckApart),
+// the shared GitHub snippet read (gitHubSnippetFiles.shared), the results read's records after its
+// request ended (keepFetched, recordAnswered), sign-in refresh and GitHub rate-limit records
 // then use their own contexts and bounds. A close's ask sweep is server work too.
 // Each ask-repair or close-sweep transaction has its own 45-second bound from its start;
 // if it rolls back, the next repair pass can repair the issue.
@@ -347,7 +351,9 @@
 // own work opens outside server.begin, since that work takes the limiter off with the caller's
 // mark (store.WithoutCallerWriteDeadline): an architecture source's sync (Architecture.Sync, whose
 // flight takes the mark off for every caller it serves, Importer.flight), the record of a write's
-// related-item checks (insertRelatedChecks), a person's sign-in refresh (identity.Membership.Confirm,
+// related-item checks (insertRelatedChecks) and of the near-copy gate (writeNearCopyCheckApart),
+// the results read's record of an answered pair (delivery.RecordCommitPullAnswered, from keepFetched
+// and recordAnswered), a person's sign-in refresh (identity.Membership.Confirm,
 // whose flight takes the mark off for every request it serves) and the record of a GitHub rate
 // limit (ratelimit.Store.Record, and the GitHub lookups githubapp shares between its callers,
 // ttlCache.get). A server built apart from the serving one (&server{deps: deps}, as RepairIssueAsks,
@@ -369,12 +375,16 @@
 // writeHandlerError answers 503 DOC_SERVICE_UNAVAILABLE, not 500 INTERNAL, for a handler's error
 // that endedWithACancelledContext reads as the end of its own call; a request its own client closed is logged 499
 // with no ERROR line (accesslog.ClosedByClient), and any other such end writes one WARN line naming
-// what ended it (callEnd). Each read-phase owner lock of a caller's write, and its wait for the project
-// documents' lock (docs.LockProjectArtifacts), waits under the write-request bound from the same
-// start (store.WithCallerWriteDeadline, which docs.WithCallerRequest sets), so a write queued on
-// its owner's lock before Docs.Join, as an edit is in requireOpenOwnerStatus, is answered 503 at the
-// bound. A message whose send such a bound ended after it was stored (cutByABound, read as
-// endedWithACancelledContext reads those ends) is answered 201 with the message as stored
+// what ended it (callEnd). Each read-phase owner lock of a caller's write, its wait for its
+// project's board rank key (boardrank.Lock for a create or an ordinary move, boardrank.WaitKey for
+// a move between equal neighbours), its wait for the issue dependency locks of a blocker or parent
+// write (lockIssueDependencyWrite), all by one rule (store.BoundCallerLockWait), and its wait for
+// the project documents' lock (docs.LockProjectArtifacts), waits under the write-request bound from
+// the same start (store.WithCallerWriteDeadline, which docs.WithCallerRequest sets), so a write
+// queued on such a lock before Docs.Join, as an edit is on its owner's in requireOpenOwnerStatus,
+// is answered 503 at the bound, its transaction rolled back. A message whose send such a bound
+// ended after it was stored (cutByABound, read as endedWithACancelledContext reads those ends) is
+// answered 201 with the message as stored
 // (storedMessageSendCut, in createStoredMessage and sendHeldMessageOn), and a Retry of a delivery
 // cut after its attempt committed is answered 201 with the stored attempt (retryMessageDelivery,
 // retryCommentMention), while one cut before that is still refused 503. A settle such a bound ended

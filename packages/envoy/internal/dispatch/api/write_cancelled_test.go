@@ -387,3 +387,186 @@ func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testi
 
 	requireRetryEditsOnce(t, handler, artifactID)
 }
+
+// The same refusal, at the same bound, for each lock wait of a caller's write that no other bound
+// ends: the store bounds each by the owner locks' rule (store.BoundCallerLockWait), so the write is
+// answered 503 DOC_SERVICE_UNAVAILABLE when its write-request bound passes, while a second
+// connection still holds the lock. One row for each wait: a project's board rank key at a create,
+// which takes it after its project's owner lock (boardrank.Lock), at an ordinary move, which takes
+// it before its owner locks (boardrank.Lock), and at a move between two neighbours of equal rank,
+// whose try of the key (boardrank.TryRankKeys) meets it held, so it rolls its attempt back and
+// waits for the key alone (boardrank.WaitKey); a project's issue dependency lock at a create that
+// names a wait (lockProjectIssueDependencies); and the deployment's dependency lock at a PATCH that
+// adds a wait (lockDeploymentIssueDependencies). The holders take the same advisory keys in
+// exclusive mode, as crossRankRig.holdRankKey holds a rank key. Each row waits for its request to
+// queue behind its holder on its lock, running the statement that names the function waiting, and
+// requires the answer no earlier than the bound, while the lock is held, with no slot of the write
+// limit held and the database as it was (requireLockWaitAnsweredAtTheBound).
+func TestEveryLockWaitOfACallersWriteEndsAtTheWriteRequestBound(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "TEST", "DEPS")
+	// low and twin are two neighbours of equal rank; twin and high leave room between them.
+	low := fileRankedIssue(t, handler, database, "Low", "M", 1)
+	twin := fileRankedIssue(t, handler, database, "Twin", "M", 2)
+	high := fileRankedIssue(t, handler, database, "High", "W", 3)
+	moved := fileRankedIssue(t, handler, database, "Moved", "z", 4)
+	blocked := createOutcomeIssue(t, handler, "DEPS", "Blocked")
+	blocker := createOutcomeIssue(t, handler, "DEPS", "Blocker")
+	awaitBackgroundWrites(t, served)
+
+	holdAdvisory := func(what, statement string, args ...any) func(*testing.T, pgx.Tx) {
+		return func(t *testing.T, holder pgx.Tx) {
+			if _, err := holder.Exec(context.Background(), statement, args...); err != nil {
+				t.Fatalf("hold %s: %v", what, err)
+			}
+		}
+	}
+	holdRankKey := holdAdvisory("the board rank key of TEST", `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "TEST")
+	const (
+		lockStatement    = `%pg_advisory_xact_lock(hashtext('issue-rank:' || $1))%`
+		waitKeyStatement = `select pg_advisory_xact_lock($1::bigint)`
+	)
+	for _, row := range []lockWaitRow{
+		{
+			name: "the board rank key at a create", route: "POST /api/v1/issues", method: http.MethodPost, target: "/api/v1/issues",
+			body: map[string]any{"project": "TEST", "title": "Behind the board rank key", "force": true},
+			hold: holdRankKey, lockType: "advisory", waits: lockStatement,
+		},
+		{
+			name: "the board rank key at an ordinary move", route: "PATCH /api/v1/issues/{key}", method: http.MethodPatch, target: "/api/v1/issues/" + moved,
+			body: crossRankPlace(twin, high), hold: holdRankKey, lockType: "advisory", waits: lockStatement,
+		},
+		{
+			name: "the board rank key at a move between equal neighbours", route: "PATCH /api/v1/issues/{key}", method: http.MethodPatch, target: "/api/v1/issues/" + moved,
+			body: crossRankPlace(low, twin), hold: holdRankKey, lockType: "advisory", waits: waitKeyStatement,
+		},
+		{
+			name: "the project's dependency lock at a create that names a wait", route: "POST /api/v1/issues", method: http.MethodPost, target: "/api/v1/issues",
+			body: map[string]any{"project": "DEPS", "title": "Behind the dependency lock", "blocked_by": []string{blocker}, "force": true},
+			hold: holdAdvisory("the dependency lock of DEPS",
+				`select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`, "DEPS"),
+			lockType: "advisory", waits: `%pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))%`,
+		},
+		{
+			name: "the deployment's dependency lock at a PATCH that adds a wait", route: "PATCH /api/v1/issues/{key}", method: http.MethodPatch, target: "/api/v1/issues/" + blocked,
+			body: map[string]any{"blocked_by": []string{blocker}},
+			hold: holdAdvisory("the deployment's dependency lock",
+				`select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`),
+			lockType: "advisory", waits: `%pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)%`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireLockWaitAnsweredAtTheBound(t, database, served, row)
+		})
+	}
+}
+
+// fileRankedIssue files an issue of project TEST as alice and sets its rank and its creation time,
+// the second ordinal of 2026, as crossRankRig.issue does: two issues of one rank are ordered by it.
+func fileRankedIssue(t *testing.T, handler http.Handler, database *store.Store, title, rank string, ordinal int) string {
+	t.Helper()
+	key := createOutcomeIssue(t, handler, "TEST", title)
+	seedExec(t, database, "board rank fixture", `update issues set rank = $2, created_at = $3 where key = $1`,
+		key, rank, time.Date(2026, 1, 1, 0, 0, ordinal, 0, time.UTC))
+	return key
+}
+
+// lockWaitRow is one write that waits for a lock a transaction of the test's holds first (hold):
+// the route it is served on ("<method> <pattern>"), the request, the type pg_locks gives the lock
+// it waits for (lockType: advisory, or transactionid or tuple for a row lock) and a LIKE pattern of
+// the statement it waits with (waits), which names the function waiting.
+type lockWaitRow struct {
+	name, route, method, target string
+	body                        any
+	hold                        func(t *testing.T, holder pgx.Tx)
+	lockType, waits             string
+}
+
+// requireLockWaitAnsweredAtTheBound serves row's write on served's route alone, on a request
+// context marked as a caller's request begun the write-request bound less left ago and carrying
+// the server's write limiter, as routeContext marks a write, while a transaction of the test's
+// holds the lock row waits for. The write must queue behind the holder on that lock, running row's
+// statement (awaitLockWaiter), and then be answered 503
+// DOC_SERVICE_UNAVAILABLE no earlier than left after the mark, while the lock is still held, with
+// every slot of the write limit free and the database as it was. As in
+// TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound, the order of events is the
+// proof and the time a lower bound alone. A write still unanswered past after the bound fails by
+// name: the row lets the lock go then, so it never fails only through go test's deadline, and
+// reports what the write answered once the lock was free.
+func requireLockWaitAnsweredAtTheBound(t *testing.T, database *store.Store, served *server, row lockWaitRow) {
+	t.Helper()
+	routes := routeServed(t, served, row.route, compressAnswers)
+	before := databaseFingerprint(t, database)
+	holder, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("open the transaction holding the lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	row.hold(t, holder)
+
+	// left is what is left of the bound when the request is marked, time for the write to reach the
+	// lock on a loaded runner; after is how long past the bound the row waits for the answer.
+	const left, after = 5 * time.Second, 5 * time.Second
+	request, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
+	marking := time.Now()
+	marked := docs.CallerRequestSinceForTest(poolguard.WithTransactionTracking(request), docs.WriteRequestBound-left)
+	write := newDispatchRequest(t, row.method, row.target, row.body, "alice").WithContext(store.WithWriteLimiter(marked, &served.writes))
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		routes.ServeHTTP(recorder, write)
+		responses <- recorder
+	}()
+	awaitLockWaiter(t, database, holder, row, responses)
+	response, answered := testwait.Within(responses, time.Until(marking.Add(left+after)))
+	if !answered {
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Errorf("let go of the held lock: %v", err)
+		}
+		late := testwait.Receive(t, row.name+"'s answer once the lock was let go", responses)
+		t.Fatalf("%s was still unanswered %s past its write-request bound with the lock held, and answered %d %s only once the lock was let go",
+			row.name, after, late.Code, late.Body)
+	}
+	since := time.Since(marking)
+	requireDocServiceUnavailable(t, row.name+" that waited on a held lock past its write-request bound", response)
+	if since < left {
+		t.Fatalf("%s was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended its wait", row.name, since, left)
+	}
+	slots := served.writes.semaphore()
+	if !slots.TryAcquire(apiWriteLimit) {
+		t.Fatalf("%s still held a slot of the write limit once it was answered", row.name)
+	}
+	slots.Release(apiWriteLimit)
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("let go of the held lock: %v", err)
+	}
+	assertUnchanged(t, row.name+" that waited on a held lock past its write-request bound", before, databaseFingerprint(t, database))
+}
+
+// awaitLockWaiter waits for a backend other than holder's to queue behind holder on a lock of
+// row's type, running row's statement: a lock in pg_locks not granted, whose backend's
+// pg_blocking_pids holds holder's backend, polled through the pool for a fresh view on each read,
+// as storetest.AwaitOwnerLockWaiter polls. It fails the test where the request answers first, since
+// such a write never waited for the held lock.
+func awaitLockWaiter(t *testing.T, database *store.Store, holder pgx.Tx, row lockWaitRow, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	holderPID := int64(holder.Conn().PgConn().PID())
+	testwait.Until(t, row.name+" to queue behind the held "+row.lockType+" lock running "+row.waits, func() (struct{}, bool) {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s was answered %d %s before it queued behind the held lock", row.name, early.Code, early.Body)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (
+				select from pg_locks l join pg_stat_activity a on a.pid = l.pid
+				where not l.granted and l.locktype = $1 and $2::int = any(pg_blocking_pids(l.pid)) and a.query like $3
+			)`, row.lockType, holderPID, row.waits).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		return struct{}{}, waiting
+	})
+}

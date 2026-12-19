@@ -21,11 +21,12 @@
 // release tracer Open installs last, gives that one back. A hijacked connection never returns to
 // the pool, so a path that may hijack a limited connection first gives its slot back with
 // ReleaseWriteSlot, as docs' freeRoomLock does before duty.FreeSessionLock. A read-only
-// transaction takes no slot, and WithTransactionTracking records the slot a request already holds,
-// so another begin or acquire under that mark takes no second one. WithoutCallerWriteDeadline
-// takes off both the caller's deadline mark and the limiter, so the server's own work takes no
-// slot except where it opens a transaction through server.begin, and work that builds a server of
-// its own takes slots of that server's limiter, not the serving one's.
+// transaction takes no slot, and the request's mark (poolguard.WithTransactionTracking) records
+// the slot it already holds (poolguard.MarkWriteSlot), so another begin or acquire under that mark
+// takes no second one. WithoutCallerWriteDeadline takes off both the caller's deadline mark and the
+// limiter, so the server's own work takes no slot except where it opens a transaction through
+// server.begin, and work that builds a server of its own takes slots of that server's limiter, not
+// the serving one's.
 //
 // # Owner locks under a caller's bound
 //
@@ -36,7 +37,10 @@
 // nothing. The bound leaves the write phase's retake of a lock (QueueLockOwner) and the commit
 // alone. The caller's mark survives a keyed run's context and context.WithoutCancel, and the
 // server's own work clears it with WithoutCallerWriteDeadline and waits only on its own context,
-// a deadline of its own included.
+// a deadline of its own included. BoundCallerLockWait is that one rule, and the other lock waits
+// of a caller's write before its write takes effect take it too: the board rank keys
+// (boardrank.Lock and boardrank.WaitKey) and the issue dependency locks (api's
+// lockIssueDependencyWrite).
 package store
 
 import (

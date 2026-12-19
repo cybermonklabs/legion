@@ -1257,17 +1257,28 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	})
 }
 
+// recordApart is ctx for a record the server keeps apart from the request that made it, in a
+// transaction of its own on the shared pool: a related-item check's rows (insertRelatedChecks) and
+// the near-copy gate's row (writeNearCopyCheckApart). The request's commit step is taken off
+// (store.WithoutBeforeCommit), so the record never marks the request's Idempotency-Key. The record
+// is the server's own bookkeeping, so the caller's mark and write limiter are taken off too
+// (store.WithoutCallerWriteDeadline): its transaction holds no slot of the caller's write limit,
+// and no caller's bound ends its waits.
+func recordApart(ctx context.Context) context.Context {
+	return store.WithoutCallerWriteDeadline(store.WithoutBeforeCommit(ctx))
+}
+
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
 // round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
 // learned of a statement on the batch's queued queries, which belongs to the connection that sent
 // it. The rows are no write of the request that ran the check: they record a write that has
-// already committed and marked its key, so they are made outside its transaction, under a context
-// with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
-// marks the request's Idempotency-Key, and a failure is only logged. The record is the server's own
-// bookkeeping, so its begin takes the caller's mark and write limiter off too
-// (store.WithoutCallerWriteDeadline): it holds no slot of the caller's write limit.
+// already committed and marked its key, so they are made outside its transaction, on a context kept
+// apart from the request (recordApart), so that the record never marks the request's
+// Idempotency-Key, and a failure is only logged. The record is the server's own bookkeeping, so its
+// begin takes the caller's mark and write limiter off too (store.WithoutCallerWriteDeadline): it
+// holds no slot of the caller's write limit.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutCallerWriteDeadline(store.WithoutBeforeCommit(ctx)))
+	tx, err := s.deps.Store.Pool.Begin(recordApart(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}

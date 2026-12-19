@@ -280,7 +280,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 		{
 			// Past the whole-write bound with the handler's own bound still to come: the wait the
 			// bound ended ran on a context made below the one the handler fails on, as an owner
-			// lock's wait does (boundOwnerLockWait), so the end is the whole-write bound's.
+			// lock's wait does (store.BoundCallerLockWait), so the end is the whole-write bound's.
 			name: "the whole-write bound ended a wait while the handler's own bound is live",
 			err:  fmt.Errorf("lock the owner: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {

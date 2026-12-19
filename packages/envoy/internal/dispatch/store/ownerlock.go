@@ -416,7 +416,7 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 //
 // A caller's read-phase owner locks wait no later than its write-request bound: the deadline
 // WithCallerWriteDeadline marks its request's context with, which docs.WithCallerRequest sets at
-// the request's start plus docs.WriteRequestBound. boundOwnerLockWait puts it on the context
+// the request's start plus docs.WriteRequestBound. BoundCallerLockWait puts it on the context
 // first, so the lock's statement, the read sent with it and, beside an earlier build, the row
 // locks all run under it. A lock not granted by then fails with the context's deadline, which
 // level.failed keeps in the chain, and its transaction, which has written nothing that took
@@ -430,7 +430,7 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // here: the write phase, whose re-take of a lock is QueueLockOwner's and never comes through
 // here, and the commit run on the context the caller passes to them.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, bool, error) {
-	ctx, cancel := boundOwnerLockWait(ctx)
+	ctx, cancel := BoundCallerLockWait(ctx)
 	defer cancel()
 	keys := lockKeys(owners)
 	var (
@@ -516,12 +516,17 @@ func CallerWriteDeadline(ctx context.Context) (time.Time, bool) {
 	return deadline, !deadline.IsZero()
 }
 
-// boundOwnerLockWait is ctx under its caller's write deadline (CallerWriteDeadline), with a Done of
-// its own or none, since context.WithDeadline puts one on a context that has none; a context of
-// the server's own is answered as it is, with a cancel that does nothing. A context whose own
-// deadline comes no later than the mark's is left as it is too, since the mark's would end
-// nothing sooner: Join's, whose deadline is the same bound from the same start.
-func boundOwnerLockWait(ctx context.Context) (context.Context, context.CancelFunc) {
+// BoundCallerLockWait is ctx under its caller's write deadline (CallerWriteDeadline), for a lock
+// wait of a caller's write, in this package or another: the owner locks' (lockOwnersAt), the
+// board rank keys' (boardrank.Lock and boardrank.WaitKey) and the issue dependency locks' (api's
+// lockProjectIssueDependencies and lockDeploymentIssueDependencies). So each such wait ends at
+// one bound, by one rule, and a lock not granted by then fails with the context's deadline. The
+// context has a Done of its own or none, since context.WithDeadline puts one on a context that has
+// none; a context of the server's own, whose mark is taken off (WithoutCallerWriteDeadline), is
+// answered as it is, with a cancel that does nothing. A context whose own deadline comes no later
+// than the mark's is left as it is too, since the mark's would end nothing sooner: Join's, whose
+// deadline is the same bound from the same start.
+func BoundCallerLockWait(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, bounded := CallerWriteDeadline(ctx)
 	if !bounded {
 		return ctx, func() {}

@@ -532,9 +532,10 @@ const (
 	// the keyed layer takes the client's cancellation off it.
 	callKeyedRunLimit callEnd = "the keyed run's limit"
 	// callWriteBound is the call's write-request bound from its request's start
-	// (docs.WriteRequestBound), which the store puts on the owner locks its write waits for,
-	// docs.LockProjectArtifacts on its wait for the project documents' lock and Join on its
-	// document operations.
+	// (docs.WriteRequestBound), which the store puts on each lock its write waits for before its
+	// write takes effect (store.BoundCallerLockWait: the owner locks, the board rank keys and the
+	// issue dependency locks), docs.LockProjectArtifacts on its wait for the project documents'
+	// lock and Join on its document operations.
 	callWriteBound callEnd = "the whole-write bound"
 	// callRequestEnded is the request's own context, which its client or net/http ends. Where the
 	// error is that cancel, the client closed the call, and accesslog.ClosedByClient logs it 499
@@ -549,9 +550,9 @@ const (
 // Those are the server's lifetime, which ends at a shutdown; the call's own context, the one the
 // route or the keyed layer marked (withCallContext), which inside a keyed run is the run's own,
 // bounded by keyedRunLimit, and otherwise the request's, which its client or net/http ends; and
-// the call's write-request bound from its request's start, which ends the owner
-// locks and the project documents' lock its write waits for and its document operations
-// (docs.WriteRequestBoundPassed). Each says
+// the call's write-request bound from its request's start, which ends the owner locks, the board
+// rank keys, the issue dependency locks and the project documents' lock its write waits for and
+// its document operations (docs.WriteRequestBoundPassed). Each says
 // the same thing to the caller - the server could not serve this call in time, and the call may
 // be made again - so each is refused alike. A cold
 // read's bound (docs' coldReadTimeout) is not read here: the document service answers it
@@ -604,8 +605,9 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 	// The context the handler failed on has ended and the call's own has not: a bound or a cancel
 	// the handler put on the context it hands on ended it (createDefinition's defineBound), and
 	// that end is the handler's, a 500, past WriteRequestBound too. The write-request bound ends
-	// the waits it bounds (the owner locks, Docs.Join) on contexts made below call, never call
-	// itself, so a wait it ends still reads callWriteBound.
+	// the waits it bounds (the owner locks, the board rank keys, the issue dependency locks,
+	// Docs.Join) on contexts made below call, never call itself, so a wait it ends still reads
+	// callWriteBound.
 	case call.Err() != nil && own.Err() == nil:
 		return callLive
 	// A call past WriteRequestBound has every other DeadlineExceeded answered 503, a bound a

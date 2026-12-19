@@ -275,7 +275,11 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		t.Fatalf("answered %s, want both members", response.Body.String())
 	}
 	for _, member := range answer.Items {
-		if member.Status != http.StatusServiceUnavailable || !strings.Contains(string(member.Body), "DOC_SERVICE_UNAVAILABLE") {
+		var body errorBody
+		if err := json.Unmarshal(member.Body, &body); err != nil {
+			t.Fatalf("member %s answered no error body: %s", member.Read, member.Body)
+		}
+		if member.Status != http.StatusServiceUnavailable || body.Code != "DOC_SERVICE_UNAVAILABLE" {
 			t.Errorf("member %s answered %d %s, want the 503 DOC_SERVICE_UNAVAILABLE its single read answers a cancel with",
 				member.Read, member.Status, member.Body)
 		}
