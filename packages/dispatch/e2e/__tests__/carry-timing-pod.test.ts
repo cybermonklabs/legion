@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -72,19 +73,24 @@ test("the metadata server's machine type is the last segment of its answer, aske
   ).toBeUndefined();
 });
 
-/** How `getDirect` ends against a stand-in server that `fetch` answers for: its answer's status,
- *  or its rejection's message, and whether it came within `DIRECT_BOUND_MS` and a second more for
- *  a loaded machine. */
+/** How `getDirect` ends against a stand-in peer at `peer`: its answer's status, or its
+ *  rejection's message, and whether it came within `DIRECT_BOUND_MS` and a second more for a
+ *  loaded machine. */
+async function directTo(peer: URL) {
+  const url = new URL("/computeMetadata/v1/instance/machine-type", peer).href;
+  const started = performance.now();
+  const outcome = await getDirect(url, { "Metadata-Flavor": "Google" }).then(
+    ({ status }) => `answered ${status}`,
+    (error: Error) => error.message
+  );
+  return { outcome, url, withinBound: performance.now() - started < DIRECT_BOUND_MS + 1_000 };
+}
+
+/** `directTo` a stand-in server that `fetch` answers for. */
 async function directAgainst(fetch: () => Response | Promise<Response>) {
   const server = Bun.serve({ fetch, hostname: "127.0.0.1", port: 0 });
   try {
-    const url = `http://127.0.0.1:${server.port}/computeMetadata/v1/instance/machine-type`;
-    const started = performance.now();
-    const outcome = await getDirect(url, { "Metadata-Flavor": "Google" }).then(
-      ({ status }) => `answered ${status}`,
-      (error: Error) => error.message
-    );
-    return { outcome, url, withinBound: performance.now() - started < DIRECT_BOUND_MS + 1_000 };
+    return await directTo(server.url);
   } finally {
     await server.stop(true);
   }
@@ -111,12 +117,37 @@ test("a metadata read ends at its bound where the server trickles its answer, a 
   });
 });
 
-test("a metadata read ends at its bound where the server takes the request and never answers", async () => {
+test("a metadata read ends at its bound where the server takes the request and never answers, which an idle timeout of the same length ends as well", async () => {
+  // The row records what the read does; the trickle row is the one an idle timeout fails.
   const { outcome, url, withinBound } = await directAgainst(() => new Promise<Response>(() => {}));
   expect({ outcome, withinBound }).toEqual({
     outcome: `no whole answer from ${url} within ${DIRECT_BOUND_MS} ms`,
     withinBound: true,
   });
+});
+
+test("a metadata read ends at its bound where the peer accepts the connection and then neither reads nor writes, as a connection that drops packets after its handshake looks to the client, which an idle timeout of the same length ends as well", async () => {
+  const held: Socket[] = [];
+  const peer = createServer({ pauseOnConnect: true }, (socket) => {
+    held.push(socket);
+  });
+  const listening = Promise.withResolvers<void>();
+  peer.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  try {
+    const { port } = peer.address() as AddressInfo;
+    const { outcome, url, withinBound } = await directTo(new URL(`http://127.0.0.1:${port}`));
+    expect({ bytesRead: held.map((socket) => socket.bytesRead), outcome, withinBound }).toEqual({
+      bytesRead: [0],
+      outcome: `no whole answer from ${url} within ${DIRECT_BOUND_MS} ms`,
+      withinBound: true,
+    });
+  } finally {
+    for (const socket of held) socket.destroy();
+    const closed = Promise.withResolvers<void>();
+    peer.close(() => closed.resolve());
+    await closed.promise;
+  }
 });
 
 test(

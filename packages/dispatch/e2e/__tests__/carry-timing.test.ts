@@ -16,6 +16,7 @@ import {
   type CaseTiming,
   caseRecord,
   E2_GATES,
+  type Host,
   judge,
   type Measurement,
   PASSES,
@@ -24,6 +25,7 @@ import {
   PLAN_RUNS,
   type Pod,
   passMedians,
+  podAndMeasurers,
   run,
   SLOWEST_PER_GATE,
 } from "../tools/carry-timing";
@@ -775,6 +777,48 @@ test(
   },
   rowLimit(...REFUSED_BEFORE_HOST.map(() => "short" as const))
 );
+
+test("with the host's readings stubbed, the main block's pod passes every check of the host, and its run takes the file CARRY_TIMING_BASELINE names as c04d7c22's page, checked at C04D_COMMIT in the tool's environment, and takes none where the variable is unset or empty", async () => {
+  const checked = checkout();
+  const timed = measurer(() => flat(() => 1));
+  const pages: string[] = [];
+  const measure = (page: string) => {
+    pages.push(page);
+    return timed.measure;
+  };
+  const host = (variables: Readonly<Record<string, string>>): Host => ({
+    arch: "x64",
+    env: { ...checked.env, ...variables },
+    machineType: async () => undefined,
+    measure,
+    readFile: (path) => (path === "/sys/fs/cgroup/cpu.max" ? "800000 100000\n" : undefined),
+  });
+  const mainRun = async (on: Host) => {
+    const made = podAndMeasurers(on);
+    const result = await run(made.pod, made.measure);
+    return { baseline: made.measure.baseline, ...result, calls: timed.calls.count };
+  };
+  const job = {
+    CARRY_TIMING_CPU_LIMIT: "8000",
+    CARRY_TIMING_CPU_REQUEST: "4000",
+    CARRY_TIMING_NODE: C2D_NODE,
+  };
+  const named = host({ ...job, CARRY_TIMING_BASELINE: checked.page });
+  const handed = { commit: C04D_COMMIT, env: named.env, page: checked.page };
+  expect(await mainRun(named)).toEqual({
+    baseline: { ...handed, measure },
+    ...refused(handed, `its checkout stands at ${checked.commit}`),
+  });
+  for (const variables of [job, { ...job, CARRY_TIMING_BASELINE: "" }]) {
+    expect(await mainRun(host(variables))).toEqual({
+      baseline: undefined,
+      ...notRun(
+        `the gates on node "${C2D_NODE}" of type c2d-highcpu need c04d7c22's page, and none was given`
+      ),
+    });
+  }
+  expect(pages).toEqual([CARRY_TIMING_PAGE, CARRY_TIMING_PAGE, CARRY_TIMING_PAGE]);
+});
 
 test("a baseline that names the head's own page, in the head's tree, is refused as c04d7c22's with exit 2 and nothing timed, where the same checkout at the commit expected is timed", async () => {
   const checked = checkout();

@@ -507,8 +507,8 @@ async function podReadings(
  * included, it times `PASSES` passes, each timing c04d7c22's page, from the real path the check
  * resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`)
  * and answers the line, each gate a case is over, and the exit status. The main block is this
- * with Chromium as the measurers and the pod's own figures, so a row reaches every choice the
- * tool makes.
+ * on the pod and measurers `podAndMeasurers` makes of the host, with Chromium as the measurers,
+ * so a row reaches every choice the tool makes.
  */
 export async function run(
   pod: Pod,
@@ -606,6 +606,42 @@ export async function run(
   };
 }
 
+/** What the main block reads of the host it runs on: its environment, the architecture of this
+ *  process, a file's text, undefined where it cannot be read, the machine type the metadata
+ *  server names (`metadataMachineType`), and how a pass of the page at a path is timed
+ *  (`inChromium`). */
+export interface Host {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly arch: string;
+  readonly readFile: (path: string) => string | undefined;
+  readonly machineType: () => Promise<string | undefined>;
+  readonly measure: (page: string) => () => Promise<Measurement>;
+}
+
+/** The pod and measurers the main block hands `run`: the node's name and the CPU request and
+ *  limit from `CARRY_TIMING_NODE`, `CARRY_TIMING_CPU_REQUEST` and `CARRY_TIMING_CPU_LIMIT`, the
+ *  cgroup's CPU limit from `host`'s files, the head's page, and as c04d7c22's page the file
+ *  `CARRY_TIMING_BASELINE` names, to be checked at `C04D_COMMIT` in `host`'s environment, none
+ *  where the variable is unset or empty. */
+export function podAndMeasurers(host: Host): { readonly pod: Pod; readonly measure: Measurers } {
+  const { env } = host;
+  const page = env.CARRY_TIMING_BASELINE;
+  return {
+    measure: {
+      baseline: page ? { commit: C04D_COMMIT, env, measure: host.measure, page } : undefined,
+      head: host.measure(CARRY_TIMING_PAGE),
+    },
+    pod: {
+      arch: host.arch,
+      cgroupCpuLimit: () => cgroupCpuLimit(host.readFile),
+      cpuLimit: env.CARRY_TIMING_CPU_LIMIT,
+      cpuRequest: env.CARRY_TIMING_CPU_REQUEST,
+      machineType: host.machineType,
+      node: env.CARRY_TIMING_NODE ?? "",
+    },
+  };
+}
+
 /** A pass of the page at `page` in headless Chromium: every case of `CASES` timed in one page of
  *  a fresh browser, with the calls, order and counts of c04d7c22's tool. It bundles the page at
  *  its first pass. */
@@ -691,28 +727,20 @@ function inChromium(page: string): () => Promise<Measurement> {
 }
 
 if (import.meta.main) {
-  const page = process.env.CARRY_TIMING_BASELINE;
-  const pod = {
+  const { measure, pod } = podAndMeasurers({
     arch: process.arch,
-    cgroupCpuLimit: () =>
-      cgroupCpuLimit((path) => {
-        try {
-          return readFileSync(path, "utf8");
-        } catch {
-          return undefined;
-        }
-      }),
-    cpuLimit: process.env.CARRY_TIMING_CPU_LIMIT,
-    cpuRequest: process.env.CARRY_TIMING_CPU_REQUEST,
+    env: process.env,
     machineType: () => metadataMachineType(),
-    node: process.env.CARRY_TIMING_NODE ?? "",
-  };
-  const { code, stderr, stdout } = await run(pod, {
-    baseline: page
-      ? { commit: C04D_COMMIT, env: process.env, measure: inChromium, page }
-      : undefined,
-    head: inChromium(CARRY_TIMING_PAGE),
+    measure: inChromium,
+    readFile: (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return undefined;
+      }
+    },
   });
+  const { code, stderr, stdout } = await run(pod, measure);
   for (const line of stdout) console.log(line);
   for (const line of stderr) console.error(line);
   process.exit(code);
