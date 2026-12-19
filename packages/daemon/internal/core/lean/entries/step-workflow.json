@@ -138,6 +138,9 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "Cores.Workflow.MainGateRules",
+      "Cores.Workflow.Witnesses.MainGateRoute",
+      "Cores.Workflow.Witnesses.RerunUnmerged",
       "Cores.Workflow.Witnesses.ReachMergeMissing"
     ],
     "archive": "Cores.Workflow.Link"
@@ -150,6 +153,81 @@
     }
   },
   "theorems": [
+    {
+      "name": "Workflow.MainGate.inputDone_iff",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGate_inputDone_iff"
+    },
+    {
+      "name": "Workflow.MainGate.mergeAttested_on_main",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGate_mergeAttested_on_main"
+    },
+    {
+      "name": "Workflow.MainGate.b_on_main_attester_cannot_fail",
+      "module": "Cores.Workflow.MainGateRules",
+      "test": "TestLean_MainGate_b_on_main_attester_cannot_fail"
+    },
+    {
+      "name": "Workflow.Witnesses.MainGateRoute.passed_off_main_holds",
+      "module": "Cores.Workflow.Witnesses.MainGateRoute",
+      "test": "TestLean_MainGateRoute_passed_off_main_holds"
+    },
+    {
+      "name": "Workflow.Witnesses.MainGateRoute.exception_opens",
+      "module": "Cores.Workflow.Witnesses.MainGateRoute",
+      "test": "TestLean_MainGateRoute_exception_opens"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.second_pull_gate_stays_shut",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_second_pull_gate_stays_shut"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.exception_takes_merge",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_exception_takes_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.second_pull_route",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_second_pull_route"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.exception_second_pull_route",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_exception_second_pull_route"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.stuck_rejoins",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_stuck_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.wait_progresses",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_wait_progresses"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.second_pull_no_uncovered",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_second_pull_no_uncovered"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.guarded_route_gate_stays_shut",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_guarded_route_gate_stays_shut"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.guarded_exception_route",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_guarded_exception_route"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.b_on_main_attester_cannot_fail",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_RerunUnmerged_b_on_main_attester_cannot_fail"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",

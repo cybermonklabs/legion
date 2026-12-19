@@ -10,8 +10,8 @@ INFRA-6532. The `Attest.lean` functions a move runs (`queueAttestationRead`, `te
 - The read and the tells only emit effects and write the tells told: they keep every field the invariant reads (`Fr`).
 - `finishAttested` makes passed tasks done with no wait: a done task carries all it must, and a passed task has no
   occupant (`Occupants` names only a task that runs).
-- `mergeAttested`'s stepping is `finishAttested`, then the read, whatever the gate answers (a task on main passes it
-  first, LEGION 2026-12-18 15:49Z; `SettleAttest.mergeAttested_reads`).
+- `mergeAttested` finishes attestations, then asks the ancestry read only for a task off main, whatever the gate
+  answers (`SettleAttest.mergeAttested_reads`).
 - `waitAttestation` withdraws the starts owed at the task's place and role, forgets its occupant and makes it wait for
   its attestation: where it runs at a step, the plan attests and it merges if it implements, it is carried.
 - `passAttested` leaves its task waiting for its attestation (held: carried), or waiting for nothing at its place (not

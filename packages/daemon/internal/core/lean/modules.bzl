@@ -596,6 +596,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
         "Cores.Workflow.Main9982Rules",
+        "Cores.Workflow.MainGateRules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
         "Cores.Workflow.MergedGate",
@@ -643,11 +644,13 @@ MODULES = {
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.Main9982",
+        "Cores.Workflow.Witnesses.MainGateRoute",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.MergedGateUnloaded",
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+        "Cores.Workflow.Witnesses.RerunUnmerged",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
@@ -1167,6 +1170,9 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.UnreadRules",
     ],
+    "Cores.Workflow.MainGateRules": [
+        "Cores.Workflow.GateRules",
+    ],
     "Cores.Workflow.MergeDoneStep": [
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
@@ -1631,6 +1637,9 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.MainGateRoute": [
+        "Cores.Workflow.MainGateRules",
+    ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
     ],
@@ -1652,6 +1661,11 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressStalls",
+    ],
+    "Cores.Workflow.Witnesses.RerunUnmerged": [
+        "Cores.Workflow.Faults.ProgressMergedGateWaits",
+        "Cores.Workflow.ProgressCloseCx",
+        "Cores.Workflow.Witnesses.MainGateRoute",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
@@ -1823,6 +1837,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.HeldRelease",
+            "Cores.Workflow.MainGateRules",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.Progress",
@@ -1882,8 +1897,10 @@ ENTRIES = {
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
             "Cores.Workflow.Witnesses.DoneUnattested",
+            "Cores.Workflow.Witnesses.MainGateRoute",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.RerunUnmerged",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },
