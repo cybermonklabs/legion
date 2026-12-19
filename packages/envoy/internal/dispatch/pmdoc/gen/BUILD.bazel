@@ -79,7 +79,7 @@ harness_test(
 # commit the change lands onto (LEGION_BASE_SHA), which @envoy_base reads before the build
 # (bazel/git_facts.bzl), with the modules its go.mod names (@envoy_base//:archive_modules); the head
 # is the copy of the declared files (source_tree): pmdoc's package and corpus, gen/, the sources of
-# every package pmdoc's test imports, and the module's go.mod and go.sum. The script builds pmdoc's
+# every package pmdoc's test imports, and the workspace's module files the go tool holds. The script builds pmdoc's
 # test binary at both with the go tool (GOWORK=off) and reads the corpus with the pinned bun through
 # the install bun_checkout puts in that copy, and the proof editor's sources. The key holds them and
 # the base's packages, and no commit id, so a result is reused until pmdoc, a package it imports at
@@ -101,8 +101,6 @@ with_tools_test(
     data = [
         ":all_files",
         "//:bazel_pins",
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:differential_go_srcs",
         "//packages/proof-editor:srcs",
