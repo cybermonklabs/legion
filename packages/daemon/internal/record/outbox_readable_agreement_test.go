@@ -170,6 +170,12 @@ func agreementCasesOf(t *testing.T, payload OutboxPayload, at time.Time) []agree
 			if key, ok := at[len(at)-1].(string); ok {
 				emit("enumerated", fmt.Sprintf("%s at %v removed", entry.Path, at), func(doc map[string]any) { removeAt(doc, at[:len(at)-1], key) })
 			}
+			for i := len(at) - 1; i >= 0; i-- {
+				if _, index := at[i].(int); index {
+					emit("enumerated", fmt.Sprintf("%s at %v, its element null", entry.Path, at[:i+1]), func(doc map[string]any) { setAt(doc, at[:i+1], nil) })
+					break
+				}
+			}
 		}
 	}
 

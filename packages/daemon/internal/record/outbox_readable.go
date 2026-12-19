@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -238,9 +239,15 @@ func jsonPathString(value string) string {
 	return string(quoted)
 }
 
+// jsonType is the JSON type encoding/json decodes into a value of type t, and "" where it takes
+// more than one: a type that reads its own JSON, or an interface. A time is its own reader, and
+// takes a JSON string alone (time.Time.UnmarshalJSON), so it is typed as one.
 func jsonType(t reflect.Type) string {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
+	}
+	if t == reflect.TypeFor[time.Time]() {
+		return "string"
 	}
 	if t.Kind() == reflect.Interface || reflect.PointerTo(t).Implements(jsonUnmarshaler) {
 		return ""
@@ -472,14 +479,20 @@ func enumeratedPaths(kind OutboxKind) []string {
 }
 
 // enumeratedKeyPath is the condition that each object an enumerated path reads holds its last key:
-// $.gates[*].step is read for each element of gates, and each must hold step.
+// $.gates[*].step is read for each element of gates, and each must hold step. A container that
+// ends at the elements of an array is read only where that array is one, since lax mode wraps a
+// null array as one null element, which holds no key and which encoding/json reads as no elements.
 func enumeratedKeyPath(path string) string {
 	at := strings.LastIndex(path, ".")
 	container, key := path[:at], path[at+1:]
 	if container == "$" {
 		return "exists($." + jsonPathString(key) + ")"
 	}
-	return "!exists(" + container + " ? (!exists(@." + jsonPathString(key) + ")))"
+	held := "!exists(" + container + " ? (!exists(@." + jsonPathString(key) + ")))"
+	if array, elements := strings.CutSuffix(container, "[*]"); elements {
+		return "(" + array + `.type() != "array" || ` + held + ")"
+	}
+	return held
 }
 
 // enumeratedFieldType is the Go type of the values path names in a payload of kind: the field of

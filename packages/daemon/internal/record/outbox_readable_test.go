@@ -109,6 +109,14 @@ func predicateSamples(at time.Time) []OutboxPayload {
 		SuperviseRequest{Op: "pause_stop", Role: claim.RoleTester, Pause: 1},
 		Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{ID: "dispatch:34", Issue: "LEGION-208", Text: "Selected: B"}},
 		TaskBranch{Generation: 2, Task: "b", Heads: map[string]string{"legion/LEGION-208.a": strings.Repeat("a", 40)}},
+		// A merge read that has read: its progress holds the base and the candidate rows whose
+		// source the build declares, which no other sample carries.
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "read the merge", Person: "sami",
+			Progress: MergeReadProgress{
+				Stage:      MergeReadStageCandidates,
+				Bases:      []MergeReadBase{{Repo: "cybermonklabs/legion", SHA: strings.Repeat("b", 40), Source: MergeReadSourceResults}},
+				Candidates: []MergeReadCandidate{{Repo: "cybermonklabs/legion", Number: 9170, Source: MergeReadSourceLink}},
+			}},
 	)
 	return samples
 }

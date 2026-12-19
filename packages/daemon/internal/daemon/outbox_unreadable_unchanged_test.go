@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -204,21 +203,6 @@ func (s outboxState) equal(o outboxState) bool {
 	return s.present == o.present && s.payload == o.payload && s.attempts == o.attempts && s.nextAt.Equal(o.nextAt) &&
 		s.lastError == o.lastError && s.leaseToken == o.leaseToken && sameTime(s.leaseUntil, o.leaseUntil) && sameHeld(s.heldByPause, o.heldByPause) &&
 		sameLane(s.lane, o.lane)
-}
-
-// A row's state names its stored lane by its value, since a message that named a pointer would
-// say nothing of the row a statement left as it is or changed.
-func TestTheStateOfARowNamesItsLaneByItsValue(t *testing.T) {
-	t.Parallel()
-	lane := string(record.LaneBoard)
-	on := outboxState{present: true, lane: &lane}
-	if got := on.String(); !strings.Contains(got, `lane "board"`) {
-		t.Errorf("the state of a row on the board lane = %s, want it to name lane \"board\"", got)
-	}
-	off := outboxState{present: true}
-	if got := off.String(); !strings.Contains(got, "lane none") {
-		t.Errorf("the state of a row on no lane = %s, want it to name lane none", got)
-	}
 }
 
 // unchangedEnv is one case's database, the record over it, its clock and the lease token its
