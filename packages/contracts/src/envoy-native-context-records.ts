@@ -1,6 +1,6 @@
 import { GAP_CHALLENGE_RECORD_KEY_TAG, textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
-import { RecordReader } from "./envoy-native-record-reader";
+import { bodyText, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_TOKEN,
@@ -532,8 +532,8 @@ const MANIFEST_TOPIC_FIELDS = ["t", "f"] as const;
 
 /** Decodes a manifest. It refuses a kind outside ENVOY_CONTEXT_CHANGE_KINDS, more than
  *  ENVOY_CONTEXT_MANIFEST_MAX_TOPICS topics, a topic that is not a digest and a boolean, a topic
- *  named twice, a binding `acknowledges` refuses (`decodeEnvoyContextBinding`), and
- *  `acknowledges` on a manifest of any kind but a registration. */
+ *  named twice, `acknowledges` named twice, on a manifest of any kind but a registration, or
+ *  holding a binding decodeEnvoyContextBinding refuses, which reads it from its own text. */
 export function decodeEnvoyContextManifest(body: string | Uint8Array): EnvoyContextManifest {
   const reader = RecordReader.parse(MANIFEST, body, ENVOY_CONTEXT_MANIFEST_MAX_BYTES).keys(
     MANIFEST_FIELDS,
@@ -557,10 +557,14 @@ export function decodeEnvoyContextManifest(body: string | Uint8Array): EnvoyCont
   const kind = reader.oneOf("kind", ENVOY_CONTEXT_CHANGE_KINDS);
   const parts = reader.integer("parts");
   if (!reader.has("acknowledges")) return { change, kind, topics, parts };
+  const text = bodyText(MANIFEST, body);
+  if (jsonMembers(text).filter(({ name }) => name === "acknowledges").length > 1) {
+    reader.fail("repeated member acknowledges");
+  }
   if (kind !== "registration") {
     reader.fail(`acknowledges is on a manifest of kind ${kind}, not registration`);
   }
-  return { change, kind, topics, parts, acknowledges: readBinding(reader.object("acknowledges")) };
+  return { change, kind, topics, parts, acknowledges: nestedBinding(reader, text, "acknowledges") };
 }
 
 /** Writes a manifest, the bytes `native.EncodeContextManifest` writes, `acknowledges` last where
@@ -732,18 +736,107 @@ function bindingText(binding: EnvoyContextBinding): string {
   );
 }
 
+/** The index of the first character at or after `at` that is no JSON white space. */
+function skipJsonSpace(text: string, at: number): number {
+  let i = at;
+  while (i < text.length && " \t\n\r".includes(text[i] as string)) i++;
+  return i;
+}
+
+/** The index just past the JSON string that opens at `at`. */
+function jsonStringEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+  return i + 1;
+}
+
+/**
+ * Scans the JSON value that starts at `at` in `text`, which `readNativeJson` took: the index just
+ * past it, and the first member name, in the order of the text, that an object in it names a
+ * second time, its escapes decoded as the reader decodes them. The Go twin is `scanJSONValue` in
+ * context_records.go.
+ */
+function scanJsonValue(text: string, at: number): { end: number; repeated?: string } {
+  const open = text[at];
+  if (open === '"') return { end: jsonStringEnd(text, at) };
+  if (open !== "{" && open !== "[") {
+    let i = at;
+    while (i < text.length && !",]} \t\n\r".includes(text[i] as string)) i++;
+    return { end: i };
+  }
+  const close = open === "{" ? "}" : "]";
+  const names = new Set<string>();
+  let repeated: string | undefined;
+  let i = skipJsonSpace(text, at + 1);
+  if (text[i] === close) return { end: i + 1 };
+  for (;;) {
+    if (open === "{") {
+      const nameEnd = jsonStringEnd(text, i);
+      const name = JSON.parse(text.slice(i, nameEnd)) as string;
+      if (names.has(name)) repeated ??= name;
+      names.add(name);
+      i = skipJsonSpace(text, skipJsonSpace(text, nameEnd) + 1);
+    }
+    const value = scanJsonValue(text, i);
+    repeated ??= value.repeated;
+    i = skipJsonSpace(text, value.end);
+    if (text[i] === close) return { end: i + 1, ...(repeated === undefined ? {} : { repeated }) };
+    i = skipJsonSpace(text, i + 1);
+  }
+}
+
+/** Each member of the JSON object `text` holds, which `readNativeJson` took: its name and its
+ *  value's text, in the order of the text. */
+function jsonMembers(text: string): { name: string; value: string }[] {
+  const members: { name: string; value: string }[] = [];
+  let i = skipJsonSpace(text, skipJsonSpace(text, 0) + 1);
+  if (text[i] === "}") return members;
+  for (;;) {
+    const nameEnd = jsonStringEnd(text, i);
+    const name = JSON.parse(text.slice(i, nameEnd)) as string;
+    const start = skipJsonSpace(text, skipJsonSpace(text, nameEnd) + 1);
+    const { end } = scanJsonValue(text, start);
+    members.push({ name, value: text.slice(start, end) });
+    i = skipJsonSpace(text, end);
+    if (text[i] === "}") return members;
+    i = skipJsonSpace(text, i + 1);
+  }
+}
+
+/** Refuses the record `text` holds where an object in it, at any depth, names a member twice: the
+ *  reader keeps the last of a repeated name, and a binding is read strictly. */
+function refuseRepeatedMember(reader: RecordReader, text: string): void {
+  const { repeated } = scanJsonValue(text, skipJsonSpace(text, 0));
+  if (repeated !== undefined) reader.fail(`repeated member ${repeated}`);
+}
+
+/** The binding the member `name` of the record `text` holds, which decodeEnvoyContextBinding
+ *  reads from the member's own text, so a nested binding keeps the binding's bound and every
+ *  refusal of a binding on its own. */
+function nestedBinding(reader: RecordReader, text: string, name: string): EnvoyContextBinding {
+  const value = jsonMembers(text).find((member) => member.name === name)?.value ?? "";
+  if (!value.startsWith("{")) reader.fail(`${name}: not a JSON object`);
+  try {
+    return decodeEnvoyContextBinding(value);
+  } catch (error) {
+    reader.fail(`${name}: ${(error as Error).message}`);
+  }
+}
+
 /**
  * Decodes a binding on its own: what a challenge answer carries in `challenge` and a registration
- * names in `acknowledges`. It refuses an encoding past ENVOY_CONTEXT_BINDING_MAX_BYTES, a context
- * that is no ckey, a generation that is no stream identity, a revision past JSON_SEQUENCE_MAX, a
- * state or history that is no digest, a reason outside ENVOY_CONTEXT_CHALLENGE_REASONS, a `retired`
- * binding with no retirement or an `unknown` one with one, a retirement that is not
- * `{"seq","stream"}` of a whole number and a stream identity, and an `at` that is not 30
- * characters with nine fraction digits. Its fields may come in any order. The Go twin is
- * `native.DecodeContextBinding`.
+ * names in `acknowledges`, each read from its own text. It refuses an encoding past
+ * ENVOY_CONTEXT_BINDING_MAX_BYTES, a member named twice in any of its objects, a context that is no
+ * ckey, a generation that is no stream identity, a revision past JSON_SEQUENCE_MAX, a state or
+ * history that is no digest, a reason outside ENVOY_CONTEXT_CHALLENGE_REASONS, a `retired` binding
+ * with no retirement or an `unknown` one with one, a retirement that is not `{"seq","stream"}` of a
+ * whole number and a stream identity, and an `at` that is not 30 characters with nine fraction
+ * digits. Its fields may come in any order. The Go twin is `native.DecodeContextBinding`.
  */
 export function decodeEnvoyContextBinding(body: string | Uint8Array): EnvoyContextBinding {
-  return readBinding(RecordReader.parse(BINDING, body, ENVOY_CONTEXT_BINDING_MAX_BYTES));
+  const reader = RecordReader.parse(BINDING, body, ENVOY_CONTEXT_BINDING_MAX_BYTES);
+  refuseRepeatedMember(reader, bodyText(BINDING, body));
+  return readBinding(reader);
 }
 
 /** Writes a binding in its canonical text, the bytes `native.EncodeContextBinding` writes: its
@@ -770,16 +863,17 @@ export function gapChallengeRecordKey(binding: EnvoyContextBinding): string {
 const CHALLENGE = "context challenge answer";
 const CHALLENGE_FIELDS = ["v", "change", "challenge"] as const;
 
-/** Decodes a challenge answer. It refuses a binding decodeEnvoyContextBinding refuses and a
- *  `generation_seen` that is not a binding's time; a `generation_seen` may be absent. */
+/** Decodes a challenge answer. It refuses a member named twice in any of its objects, a binding
+ *  decodeEnvoyContextBinding refuses, which reads it from its own text, and a `generation_seen`
+ *  that is not a binding's time; a `generation_seen` may be absent. */
 export function decodeEnvoyContextChallenge(body: string | Uint8Array): EnvoyContextChallenge {
-  const reader = RecordReader.parse(CHALLENGE, body, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES).keys(
-    CHALLENGE_FIELDS,
-    ["generation_seen"]
-  );
+  const reader = RecordReader.parse(CHALLENGE, body, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES);
+  const text = bodyText(CHALLENGE, body);
+  refuseRepeatedMember(reader, text);
+  reader.keys(CHALLENGE_FIELDS, ["generation_seen"]);
   reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
   const change = reader.matching("change", isRandomId, CHANGE_ID);
-  const challenge = readBinding(reader.object("challenge"));
+  const challenge = nestedBinding(reader, text, "challenge");
   if (!reader.has("generation_seen")) return { change, challenge };
   const seen = reader.matching("generation_seen", isBindingTime, BINDING_TIME_FORM);
   return { change, challenge, generation_seen: seen };

@@ -436,7 +436,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "part requests", len(vectors.PartRequests), 4)
 	atLeast(t, "part request refusals", len(vectors.PartRequestRefused), 14)
 	atLeast(t, "manifests", len(vectors.Manifests), 5)
-	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 18)
+	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 22)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
 	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
@@ -577,10 +577,10 @@ func TestContextChallengeVectors(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	atLeast(t, "bindings", len(vectors.Bindings), 2)
 	atLeast(t, "binding orders", len(vectors.BindingOrders), 2)
-	atLeast(t, "binding refusals", len(vectors.BindingRefused), 22)
+	atLeast(t, "binding refusals", len(vectors.BindingRefused), 27)
 	atLeast(t, "challenges", len(vectors.Challenges), 2)
 	atLeast(t, "challenge orders", len(vectors.ChallengeOrders), 1)
-	atLeast(t, "challenge refusals", len(vectors.ChallengeRefused), 8)
+	atLeast(t, "challenge refusals", len(vectors.ChallengeRefused), 12)
 
 	var reasons []string
 	for _, row := range vectors.Bindings {

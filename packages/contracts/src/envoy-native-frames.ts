@@ -825,9 +825,10 @@ export interface FanoutMarkerInput {
    *  marker carries in `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` (`MarkerSource`). */
   readonly sourceStreamId?: string;
   readonly sourceSeq?: bigint;
-  /** A registration marker's registration identity, its origin and its revision (the revision it
-   *  names, never null), and the identity of ENVOY_NOTIFICATIONS under which fan-out resolved the
-   *  pair it carries. Its id derives from these and the pair (`registrationMarkerDigest`). */
+  /** A registration marker's registration identity, its origin and its revision (the positive
+   *  revision it names, never null and never 0), and the identity of ENVOY_NOTIFICATIONS under which
+   *  fan-out resolved the pair it carries. Its id derives from these and the pair
+   *  (`registrationMarkerDigest`). */
   readonly registrationOrigin?: string;
   readonly registrationRevision?: bigint;
   readonly notificationsStreamId?: string;
@@ -872,13 +873,13 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const gapContext = input.gapContext ?? "";
   const gapLoss = input.gapLoss ?? "";
   const origin = input.registrationOrigin ?? "";
-  const revision = input.registrationRevision ?? 0n;
+  const revision = input.registrationRevision;
   const notificationsStreamId = input.notificationsStreamId ?? "";
   const registration =
     sourceStreamId !== "" ||
     sourceSeq !== 0n ||
     origin !== "" ||
-    revision !== 0n ||
+    (revision ?? 0n) !== 0n ||
     notificationsStreamId !== "";
   const rebuild = (input.recoveryId ?? "") !== "";
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
@@ -888,7 +889,8 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       !isStreamId(sourceStreamId) ||
       sourceSeq < 1n ||
       !isStreamId(origin) ||
-      revision < 0n ||
+      revision === undefined ||
+      revision < 1n ||
       revision > BigInt(JSON_SEQUENCE_MAX) ||
       !isStreamId(notificationsStreamId) ||
       rebuild ||
@@ -896,7 +898,7 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       loss
     ) {
       throw new TypeError(
-        "a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 0 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
+        "a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
       );
     }
   } else if (input.kind === "rebuild_complete") {
@@ -946,7 +948,7 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
   if (input.kind === "registration") {
     return registrationMarkerDigest(
       input.registrationOrigin as string,
-      input.registrationRevision ?? 0n,
+      input.registrationRevision as bigint,
       input.sourceStreamId as string,
       input.sourceSeq as bigint,
       input.notificationsStreamId as string,

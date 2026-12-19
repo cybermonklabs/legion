@@ -316,7 +316,7 @@ const least = {
   gap_loss_record_keys: 5,
   fanout_markers: 8,
   fanout_marker_ids: 36,
-  fanout_marker_refusals: 41,
+  fanout_marker_refusals: 43,
   fanout_marker_frame_refusals: 3,
 } as const;
 

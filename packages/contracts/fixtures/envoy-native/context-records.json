@@ -825,6 +825,20 @@
       "name": "a manifest whose acknowledges is null",
       "value": "{\"v\":1,\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true}],\"parts\":2,\"acknowledges\":null}",
       "reason": "not a JSON object"
+    },
+    {
+      "name": "a manifest that names acknowledges twice",
+      "value": "{\"v\":1,\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true}],\"parts\":2,\"acknowledges\":{},\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}}",
+      "reason": "repeated member acknowledges"
+    },
+    {
+      "name": "a manifest whose acknowledges repeats its at",
+      "value": "{\"v\":1,\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true}],\"parts\":2,\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319001Z\",\"at\":\"2026-12-19T18:37:33.314319000Z\"}}",
+      "reason": "repeated member at"
+    },
+    {
+      "name": "a manifest whose acknowledges is one byte past the binding's maximum",
+      "value": "{\"v\":1,\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"kind\":\"registration\",\"topics\":[],\"parts\":0,\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"                                                                                                    }}"
     }
   ],
   "part_answers": [
@@ -1143,6 +1157,31 @@
     {
       "name": "a list",
       "value": "[{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}]"
+    },
+    {
+      "name": "a repeated revision",
+      "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":-1,\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}",
+      "reason": "repeated member revision"
+    },
+    {
+      "name": "a repeated context",
+      "value": "{\"context\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}",
+      "reason": "repeated member context"
+    },
+    {
+      "name": "a repeated at",
+      "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319001Z\",\"at\":\"2026-12-19T18:37:33.314319000Z\"}",
+      "reason": "repeated member at"
+    },
+    {
+      "name": "a repeated sequence of the retirement's pair",
+      "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":1,\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}",
+      "reason": "repeated member seq"
+    },
+    {
+      "name": "a repeated revision whose first name holds an escape",
+      "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"\\u0072evision\":-1,\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}",
+      "reason": "repeated member revision"
     }
   ],
   "challenges": [
@@ -1230,6 +1269,25 @@
     {
       "name": "a challenge answer one byte past its maximum",
       "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}                                                                                                                                                                                                                             }"
+    },
+    {
+      "name": "a repeated challenge",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{},\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}",
+      "reason": "repeated member challenge"
+    },
+    {
+      "name": "a binding that repeats its revision",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":-1,\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}",
+      "reason": "repeated member revision"
+    },
+    {
+      "name": "a repeated generation_seen",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"},\"generation_seen\":\"2026-12-16T09:00:00.000000000Z\",\"generation_seen\":\"2026-12-17T09:00:00.000000000Z\"}",
+      "reason": "repeated member generation_seen"
+    },
+    {
+      "name": "a binding one byte past the binding's maximum",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"                                                                                                    }}"
     }
   ],
   "histories": [

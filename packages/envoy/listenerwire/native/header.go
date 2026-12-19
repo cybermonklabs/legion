@@ -410,9 +410,9 @@ type FanoutMarker struct {
 	SourceStreamID string
 	SourceSeq      uint64
 	// RegistrationOrigin and RegistrationRevision are a registration marker's registration
-	// identity, its origin and the revision it names (never null), and NotificationsStreamID the
-	// identity of ENVOY_NOTIFICATIONS under which fan-out resolved the pair it carries. Its id
-	// derives from these and the pair (FanoutMarkerID).
+	// identity, its origin and the positive revision it names (never null and never 0), and
+	// NotificationsStreamID the identity of ENVOY_NOTIFICATIONS under which fan-out resolved the
+	// pair it carries. Its id derives from these and the pair (FanoutMarkerID).
 	RegistrationOrigin    string
 	RegistrationRevision  uint64
 	NotificationsStreamID string
@@ -447,8 +447,8 @@ func checkFanoutMarker(m FanoutMarker) error {
 	loss := m.GapContext != "" || m.GapLoss != ""
 	switch {
 	case m.Kind == MarkerRegistration:
-		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
-			return errors.New("native: a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 0 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
+		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
+			return errors.New("native: a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
 	case m.Kind == MarkerRebuildComplete:
 		// A recovery id is one word of characters that print, with no white space.

@@ -274,9 +274,9 @@ export function fanoutMarkerDigest(
  * ENVOY_NOTIFICATIONS under which fan-out resolved that pair, and the mailbox subject, framed as
  * every native digest is. So a retry of one accepted registration writes one marker for each
  * change of its pair, and a return to an earlier pair under a later identity of ENVOY_NOTIFICATIONS
- * writes a new one. A revision is the one the registration identity names, never null. It checks
- * nothing of the marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a registration marker
- * whose inputs are not these.
+ * writes a new one. A revision is the positive one the registration identity names, never null.
+ * It checks nothing of the marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a
+ * registration marker whose inputs are not these.
  */
 export function registrationMarkerDigest(
   origin: string,

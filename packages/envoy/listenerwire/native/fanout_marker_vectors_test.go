@@ -129,8 +129,8 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	var vectors fanoutMarkerVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "fan-out markers", len(vectors.FanoutMarkers), 8)
-	atLeast(t, "fan-out marker ids", len(vectors.FanoutMarkerIDs), 33)
-	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 35)
+	atLeast(t, "fan-out marker ids", len(vectors.FanoutMarkerIDs), 36)
+	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 43)
 	atLeast(t, "fan-out marker frame refusals", len(vectors.FanoutMarkerFrameRefusals), 3)
 
 	kinds := map[string]bool{}

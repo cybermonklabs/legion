@@ -2,9 +2,11 @@ package native
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -423,8 +425,8 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 
 // DecodeContextManifest reads a manifest. It refuses a kind outside contextChangeKinds, more than
 // ContextManifestMaxTopics topics, a topic that is not a digest and a boolean, a topic named
-// twice, a binding acknowledges names that DecodeContextBinding refuses, and acknowledges on a
-// manifest of any kind but a registration.
+// twice, and acknowledges named twice, on a manifest of any kind but a registration, or holding a
+// binding DecodeContextBinding refuses, which reads it from its own raw text.
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
 	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "acknowledges")
@@ -457,10 +459,19 @@ func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 		}
 	}
 	if r.failed() == nil && r.has("acknowledges") {
-		if m.Kind != ContextChangeRegistration {
+		named := 0
+		for _, member := range jsonMembers(raw) {
+			if member.name == "acknowledges" {
+				named++
+			}
+		}
+		switch {
+		case named > 1:
+			r.fail("repeated member acknowledges")
+		case m.Kind != ContextChangeRegistration:
 			r.fail("acknowledges is on a manifest of kind %s, not registration", m.Kind)
-		} else {
-			binding := r.object("acknowledges", r.fields["acknowledges"]).contextBinding()
+		default:
+			binding := r.nestedBinding(raw, "acknowledges")
 			m.Acknowledges = &binding
 		}
 	}
@@ -719,15 +730,152 @@ func EncodeContextBinding(b ContextBinding) ([]byte, error) {
 	return raw, nil
 }
 
+// skipJSONSpace returns the index of the first byte at or after i that is no JSON white space.
+func skipJSONSpace(raw []byte, i int) int {
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// jsonStringEnd returns the index just past the JSON string that opens at i.
+func jsonStringEnd(raw []byte, i int) int {
+	for i++; raw[i] != '"'; i++ {
+		if raw[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+// jsonName is the member name raw, one JSON string, holds, its escapes decoded.
+func jsonName(raw []byte) string {
+	var name string
+	_ = json.Unmarshal(raw, &name)
+	return name
+}
+
+// scanJSONValue scans the JSON value that starts at i in raw, text checkJSONText and encoding/json
+// took: the index just past it, and the first member name, in the order of the text, that an
+// object in it names a second time, its escapes decoded, and whether there is one. The TypeScript
+// twin is scanJsonValue in src/envoy-native-context-records.ts.
+func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
+	switch raw[i] {
+	case '"':
+		return jsonStringEnd(raw, i), "", false
+	case '{', '[':
+	default:
+		for i < len(raw) && strings.IndexByte(",]} \t\n\r", raw[i]) < 0 {
+			i++
+		}
+		return i, "", false
+	}
+	object := raw[i] == '{'
+	closing := byte(']')
+	if object {
+		closing = '}'
+	}
+	names := map[string]bool{}
+	i = skipJSONSpace(raw, i+1)
+	if raw[i] == closing {
+		return i + 1, "", false
+	}
+	for {
+		if object {
+			nameEnd := jsonStringEnd(raw, i)
+			name := jsonName(raw[i:nameEnd])
+			if names[name] && !found {
+				repeated, found = name, true
+			}
+			names[name] = true
+			i = skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		}
+		valueEnd, inner, innerFound := scanJSONValue(raw, i)
+		if innerFound && !found {
+			repeated, found = inner, true
+		}
+		i = skipJSONSpace(raw, valueEnd)
+		if raw[i] == closing {
+			return i + 1, repeated, found
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+// jsonMember is one member of a JSON object: its name and its value's raw text.
+type jsonMember struct {
+	name  string
+	value []byte
+}
+
+// jsonMembers is each member of the JSON object raw holds, text checkJSONText and encoding/json
+// took, in the order of the text.
+func jsonMembers(raw []byte) []jsonMember {
+	var members []jsonMember
+	i := skipJSONSpace(raw, skipJSONSpace(raw, 0)+1)
+	if raw[i] == '}' {
+		return members
+	}
+	for {
+		nameEnd := jsonStringEnd(raw, i)
+		name := jsonName(raw[i:nameEnd])
+		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		end, _, _ := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, value: raw[start:end]})
+		i = skipJSONSpace(raw, end)
+		if raw[i] == '}' {
+			return members
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+// refuseRepeatedMember refuses the record raw holds where an object in it, at any depth, names a
+// member twice: encoding/json keeps the last of a repeated name, and a binding is read strictly.
+func (r *recordReader) refuseRepeatedMember(raw []byte) {
+	if r.failed() != nil {
+		return
+	}
+	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
+		r.fail("repeated member %s", name)
+	}
+}
+
+// nestedBinding is the binding the member name of the record raw holds, which DecodeContextBinding
+// reads from the member's own raw text, so a nested binding keeps the binding's bound and every
+// refusal of a binding on its own.
+func (r *recordReader) nestedBinding(raw []byte, name string) ContextBinding {
+	if r.failed() != nil {
+		return ContextBinding{}
+	}
+	var value []byte
+	for _, member := range jsonMembers(raw) {
+		if member.name == name {
+			value = member.value
+		}
+	}
+	if len(value) == 0 || value[0] != '{' {
+		r.fail("%s: not a JSON object", name)
+		return ContextBinding{}
+	}
+	b, err := DecodeContextBinding(value)
+	if err != nil {
+		r.fail("%s: %s", name, strings.TrimPrefix(err.Error(), "native: "))
+	}
+	return b
+}
+
 // DecodeContextBinding reads a binding on its own: what a challenge answer carries in challenge and
-// a registration names in acknowledges. It refuses an encoding past ContextBindingMaxBytes, a
-// context that is no ckey, a generation that is no stream identity, a revision past
-// JSONSequenceMax, a state or history that is no digest, a reason outside contextChallengeReasons,
-// a retired binding with no retirement or an unknown one with one, a retirement that is not
-// {"seq","stream"} of a whole number and a stream identity, and an at that is not 30 characters
-// with nine fraction digits. Its fields may come in any order.
+// a registration names in acknowledges, each read from its own raw text. It refuses an encoding
+// past ContextBindingMaxBytes, a member named twice in any of its objects, a context that is no
+// ckey, a generation that is no stream identity, a revision past JSONSequenceMax, a state or
+// history that is no digest, a reason outside contextChallengeReasons, a retired binding with no
+// retirement or an unknown one with one, a retirement that is not {"seq","stream"} of a whole number
+// and a stream identity, and an at that is not 30 characters with nine fraction digits. Its fields
+// may come in any order.
 func DecodeContextBinding(raw []byte) (ContextBinding, error) {
 	r := readRecord("context binding", raw, ContextBindingMaxBytes)
+	r.refuseRepeatedMember(raw)
 	var b ContextBinding
 	if r.failed() == nil {
 		b = r.contextBinding()
@@ -771,16 +919,16 @@ func EncodeContextChallenge(a ContextChallenge) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextChallenge reads a challenge answer. It refuses a binding DecodeContextBinding
-// refuses and a generation_seen that is not a binding's time; a generation_seen may be absent.
+// DecodeContextChallenge reads a challenge answer. It refuses a member named twice in any of its
+// objects, a binding DecodeContextBinding refuses, which reads it from its own raw text, and a
+// generation_seen that is not a binding's time; a generation_seen may be absent.
 func DecodeContextChallenge(raw []byte) (ContextChallenge, error) {
 	r := readRecord("context challenge answer", raw, ContextChallengeMaxBytes)
+	r.refuseRepeatedMember(raw)
 	r.keys([]string{"v", "change", "challenge"}, "generation_seen")
 	r.version(ContextChangeVersion)
 	a := ContextChallenge{Change: r.contextChange()}
-	if r.failed() == nil {
-		a.Challenge = r.object("challenge", r.fields["challenge"]).contextBinding()
-	}
+	a.Challenge = r.nestedBinding(raw, "challenge")
 	if r.failed() == nil && r.has("generation_seen") {
 		a.GenerationSeen = r.bindingTime("generation_seen")
 	}
