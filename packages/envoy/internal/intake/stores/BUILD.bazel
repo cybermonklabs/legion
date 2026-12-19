@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -14,6 +14,18 @@ go_library(
     ],
 )
 
+# cmdtest uses this binary for the provisioning test instead of building it in the test's deadline.
+# keep
+go_binary(
+    name = "intake-provision",
+    srcs = ["testdata/provision/main.go"],
+    visibility = ["//packages/envoy:__pkg__"],
+    deps = [
+        ":stores",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
 go_test(
     name = "stores_test",
     srcs = [
@@ -23,10 +35,17 @@ go_test(
         "provision_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":intake-provision",
         ":provision_go_srcs",  # keep
         "//:go_work",  # keep
     ],
-    # These tests build the provisioning command with the host Go tool.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "intake-provision",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :intake-provision)",
+        }],
+    })},  # keep
     tags = [
         "no-sandbox",
         "requires-network",
