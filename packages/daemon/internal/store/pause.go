@@ -139,7 +139,7 @@ type PauseRequest struct {
 // daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that has not failed (goneStates), the controller's
+// claims — every claim of the project that may hold a process (liveClaimsOf), the controller's
 // claim only under a pause that holds it (Pause.HoldsController) — and writes for each one stop row and one `pause_stop`
 // outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
 // answers the pause and the claims it asked to stop, in token order.
@@ -480,13 +480,6 @@ func (s *Store) OpenPause(ctx context.Context, project string) (Pause, bool, err
 		return err
 	})
 	return pause, open, err
-}
-
-// LockOpenPauseTx is project's open pause read with its row locked for share, which a stop
-// transaction whose own pause has ended reads (decision 6): a resume of that open pause then
-// waits for the stop transaction to commit.
-func LockOpenPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, bool, error) {
-	return readOpenPause(ctx, tx, project, " for share")
 }
 
 // LockPauseTx is pause id read with its row locked for share: the asking of a pause's stops takes

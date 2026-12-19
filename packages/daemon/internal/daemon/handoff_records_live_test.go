@@ -611,9 +611,6 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
 				PluginContract: api.DaemonAPIVersion(),
 			}
-			if err := r.st.PutClaimTx(ctx, tx, c); err != nil {
-				return err
-			}
 			claims[role] = c
 			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
 				key, role, c.Token, run.Ref.Task(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), run.Entry.Entry)
@@ -621,6 +618,11 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 		return nil
 	}); err != nil {
 		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
+	}
+	for role, c := range claims {
+		if err := r.st.PutClaim(ctx, c); err != nil {
+			r.t.Fatalf("write %s's retained %s claim: %v", key, role, err)
+		}
 	}
 	return claims
 }

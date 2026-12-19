@@ -138,14 +138,6 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	return nil
 }
 
-// PutClaimTx is PutClaim inside a caller's transaction. Like every claim write it goes through
-// putClaim, so the publication of the issue's role sessions and the state event it queues are in
-// the same transaction, and so are the wakes of what it queued, which run once the caller's
-// transaction commits.
-func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	return s.putClaim(ctx, tx, c)
-}
-
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
 // that claim's session last reported of what it is doing (INFRA-945). The report is no part of
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
@@ -380,7 +372,7 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // (queuesRoleHolders, queuesLeftSessionRelease).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
 // (wakeRoleHolders, wakeLeftSessionRelease, and the state events' wake, PublishState): no caller
-// wakes it. Every claim write goes through here — PutClaim, PutClaimTx, PutClaimAndDelivery,
+// wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery,
 // RetireDelivery, ReleaseHolds and AdmitClaim — so
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
@@ -1275,10 +1267,6 @@ func (s *Store) ClaimLive(ctx context.Context, token claim.Token) (bool, error) 
 // runsNothingStates is supervise's runs-nothing set (supervise.RunsNothingStates), as the text
 // array a query binds: the store names no state of that set itself.
 func runsNothingStates() []string { return claimStateNames(supervise.RunsNothingStates()) }
-
-// goneStates is supervise's gone set (supervise.GoneStates), as the text array a query binds: the
-// store names no state of that set itself.
-func goneStates() []string { return claimStateNames(supervise.GoneStates()) }
 
 // launchingStates is supervise's unready set but queued (supervise.UnreadyStates: launching,
 // shim_connected, registered), the states of a launch under way, as the text array a query binds:
