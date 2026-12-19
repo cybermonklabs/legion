@@ -19,6 +19,7 @@ import (
 // it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -92,14 +93,19 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 }
 
 // StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
-// state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as a
-// pull-request event of task loads it, the task's own pull request and its links among it
-// (subjectOf). It applies no event and writes nothing.
+// state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as
+// an apply would load it, with the runner's kept effects (corerun.Runner.StateIn), and the task's own
+// pull request and its links among it, as a pull-request event of task loads them (subjectOf). It
+// applies no event and writes nothing.
 func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
-	s, err := e.core.Load(ctx, tx, issue, workflow.Event{}, corerun.Kept[workflow.Effect]{})
+	project, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.Event{}))
 	if err != nil {
 		return "", err
 	}
+	if len(project.Issues) != 1 {
+		return "", fmt.Errorf("read why the round of task %s of %s is stuck: the state holds %d issues, want 1", task, issue, len(project.Issues))
+	}
+	s := project.Issues[0]
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return "", err

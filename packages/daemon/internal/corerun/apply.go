@@ -75,6 +75,29 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	return result, nil
 }
 
+// StateIn is the state of subject as an apply of e in tx would load it: the core's Load with the
+// subject's runner time, its last minted id and its kept effects, so an open obligation finds the
+// owed effect it keeps. It applies nothing, spends no key and writes nothing: a read for a caller
+// that needs the core's answer on the record as it stands. A subject no apply has recorded reads
+// at time 0, with nothing minted or kept.
+func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
+	var zero S
+	var h held
+	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, r.core.Name(), subject).Scan(&h.now, &h.minted)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return zero, fmt.Errorf("read the %s state of %s: %w", r.core.Name(), subject, err)
+	}
+	kept, err := r.kept(ctx, tx, subject)
+	if err != nil {
+		return zero, fmt.Errorf("read the %s state of %s: %w", r.core.Name(), subject, err)
+	}
+	s, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if err != nil {
+		return zero, fmt.Errorf("read the %s state of %s: %w", r.core.Name(), subject, err)
+	}
+	return s, nil
+}
+
 // factTurn mirrors intake's pool turn for a composed transaction that is not
 // already inside a fact. Releasing at commit prevents a later commit hook from
 // holding the pool's next fact; defer also releases on rollback or unknown outcome.
