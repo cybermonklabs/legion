@@ -36,7 +36,6 @@ go_test(
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     deadline = 900,  # keep
     embed = [":cipher"],
-    services = ["postgres"],
     tags = [
         "x86_64",
     ],  # keep

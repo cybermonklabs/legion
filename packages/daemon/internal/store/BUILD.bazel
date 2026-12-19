@@ -85,7 +85,6 @@ go_test(
     ] + glob(["testdata/**"]),  # keep
     deadline = 900,  # keep
     embed = [":store"],
-    services = ["postgres"],
     tags = [
         "x86_64",
     ],  # keep

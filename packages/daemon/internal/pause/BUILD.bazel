@@ -24,7 +24,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":pause"],
-    services = ["postgres"],
     tags = [
         "x86_64",
     ],  # keep
