@@ -334,7 +334,7 @@ pg_client() {
 # the digest is what changes whenever the set changes.
 #
 # It reads under the advisory lock Dispatch's migration runner holds for each migration
-# (internal/dispatch/store/store.go, migrationLockKey): one psql session runs a script that tries
+# (internal/dispatch/store/migrate.go, migrationLockKey): one psql session runs a script that tries
 # for the key and then, only once the try was granted, reads the versions. A migration
 # transaction still in flight, one a stopped image sent its commit for included, is waited out
 # only as far as the deadline below reaches: one that ends inside it ends before the read takes
@@ -351,7 +351,7 @@ pg_client() {
 # against the runner that holds it. A backend blocked on a lock keeps the snapshot its statement
 # took, and CREATE INDEX CONCURRENTLY waits for every snapshot older than its own, so a holder
 # building an index concurrently and a waiter on the key wait for each other (PostgreSQL 18.6,
-# SQLSTATE 40P01). The runner polls for the same reason (store.go, lockMigrations). So each try is
+# SQLSTATE 40P01). The runner polls for the same reason (migrate.go, lockMigrations). So each try is
 # a psql session of its own, with no statement open between two tries: a try refused the key
 # answers f, takes nothing and reads nothing at all, and the next try follows a second later as a
 # fresh session holding nothing. The \if is what keeps the read out of a refused try, and it is

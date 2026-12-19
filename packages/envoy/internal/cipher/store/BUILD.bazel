@@ -61,6 +61,7 @@ go_test(
         "refresh_tokens_redeemable_test.go",
         "signin_status_test.go",
         "store_test.go",
+        "supersede_test.go",
         "token_issuer_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.

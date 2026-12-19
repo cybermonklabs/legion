@@ -520,6 +520,41 @@ test(
 );
 
 test(
+  "concurrent harness stops await the same child exit before cleanup",
+  async () => {
+    const workDir = makeWorkDir();
+    const termSeen = join(workDir, "term-seen.json");
+    const termRelease = join(workDir, "term-release");
+    const harness = await startHarness({
+      listeners: twoProcessStandIns({
+        a: { STANDIN_TERM_RELEASE: termRelease, STANDIN_TERM_SEEN: termSeen },
+      }),
+    });
+    try {
+      const proxyPort = harness.env.DISPATCH_E2E_PORT;
+      if (proxyPort === undefined) throw new Error("the harness reported no DISPATCH_E2E_PORT");
+      const before = await infoFrom(proxyPort, "a");
+      const first = harness.stop();
+      const second = harness.stop();
+      const firstSettled = watch(first);
+      const secondSettled = watch(second);
+      await eventually("stand-in A to hold its exit after SIGTERM", () => existsSync(termSeen));
+      expect(processAlive(before.pid)).toBe(true);
+      expect(firstSettled()).toBe(false);
+      expect(secondSettled()).toBe(false);
+      writeFileSync(termRelease, "release\n");
+      await Promise.all([first, second]);
+      expect(processAlive(before.pid)).toBe(false);
+      await harness.stop();
+    } finally {
+      writeFileSync(termRelease, "release\n");
+      await harness.stop();
+    }
+  },
+  rowLimit("short")
+);
+
+test(
   "the control refuses an unknown process and an unknown path",
   async () => {
     const stack = await bootControlStack();

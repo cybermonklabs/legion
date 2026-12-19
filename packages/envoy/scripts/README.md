@@ -2032,6 +2032,122 @@ fill, which key each cache entry of the build by it.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## build-dispatch-supersede-fixture.sh
+
+Builds the source-identified bundles for a migration-supersede proof.
+Run the full bundle build in a build Job or on a CI runner, not an issue pod: each base build takes minutes of CPU.
+The base supplies its own code and real migrations.
+The head supplies the preparation command, case data and superseding migration N.
+An omitted `--supersedes-version` selects the synthetic pair.
+A supplied version selects only that real N and refuses an invalid selection before any application build.
+
+From the repository root, with `main`'s history and the `legion-envoy-v*` tags fetched:
+
+```bash
+: "${BASE_COMMIT:?Set the full base commit}"
+scratch=$(mktemp -d)
+fixture=$scratch/fixture
+packages/envoy/scripts/build-dispatch-supersede-fixture.sh \
+  --base "$BASE_COMMIT" \
+  --assets "$scratch/base-build" \
+  --out "$fixture"
+```
+
+For a real pair, add `--supersedes-version "$N_VERSION"`, with `N_VERSION` set to N's version.
+The base must hold L's exact identity and not N.
+The script reuses an unchanged complete ordinary base bundle from `--assets`, or builds it with `build-dispatch-build.sh`.
+
+The output directory holds `supersede-fixture`, `manifest.json` and one directory per variant.
+`old-driver` and `head-driver` contain their source's migration-only `supersede-migrate` program.
+`landed` contains the L-only base application and matching web, CLI, manifest and corpus assets.
+The synthetic pair also has `plain`, whose application holds neither L nor N.
+Each variant ends with `SUPERSEDE_FIXTURE.json`, which binds its files to its source and fixture identity.
+The extracted source keeps the commit from `git archive`'s own header in a `COMMIT` beside `packages/`, outside the unchanged source.
+A build reads that identity, or the candidate checkout's own `HEAD`, for its binary stamp and build record.
+The fixture's expected base commit remains separate: substituting candidate code for an old build reports the candidate commit and fails the old-build check.
+Variant cache identities include this source-identity scheme, so a bundle made with an expected-value stamp is not reused.
+An ordinary directory with only a matching `COMMIT` is not a fixture bundle.
+A missing archive `COMMIT` is refused, even when the extracted source sits below another checkout.
+The command reuses complete immutable base variants, but always reruns `go build` for `head-driver`.
+Go's native cache decides what to compile again, so a second run uses current dirty candidate code.
+Candidate fixture overlays compose `ENVOY_TEST_GO_OVERLAY`; base-source overlays do not.
+
+Stage a synthetic head's files before compiling the Go test binary or browser server:
+
+```bash
+"$fixture/supersede-fixture" stage \
+  --manifest "$fixture/manifest.json" --variant head \
+  --into packages/envoy/internal/dispatch/store/migrations
+```
+
+A real pair stages no synthetic file.
+Do not run `stage` for it.
+Use an owned checkout for staging.
+The command only adds files or accepts identical files, and never replaces a real migration.
+
+The callers share these command operations:
+
+- `prepare --manifest M --history before-l|from-empty --builds D --witness W` prepares a database and writes its witness.
+
+- `probe --manifest M --witness W --release landed|plain|head --url U [--host H]` checks a running application and adds its observation.
+  `--host H` changes the HTTP request's `Host` without changing the connection destination set by `--url U`.
+
+- `finalize --manifest M --witness W` checks the final migration snapshot and all recorded failures.
+
+Set `SUPERSEDE_FIXTURE_DATABASE_URL` to the caller's isolated test database.
+Set `SUPERSEDE_FIXTURE_TOKEN` when the application requires a test bearer token.
+Neither value is a command-line argument.
+The browser adapter always adds `prepare --loopback-only`.
+Before opening a connection or running a driver, the command uses the server's pgx-parsed database policy to check every primary and fallback host.
+Only local socket directories, `localhost` and loopback IP literals without a zone or IPv4 mapping are accepted.
+Generic isolated-test preparation without that flag can still use a remote database.
+The `from-empty` compatibility guard compares shared forward migration text, not down companions.
+Every companion still contributes to the whole-directory source digest.
+The command writes one JSON value to stdout and logs to stderr.
+
+For `prepare` and `probe`, exit 3 records failed evidence without stopping the later application boots.
+The caller must continue those boots and call `finalize`, which fails while any recorded check failed.
+Other nonzero exits stop the operation.
+
+Capture the witness before browser scenario resets.
+Those resets must retain `schema_migrations` and the fixture's marker evidence.
+
+### A fixture run of the two-build suite
+
+No CI job runs a fixture: the two-build targets (`dispatch_twobuild_previous_test` and
+`dispatch_twobuild_same_test` in `../cmd/dispatch/BUILD.bazel`, `e2e_cross_build_previous` in
+`../../dispatch/BUILD.bazel`) run the ordinary pairing alone.
+A fixture run builds the fixture above, stages a synthetic head, and runs the suite's two halves
+directly, from the repository root, on a machine with the two-build suite's Postgres and NATS
+(`DISPATCH_TEST_DATABASE_URL`) and, for the browser half, Chromium and a Postgres provider
+(`../../dispatch/e2e/README.md`). `history` is `before-l` or `from-empty`:
+
+```bash
+: "${history:?Set before-l or from-empty}"
+packages/envoy/scripts/dispatch-build-prepare.sh prepare first-rollout "$scratch/first-rollout"
+packages/envoy/scripts/dispatch-build-prepare.sh prepare retry-rollback "$scratch/retry-rollback"
+packages/envoy/scripts/dispatch-build-prepare.sh prepare rank-first "$scratch/rank-first"
+export DISPATCH_MIGRATION_BASE=$BASE_COMMIT
+export DISPATCH_SUPERSEDE_MANIFEST=$fixture/manifest.json DISPATCH_SUPERSEDE_BUILDS=$fixture
+export DISPATCH_SUPERSEDE_HISTORY=$history DISPATCH_PREVIOUS_BUILD=$fixture/landed
+pattern=$(go run ./tools/bazelci/cmd/tagged-tests --tag twobuild packages/envoy/cmd/dispatch)
+(cd packages/envoy && DISPATCH_FIRST_ROLLOUT_BUILD=$scratch/first-rollout \
+  DISPATCH_RETRY_ROLLBACK_BUILD=$scratch/retry-rollback DISPATCH_RANK_FIRST_BUILD=$scratch/rank-first \
+  go test -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch)
+(cd packages/dispatch && bun run build:contracts && bun run build:web)
+(cd packages/dispatch && DISPATCH_SUPERSEDE_COMMAND=$fixture/supersede-fixture \
+  e2e/cross-build-run.sh previous)
+(cd packages/dispatch && env -u DISPATCH_SUPERSEDE_MANIFEST -u DISPATCH_SUPERSEDE_BUILDS \
+  -u DISPATCH_SUPERSEDE_HISTORY DISPATCH_FIRST_ROLLOUT_BUILD=$scratch/first-rollout \
+  e2e/cross-build-run.sh first-rollout)
+```
+
+The Go half is the tag's complete test list, with the fixture's landed build as the previous build
+and the first-rollout, retry-rollback and rank-first builds that `dispatch_twobuild_previous_test`
+also prepares. The first browser run pairs the fixture's landed build with this tree; the
+first-rollout run keeps its own build and ordinary preparation.
+Run both histories at the candidate head and record each half's result.
+
 ## dispatch-build-prepare.sh and the two-build scenarios
 
 Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its

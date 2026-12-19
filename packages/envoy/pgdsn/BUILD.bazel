@@ -5,17 +5,24 @@ go_library(
     srcs = ["pgdsn.go"],
     importpath = "github.com/sjawhar/envoy/pgdsn",
     visibility = ["//visibility:public"],
-    deps = ["@com_github_jackc_pgx_v5//pgconn"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )
 
 go_test(
     name = "pgdsn_test",
-    srcs = ["pgdsn_test.go"],
+    srcs = [
+        "loopback_test.go",
+        "pgdsn_test.go",
+    ],
     data = [
         "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
     ],
     embed = [":pgdsn"],
     deps = [
+        "//packages/envoy/internal/fixtureenv",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],

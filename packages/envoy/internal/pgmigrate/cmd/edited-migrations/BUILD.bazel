@@ -22,6 +22,7 @@ go_test(
     srcs = [
         "main_test.go",
         "statement_rule_test.go",
+        "supersedes_test.go",
     ],
     embed = [":edited-migrations_lib"],
     deps = [

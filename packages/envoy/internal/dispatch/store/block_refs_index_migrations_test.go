@@ -90,8 +90,8 @@ type blockRefsDropWait struct {
 // nothing on the wall clock ends the wait between 30 s and the drop's own 120 s is read from the
 // code. The boot's context is the one prepareStartup (cmd/dispatch/startup_preflight.go) makes with
 // signal.NotifyContext, which carries no deadline, and openDatabase (cmd/dispatch/startup_database.go)
-// hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add none. The
-// one context.WithTimeout in store.go, closeAndDrop's, bounds only the close of a connection, and
+// hands it to database.Migrate(ctx) with none added. Migrate and migrate (migrate.go) add none. The
+// one context.WithTimeout in migrate.go, closeAndDrop's, bounds only the close of a connection, and
 // pgmigrate's bounds on the wall clock bound only the close of the lock watch's own connection and
 // each of the watch's cancel readings from the cut on. Its other bounds run on the store's clock:
 // the cut itself, a diagnosis of the holders after a lock

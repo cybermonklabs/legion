@@ -1,6 +1,8 @@
 // Package store owns the broker's Postgres pool and schema migrations. It reconciles recorded
 // identities before applying a migration. Contiguous transactional migrations commit together;
-// a concurrent index runs outside a transaction and is recorded separately. A session-level
+// a concurrent index runs outside a transaction and is recorded separately. A migration the set
+// supersedes is recorded skipped, in its batch's transaction, and none of its text runs
+// (pgmigrate.SkipSuperseded). A session-level
 // advisory lock serializes mixed runners without making an older runner wait inside its transaction.
 // LoadBuilt skips the expensive PostgreSQL parser at ordinary boots; a boot with a pending
 // concurrent migration validates the set with Load before it applies any migration.
@@ -282,6 +284,12 @@ func (s *Store) lockMixedMigrations(ctx context.Context, conn *pgx.Conn) error {
 // can serve beside these additive indexes. A failed concurrent build can leave an INVALID index;
 // ExecNonTransactional drops that migration's own invalid index and rebuilds it on the next run.
 //
+// A pending migration the set supersedes (pgmigrate.SupersededBy), transactional or not, runs
+// none of its text: its batch's transaction records it skipped in place of Exec and Record
+// (pgmigrate.SkipSuperseded), taking no lock that text would take, and the migration that
+// supersedes it makes the schema at its own place in the set. Each skip is logged once that
+// transaction has committed (pgmigrate.LogSkips).
+//
 // A mixed run holds its own session-level key across the run, so only one new runner can build
 // and record an index. Each transaction also takes the older broker's transaction key. An old
 // runner can therefore finish while the build runs, rather than wait with a snapshot the build
@@ -337,6 +345,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 			return err
 		}
 		var fixes []pgmigrate.Fix
+		var skips []pgmigrate.Skip
 		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
@@ -373,6 +382,17 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 					pos++
 					continue
 				}
+				// In place of the migration's text, a migration the set supersedes is recorded
+				// skipped, in this transaction.
+				skip, skipped, err := pgmigrate.SkipSuperseded(ctx, tx, versionTable, migrations, migration)
+				if err != nil {
+					return err
+				}
+				if skipped {
+					skips = append(skips, skip)
+					pos++
+					continue
+				}
 				if migration.NonTransactional {
 					break
 				}
@@ -391,6 +411,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 			return err
 		}
 		pgmigrate.LogFixes(versionTable, fixes)
+		pgmigrate.LogSkips(versionTable, skips...)
 		if pos == len(migrations) {
 			break
 		}

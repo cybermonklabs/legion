@@ -898,7 +898,7 @@ printf 'PASS: %s\n' 'a migration key no session lets go of is tried 60 times, ne
 # what says which of the two bounds ended this one.
 # Each try is bounded by what the deadline leaves, never by a fresh minute of its own: a try that
 # started a second before the deadline would otherwise end a minute past it, while the script's
-# comments and store.go promise a read that ends inside the deadline. The timeout stand-in
+# comments and migrate.go promise a read that ends inside the deadline. The timeout stand-in
 # recorded the bound every client container was given, so the same run reads those bounds back:
 # both are facts of one poll, and each run of it waits out its three real seconds.
 fresh_env

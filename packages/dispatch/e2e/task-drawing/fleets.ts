@@ -81,7 +81,7 @@ export async function withKeyedFleets(use: (fleets: KeyedFleets) => Promise<void
         ? String(ports[key as keyof typeof ports].port || "")
         : "";
     }
-    const listeners = harnessListeners
+    const listeners = harnessListeners()
       .filter((listener) => ["round-robin-proxy", "dispatch-a", "dispatch-b"].includes(listener.id))
       .map((listener) => {
         if (listener.key !== "dispatchA" && listener.key !== "dispatchB") return listener;

@@ -141,7 +141,7 @@
 #
 #   The sets are compared, never their high-water marks, the highest version in each. Dispatch
 #   applies each migration by its own version alone (applyMigration, in
-#   packages/envoy/internal/dispatch/store/store.go, asks whether that one version is in
+#   packages/envoy/internal/dispatch/store/migrate.go, asks whether that one version is in
 #   schema_migrations), so a migration of this branch dated before the baseline's newest is applied
 #   without moving the mark, and a comparison of marks reads that upgrade as no migration landed.
 #   That happens whenever the baseline holds a migration dated after one this branch adds, as when
@@ -284,7 +284,7 @@ baseline_applied_versions() {
 # returns 0. A comparison comm cannot make returns 1 too, and says so.
 #
 # The sets are compared, never their high-water marks. Dispatch applies each migration by its own
-# version alone: applyMigration, in packages/envoy/internal/dispatch/store/store.go, asks whether
+# version alone: applyMigration, in packages/envoy/internal/dispatch/store/migrate.go, asks whether
 # that one version is in schema_migrations and applies the migration when it is not, whatever newer
 # versions are there. A migration of this branch dated before the baseline's newest is then applied
 # without moving the mark, and a comparison of marks would read that upgrade as no migration landed.

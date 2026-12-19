@@ -65,16 +65,15 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps
-// every entry in one of the two. That any of them still takes or holds it is read off no entry
-// here.
+// Entries that take no owner lock each say why. The seed loaders, the migration runners'
+// version-table writers and the broker's hold-store writers each share a reason. Everything else
+// on the list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner
+// enough: those that take it in a transaction they open are rows of the lock table, which proves
+// it by holding it (item_row_owner_lock_test.go), and those that write inside a transaction their
+// caller opened rest on the lock that caller took, which no test here or there drives; the gap map
+// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
+// keeps every entry in one of the two. That any of them still takes or holds it is read off no
+// entry here.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
@@ -227,8 +226,9 @@ var itemRowWriters = map[string]map[string]string{
 			"default partition and queues repairs, not item rows",
 	},
 	"internal/pgmigrate/identity.go": {
-		"Record":     versionTableException,
-		"writeFixes": versionTableException,
+		"Record":         versionTableException,
+		"SkipSuperseded": versionTableException,
+		"writeFixes":     versionTableException,
 	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
@@ -439,7 +439,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the seventeen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow reds here until its function is on the census with the
 // lock it takes.
@@ -612,8 +612,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"Restore":      itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
-		"Record":     itemRowNoOwnerLock,
-		"writeFixes": itemRowNoOwnerLock,
+		"Record":         itemRowNoOwnerLock,
+		"SkipSuperseded": itemRowNoOwnerLock,
+		"writeFixes":     itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": itemRowNoOwnerLock,

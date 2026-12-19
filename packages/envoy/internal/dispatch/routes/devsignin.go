@@ -11,12 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // DevSignInOrigin returns the host:port of serverURL, the dashboard origin, when it names this
@@ -48,15 +48,14 @@ func parseLoopbackURL(raw string) (*url.URL, bool) {
 
 // LoopbackName reports whether host is "localhost", in any case, or a loopback IP literal.
 func LoopbackName(host string) bool {
-	return strings.EqualFold(host, "localhost") || LoopbackIP(host)
+	return pgdsn.LoopbackName(host)
 }
 
 // LoopbackIP reports whether host is an IP literal for a loopback address, with no zone and not an
 // IPv4-mapped IPv6 address. Nothing is resolved: a name that points at this machine does not count.
 // host carries no brackets; net.SplitHostPort and url.URL.Hostname remove them.
 func LoopbackIP(host string) bool {
-	addr, err := netip.ParseAddr(host)
-	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()
+	return pgdsn.LoopbackIP(host)
 }
 
 // LoopbackHostPort reports whether address, a host:port such as a listen address or a request's

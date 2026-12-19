@@ -137,6 +137,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "internal/pgmigrate/cmd/supersede-fixture",
+		reason: "Prepares and checks the supersede fixture databases of a fixture run of the two-build suite.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/testnats/cmd/fixturebuckets",
 		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
 	},
