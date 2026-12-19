@@ -3,19 +3,17 @@ import {
   DELIVERY_CAPABILITIES,
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
+  sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import {
-  type MutationKey,
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { until } from "@legion/test-fixtures/wait";
+import { type MutationKey, onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -28,8 +26,11 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { ApiError, api, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
+import { api, installSharedApiClient } from "../../__tests__/shared-api";
+import { BackgroundAdmission } from "../../api/background-admission";
+import { ApiError, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
@@ -396,6 +397,203 @@ test("a comment edit keeps its request through two reloads and through a reload 
   }
 });
 
+// The store's save of an edit that does not trim its body sends the text as the reader wrote it:
+// a trim would read the indented code it opens with as a paragraph. This build trims its own edits
+// (`composeRequest`); a save that does not is an edit a later build kept marked as written, which
+// this build resumes as written.
+test("a comment edit's save that does not trim its body sends its text as written", async () => {
+  const tab = keptTab();
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const code = "\n    code\n1) b  \n";
+  const edit: SentEdit = {
+    base: "Alpha",
+    blocks: undefined,
+    id: "comment-1",
+    ifMatch: READ_ETAG,
+    save: saveCommentEdit,
+  };
+  try {
+    heldOf(tab).held.send(editKey, { ...editSend, draft: { body: code, replacement: "" }, edit });
+    await settle();
+    expect(saveCommentBody.mock.calls).toEqual([
+      [commentBodyRequest("comment-1", { body: code }, READ_ETAG), keyedAttempt],
+    ]);
+  } finally {
+    saveCommentBody.mockRestore();
+    tab.close();
+  }
+});
+
+/** An edit's text with whitespace at both ends, which the build before this one saved trimmed. */
+const WRITTEN = "  \nAlpha\n\nBeta \n\n";
+
+/** `editSend` under `sendKey`, saving `WRITTEN` with the ids its press carried at `blocks`. */
+function writtenSend(
+  sendKey: string,
+  blocks: { from: number; id: string }[] | undefined
+): SentRequest {
+  const edit: SentEdit = {
+    base: "Alpha",
+    blocks,
+    id: "comment-1",
+    ifMatch: READ_ETAG,
+    save: saveCommentEdit,
+  };
+  return { ...editSend, draft: { body: WRITTEN, replacement: "" }, edit, sendKey };
+}
+
+/** Writes the send `tab` keeps under `key` again as the build before this one kept it: without
+ *  the mark of a send that goes as written (`asWritten`), which that build never wrote. */
+function keptByTheBuildBefore(tab: KeptTab, key: string): void {
+  const kept = tab.kept(key) as { detail: { request: Record<string, unknown> } };
+  const { asWritten: _mark, ...request } = kept.detail.request;
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, detail: { ...kept.detail, request } })
+  );
+}
+
+/** The mark of a send that goes as written on the send `tab` keeps under `key`, if any. */
+function markOf(tab: KeptTab, key: string): unknown {
+  // The record as this build's keep writes it (`keptComposerSend`).
+  const kept = tab.kept(key) as { detail: { request: { asWritten?: unknown } } };
+  return kept.detail.request.asWritten;
+}
+
+// The build before this one saved an edit's text trimmed, and measured the ids its save carried in
+// that trimmed text, as this build does. Its record lacks the mark of a send that goes as written,
+// so a reload makes its save again trimmed with the ids it kept, and keeps its record again
+// without the mark. A save kept marked as written - a later build's - goes again as written, with
+// the ids it kept: a release may send edits as written once its rollback target resumes them so.
+test("a reload makes a save the build before kept again trimmed with the ids it kept, and one kept marked as written as written", async () => {
+  const tab = keptTab();
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const sends = {
+    // Alpha and Beta's starts in the text trimmed, and in the text as written.
+    "send-before": writtenSend("send-before", [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ]),
+    "send-this": writtenSend("send-this", [
+      { from: 3, id: "b1" },
+      { from: 10, id: "b2" },
+    ]),
+  };
+  try {
+    const pressed = heldOf(tab).held;
+    for (const [sendKey, sent] of Object.entries(sends)) {
+      pressed.send(["comment-composer", sendKey], sent);
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "send-before");
+    saveCommentBody.mockReset();
+    // Refused, so the take-up keeps each record again.
+    saveCommentBody.mockRejectedValue(new ApiError(422, { code: "INVALID", error: "no" }));
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect({
+      marks: { "send-before": markOf(tab, "send-before"), "send-this": markOf(tab, "send-this") },
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
+    }).toEqual({
+      marks: { "send-before": undefined, "send-this": true },
+      saves: [
+        commentBodyRequest(
+          "comment-1",
+          { blocks: [...(sends["send-before"].edit?.blocks ?? [])], body: WRITTEN.trim() },
+          READ_ETAG
+        ),
+        commentBodyRequest(
+          "comment-1",
+          { blocks: [...(sends["send-this"].edit?.blocks ?? [])], body: WRITTEN },
+          READ_ETAG
+        ),
+      ],
+    });
+  } finally {
+    saveCommentBody.mockRestore();
+    tab.close();
+  }
+});
+
+// A save that landed and lost its answer meets the revision it wrote on its next attempt, which
+// Dispatch refuses 409, and the read that follows tells its own landing from another save's. The
+// build before this one saved the text trimmed, so a reload of its record reads the trimmed text
+// as that save, which ends as made. A record kept marked as written of the same text saved it as
+// written, so the trimmed text is another save's, and the save is refused.
+test("a 409 on a save the build before kept reads the trimmed text it saved as that save, and on one kept marked as written as another's", async () => {
+  const tab = keptTab();
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead(WRITTEN.trim()));
+  try {
+    const pressed = heldOf(tab).held;
+    for (const sendKey of ["send-before", "send-this"]) {
+      pressed.send(["comment-composer", sendKey], writtenSend(sendKey, undefined));
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "send-before");
+    saveCommentBody.mockRejectedValue(
+      new ApiError(409, { code: "PRECONDITION_FAILED", error: "the comment changed" })
+    );
+    const page = heldOf(tab);
+    const outcomes: Record<string, string> = {};
+    const stop = page.held.onOutcome((outcome) => {
+      outcomes[outcome.send.request.sendKey] = outcome.kind;
+    });
+    page.writes.resume("alice");
+    await settle();
+    stop();
+    expect(outcomes).toEqual({ "send-before": "landed", "send-this": "refused" });
+  } finally {
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+    tab.close();
+  }
+});
+
+// The build before this one sent an ask's question trimmed. An ask it kept that Dispatch refused
+// is sent again by its Retry as that build would send it, trimmed, and one this build kept goes
+// as written.
+test("a Retry of a refused ask the build before kept sends its question trimmed, and of one this build kept as written", async () => {
+  const tab = keptTab();
+  const createAsk = spyOn(api, "createAsk")
+    .mockRejectedValueOnce(new ApiError(422, { code: "INVALID", error: "no" }))
+    .mockRejectedValueOnce(new ApiError(422, { code: "INVALID", error: "no" }))
+    .mockReturnValue(Promise.withResolvers<never>().promise);
+  const question = "  Which way?\n";
+  const nameOf = (sendKey: string): MutationKey => ["comment-composer", sendKey];
+  try {
+    const pressed = heldOf(tab).held;
+    for (const sendKey of ["ask-before", "ask-this"]) {
+      pressed.send(nameOf(sendKey), {
+        ...request,
+        draft: { body: question, replacement: "" },
+        kind: "ask",
+        sendKey,
+      });
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "ask-before");
+    const page = heldOf(tab);
+    page.writes.resume("alice");
+    await settle();
+    for (const sendKey of ["ask-before", "ask-this"]) retryHeld(page.held, nameOf(sendKey));
+    await settle();
+    expect(createAsk.mock.calls.slice(2).map(([, input]) => input.question)).toEqual([
+      question.trim(),
+      question,
+    ]);
+  } finally {
+    createAsk.mockRestore();
+    tab.close();
+  }
+});
+
 /** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
  *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
  *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or
@@ -624,6 +822,160 @@ async function takenUpIn(tab: KeptTab): Promise<TakenUp> {
   };
 }
 
+test("comment checks for a press and Retry bypass denied background admission while a resumed edit waits", async () => {
+  let visible = false;
+  let visibilityChanged: ((focused: boolean) => void) | undefined;
+  const admission = new BackgroundAdmission({
+    indexedDB: new IDBFactory(),
+    locks: undefined,
+    now: Date.now,
+    visibility: {
+      isFocused: () => visible,
+      subscribe: (listener) => {
+        visibilityChanged = listener;
+        return () => {
+          visibilityChanged = undefined;
+        };
+      },
+    },
+    wait: sleep,
+  });
+  const seedSave = Promise.withResolvers<Response>();
+  let seeding = true;
+  let storedBody = "Alpha";
+  let bodyReads = 0;
+  const sent: string[] = [];
+  const restoreApi = installSharedApiClient(
+    createApiClient(
+      async (input, init) => {
+        const path = String(input);
+        if (path !== "/api/v2/comments/comment-1/body") {
+          throw new Error(`unexpected comment-check request ${path}`);
+        }
+        const method = init?.method ?? "GET";
+        const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+        sent.push(`${method} ${read}`);
+        if (method === "PUT") {
+          if (seeding) return seedSave.promise;
+          return Response.json(
+            { code: "PRECONDITION_FAILED", error: "the comment changed since the editor read it" },
+            { status: 409 }
+          );
+        }
+        if (method !== "GET") throw new Error(`unexpected comment-check method ${method}`);
+        bodyReads += 1;
+        return bodyReads === 3
+          ? Response.json({ code: "UNAVAILABLE", error: "the read failed" }, { status: 503 })
+          : Response.json(bodyRead(storedBody).answer, { headers: { ETag: '"4"' } });
+      },
+      undefined,
+      undefined,
+      "refuse",
+      admission
+    )
+  );
+  const foregroundTab = keptTab();
+  const foreground = heldOf(foregroundTab);
+  const foregroundOutcomes: HeldSendOutcome[] = [];
+  const stopForeground = foreground.held.onOutcome((outcome) => foregroundOutcomes.push(outcome));
+  let resumedTab: KeptTab | undefined;
+  let background: { readonly held: HeldSends; readonly writes: Writes } | undefined;
+  const backgroundOutcomes: HeldSendOutcome[] = [];
+  let stopBackground: (() => void) | undefined;
+  try {
+    // Seed the older page's real save while its HTTP answer is still out, then let that page go.
+    resumedTab = await olderPageTab({ status: "sending" });
+    seeding = false;
+    seedSave.resolve(Response.json(bodyRead(editBody).answer));
+    background = heldOf(resumedTab);
+    const resumed = background;
+    stopBackground = resumed.held.onOutcome((outcome) => backgroundOutcomes.push(outcome));
+    const keptBeforeCheck = resumedTab.storage.getItem("dispatch.write:send-edit");
+    resumed.writes.resume("alice");
+    const show = await until(
+      "the resumed comment check waits for background admission",
+      () => visibilityChanged
+    );
+    expect(sent).toEqual(["PUT write"]);
+
+    // The stale save's real GET must finish, and refuse the edit, while the other check is held.
+    foreground.held.send(editKey, { ...editSend, sendKey: "foreground-edit" });
+    await until(
+      "the pressed edit reports the newer comment",
+      () => foreground.held.get(editKey)?.status === "refused"
+    );
+    expect(foreground.held.get(editKey)).toMatchObject({
+      refusal: { code: "PRECONDITION_FAILED" },
+      status: "refused",
+    });
+    storedBody = editBody;
+    foreground.held.retry(editKey);
+    await until("the edit's Retry confirms its saved body", () =>
+      foregroundOutcomes.some((outcome) => outcome.kind === "landed")
+    );
+    expect(foreground.held.get(editKey)).toBeUndefined();
+    expect(backgroundOutcomes).toEqual([]);
+    expect(resumedTab.storage.getItem("dispatch.write:send-edit")).toBe(keptBeforeCheck);
+    expect(sent).toEqual([
+      "PUT write",
+      "PUT write",
+      "GET interactive",
+      "PUT write",
+      "GET interactive",
+    ]);
+
+    // Admit only the automatic check; its real failed GET leaves Check again for the person.
+    visible = true;
+    show(true);
+    await until(
+      "the admitted automatic check reports its read failure",
+      () => resumed.held.get(editKey)?.status === "refused"
+    );
+    expect(resumed.held.get(editKey)).toMatchObject({
+      refusal: { name: "KeptEditUncheckedError" },
+      status: "refused",
+    });
+    visible = false;
+    resumed.held.retry(editKey);
+    await until("Check again confirms the kept edit without background admission", () =>
+      backgroundOutcomes.some((outcome) => outcome.kind === "landed")
+    );
+    expect(resumed.held.get(editKey)).toBeUndefined();
+    expect(resumedTab.storage.getItem("dispatch.write:send-edit")).toBeNull();
+    expect(sent).toEqual([
+      "PUT write",
+      "PUT write",
+      "GET interactive",
+      "PUT write",
+      "GET interactive",
+      "GET background",
+      "GET interactive",
+    ]);
+  } finally {
+    seedSave.resolve(Response.json(bodyRead(editBody).answer));
+    visible = true;
+    visibilityChanged?.(true);
+    try {
+      if (background !== undefined) {
+        const resumed = background;
+        await until("the automatic comment check settles before transport cleanup", () =>
+          resumed.writes
+            .rows()
+            .every((write) => write.status === "refused" || write.status === "made")
+        );
+      }
+    } finally {
+      stopForeground();
+      stopBackground?.();
+      foreground.writes.clear();
+      background?.writes.clear();
+      foregroundTab.close();
+      resumedTab?.close();
+      restoreApi();
+    }
+  }
+});
+
 /** The edits the writes `tab` keeps hold, as kept. */
 function keptEdits(tab: KeptTab): unknown[] {
   const edits: unknown[] = [];
@@ -777,6 +1129,7 @@ test("a kept save of an edit is kept as a write the build before lists in its Pe
           draft: { ask, draft },
           mutationKey: ["comment-body-save", "comment-composer", "comment-1"],
           request: {
+            asWritten: true,
             ask,
             draft,
             edit: { base: "Alpha", id: "comment-1" },
@@ -2424,7 +2777,7 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
 /** A held send's turn, as the live view draws it: under a query client, since the draft is drawn
  *  through the plain-text projection, which names what the draft references. */
 function heldTurn(held: HeldSend, sends: Pick<SessionSends, "discard" | "retry" | "stop">) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     createElement(QueryClientProvider, { client }, createElement(PendingSendTurn, { held, sends }))
   );

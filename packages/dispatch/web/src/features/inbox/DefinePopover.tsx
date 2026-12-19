@@ -1,13 +1,14 @@
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
+import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -33,7 +34,20 @@ import {
 } from "../refs/routes";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
-import { runningDefine } from "./define-write";
+import { type RunningDefine, runningDefine } from "./define-write";
+
+/** The page's measure of each Define a popover shows (`useModelAidMark`): one press for each
+ *  Define, which a popover opened again on words still being defined shows, and does not press. */
+const definePresses = new WeakMap<RunningDefine, ModelAidPress>();
+
+function pressOf(running: RunningDefine): ModelAidPress {
+  let press = definePresses.get(running);
+  if (press === undefined) {
+    press = { at: performance.now() };
+    definePresses.set(running, press);
+  }
+  return press;
+}
 
 /**
  * Each colour the popover draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -125,13 +139,14 @@ type Answered =
 
 /** The text of a document a citation names, with its blocks: an issue's spec by the issue's
  *  document, or another document of the issue by its slug. Undefined for any other place. */
-async function citedText(route: DispatchReferenceRoute) {
+async function citedText(route: DispatchReferenceRoute, context: QueryFunctionContext) {
+  const reader = readerOf(context);
   if (route.kind === "spec") {
-    const issue = await api.getIssue(route.key);
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    const issue = await reader.getIssue(route.key);
+    return reader.getArtifactTextWithBlocks(issue.primary_artifact_id);
   }
   if (route.kind === "artifact" && "key" in route) {
-    return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
+    return reader.getIssueArtifactTextWithBlocks(route.key, route.slug);
   }
   return undefined;
 }
@@ -143,7 +158,7 @@ function useCitationName(route: PagedReferenceRoute): string {
   const blockId = "block" in route ? route.block?.id : undefined;
   const text = useQuery({
     enabled: blockId !== undefined && (route.kind === "spec" || route.kind === "artifact"),
-    queryFn: () => citedText(route),
+    queryFn: (context) => citedText(route, context),
     queryKey: ["define-citation", buildReferencePath(route)],
   }).data;
   const document = shortForm({ ...route, block: undefined } as DispatchReferenceRoute);
@@ -249,6 +264,8 @@ export function DefinePopover({
   // When the Define shown was pressed, and what it came to: nothing while it is out.
   const [pressedAt, setPressedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<Answered | undefined>(undefined);
+  // The page's measure of the Define shown, set as the press finds or makes it.
+  const [press, setPress] = useState<ModelAidPress | undefined>(undefined);
   // One Define for each press: the press is what draws a new box. A press of words a Define of
   // which is still out shows that one, and so does a render of the same press - React's second
   // run of an effect in development among them - and the popover opened again on them.
@@ -257,6 +274,7 @@ export function DefinePopover({
     const running = runningDefine(client, where, defined);
     let shown = true;
     setPressedAt(running.pressedAt);
+    setPress(pressOf(running));
     running.definition.then(
       (definition) => {
         if (shown) setAnswered({ definition, press: rect });
@@ -278,7 +296,7 @@ export function DefinePopover({
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
     queryKey: ["definition", first?.id],
-    queryFn: () => api.getDefinition(first?.id ?? ""),
+    queryFn: (context) => readerOf(context).getDefinition(first?.id ?? ""),
     refetchInterval: (query) =>
       agentAnswerDue(query.state.data ?? first, pressedAt) ? AGENT_POLL_MS : false,
   });
@@ -360,6 +378,17 @@ export function DefinePopover({
       : meaning === undefined
         ? definition.failure
         : undefined;
+  useModelAidMark(
+    "define",
+    press,
+    definition === undefined
+      ? failure === undefined
+        ? "running"
+        : "failure"
+      : meaning === undefined
+        ? "failure"
+        : "words"
+  );
   const defining = `Defining “${words}”…`;
   return createPortal(
     <div

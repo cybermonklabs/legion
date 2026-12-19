@@ -2,8 +2,8 @@
 // slowest-jobs table and the failed-in-24-hours table, each with the prototype's data-* attributes.
 // Every number, every target and every day comes from GET /api/v1/delivery/pipeline; nothing is
 // computed here but the two lead-time cards' met/missed, which the prototype judges on the page as
-// this does, against the targets the response carries. Differences, each from LEGION-567's slice 3
-// plan or for the same reason as the measures panel's: Dispatch's sidebar replaces the
+// this does, against the targets the response carries. Differences, each for the same reason as
+// the measures panel's: Dispatch's sidebar replaces the
 // prototype's row of page links; the cards take the prototype's column counts at the prototype's
 // content widths (one column, two from 46rem, six from 78rem: its `md:grid-cols-2
 // xl:grid-cols-6` less its `px-4` page padding) measured on the page's own width rather than the
@@ -26,6 +26,8 @@ import { Link } from "react-router-dom";
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   DeliveryLeadTimeCell,
   DeliveryLeadTimeDay,
@@ -69,9 +71,12 @@ export function PipelinePage(): ReactNode {
   useDocumentTitle("Pipeline · Dispatch");
   const params = useAddressParams();
   const at = params.get("at");
-  const query = useQuery(
-    deliveryPipelineQuery(at === null ? { kind: "pipeline" } : { kind: "pipeline", at })
+  const pipeline = deliveryPipelineQuery(
+    at === null ? { kind: "pipeline" } : { kind: "pipeline", at }
   );
+  const query = useQuery(pipeline);
+  const retry = useReadRetry(query, pipeline.queryKey);
+  const failed = drawsFailure(query);
   // The page's "now": a pinned at, else the clock, so a failure's age is from the moment the
   // failing-jobs table looked back from.
   const nowMs = at === null ? Date.now() : Date.parse(at);
@@ -89,19 +94,19 @@ export function PipelinePage(): ReactNode {
           </div>
         )}
       </header>
-      {query.isPending ? <p className={textMutedOnCanvas}>Loading pipeline…</p> : null}
-      {isDeliveryNotConfigured(query.error) ? (
+      {query.isPending && !failed ? <p className={textMutedOnCanvas}>Loading pipeline…</p> : null}
+      {failed && isDeliveryNotConfigured(retry.error) ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           The Pipeline page reads the delivery timeline's deploy repository and workflows.{" "}
           <Link className={`underline ${linkText}`} to="/delivery">
             Set up the delivery timeline
           </Link>
         </p>
-      ) : query.isError ? (
+      ) : failed ? (
         <QueryError
           message="Couldn't load the pipeline."
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
+          onRetry={() => void retry.retry()}
+          retrying={retry.retrying}
         />
       ) : null}
       {query.data === undefined ? null : (
@@ -198,7 +203,7 @@ export function PipelineView({
         {(checks.slowest_jobs ?? []).length === 0 ? (
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
         ) : (
-          <TableShell className="mt-1 max-w-6xl" label="PR CI: slowest jobs" size="compact">
+          <TableShell className="mt-1" label="PR CI: slowest jobs" size="compact">
             <TableHead>
               <TableHeadCell>Job</TableHeadCell>
               <TableHeadCell align="right">Today median</TableHeadCell>
@@ -254,7 +259,7 @@ export function PipelineView({
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job failed in the last 24 hours.</p>
         ) : (
           <TableShell
-            className="mt-1 max-w-4xl"
+            className="mt-1"
             // Each row links its last failure's run.
             holdsControls
             label="PR CI: jobs that failed in the last 24 hours"

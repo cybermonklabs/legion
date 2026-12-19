@@ -1,10 +1,17 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
-
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
+import { openInteractiveScope } from "../../api/read-purpose";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
@@ -34,7 +41,9 @@ import {
   blockTextTree,
   prefetchReference,
   REFERENCE_READ,
+  ReadReach,
   useBlockDocument,
+  usePromotedOnReach,
   useReferenceData,
   useReferenceHref,
   useReferenceQuery,
@@ -47,6 +56,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -55,6 +65,9 @@ import { WorkspaceLink } from "./WorkspaceLink";
  * `data-dispatch-ref` — see `referenceTriggerProps`. */
 const TRIGGER_SELECTOR = "[data-dispatch-ref],[data-dispatch-href]";
 
+/** What a hover or a keyboard focus opened a card for. `hoverStart` and `focus` mint one for each
+ *  reach and `reposition` keeps it, so the card's reads tell a person's reach again from a move
+ *  of the page by its identity (`ReadReach`). */
 interface PreviewTarget {
   readonly anchor: HTMLElement;
   readonly route: DispatchReferenceRoute;
@@ -386,17 +399,20 @@ function Body({
   deleted = null,
   markdown,
   source,
+  taskComments,
   tree,
   wholeText = false,
 }: {
   deleted?: PostDeletion | null;
   markdown: string;
   source?: TextSource;
+  taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
   wholeText?: boolean;
 }): ReactNode {
   return (
     <PostPreview
+      taskComments={taskComments}
       className={`mt-1 ${textSecondaryOnSurface}`}
       deleted={deleted}
       lines={3}
@@ -414,14 +430,13 @@ function Body({
  *  has already asked both reads (`prefetchReference`), so the card's own mount asks neither
  *  again where Dispatch answered the target does not exist (`REFERENCE_READ`): a hover over a
  *  missing target costs one read. The spec's text waits on the issue's read, so it is a read
- *  made after the card mounted (`useReferenceQuery`). */
+ *  made after the card mounted (`useReferenceQuery`). Both are promoted when the card is reached
+ *  again (`ReadReach`). */
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
-    ...REFERENCE_READ,
-    enabled: key !== undefined,
-  });
+  const issueRead = { ...issueQuery(key), ...REFERENCE_READ, enabled: key !== undefined };
+  const { data: issue } = useQuery(issueRead);
+  usePromotedOnReach(useContext(ReadReach), key === undefined ? [] : [issueRead]);
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -471,6 +486,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </span>
       {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={specMarkdown}
           source={textSourceOf("artifact", spec?.id, issue.key)}
           tree={specTree}
@@ -518,6 +534,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
       )}
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={markdown}
           source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
@@ -569,7 +586,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
             </>
           )}
         </Heading>
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       </>
     );
   }
@@ -610,9 +633,17 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         </span>
       )}
       {blockDeletion !== null ? (
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       ) : text === undefined || text.trim() === "" ? null : (
         <Body
+          // api/references.go blockReferenceNode reads the block's whole text, not its excerpt.
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
           tree={textTree}
@@ -633,6 +664,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     <>
       <Heading>
         <MarkdownPreview
+          taskComments={WHOLE_TEXT}
           lines={2}
           markdown={ask.ask.question}
           source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
@@ -661,6 +693,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
         source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
@@ -683,6 +716,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
         source={textSourceOf("message", message.message.id, message.message.issue_key)}
@@ -752,16 +786,21 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
       {/* The card is one link to the target it previews, so nothing drawn inside it is a link
           of its own: that would be a second tab stop inside a tooltip, and a click that
           followed two links at once. A target with no page of this dashboard - a person, whom
-          nothing shows (R5) - is previewed with no link at all. */}
-      <ReferenceHostIs host="control">
-        {href === undefined ? (
-          <PreviewContent route={target.route} />
-        ) : (
-          <WorkspaceLink className="block" tabIndex={-1} to={href}>
+          nothing shows - is previewed with no link at all. What the card draws takes the
+          target it was opened for as its reach (`ReadReach`), so a hover or a keyboard focus
+          that replaces the target of a card left mounted promotes the reads the card keeps;
+          the host's prefetch of the target promotes the target's own reads. */}
+      <ReadReach.Provider value={target}>
+        <ReferenceHostIs host="control">
+          {href === undefined ? (
             <PreviewContent route={target.route} />
-          </WorkspaceLink>
-        )}
-      </ReferenceHostIs>
+          ) : (
+            <WorkspaceLink className="block" tabIndex={-1} to={href}>
+              <PreviewContent route={target.route} />
+            </WorkspaceLink>
+          )}
+        </ReferenceHostIs>
+      </ReadReach.Provider>
     </div>
   );
 }
@@ -849,6 +888,14 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [queryClient, target]);
+
+  // A hover opens no scope of a person's read (`read-purpose.ts`). The open card's body reads
+  // what the target's text cites. So the host opens a scope in the commit that opens the card,
+  // before those reads start, and they are the person's.
+  const openTarget = current?.phase === "open" ? current.target : undefined;
+  useLayoutEffect(() => {
+    if (openTarget !== undefined) openInteractiveScope(queryClient);
+  }, [openTarget, queryClient]);
 
   const openAnchor = current?.phase === "open" ? current.target.anchor : undefined;
   useEffect(() => {

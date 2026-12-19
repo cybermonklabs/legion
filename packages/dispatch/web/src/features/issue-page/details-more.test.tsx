@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -25,7 +25,8 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
   issueCoverageQuery,
@@ -33,6 +34,7 @@ import {
   issueStepsQuery,
   userStateQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   AskRead,
@@ -164,7 +166,7 @@ const OWN_COMMENT = {
 
 /** A client holding every read the facts and the writer make, so the drawing sends none. */
 function readsHeld(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["agents"], { complete: true, rows: [] });
@@ -3330,13 +3332,15 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 /** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
  *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
  *  People rows, a row below them, and the history, which an address that opens Details waits for.
- *  `of` is the issue. */
+ *  `of` is the issue, and `elsewhere` draws a field of the page outside Details. */
 function PeopleInDrawer({
+  elsewhere,
   hold,
   of,
   peopleSection = false,
   waiting = false,
 }: {
+  elsewhere: boolean;
   hold: PeopleHold;
   of: IssueDetails;
   peopleSection?: boolean;
@@ -3372,6 +3376,7 @@ function PeopleInDrawer({
           </div>
         </div>
       </aside>
+      {elsewhere ? <input aria-label="Elsewhere" /> : null}
     </MarginSlotProvider>
   );
 }
@@ -3384,6 +3389,9 @@ interface DetailsDrawn {
   browserAnchoring?: boolean;
   /** The client the page reads through, `readsHeld()`'s unless a case gives one. */
   client?: QueryClient;
+  /** Whether a field of the page stands outside Details, which a reader can move to while a key
+   *  or an address waits for Details to draw. None unless a case asks for it. */
+  elsewhere?: boolean;
   /** Whether `performance.now`, which tells the reader's acts and scrolls from the page's
    *  (`ViewportAnchor`), stands still but where the case moves it on (`later`). */
   heldClock?: boolean;
@@ -3601,6 +3609,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const hold: PeopleHold = {};
   const content = (
     <PeopleInDrawer
+      elsewhere={drawn.elsewhere === true}
       hold={hold}
       of={drawn.issue ?? issue}
       peopleSection={drawn.peopleSection === true}
@@ -4026,6 +4035,54 @@ test("t v with the history's log read leaves the history's heading at the top of
     ).toBe(BOX_TOP);
   } finally {
     frames?.restore();
+    page.restore();
+  }
+});
+
+// `t v` puts the focus on the history a frame on, once Details draws it, looking again each frame
+// for up to 20. A reader who acts in those frames - a press in another field, and words typed
+// there - has put the focus where they want it, and a late frame that took it to the history
+// would leave the rest of their words there. Here every frame is held until the reader has typed,
+// as a loaded machine holds them.
+test("a reader who moves to another field before t v's frames keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const page = drawPeopleInDrawer(`/issues/${KEY}`, { elsewhere: true });
+  const frames = framesByHand();
+  try {
+    await user.keyboard("tv");
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    // The key's frame finds the history, which Details drew as the key opened it.
+    for (let frame = 0; frame < 4; frame += 1) await frames.run();
+    expect(document.activeElement, "t v's frames took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
+    page.restore();
+  }
+});
+
+test("a reader who moves to another field before the collaborators address's frames keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const frames = framesByHand();
+  const page = drawPeopleInDrawer(buildIssuePath({ key: KEY, kind: "collaborators" }), {
+    elsewhere: true,
+  });
+  try {
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    for (let frame = 0; frame < 4; frame += 1) await frames.run();
+    expect(
+      document.activeElement,
+      "the collaborators address's frames took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
     page.restore();
   }
 });

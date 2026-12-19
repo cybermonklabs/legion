@@ -11,13 +11,14 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
@@ -25,25 +26,37 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
-import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
   KEY_CODE_229,
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { answerRequests } from "../../__tests__/network";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueCoverageQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import { personWaitsOn, READ_SCOPE_QUIET_MS, readInBackground } from "../../api/read-purpose";
+import type {
+  DisplayTree,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -194,7 +207,7 @@ function renderPalette({
   entries = ["/"],
   index,
   onClose = () => {},
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: RenderPaletteOptions = {}): { queryClient: QueryClient; unmount: () => void } {
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={index}>
@@ -456,7 +469,7 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     if (failing) throw new Error("503");
     return searchAnswer([hit, standing]);
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const feed = correctionFeed(queryClient, { fakeClock: true });
   const view = renderPalette({ control: <EventFeed />, queryClient });
   const option = (result: SearchResult) => document.getElementById(optionId(result));
@@ -1130,7 +1143,7 @@ function PaletteHost(): ReactNode {
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -1492,6 +1505,187 @@ test("a background refetch keeps the actions the query starts and the hits walka
   }
 });
 
+// A write resumed after a reload can refresh the whole cache inside `readInBackground`, so a
+// search that has already answered is read again as a background read. That refetch waits for
+// the browser's budget of background starts, here one that hands out none, as where the
+// browser's storage refused it: it can wait as long as the page lives. No arrow promotes it, and
+// the hits on screen are the search's answer, so the arrows walk the whole list, into the More
+// actions, and no background request goes out.
+test("a background refetch of an answered search that waits for a budget handing out none leaves the arrows walking into the More actions", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
+  ]);
+  const hit = issueHit("LEGION-3");
+  const sent: (string | null)[] = [];
+  const answer = ({ request }: { request: Request }) => {
+    sent.push(request.headers.get("Dispatch-Web-Read"));
+    return Response.json(searchAnswer([hit]));
+  };
+  answerRequests(http.get("/api/v1/search", answer), http.get("/api/v1/search/results", answer));
+  let waited = 0;
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    waited += 1;
+    const { promise, reject } = Promise.withResolvers<Admission>();
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return promise;
+  });
+  const view = renderPaletteHost();
+  const report = "search-option-action-global-report";
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    // The palette's 150 ms keystroke debounce, which the search for these words waits out.
+    await tick(150);
+    await waitFor(() => expect(optionIds()).toEqual([report, optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    const asked = [...sent];
+
+    act(() => {
+      void readInBackground(view.queryClient, () =>
+        view.queryClient.refetchQueries({ queryKey: ["search"] })
+      );
+    });
+    await waitFor(() => expect(waited).toBeGreaterThan(0));
+    expect(view.queryClient.isFetching({ queryKey: ["search"] })).toBeGreaterThan(0);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await user.keyboard("{ArrowDown}");
+    expect(
+      input,
+      "an arrow stopped short of the More actions while only a background refetch was out"
+    ).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+    expect(sent, "a background refetch went out past a budget that hands out none").toEqual(asked);
+    expect(asked.every((read) => read !== "background")).toBe(true);
+    expect(ran).toEqual([]);
+  } finally {
+    admit.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The bar's search the box comes back to before a keystroke's wait ends is still mounted under
+// its own words: typed past and taken back, the answer it holds stands, and no new observer
+// brings it to a person's scope. A background refresh of it can be out then, waiting for a start
+// the budget never hands out: a write resumed after a reload refreshing the cache, an event that
+// corrects a post. Each tier's wait asks for its own search by its key as it ends, so that refresh
+// goes at once as the person's, the keystroke's wait for the keyword search and the pause's wait
+// for the search by meaning, and the page's own unrelated read still waits.
+for (const tier of ["keyword", "meaning"] as const) {
+  test(`read ownership: the ${tier} tier's wait sends its search's refresh already out as the person's when the words come back to it, while admission stays shut`, async () => {
+    const user = userOnFakeClock();
+    const hit = issueHit("LEGION-3");
+    // Each search request, by its words, whether it asked the keyword leg alone, and the read it
+    // named.
+    const sent: { keywords: boolean; q: string | null; read: string | null }[] = [];
+    const answer = ({ request }: { request: Request }) => {
+      const url = new URL(request.url);
+      sent.push({
+        keywords: url.searchParams.get("keywords_only") === "true",
+        q: url.searchParams.get("q"),
+        read: request.headers.get("Dispatch-Web-Read"),
+      });
+      return Response.json(searchAnswer([hit]));
+    };
+    answerRequests(http.get("/api/v1/search", answer), http.get("/api/v1/search/results", answer));
+    let waited = 0;
+    const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    // An answer stands until something refreshes it, so the box coming back to its words reads
+    // no search of its own.
+    const view = renderPalette({
+      queryClient: new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      }),
+    });
+    const tierSearch = () =>
+      view.queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ["search", "astrolabe"] })
+        .find((query) => {
+          const request = query.queryKey[2] as { keywords_only?: boolean } | undefined;
+          return (request?.keywords_only === true) === (tier === "keyword");
+        });
+
+    try {
+      const input = await searchFor(user, "astrolabe");
+      await tick(MEANING_PAUSE_MS);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { keywords: true, q: "astrolabe", read: "interactive" },
+          { keywords: false, q: "astrolabe", read: "interactive" },
+        ])
+      );
+      // The scope those waits opened, closed by its quiet wait.
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      sent.length = 0;
+
+      // A letter typed past the words, then the refresh, then the letter taken back, all inside
+      // the keystroke's wait.
+      await user.keyboard("x");
+      const searched = tierSearch();
+      if (searched === undefined) throw new Error(`no ${tier} search of the words is cached`);
+      const asked = waited + 2;
+      act(() => {
+        void readInBackground(view.queryClient, () => {
+          void view.queryClient.prefetchQuery(issueCoverageQuery("LEGION-9"));
+          void view.queryClient.refetchQueries({ exact: true, queryKey: searched.queryKey });
+        });
+      });
+      await onRealTurns(() => waited === asked, "the background reads waiting for a start");
+      await user.keyboard("{Backspace}");
+      expect(input.value).toBe("astrolabe");
+      expect(searched.state.fetchStatus).toBe("fetching");
+      expect(personWaitsOn(view.queryClient, searched)).toBe(false);
+
+      await tick(KEYSTROKE_DEBOUNCE_MS);
+      if (tier === "meaning") {
+        // The keystroke's wait asks for the keyword search alone.
+        expect(personWaitsOn(view.queryClient, searched)).toBe(false);
+        await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+      }
+      const unpromoted = `the ${tier} tier's wait sent no refresh of its search as the person's`;
+      await waitFor(() =>
+        expect(sent, unpromoted).toEqual([
+          { keywords: tier === "keyword", q: "astrolabe", read: "interactive" },
+        ])
+      );
+      await waitFor(() => expect(searched.state.fetchStatus).toBe("idle"));
+      expect(optionIds()).toContain(optionId(hit));
+      expect(
+        view.queryClient.getQueryState(issueCoverageQuery("LEGION-9").queryKey)?.fetchStatus
+      ).toBe("fetching");
+    } finally {
+      admit.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}
+
 test("a query that starts an action's label lists it above the hits, and Enter runs it", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
@@ -1541,7 +1735,7 @@ test("Escape calls onClose", async () => {
   }
 });
 
-test("Escape closes the palette even when pressed before focus has moved into it", async () => {
+test("Escape closes the palette with the focus outside it", async () => {
   const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
@@ -1551,10 +1745,10 @@ test("Escape closes the palette even when pressed before focus has moved into it
   });
 
   try {
-    // The dialog moves focus inside itself one animation frame after opening; a key pressed
-    // in that frame lands on whatever was focused before (the document editor, the body).
-    // user-event sends its key to whatever holds focus, so the focus the dialog took is given
-    // up here: the press has to reach the dialog from outside it, as a press in that frame does.
+    // The palette takes the focus in the commit that opens it, and a press on its own text gives
+    // the focus to the page; a key pressed then lands outside the palette. user-event sends its
+    // key to whatever holds focus, so the focus the palette took is given up here: the press has
+    // to reach the dialog from outside it, as a press after one on the palette's text does.
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
@@ -2716,7 +2910,7 @@ function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<Searc
  *  her login (`Dispatch-Login`) as every write of the page does. That read is held fresh, so the
  *  palette's own read of it sends nothing. */
 function signedInClient(): QueryClient {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
@@ -2914,6 +3108,82 @@ test("an answer with no search id reports no opened hit", async () => {
   } finally {
     search.mockRestore();
     opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** A document hit on issue `LEGION-<issue>` whose snippet tree is `tree`, naming `eligible` as
+ *  its task form's comments where the test gives them. */
+function taskFormHit(issue: number, tree: DisplayTree, eligible?: number[]): SearchResult {
+  return {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: `/issues/LEGION-${issue}/spec?q=charlie`,
+    id: `document-${issue}`,
+    kind: "document",
+    owner: {
+      key: `LEGION-${issue}`,
+      kind: "issue",
+      status: "todo",
+      title: "Navigation instruments",
+    },
+    rank: 1 - issue / 100,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+    ...(eligible === undefined ? {} : { snippet_tree_task_comments: eligible }),
+  };
+}
+
+/** A cut holding two `<!-- -->` nodes: a paragraph holding one alone, with no task around it,
+ *  then the task form's task, whose comment is the second. */
+function plainCommentThenForm(): DisplayTree {
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  const form = formTree("task-form-checked-heading");
+  return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+}
+
+// A hit's snippet tree is a cut of its text, which can drop the task around a `<!-- -->` or the
+// words after it, so the palette draws it with a cut's scope: it hides exactly the comments the
+// server judged on the whole text to be the task form's (`snippet_tree_task_comments`), each
+// drawing as the same tree with only those comments taken out, and a hit that names none draws
+// every comment as written, from a tree it leaves as it was.
+test("a hit's snippet hides only the comments the server names as the task form's", async () => {
+  const user = userOnFakeClock();
+  const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);
+  const namedReference = taskFormHit(3, withoutFormComments(formTree("task-form-checked-heading")));
+  const unnamed = taskFormHit(4, formTree("task-form-checked-heading"));
+  const onlyTheForm = taskFormHit(5, plainCommentThenForm(), [1]);
+  const onlyTheFormReference = taskFormHit(6, withoutFormComments(plainCommentThenForm()));
+  const hits = [named, namedReference, unnamed, onlyTheForm, onlyTheFormReference];
+  const before = hits.map((hit) => structuredClone(hit.snippet_tree));
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const previews = await waitFor(() =>
+      hits.map((hit) => {
+        const found = document
+          .getElementById(optionId(hit))
+          ?.querySelector<HTMLElement>("[data-markdown-preview]");
+        expect(found?.textContent).toContain("Heading CHARLIE");
+        return found as HTMLElement;
+      })
+    );
+    const [drawnNamed, drawnNamedReference, drawnUnnamed, drawnOnly, drawnOnlyReference] = previews;
+    const commentsIn = (preview: HTMLElement) =>
+      (preview.textContent ?? "").split(COMMENT).length - 1;
+    expect(drawnNamed.innerHTML).toBe(drawnNamedReference.innerHTML);
+    expect(commentsIn(drawnNamed), "the comment the server names").toBe(0);
+    expect(commentsIn(drawnUnnamed), "a hit that names none").toBe(1);
+    expect(drawnOnly.innerHTML).toBe(drawnOnlyReference.innerHTML);
+    expect(commentsIn(drawnOnly), "the comment the server does not name").toBe(1);
+    expect(
+      hits.map((hit) => hit.snippet_tree),
+      "each hit's tree reads as it did before"
+    ).toEqual(before);
+  } finally {
+    search.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

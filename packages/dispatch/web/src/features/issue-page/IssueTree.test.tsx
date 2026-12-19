@@ -21,7 +21,7 @@ import {
 } from "@legion/proof-editor/testing";
 import {
   focusManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -38,8 +38,9 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
@@ -48,6 +49,7 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Comment,
@@ -73,6 +75,7 @@ import {
   usePublishReferenceNames,
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
@@ -376,7 +379,7 @@ function renderTree(
     reveal?: readonly TreeNode[];
   } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (decisions !== undefined) client.setQueryData(["decisions", KEY], decisions);
@@ -528,7 +531,7 @@ function renderPageTree(
     messages = [],
   }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
@@ -729,7 +732,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1325,7 +1328,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1439,7 +1442,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -6777,7 +6780,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -8965,6 +8968,59 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
   }
 });
 
+// The read that draws the reader's new row answers after the landing is set, and the landing waits
+// for it (`reachWritten`). A reader who acts in that wait - a press in another field, and words
+// typed there - has put the focus where they want it, and a read that took the focus to their new
+// row would leave the rest of their words there: the landing ends with the focus where they put
+// it, as the late fallback does. Here the read answers once the reader has typed, as a slow
+// server answers it.
+test("a reader who moves to another field before their written row is drawn in the outline keeps the focus and the words typed there", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const thread = (replies: TreeNode[]) =>
+    node({
+      children: [node({ children: replies, id: "comment-1", text: "A thread.", type: "comment" })],
+      id: KEY,
+      type: "issue",
+    });
+  const mine = node({
+    at: "2026-11-16T09:00:00Z",
+    author: { id: "alice", kind: "user" },
+    id: "comment-3",
+    text: "My reply.",
+    type: "comment",
+  });
+  const tree = renderPageTree(thread([]), "alice");
+  const { container } = tree.view;
+  const elsewhere = render(<input aria-label="Elsewhere" />).getByRole("textbox", {
+    name: "Elsewhere",
+  });
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  try {
+    await tree.land("comment-1", "newest", () => result.current.held() !== undefined);
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => tree.redraw(thread([mine])));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the read that drew the reader's new row took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere).toHaveValue("ab");
+    expect(
+      tree.writer()?.landing,
+      "the landing outlived the read that drew its row"
+    ).toBeUndefined();
+  } finally {
+    unmount();
+  }
+});
+
 // A write from the line at the foot that answered a turn of a thread the panel's history holds -
 // here the Legion daemon's message, whose thread the history draws whole (`agents-only.ts`) - is
 // the history's to land (`HeldLanding.in`). The outline draws no row of that turn, and it leaves
@@ -9419,7 +9475,7 @@ test("a chip drawn once the store holds its block's line draws it in the render 
   const chip: NodeChip = {
     answered: true,
     gone: false,
-    reading: { tree: readingOf("## Keep it\n\nKeep the model pure.") },
+    reading: { taskComments: WHOLE_TEXT, tree: readingOf("## Keep it\n\nKeep the model pure.") },
     ref: `dispatch://${KEY}/spec#b-r1`,
   };
   const row = (id: string) => node({ chips: [chip], id, text: "The words.", type: "comment" });
@@ -9519,7 +9575,7 @@ test("the outline says the issue holds nothing only once the reads its nodes com
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client);
@@ -9743,7 +9799,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   seedBodyReads(client, { comments: [] });
@@ -9808,7 +9864,7 @@ test("an outline drawn after the reader acted since following its address opens 
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client, { comments: TWO_THREADS });
@@ -9899,7 +9955,7 @@ function renderAddressedBody(
   issue: IssueDetails = { ...issueDetails(), artifacts: [] },
   unread: readonly QueryKey[] = []
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client, { comments });
@@ -11565,9 +11621,9 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
 // The same for the one more names read, which names what a typed block's words cite that the
 // batched read was not given (`useIssueTree`): its set changes when the batched read answers the
 // block's new words, here after a comment arrives. While its read of the set before stood failed,
-// the read under the new set stands failed too, with the failures counted so far, and busy: the
-// names have not answered at any point, so the line stays drawn, with the focus on its Retry and
-// the same alert.
+// the read under the new set stands failed too, with the failures counted so far: the names have
+// not answered at any point, so the line stays drawn, with the focus on its Retry and the same
+// alert. That read is automatic, so no person waits on it and the Retry is not busy.
 test("a failed one more names read's line stays drawn, with the focus on its Retry, while it is read under the addresses a step's new words cite", async () => {
   setViewport(1440);
   const cited = "dispatch://CORE-7";
@@ -11642,8 +11698,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the one more read runs under the new addresses"
-    ).toBe("true");
+      "the names' Retry reads busy while only an automatic read runs under the new addresses"
+    ).toBeNull();
   } finally {
     await act(async () => moreOut.resolve({ targets: [] } as never));
     blocks.mockRestore();
@@ -11736,8 +11792,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the batched read is out"
-    ).toBe("true");
+      "the names' Retry reads busy while only the automatic batched read is out"
+    ).toBeNull();
   } finally {
     await act(async () => batchedOut.resolve({ targets: [] } as never));
     blocks.mockRestore();

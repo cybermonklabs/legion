@@ -11,8 +11,9 @@ import {
   useState,
 } from "react";
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -28,6 +29,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
@@ -39,6 +41,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -76,7 +79,8 @@ export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
   onAnswered: AskAnswered;
   openTiming?: InboxOpenTiming | undefined;
-  /** The selected row: an open ask, or a thread of the reader's own. */
+  /** The selected row: an open ask, a thread of the reader's own, or in Done an ask they
+   *  answered. */
   row: InboxListRow;
   viewer: string | undefined;
 }
@@ -233,7 +237,6 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
  * - is held as one that mounted first is.
  */
 function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
   const hold = useCallback(
     (box: HTMLDivElement | null) => {
       const drawn = box?.firstElementChild;
@@ -317,11 +320,11 @@ function ApprovalBody({
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
       }
-      return api.getArtifactVersion(artifactId, approvedVersion);
+      return readerOf(context).getArtifactVersion(artifactId, approvedVersion);
     },
     queryKey: ["artifact", artifactId, "version", approvedVersion],
   });
@@ -341,18 +344,22 @@ function ApprovalBody({
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   // A document the column cannot read, and a request on a document that holds no version to
-  // show, both fall back to the card.
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
+  // show, both fall back to the card. A read that failed holding no answer goes on falling back
+  // while it is read again (`standsFailed`).
+  const failed =
+    artifactQuery.isError ||
+    standsFailed(artifactQuery) ||
+    (artifact !== undefined && latestVersion === undefined);
   // The version the column draws, read under the key `VersionView` reads it by: both readers
   // share the one cache entry, so naming it here costs the page no second request, and the
   // answer tells the column when the text it shows has landed.
   const versionQuery = useQuery({
     enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return readerOf(context).getArtifactVersion(artifactId, latestVersion);
     },
     queryKey: ["artifact", artifactId, "version", latestVersion],
   });
@@ -390,7 +397,6 @@ function ApprovalBody({
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -463,6 +469,7 @@ function ApprovalBody({
         data-testid="pane-approval-question"
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
@@ -613,6 +620,9 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
         <ThreadPane thread={row.thread} />
       </InboxOpenContext>
     );
+  }
+  if (row.kind === "answered") {
+    return <AnsweredPane answered={row.answered} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

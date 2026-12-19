@@ -61,8 +61,8 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type {
   IssueDetails,
   Message,

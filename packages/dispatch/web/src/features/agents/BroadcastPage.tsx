@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useKeptReadError } from "../../api/read-retry";
 import type {
   AgentStateRow,
   BroadcastExclusion,
@@ -42,6 +43,7 @@ import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/Age
 import { useAgentStateRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -175,6 +177,7 @@ function BroadcastRecipientRow({
           </p>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
@@ -196,16 +199,16 @@ export function BroadcastPage(): ReactNode {
   // without `seen`, since the page draws no seen value.
   const { agents, current } = useAgentStateRows();
   const broadcast = useQuery(broadcastQuery(id));
+  const error = useKeptReadError(broadcast, broadcastQuery(id).queryKey);
 
-  if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
-  if (broadcast.isError) {
+  if (broadcast.isError || standsFailed(broadcast)) {
     return (
       <p className={dangerText}>
-        Could not load this broadcast:{" "}
-        {broadcast.error instanceof Error ? broadcast.error.message : "network error"}
+        Could not load this broadcast: {error instanceof Error ? error.message : "network error"}
       </p>
     );
   }
+  if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
 
   const sent = broadcast.data;
   const recipients = sent.recipients ?? [];
@@ -236,6 +239,7 @@ export function BroadcastPage(): ReactNode {
           <MarkdownBody
             markdown={sent.body}
             surface="broadcast-sent-body"
+            taskComments={WHOLE_TEXT}
             tree={sent.body_tree}
             wholeText
           />

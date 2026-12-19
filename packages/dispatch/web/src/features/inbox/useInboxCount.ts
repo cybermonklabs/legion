@@ -50,7 +50,8 @@ function inboxCountOf(
 }
 
 /** Keep fetch-state reads in the drawn badge's caller, so background refreshes do not redraw
- *  the shell's number-only reader. The credential query observes the shell's live view. */
+ *  the shell's number-only reader (`useInboxCountReads` holds the reads). The credential query
+ *  observes the shell's live view. */
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   const human = isHuman(viewer.data);
@@ -60,10 +61,18 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   return { viewer, waiting, credentials, unread };
 }
 
+/** Holds the Inbox number's reads on every page: fetches them, the credential list's among them,
+ *  whose view the shell holds. The shell calls it from a component that draws nothing (`app.tsx`'s
+ *  `ShellReads`), so an answer of theirs draws that component again and not the shell; each
+ *  element that shows the number reads it itself, as a reader only. */
+export function useInboxCountReads(): void {
+  useInboxReads();
+}
+
 /** The shell holds these count reads on every page; no count reader opens the Inbox row view.
  *  A snooze ending changes the count at the next read, under the server's clock. */
 export function useInboxCount(): number | undefined {
-  const { waiting, credentials, unread } = useInboxReads();
+  const { waiting, credentials, unread } = useInboxReads(READER_ONLY);
   return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
 }
 

@@ -4,13 +4,14 @@
  * a window width the test can move while it is mounted.
  */
 import { spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -154,7 +155,7 @@ export function renderInbox(
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient =
     client ??
-    new QueryClient({
+    new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
   const page = pane ? <Inbox /> : <DrawerHostedInbox />;
@@ -303,10 +304,10 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-/** The Inbox's own thread read (`inboxThreadsQuery`), held until the test lands it: the read the
- *  page makes once the sign-in read has answered, which a reload or a link can see land after
- *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
-export function holdThreadsRead(): {
+/** The Inbox's thread read for `state`, held until the test lands it. The page may see that
+ *  read complete after the asks' read on a reload or a link. Every other replies read, including
+ *  an owner's unread set, answers at once with nothing. */
+export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
   refuse: (error: Error) => Promise<void>;
   nextRead: () => {
@@ -319,7 +320,7 @@ export function holdThreadsRead(): {
   let handled = held.promise.catch(() => undefined);
   let requested = Promise.withResolvers<void>();
   const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
-    if (page.state !== "inbox") return Promise.resolve(threadsReadOf([]));
+    if (page.state !== state) return Promise.resolve(threadsReadOf([]));
     requested.resolve();
     return held.promise;
   });

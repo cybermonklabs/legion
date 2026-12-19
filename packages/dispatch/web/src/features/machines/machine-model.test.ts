@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { liveSocketFor } from "../../api/live-socket";
-
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, TmuxPlace } from "../../api/types";
 import { useAgentRows } from "../refs/agent-registry";
 import {
@@ -438,7 +438,7 @@ test("seen-view snapshots and map deltas supply the panes, pane counts and oldes
   const second = session({ session_id: "second", last_seen: NOW - 10_000 });
   const views = serveListViews();
   views.agents.serve([first, second]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const hook = renderHook(() => useAgentRows(), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children),

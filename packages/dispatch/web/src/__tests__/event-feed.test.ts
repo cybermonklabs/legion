@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -20,6 +20,7 @@ import {
   askThreadQuery,
   inboxThreadsQuery,
   issueQuery,
+  issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
   myRepliesCountQuery,
@@ -32,6 +33,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
@@ -48,6 +50,7 @@ import {
   messageQuery,
 } from "../features/refs/reference-target";
 import { serveListViews } from "./live-socket-harness";
+import { api } from "./shared-api";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -125,6 +128,13 @@ const READS = {
     data: [{ from: 0, id: "intro", to: 4, type: "paragraph" }],
     key: ["artifact", "artifact-1", "blocks"],
   },
+  docComments: { key: ["artifact", "artifact-1", "comments"] },
+  // The same document's own read and its live text, as its page reads them (`ProofDocument`).
+  docDocument: { key: ["artifact", "artifact-1"] },
+  docText: { key: ["artifact", "artifact-1", "text"] },
+  // Their combined read serves useBlockQuestion (`features/inbox/block-question.ts`).
+  docTextWithBlocks: { key: ["artifact", "artifact-1", "text-with-blocks"] },
+  docVersion: { key: ["artifact", "artifact-1", "version", 1] },
   docSummary: { data: { id: "artifact-1" }, key: documentSummaryQuery("CORE", "plan-md").queryKey },
   documentPage: { data: { id: "artifact-1" }, key: ["artifact-ref", "CORE/plan-md"] },
   documentPanel: {
@@ -168,6 +178,8 @@ const READS = {
   otherIssueMessage: { key: messageQuery("CORE-9", "message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
+  // CORE-9's checks and results, which its Verification tab reads.
+  otherResults: { key: issueResultsQuery("CORE-9").queryKey },
   // Another block of CORE-1's spec, which a link elsewhere on the page names. A block of a
   // document belongs to it (`parent`), as the server answers every one.
   otherSpecBlock: {
@@ -210,6 +222,8 @@ const READS = {
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
   replies: { key: myRepliesCountQuery().queryKey },
+  // CORE-1's checks and results, which its Verification tab reads.
+  results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
   // An answer the search palette keeps under the words typed and the request it sent: the
@@ -309,6 +323,8 @@ const READS = {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  // CORE-9's references tab, the read that lists what links into CORE-9's own content.
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -392,7 +408,7 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
     treeLists: "component",
     ...page,
   };
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const names = Object.keys(READS) as ReadName[];
   for (const name of names) {
     queryClient.setQueryData(READS[name].key, dataFor(name, options));
@@ -966,7 +982,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "rootComment", "comments"],
     spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
   },
-  "a reply on an ask refreshes the ask and the answers page, and leaves its Inbox row to the view":
+  "a reply on an ask refreshes the ask and Done's answers read, and leaves its Inbox row to the view":
     {
       event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
       refreshes: ["ask", "asks", "answers"],
@@ -989,6 +1005,62 @@ const rules: Record<string, Rule> = {
     }),
     refreshes: ["unrelatedDetail", "unrelatedPanel"],
     spares: ["issuePanel", "parentPanel", "inbox"],
+  },
+  // `refs.CountedChanges` names an issue whose own content a write changed with `issue_key` equal
+  // to its key: its detail counts that content's backlinks and its references tab lists them, but
+  // its own panel lists only the edges into the issue itself, which the write left alone.
+  "an issue named only as the owner of changed content refreshes its count and its references, and not its own panel":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-9", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab"],
+      spares: ["unrelatedPanel", "issuePanel"],
+    },
+  "an issue named directly refreshes its count, its references and its own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue named directly beside a block of its own document refreshes its own panel too": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        {
+          artifact_id: "artifact-9",
+          id: "CORE-9/spec#intro",
+          kind: "block",
+          ref: "dispatch://CORE-9/spec#b-intro",
+        },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue key that is not the issue's own is no owner's mark, and the issue's own panel refreshes":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-1", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+      spares: ["issuePanel"],
+    },
+  "an unmarked entry of an issue beside its owner's mark refreshes the issue's own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        { id: "CORE-9", issue_key: "CORE-9", kind: "issue" },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
   },
   "a citation of an ask refreshes its reads and its panel": {
     event: event("message.created", {
@@ -1279,6 +1351,20 @@ const rules: Record<string, Rule> = {
     refreshes: ["commentBlock", "commentBlockPinned"],
     spares: ["otherCommentBlock", "messageBlock"],
   },
+  // An edit writes the comment and its thread's margin record, and no row, version, review, ask
+  // or tree of the document (the server's editCommentAs): the document's own read by id and by
+  // slug, its text, its blocks or their combined read answer as they did.
+  // Its ask list, whose threads hold the comment, reads again.
+  "an edit of a comment a project document owns reads its ask list again, and not the document, its text, its blocks or their combined read":
+    {
+      event: event(
+        "comment.edited",
+        { anchor: { artifact_id: "artifact-1" }, ask_id: null, id: "comment-1" },
+        documentOwner
+      ),
+      refreshes: ["docAsks", "docComments", "docVersion", "documentPanel", "comment"],
+      spares: ["docDocument", "documentPage", "docText", "docBlocks", "docTextWithBlocks"],
+    },
   "a resolution of a comment leaves the reads of its blocks alone": {
     event: event("comment.resolved", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment"],
@@ -1510,6 +1596,30 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary", "inbox"],
     },
+  // Review #4 of INFRA-8121: Done's answers read names who each answered ask waits on now, which
+  // its Assignee filter reads, so a move of either step of that chain reads it again.
+  "a project's default assignee moving refreshes Done's answers read": {
+    event: event(
+      "settings.project_default_assignee.updated",
+      { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+      { issue_key: null }
+    ),
+    refreshes: ["answers"],
+    spares: ["detail"],
+  },
+  "an issue's assignee moving refreshes Done's answers read": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
+    ),
+    refreshes: ["answers"],
+    spares: ["summary"],
+  },
+  "an issue write that moves no assignee leaves Done's answers read alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["detail"],
+    spares: ["answers"],
+  },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
   // badge read. A question the default decides - no explicit recipient, and nobody holds its issue
@@ -1728,9 +1838,9 @@ const rules: Record<string, Rule> = {
       refreshes: ["comment", "rootComment", "comments"],
       spares: ["inboxThreads", "replies"],
     },
-  // The answers page lists the viewer's answers and replies on asks: a comment on no ask is none
-  // of them, and neither is the ask list or the Inbox row of an ask.
-  "a delete of a comment on no ask leaves the answers page and every ask read alone": {
+  // Done's answers read lists the viewer's answers and replies on asks: a comment on no ask is
+  // none of them, and neither is the ask list or the Inbox row of an ask.
+  "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
@@ -1760,7 +1870,7 @@ test.each([
 ] as const)(
   "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
   (_name, issueKey, target, ownerRead, isReply) => {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     const stopped = agentMessagesQuery("planner").queryKey;
     const reviewer = agentMessagesQuery("reviewer").queryKey;
     const root = { id: "message-1", target: "session:reviewer" };
@@ -1864,7 +1974,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
     commentCorrections,
     ["commentBlock", "commentBlockPinned"],
   ],
-  ["the answers page", commentCorrections, ["answers"]],
+  ["Done's answers read", commentCorrections, ["answers"]],
   ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
   [
     "the Agents page's conversation the message is aimed at",
@@ -1929,7 +2039,7 @@ test("no event refreshes the Inbox", () => {
     },
     { project: "CORE", type: "project.renamed" },
   ]) {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     queryClient.setQueryData(inboxKey, dataFor("inbox", page));
     refreshQueries(queryClient, unknownEventTargets(raw));
     expect(queryClient.getQueryState(inboxKey)?.isInvalidated, raw.type).toBe(false);
@@ -2200,7 +2310,7 @@ test("a priority.updated of a deleted priority refetches no issue read that does
 // infinite read of that one page: a delete reads another priority's first page again where a row
 // of it advances the deleted priority, and spares it where none does.
 test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const row = (key: string, ...advances: string[]) => ({
     advances: advances.map((id) => ({ id, inherited: false })),
     key,
@@ -2242,7 +2352,7 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
 });
 
 test("references.published refreshes nothing and requests no reload", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   let receive: EventsHandlers["onEvent"] | undefined;
   const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
     (handlers) => {
@@ -2311,6 +2421,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "ask.resolved": event("ask.resolved", { anchor: null, id: "ask-1" }),
   "block.invalid": event("block.invalid", { block_id: "b-1" }),
   "block.repaired": event("block.repaired", { block_id: "b-1" }),
+  "check.state_changed": event(
+    "check.state_changed",
+    { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
+    { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
@@ -2336,6 +2451,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     superseded_approval: null,
     versions_through: 2,
   }),
+  "github_repository.invalidated": event(
+    "github_repository.invalidated",
+    { every_repository: false, repository_ids: ["3130"] },
+    { issue_key: null, project: "", seq: 0 }
+  ),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",
     phase: "implement",
@@ -2462,23 +2582,41 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
 };
 
+/**
+ * The types whose whole refresh is pinned: every read of the page the event marks stale, and no
+ * other. Each such type's case below holds it to this list as well as to the reads every issue
+ * event refreshes, so a type that falls to `ownerTargets`' last branch, which refreshes every
+ * issue read, the project counts and the Inbox, fails by its own name.
+ *
+ * A check's new state at a head moves the one read that shows it beyond those: the results of the
+ * check's issue, where the event sits, whose answer carries the state of each check at each head.
+ * The event names no other issue, so no other issue's results move.
+ */
+const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
+  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+};
+
 test.each(
   Object.entries(eventsByType).filter(
     ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
   )
 )(
-  "%s refreshes its issue's detail, its log and its project list, and no other issue's detail",
-  (_type, incoming) => {
+  "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
+  (type, incoming) => {
     const refreshed = refreshedReads(incoming);
     expect(refreshed).toContain("detail");
     expect(refreshed).toContain("log");
     expect(refreshed).toContain("projectList");
     expect(refreshed).not.toContain("otherProjectList");
+    const whole = WHOLE_REFRESH[type as EventType];
+    if (whole !== undefined) {
+      expect([...refreshed].sort()).toEqual([...whole].sort());
+    }
   }
 );
 
 test("a feed event prepends a newer event to the loaded log page", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   client.setQueryData(["events", "CORE-1"], {
     pageParams: [null],
     pages: [[event("message.created", {}, { id: 7, seq: 7 })]],
@@ -2525,7 +2663,7 @@ function cacheThread(client: QueryClient, id: string, issueKey: string | null): 
 }
 
 function refreshedThreads(incoming: DispatchEvent): string[] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   cacheThread(client, "ask-1", "CORE-1");
   cacheThread(client, "ask-2", "CORE-2");
   cacheThread(client, "ask-doc", null);
@@ -2576,7 +2714,7 @@ test("a write that moves neither the claimant nor the route refreshes no ask thr
 });
 
 test("a thread on its first load is judged on the response that lands: refreshed on the claimed issue, left alone elsewhere", async () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const onIssue = Promise.withResolvers<AskRead>();
   const elsewhere = Promise.withResolvers<AskRead>();
   // Neither ask is read yet, so the cache cannot tell their issues when the claim arrives.
@@ -2609,7 +2747,7 @@ test("a claim that moves while the Inbox's view has not answered sends that issu
   const views = serveListViews();
   views.inbox.serve(rows);
   views.inbox.hold();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const inboxKey = inboxQuery().queryKey;
   const reads: string[] = [];

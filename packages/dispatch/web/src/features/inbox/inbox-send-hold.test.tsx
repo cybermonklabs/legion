@@ -28,8 +28,9 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { dismissedThreadsQuery, inboxThreadsQuery, myRepliesCountQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {

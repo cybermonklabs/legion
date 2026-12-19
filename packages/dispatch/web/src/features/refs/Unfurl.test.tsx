@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
@@ -12,7 +12,9 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AskRead,
   CommentRead,
@@ -41,7 +43,7 @@ const testWindow = window as unknown as HappyDOMWindow;
 const BACKTRACKING_BUDGET_MS = 2_000;
 
 function renderUnfurl(body: string, source?: Parameters<typeof Unfurl>[0]["source"]) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
       <Unfurl body={body} source={source} />
@@ -131,7 +133,7 @@ test("Unfurl renders a forty-second GitHub body stream without a later request a
         { headers: { "Content-Type": "application/json" } }
       );
     }) as typeof globalThis.fetch);
-    client = new QueryClient({
+    client = new DispatchQueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retry: false } },
     });
     const href = "https://github.com/acme/widgets/issues/7";
@@ -224,7 +226,7 @@ test("Unfurl shows an issue's title and status from its summary, without the ful
     documents: [],
   });
   const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -261,7 +263,7 @@ test("Unfurl reads the immutable document version named by a reference", async (
     number: 3,
     summary: "Version three",
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 
@@ -306,7 +308,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
   });
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 
@@ -375,7 +377,7 @@ test("Unfurl unfurls a dispatch ask reference with the question, reading no issu
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -424,7 +426,7 @@ test("Unfurl unfurls a dispatch comment reference with its own words, reading no
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -528,7 +530,7 @@ test("an ask part's card links the key after the byte order mark its text opens 
   // The cache says CORE-1 exists, so a bare `CORE-1` a card's text cites links. The row names
   // what a text links, never what a title says, so the summary's own read stays out and reaches
   // no network when the cached answer goes stale.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issue-summary", "CORE-1"], coreSummary);
   const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -817,7 +819,7 @@ test("Unfurl links a GitHub pull request's card to the URL the body wrote", asyn
 // The trim once rescanned the closing run from every position in it, taking seconds on 64 KiB.
 test("Unfurl reads a GitHub link trailed by a long closing run in one pass", () => {
   const githubRest = spyOn(api, "githubRest");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const start = performance.now();
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -848,7 +850,7 @@ test("Unfurl renders a GitHub issue's body formatted, on one run of text, with n
       { headers: { "Content-Type": "application/json" } }
     )
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <Unfurl body="https://github.com/owner/repository/issues/4" />
@@ -950,7 +952,7 @@ test("Unfurl says a referenced comment was deleted and gives no part of its body
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -1108,10 +1110,10 @@ test("a mounted GitHub card refreshes changed content on its own visible interva
     }
   }));
 
-// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown card asks it once: not in a retry, and not on its interval.
-// Any other failure, a GitHub outage, is retried and asked again on the interval.
+// Without an installation or an App key, a shown card asks once: no retry and no interval read.
+// A transient GitHub outage is retried and asked again on the interval.
 for (const [code, status, asksAgain] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
 ] as const) {

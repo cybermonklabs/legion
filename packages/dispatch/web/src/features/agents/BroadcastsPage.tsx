@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useKeptReadError } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -20,26 +21,28 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 /** Every broadcast this Dispatch has sent, newest first, so one sent minutes ago is reachable
  *  again after the sender navigated away from it. */
 export function BroadcastsPage(): ReactNode {
   useDocumentTitle("Broadcasts · Dispatch");
+  const queryKey = ["broadcast", "list"];
   const broadcasts = useQuery({
-    queryFn: () => api.listBroadcasts(),
-    queryKey: ["broadcast", "list"],
+    queryFn: (context) => readerOf(context).listBroadcasts(),
+    queryKey,
   });
+  const error = useKeptReadError(broadcasts, queryKey);
 
-  if (broadcasts.isPending) return <LoadingSkeleton label="Loading broadcasts" />;
-  if (broadcasts.isError) {
+  if (broadcasts.isError || standsFailed(broadcasts)) {
     return (
       <p className={dangerText}>
-        Could not load broadcasts:{" "}
-        {broadcasts.error instanceof Error ? broadcasts.error.message : "network error"}
+        Could not load broadcasts: {error instanceof Error ? error.message : "network error"}
       </p>
     );
   }
+  if (broadcasts.isPending) return <LoadingSkeleton label="Loading broadcasts" />;
 
   return (
     <section aria-label="Broadcasts">
@@ -90,6 +93,7 @@ export function BroadcastsPage(): ReactNode {
                   {/* No `source`: why a broadcast is no record is the reading list's
                       `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
                   <MarkdownPreview
+                    taskComments={WHOLE_TEXT}
                     className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}
                     fullTitle
                     lines={1}

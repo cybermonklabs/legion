@@ -21,6 +21,7 @@ import {
   startProcess,
   stopProcess,
 } from "../process-control";
+import { requestLog } from "../server-request-log";
 import { eventually, rowLimit, watch } from "./bounded-subprocess";
 
 // Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
@@ -77,11 +78,13 @@ const fd = Number(process.env.DISPATCH_LISTEN_FD);
 const port = Number(process.env.DISPATCH_PORT);
 const name = process.env.STANDIN_NAME ?? "unknown";
 const webDist = process.env.DISPATCH_E2E_SERVER_WEB_DIST ?? null;
+const settleDelay = process.env.DISPATCH_TEST_SETTLE_DELAY ?? null;
 const healthGate = process.env.STANDIN_HEALTH_GATE ?? "";
 const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
 const termRelease = process.env.STANDIN_TERM_RELEASE ?? "";
 const proxyPort = process.env.DISPATCH_E2E_PORT ?? "";
+const requestLines = process.env.STANDIN_REQUEST_LINES === "1";
 
 let checkedWritten = false;
 const server = http.createServer((req, res) => {
@@ -102,8 +105,11 @@ const server = http.createServer((req, res) => {
     res.end("ok");
     return;
   }
+  if (requestLines) {
+    console.error(\`level=INFO msg="dispatch: request" path=\${url.pathname} pid=\${process.pid}\`);
+  }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ name, pid: process.pid, port, webDist }));
+  res.end(JSON.stringify({ name, pid: process.pid, port, settleDelay, webDist }));
 });
 
 let stopping = false;
@@ -160,6 +166,8 @@ interface StandInInfo {
   readonly pid: number;
   readonly port: number;
   readonly webDist: string | null;
+  /** The `DISPATCH_TEST_SETTLE_DELAY` the stand-in was started with, as run-server.sh reads it. */
+  readonly settleDelay: string | null;
 }
 
 async function infoFrom(proxyPort: string, target: DispatchProcess): Promise<StandInInfo> {
@@ -431,6 +439,28 @@ test(
 );
 
 test(
+  "a process started again writes its request lines to the stack's request log",
+  async () => {
+    const stack = await bootControlStack({ a: { STANDIN_REQUEST_LINES: "1" } });
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const log = requestLog();
+    const before = await infoFrom(proxyPort, "a");
+    await eventually("Dispatch A's request line in the stack's request log", () =>
+      log.read().some((line) => line.fields.pid === String(before.pid))
+    );
+
+    await stopProcess("a");
+    await startProcess("a");
+    const restarted = await infoFrom(proxyPort, "a");
+    expect(restarted.pid).not.toBe(before.pid);
+    await eventually("restarted Dispatch A's request line in the stack's request log", () =>
+      log.read().some((line) => line.fields.pid === String(restarted.pid))
+    );
+  },
+  rowLimit("short")
+);
+
+test(
   "restore starts a stopped process and puts back the web dist a start overrode",
   async () => {
     const stack = await bootControlStack();
@@ -458,6 +488,40 @@ test(
     await restoreProcesses();
     expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
     expect((await infoFrom(proxyPort, "b")).pid).toBe(restoredB.pid);
+  },
+  rowLimit("short")
+);
+
+test(
+  "start runs a process on a settle delay of its own, and restore puts back the run's",
+  async () => {
+    const stack = await bootControlStack({ a: { DISPATCH_TEST_SETTLE_DELAY: "250ms" } });
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const initialA = await infoFrom(proxyPort, "a");
+    const initialB = await infoFrom(proxyPort, "b");
+    expect(initialA.settleDelay).toBe("250ms");
+
+    // A runs, so the start stops it and starts it again on the delay it names, as a Go duration.
+    await startProcess("a", { settleDelayMs: 300_000 });
+    const overriddenA = await infoFrom(proxyPort, "a");
+    expect(overriddenA.pid).not.toBe(initialA.pid);
+    expect(overriddenA.settleDelay).toBe("300000ms");
+    expect(overriddenA.webDist).toBeNull();
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+
+    // The same start again finds A already on that delay and leaves it running.
+    await startProcess("a", { settleDelayMs: 300_000 });
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(overriddenA.pid);
+
+    await restoreProcesses();
+    const restoredA = await infoFrom(proxyPort, "a");
+    expect(restoredA.pid).not.toBe(overriddenA.pid);
+    expect(restoredA.settleDelay).toBe("250ms");
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+
+    // Calling restore when both already run as given does nothing (same pids stay up).
+    await restoreProcesses();
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
   },
   rowLimit("short")
 );
@@ -531,6 +595,18 @@ test(
     });
     expect(extraField.status).toBe(400);
     expect(await extraField.text()).toContain("extra");
+
+    for (const settleDelayMs of ["250ms", null, 0, -1, 1.5, 9_223_372_036_855]) {
+      const badSettleDelay = await fetch(`${controlUrl}/start/a`, {
+        body: JSON.stringify({ settleDelayMs }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      expect(badSettleDelay.status).toBe(400);
+      expect(await badSettleDelay.text()).toBe(
+        `POST /start/a field settleDelayMs must be a whole number of milliseconds from 1 to 9223372036854, not ${JSON.stringify(settleDelayMs)}.`
+      );
+    }
 
     // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
     delete process.env[stacksVariable];

@@ -1,9 +1,10 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
-import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useKeptReadError } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -22,6 +23,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
@@ -45,17 +47,22 @@ const RELATION_LABELS: Record<string, string> = {
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
+  const nodesKey = ["people", login, "nodes"];
   const nodes = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
-    queryKey: ["people", login, "nodes"],
+    queryFn: (context) =>
+      readerOf(context).listPersonNodes(login, { limit: PAGE_SIZE, offset: context.pageParam }),
+    queryKey: nodesKey,
   });
+  const error = useKeptReadError(nodes, nodesKey);
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
-  if (nodes.isError) {
-    return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+  if (nodes.isError || standsFailed(nodes)) {
+    return (
+      <p className={dangerText}>Could not load this page: {error?.message ?? "network error"}</p>
+    );
   }
+  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
 
   return (
@@ -96,6 +103,8 @@ export function PersonPage(): ReactNode {
                   ))}
                 </div>
                 <PostPreview
+                  // api/person_nodes.go reads refs.FirstLineWithin, not the stored text whole.
+                  taskComments={EMPTY_CUT}
                   className="mt-2 text-sm"
                   deleted={deleted}
                   fullTitle
@@ -112,7 +121,7 @@ export function PersonPage(): ReactNode {
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}
-                  wholeText
+                  wholeText={!row.title_piece}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

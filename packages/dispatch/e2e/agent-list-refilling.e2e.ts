@@ -1,6 +1,13 @@
 /** @stack real drives the fake Envoy listener's refusal states and asserts the page's reading of
  *  them */
-import { agentRow, type FakeSession, setInterests, setListsState, setLiveSessions } from "./agents";
+import {
+  type FakeSession,
+  agentRow,
+  setInterests,
+  setListsState,
+  setLiveSessions,
+  spendPageTimeUntil,
+} from "./agents";
 import {
   baseUrl,
   createAsk,
@@ -89,6 +96,30 @@ const documentPath = `/projects/CORE/documents/${DOCUMENT_SLUG}`;
 
 function refillingNotice(scope: Page | Locator): Locator {
   return scope.getByTestId("agent-list-refilling");
+}
+
+/** Moves the page's clock until `scope` shows the refilling notice: after a read's refusal and its
+ *  two retries, which wait on the page's timers. */
+async function untilRefilling(scope: Page | Locator): Promise<void> {
+  await untilShown(refillingNotice(scope), "the refilling notice shows");
+}
+
+/** Moves the page's clock until `scope` shows no refilling notice: the view's next frame, or the
+ *  retry the read was waiting on, brings the complete list again. */
+async function untilNotRefilling(scope: Page | Locator): Promise<void> {
+  const notice = refillingNotice(scope);
+  await spendPageTimeUntil(
+    notice.page(),
+    async () => (await notice.count()) === 0,
+    "the refilling notice goes"
+  );
+}
+
+/** Moves the page's clock until `locator` shows: how the row whose listener cannot answer waits
+ *  for a view to say so - after its read's two half-second retries, the page timers
+ *  `untilRefilling` spends as well. */
+async function untilShown(locator: Locator, message: string): Promise<void> {
+  await spendPageTimeUntil(locator.page(), () => locator.isVisible(), message);
 }
 
 /** The planner's live view names its machine and its working directory, each in a part of the
@@ -188,26 +219,30 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await openIssueConversation(page, fixture.issueKey);
   // The issue's ask card shows its own recipients notice in the Conversation and the margin.
   const header = page.getByTestId("issue-header");
-  await expect(refillingNotice(header)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+  await untilRefilling(header);
+  await expect(refillingNotice(header)).toHaveText(REFILLING);
   await expect(refillingNotice(header)).toHaveAttribute("role", "status");
   await expect(page.getByRole("button", { name: "Subscribers", exact: true })).toBeVisible();
   await expect(page.getByTestId("issue-route-refilling")).toHaveText(
     `Route reach unknown: ${REFILLING}`
   );
   const suggestions = await openReferencePicker(page);
-  await expect(refillingNotice(suggestions)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+  await untilRefilling(suggestions);
+  await expect(refillingNotice(suggestions)).toHaveText(REFILLING);
   await expectNoAbsenceClaim(page);
   await expectNoUnreachableWording(page);
 
   await page.goto(documentPath);
-  await expect(refillingNotice(page)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+  await untilRefilling(page);
+  await expect(refillingNotice(page)).toHaveText(REFILLING);
   await expect(page.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
   await expectNoAbsenceClaim(page);
   await expectNoUnreachableWording(page);
 
   await page.goto("/");
   const recipients = await askRecipients(page, fixture.askId);
-  await expect(refillingNotice(recipients)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+  await untilRefilling(recipients);
+  await expect(refillingNotice(recipients)).toHaveText(REFILLING);
   await expect(
     recipients
       .getByRole("list", { name: "Followers" })
@@ -226,10 +261,17 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
 test("a list that starts refilling after a complete read claims no agent absent, and recovers", async ({
   browser,
 }) => {
+  // Four pages and a dozen loads of them, each a few seconds' work on a busy machine; the waits
+  // on the agent list are page timers the clock spends, so they cost this deadline only the real
+  // round trips of the reads they wait on and the short pauses between two readings of the page
+  // (`spendPageTimeUntil`, `e2e/agents.ts`).
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
   const alice = await asUser(browser, "alice");
   try {
+    // The clock is the context's, so all four pages below share it, and moving it for one moves
+    // the timers of each: the open pages' retries as much as the fresh page's.
+    await alice.clock.install();
     // A complete read: every view names the agents and counts what it reaches.
     const agentsPage = await alice.newPage();
     const frames = listFrames(agentsPage);
@@ -276,7 +318,8 @@ test("a list that starts refilling after a complete read claims no agent absent,
     // The open composer reads the list again as its suggestions open: the rows it had stay, and
     // the refilling notice stands where the agent and role rows are read from.
     const during = await openReferencePicker(issuePage);
-    await expect(refillingNotice(during)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+    await untilRefilling(during);
+    await expect(refillingNotice(during)).toHaveText(REFILLING);
     await expect(during.getByRole("option", { name: plannerRow })).toBeVisible();
     await expect(issuePage.getByText("No reference matches.")).toHaveCount(0);
 
@@ -296,7 +339,8 @@ test("a list that starts refilling after a complete read claims no agent absent,
     // The ask card read while the list refilled is the one a Retry brings back.
     await page.goto("/");
     const refilled = await askRecipients(page, fixture.askId);
-    await expect(refillingNotice(refilled)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+    await untilRefilling(refilled);
+    await expect(refillingNotice(refilled)).toHaveText(REFILLING);
 
     await setListsState("ok");
 
@@ -333,10 +377,17 @@ test("a list that starts refilling after a complete read claims no agent absent,
 
 // SLOW(>=2s): the initially empty roster's listener becomes refilling on several page surfaces.
 test("an empty list that starts refilling never says nobody is connected", async ({ browser }) => {
+  // Four pages and ten loads of them, each a few seconds' work on a busy machine; the waits on
+  // the agent list are page timers the clock spends, so they cost this deadline only the real
+  // round trips of the reads they wait on and the short pauses between two readings of the page
+  // (`spendPageTimeUntil`, `e2e/agents.ts`).
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([]);
   const alice = await asUser(browser, "alice");
   try {
+    // The clock is the context's, so all four pages below share it, and moving it for one moves
+    // the timers of each: the open pages' retries as much as the fresh page's.
+    await alice.clock.install();
     // A complete, empty read is a true absence, and each view says so.
     const agentsPage = await alice.newPage();
     await agentsPage.goto("/agents");
@@ -383,7 +434,8 @@ test("an empty list that starts refilling never says nobody is connected", async
     await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
 
     const during = await openReferencePicker(issuePage);
-    await expect(refillingNotice(during)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+    await untilRefilling(during);
+    await expect(refillingNotice(during)).toHaveText(REFILLING);
     await expect(issuePage.getByText("No reference matches.")).toHaveCount(0);
 
     await expectFreshViewsRefilling(page, fixture);
@@ -402,7 +454,6 @@ test("an empty list that starts refilling never says nobody is connected", async
 
 // SLOW(>=2s): the listener's HTTP refusal and each fresh browser surface are read independently.
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
-  test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
   // The harness disables roster caching, so changing Retry-After reaches the next read rather
   // than waiting out the production cache's five-second TTL.
@@ -425,15 +476,18 @@ test("a listener refilling from the first read shows every view refilling", asyn
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     await page.goto("/agents");
-    await expect(refillingNotice(page)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+    await untilRefilling(page);
+    await expect(refillingNotice(page)).toHaveText(REFILLING);
     await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
     await expectNoAbsenceClaim(page);
     await expectNoUnreachableWording(page);
 
     await page.goto(livePath);
-    await expect(refillingNotice(page)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+    await untilRefilling(page);
+    await expect(refillingNotice(page)).toHaveText(REFILLING);
     await expect(page.getByTestId("agent-list-loading")).toHaveCount(0);
     await expectNoAbsenceClaim(page);
     await expectNoUnreachableWording(page);
@@ -452,6 +506,9 @@ test("a listener that cannot answer reads as unreachable on every view, never as
   const fixture = await seedRefillFixture([planner, watcher]);
   const alice = await asUser(browser, "alice");
   try {
+    // The clock is the context's, so all three pages below share it, and moving it for one moves
+    // the timers of each: the open pages' retries as much as the fresh page's.
+    await alice.clock.install();
     const agentsPage = await alice.newPage();
     await agentsPage.goto("/agents");
     await expect(agentRow(agentsPage, planner.session_id)).toBeVisible();
@@ -460,9 +517,9 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectPlannerFacts(livePage);
 
     await setListsState("down");
-    const unreachable = { code: "ENVOY_UNAVAILABLE", retryAfter: null, status: 503 };
-    expect(await agentsAnswer()).toEqual(unreachable);
-    expect(await agentsAnswer(STATES_READ)).toEqual(unreachable);
+    const unavailable = { code: "ENVOY_UNAVAILABLE", retryAfter: null, status: 503 };
+    expect(await agentsAnswer()).toEqual(unavailable);
+    expect(await agentsAnswer(STATES_READ)).toEqual(unavailable);
     expect(await getIssue(fixture.issueKey)).toMatchObject({
       route_status: "unknown",
       route_status_reason: "unreachable",
@@ -493,43 +550,53 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectNoAbsenceClaim(page);
 
     await page.goto(livePath);
-    await expect(page.getByTestId("agent-list-unreachable")).toHaveText(
+    const unreachable = page.getByTestId("agent-list-unreachable");
+    await untilShown(unreachable, "the live view says the listener is unreachable");
+    await expect(unreachable).toHaveText(
       "Could not check the live session list — Envoy listener unreachable."
     );
     await expectNoRefillingWording(page);
     await expectNoAbsenceClaim(page);
 
     await openIssueConversation(page, fixture.issueKey);
-    await expect(
-      page
-        .getByRole("alert")
-        .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." })
-    ).toBeVisible();
+    const issueSubscribers = page
+      .getByRole("alert")
+      .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." });
+    await untilShown(issueSubscribers, "the issue says its subscribed agents are unavailable");
+    await expect(issueSubscribers).toBeVisible();
     await expect(page.getByRole("button", { name: "Subscribers", exact: true })).toBeVisible();
     await expect(page.getByTestId("issue-route-unknown")).toHaveText("Route reach unknown");
     const suggestions = await openReferencePicker(page);
-    await expect(suggestions.getByTestId("agent-list-unreachable")).toHaveText(
+    const suggestionsUnreachable = suggestions.getByTestId("agent-list-unreachable");
+    await untilShown(
+      suggestionsUnreachable,
+      "the reference picker says the listener is unreachable"
+    );
+    await expect(suggestionsUnreachable).toHaveText(
       "Could not load live agents — Envoy listener unreachable."
     );
     await expectNoRefillingWording(page);
     await expectNoAbsenceClaim(page);
 
     await page.goto(documentPath);
-    await expect(
-      page
-        .getByRole("alert")
-        .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." })
-    ).toBeVisible();
+    const documentSubscribers = page
+      .getByRole("alert")
+      .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." });
+    await untilShown(
+      documentSubscribers,
+      "the document says its subscribed agents are unavailable"
+    );
+    await expect(documentSubscribers).toBeVisible();
     await expectNoRefillingWording(page);
     await expectNoAbsenceClaim(page);
 
     await page.goto("/");
     const recipients = await askRecipients(page, fixture.askId);
-    await expect(
-      recipients
-        .getByRole("alert")
-        .filter({ hasText: "Subscribers unavailable — Envoy listener unreachable." })
-    ).toBeVisible();
+    const askSubscribers = recipients
+      .getByRole("alert")
+      .filter({ hasText: "Subscribers unavailable — Envoy listener unreachable." });
+    await untilShown(askSubscribers, "the ask card says its subscribers are unavailable");
+    await expect(askSubscribers).toBeVisible();
     await expect(
       recipients
         .getByRole("list", { name: "Followers" })

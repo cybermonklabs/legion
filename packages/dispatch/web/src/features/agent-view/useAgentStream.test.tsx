@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   AGENT_STREAM_TRANSCRIPT_SEQ,
   type AgentStreamConversationFrame,
@@ -8,8 +8,11 @@ import {
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { until } from "@legion/test-fixtures/wait";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
@@ -21,8 +24,12 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { ApiError, api } from "../../api/client";
+import { answerRequests } from "../../__tests__/network";
+import { api } from "../../__tests__/shared-api";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
+import { ApiError, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
 import {
   // biome-ignore lint/style/noRestrictedImports: This test names the live visit, not a link.
@@ -41,7 +48,7 @@ let queryClient: QueryClient;
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
-  queryClient = new QueryClient();
+  queryClient = new DispatchQueryClient();
 });
 
 afterEach(() => {
@@ -901,6 +908,110 @@ test("a settled replay can probe history without treating a relay failure as an 
   }
 });
 
+// The probe goes through the real client: it sends the probe header and names only `before`, so an
+// older Dispatch serves it too. The hook reads each answer a Dispatch of either build can give: a
+// page with no `supported` (a session that serves history), the newer build's unsupported answer
+// and the older build's 409.
+test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
+  "a history support probe sends its header and reads %s",
+  async (answer) => {
+    const requested: [string, string | null][] = [];
+    const errors: unknown[] = [];
+    const client = createApiClient(async (input, init) => {
+      requested.push([
+        input.toString(),
+        new Headers(init?.headers).get(DISPATCH_AGENT_HISTORY_PROBE_HEADER),
+      ]);
+      if (answer === "an older Dispatch's refusal") {
+        return Response.json({ code: "AGENT_HISTORY_NO_ANSWER" }, { status: 409 });
+      }
+      return Response.json({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+        ...(answer === "an unsupported answer" && { supported: false }),
+      });
+    });
+    const read = spyOn(api, "getAgentStreamHistory").mockImplementation((...args) =>
+      client.getAgentStreamHistory(...args).catch((error: unknown) => {
+        errors.push(error);
+        throw error;
+      })
+    );
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(requested).toEqual([
+        [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
+      ]);
+      expect(result.current.history).toEqual({
+        // A page with no `supported` is a session that serves history: with a held turn and no
+        // cursor yet, the control waits for one.
+        control:
+          answer === "a page with no supported"
+            ? { disabled: true, kind: "waiting" }
+            : { kind: "unavailable" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["kept"]);
+      // The older Dispatch's 409 reaches the hook as the refusal it is; the client hides nothing.
+      if (answer === "an older Dispatch's refusal") {
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toMatchObject({ code: "AGENT_HISTORY_NO_ANSWER", status: 409 });
+      } else {
+        expect(errors).toEqual([]);
+      }
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test.each([undefined, true])(
+  "a history probe page restores support after an unsupported answer (supported: %s)",
+  async (supported) => {
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        supported: false,
+        v: 1,
+      })
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        ...(supported === undefined ? {} : { supported }),
+        v: 1,
+      });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(result.current.history.control).toEqual({ kind: "unavailable" });
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(read).toHaveBeenCalledTimes(2);
+      // Supported again: the control leaves `unavailable`, and with a held turn and no cursor yet
+      // it waits for one, as for any session that serves history.
+      expect(result.current.history).toEqual({
+        control: { disabled: true, kind: "waiting" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce({
@@ -1409,12 +1520,11 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       "t5",
       "t6",
     ]);
-    // The held turn keeps the live snapshot and the sequence it was first seen at: neither the
-    // replayed snapshot nor the page's transcript copy moves it (`firstSequence`).
-    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual({
-      ...snapshot.message,
-      firstSequence: snapshot.seq,
-    });
+    // The held turn keeps the live snapshot: neither the replayed snapshot nor the page's
+    // transcript copy replaces it.
+    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual(
+      snapshot.message
+    );
   } finally {
     read.mockRestore();
   }
@@ -1971,4 +2081,371 @@ test("a pending line stands across a responder with no replay, and the next live
   expect(result.current.history.gaps).toMatchObject([
     { beforeMessageId: "t5", error: false, kind: "gap" },
   ]);
+});
+
+// The rows below send each history read to the network, where it names what it is for
+// (`Dispatch-Web-Read`), and hold the page's budget of background starts, for which every
+// background read waits (`admitted` in `api/client.ts`). A spy watches each read the hook makes
+// and lets it go on to the page's own client, so that a row can take each answer inside `act`.
+
+/** A history read as it reached the network: the cursor it read and what it named itself for. */
+interface SentRead {
+  readonly before: string | null;
+  readonly read: string | null;
+}
+
+/** Answers each history read that reaches the network with the page `pages` holds for its cursor,
+ *  once the promise `gates` holds for that cursor, if any, has settled, and with the session's
+ *  no-answer for a cursor that holds no page. Each read is recorded as it arrives. */
+function answerHistory(
+  pages: Partial<Record<string, HistoryAnswer>>,
+  gates: Partial<Record<string, Promise<void>>> = {}
+): SentRead[] {
+  const sent: SentRead[] = [];
+  answerRequests(
+    http.get("/api/v1/agents/:session/stream/history", async ({ request }) => {
+      const before = new URL(request.url).searchParams.get("before");
+      sent.push({ before, read: request.headers.get("Dispatch-Web-Read") });
+      const page = before === null ? undefined : pages[before];
+      if (before === null || page === undefined) {
+        return Response.json(
+          { code: "AGENT_HISTORY_NO_ANSWER", error: "the session sent no page" },
+          { status: 409 }
+        );
+      }
+      await gates[before];
+      return Response.json(page);
+    })
+  );
+  return sent;
+}
+
+/** One background read the page's budget was asked to start. */
+interface AskedStart {
+  readonly origin: string;
+  readonly signal: AbortSignal | undefined;
+  /** Hands the read its start. */
+  readonly grant: () => void;
+}
+
+/** The page's budget of background starts handing out a start only when the row grants it, as
+ *  where the browser's storage refused the budget until then: each background read waits until
+ *  it has its start or is called off. */
+function holdBackgroundStarts(): { readonly asked: AskedStart[]; readonly restore: () => void } {
+  const asked: AskedStart[] = [];
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ origin, signal }) => {
+    const { promise, reject, resolve } = Promise.withResolvers<Admission>();
+    if (signal?.aborted === true) reject(signal.reason);
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    asked.push({ grant: () => resolve({ started: () => undefined }), origin, signal });
+    return promise;
+  });
+  return { asked, restore: () => admit.mockRestore() };
+}
+
+/** The hook's history read number `index`, as the spy that watches them saw it made: settles once
+ *  that read has, and the hook took its answer or its failure before then. */
+function historyRead(
+  read: Mock<typeof api.getAgentStreamHistory>,
+  index: number
+): Promise<undefined> {
+  const made = read.mock.results[index];
+  if (made?.type !== "return") throw new Error(`the hook made no history read ${index}`);
+  return made.value.then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+const turnIds = (stream: AgentStreamState) => stream.conversation.messages.map(({ id }) => id);
+
+// A reconnect replay starts at t5 with a cursor, after the t1 the view kept: the line before t5
+// reads by itself, as a background read, which waits for its start. The person's press of the
+// line takes its place in the view's one request slot: the line's own read is called off before
+// anything of it went out, and the press's read goes at once, as the person's. The line holds
+// while that read is out, so a second press sends nothing.
+test("a press of a line takes the place of the line's own read while it waits for its start, and a second press sends nothing", async () => {
+  const answer = Promise.withResolvers<void>();
+  const sent = answerHistory(
+    {
+      "before t5": historyPage(undefined, [
+        turn("t1", 1, 1),
+        turn("t2", 2, 1),
+        turn("t3", 3, 1),
+        turn("t4", 4, 1),
+      ]),
+    },
+    { "before t5": answer.promise }
+  );
+  const read = spyOn(api, "getAgentStreamHistory");
+  const budget = holdBackgroundStarts();
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: [turn("t1", 1, 1)] });
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "before t5", frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted"]);
+    expect(sent).toEqual([]);
+    const gap = result.current.history.gaps[0];
+    expect(gap).toMatchObject({
+      beforeMessageId: "t5",
+      disabled: false,
+      error: false,
+      kind: "gap",
+    });
+    if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+
+    let pressed: Promise<void> | undefined;
+    await act(async () => {
+      pressed = gap.load();
+      await until("the press's read reached the network", () => sent.length > 0);
+    });
+    expect(budget.asked[0]?.signal?.aborted).toBe(true);
+    expect(sent).toEqual([{ before: "before t5", read: "interactive" }]);
+    const loading = result.current.history.gaps[0];
+    expect(loading).toMatchObject({ beforeMessageId: "t5", disabled: true, kind: "gap" });
+    if (loading?.kind !== "gap") throw new Error("expected an inline history control");
+    await act(() => loading.load());
+
+    await act(async () => {
+      answer.resolve();
+      await pressed;
+    });
+    expect(sent).toEqual([{ before: "before t5", read: "interactive" }]);
+    expect(budget.asked).toHaveLength(1);
+    expect(turnIds(result.current)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+  } finally {
+    budget.restore();
+    read.mockRestore();
+  }
+});
+
+// The line's own read waits for its start when the socket is rotated, and the next subscription's
+// first frame ends what the last one had out (`pauseHistory`): that read is called off, and nothing
+// of it went out. The next replay's read waits again, and goes once the budget hands it its start,
+// as the background read it is.
+test("a reconnect calls off a line's read that waits for its start, and the next replay's read goes once it has its start, as a background read", async () => {
+  const sent = answerHistory({
+    "before t5": historyPage(undefined, [
+      turn("t1", 1, 1),
+      turn("t2", 2, 1),
+      turn("t3", 3, 1),
+      turn("t4", 4, 1),
+    ]),
+  });
+  const read = spyOn(api, "getAgentStreamHistory");
+  const budget = holdBackgroundStarts();
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: [turn("t1", 1, 1)] });
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "before t5", frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted"]);
+
+    act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const third = sockets.latest();
+    act(() => third.open());
+    responder(third, PLANNER, true);
+    expect(budget.asked[0]?.signal?.aborted).toBe(true);
+    replay(third, PLANNER, { earlier: "before t5", frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted", "targeted"]);
+    expect(sent).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      budget.asked[1]?.grant();
+      await historyRead(read, 1);
+    });
+    expect(sent).toEqual([{ before: "before t5", read: "background" }]);
+    expect(turnIds(result.current)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+  } finally {
+    budget.restore();
+    read.mockRestore();
+  }
+});
+
+// What each probe is for. The view's first replay names no cursor, so the view asks whether the
+// session pages history at all: that answer is part of what the view first draws, an `initial`
+// read, which never waits for the budget. A later replay that names no cursor asks again, as the
+// view's own upkeep: a background read, which waits for its start. A press of the top control
+// takes that probe's place in the one request slot, and the probe, still owed, waits for its start
+// again once the press has read, and goes as a background read once it has it.
+test("a press takes the place of a later replay's probe while it waits for its start, and the probe goes after it as a background read", async () => {
+  const pages: Partial<Record<string, HistoryAnswer>> = {
+    "before t5": historyPage(undefined, [turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)]),
+    probe: historyPage(undefined, []),
+  };
+  const sent = answerHistory(pages);
+  const read = spyOn(api, "getAgentStreamHistory");
+  const budget = holdBackgroundStarts();
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    responder(first, PLANNER, true);
+    replay(first, PLANNER, { frames: [turn("t1", 1, 1), turn("t2", 2, 2)] });
+    await act(() => historyRead(read, 0));
+    expect(sent).toEqual([{ before: "probe", read: "initial" }]);
+    expect(budget.asked).toEqual([]);
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "before t5", frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted"]);
+
+    act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const third = sockets.latest();
+    act(() => third.open());
+    responder(third, PLANNER, true);
+    replay(third, PLANNER, { frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted", "targeted"]);
+    expect(budget.asked[0]?.signal?.aborted).toBe(true);
+    expect(sent).toEqual([{ before: "probe", read: "initial" }]);
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", disabled: false, error: false, kind: "gap" },
+    ]);
+    expect(result.current.history.control).toMatchObject({ disabled: false, kind: "page" });
+
+    await act(() => pressEarlier(result.current));
+    expect(budget.asked[1]?.signal?.aborted).toBe(true);
+    expect(sent).toEqual([
+      { before: "probe", read: "initial" },
+      { before: "before t5", read: "interactive" },
+    ]);
+    expect(turnIds(result.current)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted", "targeted", "targeted"]);
+    expect(result.current.history).toEqual({
+      control: { disabled: true, kind: "waiting" },
+      gaps: [],
+      pages: 1,
+    });
+
+    // This session no longer answers the probe.
+    pages.probe = undefined;
+    await act(async () => {
+      budget.asked[2]?.grant();
+      await historyRead(read, read.mock.calls.length - 1);
+    });
+    expect(sent).toEqual([
+      { before: "probe", read: "initial" },
+      { before: "before t5", read: "interactive" },
+      { before: "probe", read: "background" },
+    ]);
+    expect(result.current.history.control).toEqual({ kind: "unavailable" });
+  } finally {
+    budget.restore();
+    read.mockRestore();
+  }
+});
+
+// A press of the top control reads on by itself past a page that gives an older cursor and no
+// turn: that read is the press's too, and goes as the person's, with no start from the budget.
+test("a top press reads on past a page with no turn as the person's, with no start from the budget", async () => {
+  const continuation = Promise.withResolvers<void>();
+  const sent = answerHistory(
+    {
+      "before r1": historyPage(undefined, [turn("t1", 1_000, 1_000), turn("t2", 2_000, 2_000)]),
+      "before t3": historyPage("before r1", toolResults(1, 1)),
+    },
+    { "before r1": continuation.promise }
+  );
+  const read = spyOn(api, "getAgentStreamHistory");
+  const budget = holdBackgroundStarts();
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    responder(socket, PLANNER, true);
+    replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 30_000, 30_000)] });
+
+    await act(() => pressEarlier(result.current));
+    expect(sent[0]).toEqual({ before: "before t3", read: "interactive" });
+    await settleReads();
+    expect(budget.asked).toEqual([]);
+    await act(async () => {
+      await until("the press read on", () => sent.length === 2);
+      continuation.resolve();
+      await historyRead(read, 1);
+    });
+    expect(sent).toEqual([
+      { before: "before t3", read: "interactive" },
+      { before: "before r1", read: "interactive" },
+    ]);
+    expect(budget.asked).toEqual([]);
+    expect(turnIds(result.current)).toEqual(["t1", "t2", "t3"]);
+  } finally {
+    budget.restore();
+    read.mockRestore();
+  }
+});
+
+// A press of a line whose page moves the line on, with an older cursor, starts the run the line's
+// next read goes on with by itself: that read is the press's too, and goes as the person's, while
+// the line's own read before the press waited for its start.
+test("the read a line press goes on to by itself goes as the person's, with no start from the budget", async () => {
+  const continuation = Promise.withResolvers<void>();
+  const sent = answerHistory(
+    {
+      "before t3": historyPage(undefined, [turn("t1", 1, 1), turn("t2", 2, 1)]),
+      "before t5": historyPage("before t3", [turn("t3", 3, 1), turn("t4", 4, 1)]),
+    },
+    { "before t3": continuation.promise }
+  );
+  const read = spyOn(api, "getAgentStreamHistory");
+  const budget = holdBackgroundStarts();
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: [turn("t1", 1, 1)] });
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "before t5", frames: [turn("t5", 5, 5)] });
+    await settleReads();
+    expect(budget.asked.map(({ origin }) => origin)).toEqual(["targeted"]);
+    const gap = result.current.history.gaps[0];
+    if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+
+    await act(() => gap.load());
+    await settleReads();
+    expect(budget.asked).toHaveLength(1);
+    expect(budget.asked[0]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      await until("the press read on", () => sent.length === 2);
+      continuation.resolve();
+      await historyRead(read, 2);
+    });
+    expect(sent).toEqual([
+      { before: "before t5", read: "interactive" },
+      { before: "before t3", read: "interactive" },
+    ]);
+    expect(budget.asked).toHaveLength(1);
+    expect(turnIds(result.current)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+  } finally {
+    budget.restore();
+    read.mockRestore();
+  }
 });

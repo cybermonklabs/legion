@@ -1,16 +1,18 @@
 import { expect, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { errorFrame } from "../../__tests__/live-socket-harness";
 import { serveRegistry } from "../../__tests__/registry-states";
-import { AGENT_LIST_REFILLING, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
+import { AGENT_LIST_REFILLING } from "../../api/client";
 
 const HOST = "sand-devbox";
 const SOCKET_A = "/tmp/a-socket";
@@ -75,7 +77,7 @@ function renderMachine(
     login: "alice",
   });
   const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[`/machines/${encodeURIComponent(host)}`]}>
       <QueryClientProvider client={client}>

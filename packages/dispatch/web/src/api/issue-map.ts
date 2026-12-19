@@ -2,7 +2,8 @@ import type { IssueMapResponse } from "@legion/contracts";
 import { queryOptions } from "@tanstack/react-query";
 
 import { EVENT_FRESH } from "../features/refs/reference-target";
-import { type ApiError, api, isMapTooLarge } from "./client";
+import { type ApiError, isMapTooLarge } from "./client";
+import { readerOf } from "./read-purpose";
 
 /**
  * The map of one issue tree (`GET /api/v1/issues/{key}/map`): the issue's children and
@@ -25,10 +26,11 @@ import { type ApiError, api, isMapTooLarge } from "./client";
 export const issueMapQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-map", key],
-    queryFn: async ({ client, queryKey }): Promise<IssueMapResponse | { refusal: ApiError }> => {
+    queryFn: async (context): Promise<IssueMapResponse | { refusal: ApiError }> => {
+      const { client, queryKey } = context;
       const query = client.getQueryCache().find({ exact: true, queryKey });
       try {
-        const answer = await api.getIssueMap(key);
+        const answer = await readerOf(context).getIssueMap(key);
         if (query?.gcTime === Number.POSITIVE_INFINITY) {
           // TanStack normally keeps the longest retention ever requested. A recovered map must
           // release the refusal's lifetime retention before applying the client's normal default.

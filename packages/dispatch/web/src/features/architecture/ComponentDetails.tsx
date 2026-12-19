@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { issueQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
@@ -29,6 +29,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
 function readExpansion(storageKey: string): string[] {
@@ -179,6 +180,7 @@ export function ComponentDetails({
           {/* No `source`: why a component's prose is no record is the reading list's
               `component-prose` (`DISPATCH_READING_SURFACES`). */}
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={component.prose}
             surface="component-prose"
             tree={component.prose_tree}
@@ -329,11 +331,11 @@ function IssueChildren({
   tree: ArchitectureTree;
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
+  if (detail.isError || standsFailed(detail)) {
+    return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
+  }
   if (detail.isPending) {
     return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>Loading children…</p>;
-  }
-  if (detail.isError) {
-    return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
   }
   const children = detail.data.children ?? [];
   if (children.length === 0) {

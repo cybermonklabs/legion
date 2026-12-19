@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
@@ -19,9 +19,10 @@ import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, commentBodyRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -211,7 +212,7 @@ function LocationLabel(): ReactNode {
 
 test("clicking a document mark opens its thread in the margin and stays on the document", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -277,7 +278,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     body: "A note on the notes.",
     id: "comment-notes",
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -314,7 +315,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
 
 test("focusItemForMark opens the matching thread in the compact sheet", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -357,7 +358,7 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
 // A closed issue refuses an ask, so an unsent ask compose ends when its issue closes.
 test("Margin hides an open ask composer when its issue closes", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -403,7 +404,7 @@ test("Margin hides an open ask composer when its issue closes", async () => {
 // offers no Suggest or Ask, and sends.
 test("Margin keeps an open comment composer when its issue closes, and it sends", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -461,7 +462,7 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
 
 test("Margin hides an open composer when navigating to a different artifact", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -505,7 +506,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
 
 test("Margin surfaces and retries a failed fetch for the issue's asks", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -543,7 +544,7 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
 
 test("Margin puts an unanchored open ask under Needs you and sends its answer", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -618,7 +619,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
 // reader answered in.
 test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -684,7 +685,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
 // a reply there), rather than a fresh mount of it.
 test("Margin moves an answered anchored ask out of Needs you in place, without the live event feed", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -759,7 +760,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
 // landing starts says what became of it.
 test("an unanchored ask answered from Needs you stays out of it from the landing until the issue's asks are read again", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -895,7 +896,7 @@ test("a read of the issue's asks asked while an unanchored ask's answer is out k
 
 test("a reply typed into an answered ask's thread survives leaving the Comments tab and back", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -968,7 +969,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
 });
 
 test("Margin leaves an unanchored root out of document review", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1000,7 +1001,7 @@ test("Margin leaves an unanchored root out of document review", async () => {
 });
 
 test("a viewer who mounts after the answer sees the answered anchored ask", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1109,7 +1110,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
 });
 
 test("a reply to an ask renders exactly once in the margin, not also as a standalone comment", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1171,7 +1172,7 @@ test("a reply to an ask renders exactly once in the margin, not also as a standa
 
 test("composeForMark opens the composer with the mark anchor and resolves when it saves", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1217,7 +1218,7 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
 
 test("composeForMark rejects when the composer is dismissed unsaved", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1322,7 +1323,7 @@ function ReopenDocument({ bridge }: { bridge: DocumentBridge }): ReactNode {
 
 /** The query client a margin test renders under, which a test can seed before the margin draws. */
 function marginQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1620,7 +1621,7 @@ function SecondDocumentCompose(): ReactNode {
 // resolves rather than rejecting, which would take the mark back.
 test("a compose after leaving a document mid-send opens, and that send's landing leaves it open", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -1706,7 +1707,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
     placement: null,
     quote: "selected",
   }));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -1782,7 +1783,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
     placement: null,
     quote: "selected",
   }));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -1896,7 +1897,7 @@ test("a compose on another document leaves the first open with its mark, and eac
   });
   const first = fakeBridge(retype);
   const second = fakeBridge(retype, "artifact-2");
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -2254,7 +2255,7 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
 });
 
 async function orphanedAskHref(id: string): Promise<string> {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const orphanedAsk: Ask = {
@@ -2308,7 +2309,7 @@ test("View original keeps an ask id that holds an ampersand or a number sign who
 });
 
 test("the desktop margin takes no width on a route that has no margin", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["user-state"], {});
@@ -2383,7 +2384,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
 
 test("desktop margin resize handle supports keyboard adjustments and reset", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -2457,7 +2458,7 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
 
 test("margin keeps an ask draft through parent, width, and viewport layout updates", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
@@ -2595,7 +2596,7 @@ function documentComment(id: string, body: string, replyTo: string | null = null
 }
 
 function renderDocumentMargin(comments: Comment[]) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

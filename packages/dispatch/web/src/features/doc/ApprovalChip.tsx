@@ -1,15 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import {
-  api,
   apiErrorMessage,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -53,6 +53,7 @@ import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
@@ -183,7 +184,7 @@ function ReviewsDialog({
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
   const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
+    queryFn: (context) => readerOf(context).listArtifactReviews(artifactId),
     queryKey: ["artifact-reviews", artifactId],
   });
 
@@ -216,13 +217,13 @@ function ReviewsDialog({
               Close
             </button>
           </div>
-          {reviews.isPending ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
-              Loading reviews…
-            </p>
-          ) : reviews.isError ? (
+          {reviews.isError || standsFailed(reviews) ? (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
               Could not load reviews.
+            </p>
+          ) : reviews.isPending ? (
+            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+              Loading reviews…
             </p>
           ) : reviews.data.length === 0 ? (
             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
@@ -244,6 +245,7 @@ function ReviewsDialog({
                       className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
                     >
                       <MarkdownBody
+                        taskComments={WHOLE_TEXT}
                         markdown={review.reason}
                         source={textSourceOf("artifact", artifactId, issueKey)}
                         surface="approval-review-reason"

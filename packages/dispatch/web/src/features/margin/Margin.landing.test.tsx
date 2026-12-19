@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
@@ -24,8 +24,10 @@ import {
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
@@ -144,7 +146,7 @@ function recordScrolls(): { readonly restore: () => void; readonly scrolled: Ele
 }
 
 function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -832,8 +834,8 @@ function ListOfKeys(): ReactNode {
 }
 
 // R14: Escape closes the innermost layer. With the list of keys open over Details, Escape closes
-// the list alone, wherever the focus is: on the list itself in the frame before its filter takes
-// it, or on the page after a press on the list's own text.
+// the list alone, wherever the focus is: on Details' Close under the list, or on the page after a
+// press on the list's own text.
 test("with the list of keys over Details, Escape closes the list alone, the focus outside it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -857,18 +859,28 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     act(() => close.focus());
     const list = () => screen.queryByRole("dialog", { name: "Keyboard shortcuts" });
 
-    // The list holds the focus itself until its filter takes it a frame after it opens; with that
-    // frame held, the Escape lands on the list, not on Details' Close.
+    // The list takes the focus in the commit that opens it, with no frame run: its filter, the
+    // field it names, so a key typed straight after `?` is the filter's. The focus is then put back
+    // on Details' Close, under the list, so the Escape lands there. The row reads that it is there
+    // before the Escape: a list that kept the focus inside itself would take the Escape in the
+    // list, which closes it as well, and the row would pass without the case it names, the focus
+    // outside the list.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
       await user.keyboard("?");
       expect(list(), "? drew no list of keys").not.toBeNull();
-      expect(document.activeElement, "the list left the focus behind it as it opened").toBe(list());
+      expect(document.activeElement, "the list did not take the focus as it opened").toBe(
+        screen.getByRole("searchbox", { name: "Filter shortcuts" })
+      );
+      act(() => close.focus());
+      expect(document.activeElement, "the focus is not on Details' Close before the Escape").toBe(
+        close
+      );
       await user.keyboard("{Escape}");
     } finally {
       frames.mockRestore();
     }
-    expect(list(), "Escape before the list took the focus left the list open").toBeNull();
+    expect(list(), "Escape with the focus on Details' Close left the list open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
 
     await user.keyboard("?");
@@ -885,7 +897,7 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
 
 test("a desktop comment deep link activates Comments and scrolls its card from Pinned", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);

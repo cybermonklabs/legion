@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -12,9 +12,10 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { answerAskDeclines } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
+import { ApiError, type DeclineAskInput, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent } from "../../api/types";
@@ -155,7 +156,7 @@ function thread(ask: Ask): AskRead {
  *  it (`KeymapProvider`, `useDialog`) and nothing else. */
 function renderCard(
   node: ReactNode,
-  queryClient: QueryClient = new QueryClient({
+  queryClient: QueryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
 ) {
@@ -297,6 +298,35 @@ test("a decline sends the person's note and closes the question", async () => {
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     await waitFor(() => expect(record.textContent).toContain(note));
     expect(card.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// The server trims a decline's note as it stores it, so the dialog sends the note trimmed too,
+// even one that opens with indented code: what it sends is what the ask keeps.
+test("a decline sends its note trimmed, even one that opens with indented code", async () => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  const declined = declinedAsk("code\n1) b");
+  const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return declined;
+  });
+  const { view } = renderCard(
+    <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
+  );
+  const card = within(view.container);
+  try {
+    await chooseDecline(user, view.container);
+    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    await user.click(within(dialog).getByLabelText("Note (optional)"));
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+
+    await waitFor(() => expect(sent).toEqual([{ note: "code\n1) b" }]));
+    await waitFor(() => expect(card.queryByRole("dialog")).not.toBeInTheDocument());
   } finally {
     view.unmount();
   }

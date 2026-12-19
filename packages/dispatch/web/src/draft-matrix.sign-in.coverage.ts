@@ -45,7 +45,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[2] }
   ),
   ...answers(
-    "AuthGate | AuthenticatedApp | early return | if (whoAmI.isPending) return …",
+    "AuthGate | AuthenticatedApp | early return | if (whoAmI.isPending && !failed) return …",
     {
       row: "an older check answering after another person's sign-in draws no shell for the person before (QueryClient)",
     },

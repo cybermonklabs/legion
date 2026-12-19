@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useCallback } from "react";
@@ -8,7 +8,8 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
 import { serveListViews } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
@@ -303,6 +304,7 @@ function detailsModel(): MarginSheetModel {
     items: {
       actionFailure: undefined,
       answeredAsksPending: false,
+      answeredAsksRetrying: false,
       arriving: false,
       commentsError: false,
       commentsPending: false,
@@ -380,7 +382,7 @@ function DetailsFill(): null {
 /** The outline page as far as these keys go: its keys, the outline with its keys, and Details
  *  open beside it. */
 function renderOutline() {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });

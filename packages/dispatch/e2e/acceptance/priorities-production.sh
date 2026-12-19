@@ -186,13 +186,20 @@ access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"
 
 # The lines of GET answered 200 that no probe sent, each form told by its bytes. The fields before
 # `path` are the first a line holds, and `user_agent`, `status`, `elapsed_ms` and `bytes` come in a
-# row after the fields a caller names, with the server's own after them (the four timings `db_ms`,
-# `db_calls`, `db_wait_ms` and `roster_wait_ms` first). So the last run of the four is the one the
-# handler wrote, never one out of a quoted user agent. The log writes a user agent bare where it
-# holds no space, quote or `=`, as a probe's, and quotes it otherwise with each quote inside
-# escaped, so `="` opens a field's value and never stands inside one.
+# row after the fields a caller names, with no field between them (`(*recorder).write` in
+# packages/envoy/internal/dispatch/accesslog/accesslog.go). Fields after `bytes` hold text the
+# caller sent - a page's `web_build`, `web_browser`, `web_tab` and `web_read` - so a run of the
+# four can stand inside a caller's value there, and the last run on the line is not always the
+# handler's. So the line is read field by field from its start, each value as slog's text handler
+# writes it: in double quotes with Go's escapes, a backslash before each quote and backslash, where
+# it is empty or holds a space, a quote, `=` or a character that does not print, and bare
+# otherwise. A value cannot then pass for fields of its own, and the run read is the one right
+# after `user_agent`'s value: the handler's. Every field before `user_agent` is read by that rule
+# rather than by its name, so a field the server adds there is read as any other.
 readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
+readonly slog_value='("([^"\\]|\\.)*"|[^ "]+)'
+readonly through_agent="^( [a-z_]+=$slog_value)* user_agent=$slog_value"
+readonly tail_fields='^ status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -200,15 +207,20 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
   method="${BASH_REMATCH[1]}"
   route_lines=$((route_lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
+  # `user_agent`'s value is read field by field from the line's start (group 4 of through_agent,
+  # quotes kept), and the run of the three from the rest of the line right after it.
+  agent='' rest=''
+  if [[ "$line" =~ $through_agent ]]; then
+    agent="${BASH_REMATCH[4]}" rest="${line:${#BASH_REMATCH[0]}}"
+  fi
+  if ! [[ -n "$rest" && "$rest" =~ $tail_fields ]]; then
     at=unknown
     [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
     cannot_measure "the line of $route at $at holds no user_agent, status, elapsed_ms and bytes"
   fi
-  agent="${BASH_REMATCH[1]}"
-  status=$((10#${BASH_REMATCH[3]}))
-  elapsed=$((10#${BASH_REMATCH[4]}))
-  bytes=$((10#${BASH_REMATCH[5]}))
+  status=$((10#${BASH_REMATCH[1]}))
+  elapsed=$((10#${BASH_REMATCH[2]}))
+  bytes=$((10#${BASH_REMATCH[3]}))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
   # A probe's own line, this look's or an earlier one's, is no read a person sent.

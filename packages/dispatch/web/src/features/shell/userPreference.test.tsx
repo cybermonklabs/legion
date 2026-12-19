@@ -1,12 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { installCountingStorage } from "../../__tests__/counting-storage";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { type UserPreference, userPreferenceStorageKey, useUserPreference } from "./userPreference";
 
@@ -27,7 +28,7 @@ test("a user preference stays at its caller default until login, then follows th
   const user = userEvent.setup();
   const whoAmIResult = Promise.withResolvers<AuthenticatedUser>();
   const whoAmI = spyOn(api, "whoAmI").mockReturnValue(whoAmIResult.promise);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const aliceKey = userPreferenceStorageKey("alice", "project.issue-view");
   const bobKey = userPreferenceStorageKey("bob", "project.issue-view");
   const undefinedKey = userPreferenceStorageKey("undefined", "project.issue-view");
@@ -94,7 +95,7 @@ test("a preference write whose value is already stored is not made", async () =>
     kind: "user",
     login: "alice",
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = userPreferenceStorageKey("alice", "project.issue-filters");
   // The page's storage, swapped for one that keeps every write made to it.
   const storage = installCountingStorage({ [key]: "expanded" });
@@ -122,7 +123,7 @@ test("a preference write whose value is already stored is not made", async () =>
 
 /** A client signed in as alice that never asks who is signed in again. */
 function aliceSignedIn(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -419,9 +420,9 @@ describe("a preference reaches every reader", () => {
     const user = userEvent.setup();
     // The unit network answers the sign-in read with Dispatch's own "no identity"
     // (`network.ts`), so this client's identity has failed.
-    const failed = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const failed = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     await failed.prefetchQuery(whoAmIQuery());
-    const pending = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pending = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     for (const [state, client] of [
       ["pending", pending],
       ["failed", failed],
@@ -450,6 +451,14 @@ describe("a preference reaches every reader", () => {
         </QueryClientProvider>
       );
       try {
+        // A mount outside any read scope reads in the background and waits for admission.
+        // This mount retries the failed identity, so let that read fail before the failed-case
+        // click. The pending case keeps its unanswered read and clicks while still pending.
+        if (state === "failed") {
+          await waitFor(() => expect(client.getQueryState(["whoami"])?.status).toBe("error"));
+        } else {
+          expect(client.getQueryState(["whoami"])?.status).toBe("pending");
+        }
         await user.click(screen.getByRole("button", { name: "Writer" }));
         // The readers of this tab hold the value written, and the browser keeps nothing of it.
         expect([shown("Writer"), shown("Other")], state).toEqual(["board", "board"]);

@@ -1,8 +1,7 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
-
-import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -31,6 +30,7 @@ import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { controlRow, listTrigger, pickFromList } from "./filters";
+import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
@@ -56,10 +56,12 @@ import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { gateListFrames, listFrames, reportedListViews } from "./list-views";
 import { isLiveSocketUrl, watchFrameTexts } from "./live-socket-watch";
+import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
+import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -222,6 +224,19 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
   }
 });
 
+/** Whether `payload`, a frame the page's live socket received, is an event that names `id`. */
+function liveEventNames(payload: string | Buffer, id: string): boolean {
+  const text = String(payload);
+  const frame: unknown = JSON.parse(text);
+  return (
+    typeof frame === "object" &&
+    frame !== null &&
+    "type" in frame &&
+    frame.type === "event" &&
+    text.includes(id)
+  );
+}
+
 test("a reply on the live event feed refreshes a thread hydrated by the Inbox response", async ({
   browser,
 }) => {
@@ -241,14 +256,18 @@ test("a reply on the live event feed refreshes a thread hydrated by the Inbox re
   });
 
   try {
+    // The window in which nothing reads the thread again is spent on the page's clock at once
+    // (`spendPageClock`): installed before the page's first load, so every timer and frame the page
+    // sets is the clock's.
+    await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     await expect(card).toBeVisible();
     // The Inbox response carried this thread, so nothing reads it again: a refresh of the card
-    // would go out in the frame after it mounted, and 300 ms of real time is many frames past
-    // that. A read that never happens leaves no mark to wait on, so the window is the check.
-    await page.waitForTimeout(300);
-    expect(askReads).toBe(0);
+    // would go out in the frame after it mounted, and 300 ms of the page's clock is many frames
+    // past that. A read that never happens leaves no mark to wait on, so the window is the check,
+    // and the round trip after it has every read the page sent by then counted.
+    await spendPageClock(page, 300, () => askReads, 0, "the card read its thread again");
 
     await createComment(issue.key, { ask_id: ask.id, body: "The live reply." }, session);
 
@@ -277,6 +296,10 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   const texts = watchFrameTexts(page);
 
   try {
+    // The batch window and the quiet after the snapshot lands are spent on the page's clock at
+    // once (`spendPageClock`): installed before the page's first load, so every timer the page sets
+    // is the clock's.
+    await page.clock.install();
     const navigation = page.goto("/");
     await expect.poll(() => gate.held()).toBeGreaterThan(0);
     const reply = await createComment(

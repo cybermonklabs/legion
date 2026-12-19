@@ -1,10 +1,12 @@
 import { type Mock, spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api, isAgentListRefilling } from "../api/client";
 import type { Agent, AgentStateRow } from "../api/types";
 import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { type ServedListViews, serveListViews } from "./live-socket-harness";
+import { answerRequests } from "./network";
+import { api } from "./shared-api";
+import { isAgentListRefilling } from "../api/client";
 
 /** The row `GET /api/v1/agents/states` answers for a session the full list lists as `agent`: the
  *  same facts but `open_asks`, `last_activity` and `tmux_place`, which it does not carry, and a

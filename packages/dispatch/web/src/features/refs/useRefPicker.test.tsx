@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -8,7 +8,16 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
-import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import {
+  AGENT_LIST_REFILLING,
+  ApiError,
+  createApiClient,
+  type ReadAdmission,
+} from "../../api/client";
+import { issueCollaboratorsQuery, issueCoverageQuery, usersQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { readInBackground, watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   ArchitectureTree,
@@ -22,7 +31,7 @@ import type {
 import * as readersPlace from "../doc/readers-place";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
-import { AgentRegistryViews } from "./agent-registry";
+import { AgentRegistryViews, agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -37,7 +46,9 @@ import {
   type RefPickerRow,
 } from "./ref-picker";
 import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
+import { architectureQuery } from "./reference-target";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
+import { COMMENT, formTree } from "./task-form-drawing-fixture";
 import { useRefPicker } from "./useRefPicker";
 
 const now = Date.now();
@@ -262,7 +273,7 @@ function renderHost({
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(blocks);
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />;
   const view = render(
     <MemoryRouter>
@@ -344,6 +355,151 @@ test("the mention trigger reads parties only, including people outside the issue
   );
   expect(page.search).not.toHaveBeenCalled();
 });
+
+// A typed key opens no scope of a person's read (`read-purpose.ts`), yet the picker a typed
+// trigger opens is a person's search, whose rows wait on its lists. So the picker opens a scope
+// itself as it starts reading them. The page's watch of presses is on here, and nothing is pressed:
+// the field takes the focus, and the trigger and the letter after it are typed.
+test("a picker a typed trigger opens reads its lists as the person's", async () => {
+  // Each read the picker sends, as `<purpose> <path>`, with no answer: the row reads only what
+  // each named itself.
+  const sent: string[] = [];
+  const client = new DispatchQueryClient({
+    api: createApiClient((input, init) => {
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${String(input)}`);
+      const { promise, reject } = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    }),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stopWatching = watchReadGestures(client, window);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host issueKey="CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const comment = await field();
+    act(() => comment.focus());
+    await userEvent.setup().keyboard(`${BRACKETS}r`);
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect([...sent].sort()).toEqual([
+      "interactive /api/v1/agents",
+      "interactive /api/v1/issues/CORE-1/collaborators",
+      "interactive /api/v1/projects/CORE/architecture",
+      "interactive /api/v1/users",
+    ]);
+  } finally {
+    stopWatching();
+    view.unmount();
+    client.clear();
+  }
+});
+
+/** Each list a picker reads, by the path it is read at, and a background read of it as another
+ *  reader of the page starts one: the shell's registry poll, or another control's read of the
+ *  people, the issue's collaborators or the project's components. */
+const PICKER_LISTS = {
+  agents: {
+    path: "/api/v1/agents",
+    start: (client: QueryClient) => client.prefetchQuery(agentsQuery()),
+  },
+  architecture: {
+    path: "/api/v1/projects/CORE/architecture",
+    start: (client: QueryClient) => client.prefetchQuery(architectureQuery("CORE")),
+  },
+  collaborators: {
+    path: "/api/v1/issues/CORE-1/collaborators",
+    start: (client: QueryClient) => client.prefetchQuery(issueCollaboratorsQuery("CORE-1")),
+  },
+  users: {
+    path: "/api/v1/users",
+    start: (client: QueryClient) => client.prefetchQuery(usersQuery()),
+  },
+} as const;
+
+// A list the picker reads can have a background read already out as a typed trigger opens it,
+// waiting for a start the budget never hands out. The trigger opens no scope of a person's read,
+// and the picker's own observer of the list, there before the trigger enabled it, joins that read
+// without promoting it. So the picker asks for each list it starts reading by its key: the read
+// already out goes once, as the person's, beside the lists read fresh, and the page's own
+// unrelated read still waits.
+for (const [list, trigger] of [
+  ["agents", "@"],
+  ["users", "@"],
+  ["collaborators", "@"],
+  ["architecture", `${BRACKETS}r`],
+] as const) {
+  test(`read ownership: a picker a typed trigger opens sends the ${list} read already out once, as the person's, while admission stays shut`, async () => {
+    // Each read the picker sends, as `<purpose> <path>`, with no answer.
+    const sent: string[] = [];
+    let claims = 0;
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        claims += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        (input, init) => {
+          sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${String(input)}`);
+          const { promise, reject } = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Host issueKey="CORE-1" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const comment = await field();
+      const asked = claims + 2;
+      act(() => {
+        readInBackground(client, () => {
+          void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+          void PICKER_LISTS[list].start(client);
+        });
+      });
+      await waitFor(() => expect(claims).toBe(asked));
+      expect(sent).toEqual([]);
+
+      act(() => comment.focus());
+      await userEvent.setup().keyboard(trigger);
+      const lists: readonly (keyof typeof PICKER_LISTS)[] =
+        trigger === "@"
+          ? ["agents", "collaborators", "users"]
+          : ["agents", "architecture", "collaborators", "users"];
+      const asPerson = lists.map((each) => `interactive ${PICKER_LISTS[each].path}`).sort();
+      await waitFor(() =>
+        expect([...sent].sort(), `the ${list} read already out was not sent`).toEqual(asPerson)
+      );
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}
 
 // The roles a picker offers are the known ones (`role-holders.ts`): a role a session the
 // registry lists holds, live or unresponsive, and a role the issue's collaborators record whose
@@ -450,7 +606,8 @@ test("whole search keeps the keyword highlight on the same item when the order c
  *  `block_id`. A search of the present finds a document by its words alone, and its whole answer
  *  names the block its nearest window covers (`block_id`, and the `#b-` fragment its `href`
  *  carries) only for a document among the first matches whose windows fit in the search's window
- *  budget; a search at a past time names the block of the window its meaning arm matched. */
+ *  budget; an earlier serving build can still answer a past-time document hit with the block of
+ *  the window its meaning arm matched, so clients keep reading that response. */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
@@ -1753,4 +1910,81 @@ test("a comment hit's label is the words of its body-mode tree: no comment the b
       )
     ).toEqual(Object.fromEntries(BODY_LABELS))
   );
+});
+
+/** A cut holding two `<!-- -->` nodes: the task form's task, whose comment is the first, then a
+ *  paragraph holding one alone, with no task around it. */
+function formThenPlainComment(): DisplayTree {
+  const form = formTree("task-form-checked-heading");
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  return { ...form, content: [...(form.content as DisplayTree[]), paragraph] };
+}
+
+// A hit's snippet is a cut of its record's text, which can drop the task around a `<!-- -->` or
+// the words after it, so the row draws it with a cut's scope: it reads as nothing exactly the
+// comments the server judged on the whole text to be the task form's
+// (`snippet_tree_task_comments`), and a hit that names none reads every comment as the picker
+// always has, from a tree the row leaves as it was.
+test("an ask hit's row reads as nothing only the comments the server names as the task form's", async () => {
+  const user = userEvent.setup();
+  const form = formTree("task-form-checked-heading");
+  const twice = formThenPlainComment();
+  const before = [structuredClone(form), structuredClone(twice)];
+  const hits = [
+    { snippet_tree: form, snippet_tree_task_comments: [0] },
+    { snippet_tree: form },
+    { snippet_tree: twice, snippet_tree_task_comments: [0] },
+  ].map(
+    (shape, index): SearchResult => ({
+      ...shape,
+      href: `/issues/CORE-2/asks/ask-${index + 1}`,
+      id: `ask-${index + 1}`,
+      kind: "ask",
+      owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+      rank: 0.1 - index / 100,
+      snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
+    })
+  );
+  renderHost({ searchAnswer: async () => searchResponse(hits) });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => {
+    const words = hits.map(
+      (hit) =>
+        document.getElementById(hitRowId("ask", hit.href))?.querySelector("span span")?.textContent
+    );
+    expect(words).toEqual([
+      "Heading CHARLIE",
+      `${COMMENT} Heading CHARLIE`,
+      `Heading CHARLIE ${COMMENT}`,
+    ]);
+  });
+  expect([form, twice], "each hit's tree reads as it did before").toEqual(before);
+});
+
+// A block's excerpt is a cut of its record's text whose tree the server reads with the task
+// form's comment already left out where it can tell, so the row draws it with the empty cut
+// (`EMPTY_CUT`): a tree that looks like the task form reads its comment as written,
+// from a tree the row leaves as it was.
+test("a block's row whose excerpt tree looks like the task form reads its comment as written", async () => {
+  const user = userEvent.setup();
+  const page = renderHost();
+  const tree = formTree("task-form-unchecked-quote");
+  const before = structuredClone(tree);
+  const [edge] = blocks.edges ?? [];
+  if (edge === undefined) throw new Error("the fixture holds no block");
+  page.getReferences.mockResolvedValue({
+    ...blocks,
+    edges: [{ ...edge, excerpt: { text: "- [ ] <!-- -->\n  > quoted CHARLIE", text_tree: tree } }],
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop one"));
+  await user.click(screen.getByRole("button", { name: "Blocks" }));
+  await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
+  expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
 });

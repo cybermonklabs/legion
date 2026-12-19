@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -8,6 +8,7 @@ import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
@@ -63,10 +64,10 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
   const createEditor: CreateEditor = async (root, options) => {
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (markdown) => {
+    handle.setMarkdown = (markdown, load) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
       imports.push(markdown.length);
-      setMarkdown.call(handle, markdown);
+      setMarkdown.call(handle, markdown, load);
     };
     const setReferencePicker = handle.setReferencePicker;
     handle.setReferencePicker = (picker) => {
@@ -81,7 +82,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     (_next: string, _from: string): Promise<WriteAnswer> => new Promise<WriteAnswer>(() => {})
   );
   const madeOn: string[] = [];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   // What runs in the next commit `rerender` makes: after the editor's render, before its effects
   // take in the text that render drew (`beforeEffects`).
@@ -345,6 +346,49 @@ test("the answer to an earlier write of the same text leaves Use my text's write
   rerender("Speedruns run again. Mine.\n");
   expect(scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
   expect(box.textContent).toBe("Speedruns run again. Mine. More.");
+});
+
+/** Presses Undo in the editor, as a reader's Ctrl+Z reaches it. */
+function pressUndo(handle: { view: { dom: HTMLElement } }): void {
+  act(() => {
+    handle.view.dom.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "z" })
+    );
+  });
+}
+
+// Use my text is the reader's own choice, an edit Undo takes back, where a text the server sends
+// is a load no Undo takes back.
+test("one Undo after Use my text gives back the text the editor held before it", async () => {
+  const { editor, rerender, scope } = described("Speedruns run again.");
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  expect(box.textContent).toBe("Speedruns run again. Mine.");
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Written elsewhere.");
+});
+
+test("after Use my text has landed and a newer text arrives, one Undo keeps the newer text", async () => {
+  const { answering, editor, rerender, scope } = described("Speedruns run again.");
+  const answer = answering();
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  await answer(0, "landed");
+  rerender("Speedruns run again. Mine.\n");
+  rerender("Newer, from elsewhere.");
+  await waitFor(() => expect(box.textContent).toBe("Newer, from elsewhere."));
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Newer, from elsewhere.");
 });
 
 // Another person's text the editor cannot draw arrives over the reader's unwritten change, and

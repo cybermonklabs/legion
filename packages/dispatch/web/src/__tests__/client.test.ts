@@ -1,5 +1,4 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import { isText } from "../api/artifact-version";
 import {
@@ -13,6 +12,7 @@ import {
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
   isReferencesTimeout,
@@ -25,9 +25,21 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
-import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import { DispatchQueryClient, QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import { type WebReadKind, webBrowserIdentifier, webTabIdentifier } from "../api/request-context";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+
+/** The pairs every request names of the page last (`webRequestHeaders`), as `answered` hands
+ *  them to the transport: this browser, this tab and `read`. A row's page names no build: bun's
+ *  test runner defines none, and no row here draws an entry chunk. */
+function attributionPairs(read: WebReadKind): [string, string][] {
+  return [
+    ["Dispatch-Web-Browser", webBrowserIdentifier()],
+    ["Dispatch-Web-Tab", webTabIdentifier()],
+    ["Dispatch-Web-Read", read],
+  ];
+}
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -1174,12 +1186,14 @@ test("API client sends inline artifacts as JSON", async () => {
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
   // Every request the page makes carries `Dispatch-Trees: 1`, which is how the server is asked
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`); the
-  // headers reach `fetch` as the pairs `answered` builds.
+  // for the reading it made of each stored text in its answer (`api/display_trees.go`), and then
+  // what it names of the page, a write here; the headers reach `fetch` as the pairs `answered`
+  // builds.
   expect(stub.requests[0]?.init?.headers).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
+    ...attributionPairs("write"),
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1200,16 +1214,18 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   // The page reads each ask's state and answer from a text route's `asks`, so its reads of those
   // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
   // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
-  // `DISPATCH_ASKS_HEADER`); no other read sends it.
+  // `DISPATCH_ASKS_HEADER`); no other read sends it. Each read names the page after, read through
+  // a client bound to no read context, so `initial`.
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
+    ...attributionPairs("initial"),
   ];
   expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], ...attributionPairs("initial")]],
   ]);
 });
 
@@ -1327,25 +1343,21 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
 
 // A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
 // since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
-// a `DELETE` with no key and the restore a `POST` under the press's key.
-test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+// a `DELETE` with no key.
+test("API client reads an owner's deleted documents and deletes a document", async () => {
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
 
   await api.listArtifacts("CORE-1");
   await api.listArtifacts("CORE-1", { include_deleted: true });
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
-  await api.restoreArtifact("artifact-1", keyed("restore-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
     ["DELETE", "/api/v1/artifacts/artifact-1"],
-    ["POST", "/api/v1/artifacts/artifact-1/restores"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
-  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
-  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1515,6 +1527,24 @@ test(
   }
 );
 
+test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHUB_TOKEN_UNAVAILABLE is", async () => {
+  for (const [status, code, retryable] of [
+    [503, "GITHUB_TOKEN_UNAVAILABLE", false],
+    [502, "GITHUB_UPSTREAM", true],
+    [404, undefined, true],
+    [404, "GITHUB_TOKEN_UNAVAILABLE", true],
+    [503, "GITHUB_APP_NOT_INSTALLED", true],
+    [404, "GITHUB_APP_NOT_INSTALLED", false],
+  ] as const) {
+    const client = createApiClient(
+      stubFetch(() => Response.json({ code, error: "GitHub could not be read" }, { status })).fetch
+    );
+    const error: unknown = await client.githubRest("repos/acme/widgets/pulls/7").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isRetryableQueryError(error)).toBe(retryable);
+  }
+});
+
 // A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
 // address shows the deleted page at once rather than asking again; a `410` of any other code is
 // no answer about a document, and is retried as any other failure is.
@@ -1543,6 +1573,23 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   const other = await answered("GONE");
   expect(isArtifactDeleted(other)).toBe(false);
   expect(isRetryableQueryError(other)).toBe(true);
+});
+
+// A by-id text read that finds no document answers `404 ARTIFACT_TEXT_NOT_FOUND` from this
+// build's server and `404 ARTIFACT_NOT_FOUND` from a server of legion-envoy-v36.7.0: both name a
+// document whose saved edits the page cannot send. Any other 404 - a proxy's, a route a server
+// does not serve - says nothing of the document, and stays retryable.
+test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
+  const answered = (code: string) =>
+    createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)
+      .getArtifactText("artifact-1")
+      .catch((error: unknown) => error);
+
+  expect(isDocumentRemoved(await answered("ARTIFACT_TEXT_NOT_FOUND"))).toBe(true);
+  expect(isDocumentRemoved(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
+  for (const code of ["PROXY_NOT_FOUND", "NOT_FOUND", "SOURCE_NOT_FOUND"]) {
+    expect(isDocumentRemoved(await answered(code))).toBe(false);
+  }
 });
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
@@ -1602,7 +1649,7 @@ test(
     );
     const client = createApiClient(stub.fetch);
     // Mirrors main.tsx's shared QueryClient retry options exactly.
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: {
         queries: {
           retry: (failureCount, error) => failureCount < 2 && isRetryableQueryError(error),
@@ -1828,6 +1875,328 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
 });
 
+// A Dispatch from before the states route - one a release is rolling out from, or one rolled back
+// to - answers it as every path under /api/v1 no route serves (`writeNoRoute` in the server's
+// router), on every attempt. The read then takes the full list, which every build serves, and
+// answers from it the rows the states route would: each session an id names and each session that
+// holds a role a role names, ordered by session id, the live one with no `last_seen`. Once a read
+// has met no route on every attempt, the client asks the states route no more.
+test("listAgentStates against a Dispatch with no states route answers the same rows from the full list, and asks the states route no more", async () => {
+  const listed = [
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_activity: "2026-12-01T00:00:00Z",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      open_asks: 2,
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_500,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_100,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/agents/states")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/agents/states",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json(listed);
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(
+    await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])
+  ).toEqual([
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+  ]);
+  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    states,
+    states,
+    states,
+    states,
+    "/api/v1/agents",
+  ]);
+
+  expect(await api.listAgentStates(["other-session"], [])).toEqual([
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ]);
+  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
+});
+
+// A page reads the records its references name in one request. A Dispatch from before that route
+// - `legion-envoy-v37.0.0`, which a release rolls out from, and which answers a page of this
+// build while the roll runs - answers it no route on every attempt. Every record is then read at
+// its own route, which every build serves, and the page draws what it would have drawn; from
+// then on the client asks the route no more.
+test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
+  const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/reference-reads",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
+    if (path === reads[1]) {
+      return Response.json(
+        {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        { headers: { "Retry-After": "Wed, 16 Dec 2026 04:00:00 GMT" }, status: 404 }
+      );
+    }
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  // A refusal's member carries its whole body and the `Retry-After` its route wrote, as written,
+  // as the read of several would have handed them on.
+  expect(await api.getReferenceReads(reads)).toEqual({
+    items: [
+      { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+      {
+        body: {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        read: reads[1] as string,
+        retry_after: "Wed, 16 Dec 2026 04:00:00 GMT",
+        status: 404,
+      },
+    ],
+    limit: 2,
+    offset: 0,
+    total: 2,
+  });
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  expect(several.length).toBeGreaterThan(0);
+  expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
+
+  expect((await api.getReferenceReads([reads[0] as string])).items).toEqual([
+    { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+  ]);
+  expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
+});
+
+// A page reads through clients bound over its shared one (`reading`), each of which holds only
+// its read's context. Each reads the states and several records as the shared client does, and a
+// route one of them finds absent is absent for the shared client and every client bound over it.
+test("clients bound over one client read the states and several records, and a route one finds absent no other asks again", async () => {
+  const issue = "/api/v1/issues/CORE-1";
+  const stub = stubFetch(({ path }) => {
+    const absent = ["/api/v1/agents/states", "/api/v1/reference-reads"].find((route) =>
+      path.startsWith(route)
+    );
+    if (absent !== undefined) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: `no route for GET ${absent}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json([]);
+    if (path === issue) return Response.json({ key: "CORE-1", title: "Ship it" });
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+  const member = { body: { key: "CORE-1", title: "Ship it" }, read: issue, status: 200 };
+
+  const first = api.reading({ purpose: "interactive" });
+  expect(await first.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect((await first.getReferenceReads([issue])).items).toEqual([member]);
+  const askedFirst = stub.requests.length;
+  expect(stub.requests.at(-1)?.path).toBe(issue);
+
+  const later = api.reading({ purpose: "initial" });
+  expect(await later.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect((await later.getReferenceReads([issue])).items).toEqual([member]);
+  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect(stub.requests.slice(askedFirst).map(({ path }) => path)).toEqual([
+    "/api/v1/agents",
+    issue,
+    "/api/v1/agents",
+  ]);
+});
+
+// Where it reads each record alone, the page holds at most as many of those reads open at once as
+// a browser opens to one host: a page can name a few hundred records.
+test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
+  const reads = Array.from({ length: 40 }, (_, index) => `/api/v1/issues/CORE-${index + 1}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    // Each read stays open until the microtasks of every other started read have run.
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+
+  const answer = await api.getReferenceReads(reads);
+
+  expect(answer.items?.map((item) => item.read)).toEqual(reads);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
+});
+
+// The bound is the page's, not each read's: a page sends its references in several reads of
+// several at once (`features/refs/reference-reads-together.ts`), and against a Dispatch with no
+// such route all of their reads of each record alone share the six.
+test("the reads of each record alone stay a few at a time across reads of several made at once", async () => {
+  const named = (from: number) =>
+    Array.from({ length: 20 }, (_, index) => `/api/v1/issues/CORE-${from + index}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    // Each read stays open until the microtasks of every other started read have run.
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+  // The first read finds the route absent, so the three below each read record by record.
+  await api.getReferenceReads([]);
+  most = 0;
+
+  const batches = [named(1), named(21), named(41)];
+  const answers = await Promise.all(batches.map((reads) => api.getReferenceReads(reads)));
+
+  expect(answers.map((answer) => answer.items?.map((item) => item.read))).toEqual(batches);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
+});
+
+// Only a Dispatch that serves no states route is read through the full list: a states read the
+// route refuses rejects with its refusal - here the listener's refill, which a view says in place
+// of a gone agent - reads no full list, and leaves the next read asking the states route.
+test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
+  let refuse = true;
+  const stub = stubFetch(({ path }) => {
+    if (!path.startsWith("/api/v1/agents/states")) {
+      return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+    }
+    if (refuse) {
+      return Response.json(
+        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
+        { status: 503 }
+      );
+    }
+    return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  await expect(api.listAgentStates(["planner-session"], [])).rejects.toMatchObject({
+    code: "ENVOY_REFILLING",
+    status: 503,
+  });
+  refuse = false;
+  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session",
+    "/api/v1/agents/states?id=planner-session",
+  ]);
+});
+
 test("API client lists an issue's handoffs and reads one handoff by id", async () => {
   const summary = {
     author: { id: "session-1", kind: "session" as const },
@@ -1901,7 +2270,8 @@ test("a PUT or a DELETE without its press's bounds does not type-check", () => {
 });
 
 /** The client's own plumbing, which every write method goes through and which takes no argument a
- *  census could fill: not a write a page makes. */
+ *  census could fill: not a write a page makes. `reading` is here too: it makes no request, and
+ *  hands back another client, whose methods are these same ones. */
 const CLIENT_PLUMBING = new Set([
   "constructor",
   "exchange",
@@ -1914,6 +2284,7 @@ const CLIENT_PLUMBING = new Set([
   "remove",
   "read",
   "patch",
+  "reading",
 ]);
 
 /** The one write Dispatch's keyed layer does not take, and so the one the page makes outside the

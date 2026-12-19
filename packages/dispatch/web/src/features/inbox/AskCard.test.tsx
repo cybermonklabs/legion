@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -21,7 +21,8 @@ import {
   answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -565,7 +566,7 @@ async function renderUnreadAsk(props: {
     askReply("reply-1", "2026-10-08T03:00:00Z"),
     askReply("reply-2", "2026-10-08T04:00:00.5Z"),
   ];
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1627,7 +1628,7 @@ for (const [host, state, drawn] of [
     const ask = state === "open" ? answeredAsk({ answer: null, state: "open" }) : answeredAsk();
     const read = { ...thread(ask), replies: FIVE_REPLIES };
     const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: {
         mutations: { retry: false },
         queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1789,7 +1790,7 @@ for (const host of ANSWERING_HOSTS) {
       const read: AskRead = { ...thread(host.ask), replies: FOUR_REPLIES };
       // A host that hands the card no thread has the card read it.
       const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
-      const queryClient = new QueryClient({
+      const queryClient = new DispatchQueryClient({
         defaultOptions: {
           mutations: { retry: false },
           queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1968,7 +1969,7 @@ test("Define is offered over a triple-click on an open ask's question whose rang
 test("an unread reply is never folded away", async () => {
   const screen = installIntersectionObserver();
   const ask = answeredAsk();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -2096,6 +2097,35 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// Answer sends the text as written, so an opening indent stays indented code; a box of whitespace
+// alone still answers nothing.
+test("Answer sends a text that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const sent: AnswerAskInput[] = [];
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste(" \n\t\n ");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await user.clear(field);
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { expected_edited_at: null, selected: [], text: "\n    code\n1) b  \n" },
+      ])
+    );
+  } finally {
+    view.unmount();
   }
 });
 

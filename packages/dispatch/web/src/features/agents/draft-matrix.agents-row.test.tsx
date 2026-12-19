@@ -63,7 +63,7 @@
  * test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -88,9 +88,10 @@ import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueSummary, Message } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -225,7 +226,8 @@ interface Page {
  */
 async function openAgents(): Promise<Page> {
   const user = userEvent.setup();
-  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const newClient = () =>
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   let queryClient = newClient();
   // Newest first, as Dispatch answers: the row folds every exchange but the newest.
   const messages = spyOn(api, "listAgentMessages").mockResolvedValue([

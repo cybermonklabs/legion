@@ -10,7 +10,8 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { serveRegistry } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
@@ -631,12 +632,13 @@ const MOUNTS: readonly Mount[] = [
     name: "ConnectionDot, each state and a pending notice",
     node: () => (
       <>
-        <ConnectionDot connection="connected" pending={undefined} />
-        <ConnectionDot connection="connecting" pending={undefined} />
-        <ConnectionDot connection="failed" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connected" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connecting" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="failed" pending={undefined} />
         <ConnectionDot
+          artifactId="artifact-1"
           connection="offline"
-          pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
+          pending={{ count: 2, kept: 0, readOnly: false, stored: true }}
         />
       </>
     ),
@@ -1250,7 +1252,7 @@ const githubUnread: Mount = {
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(
-          new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
+          new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
         );
       }
       return Promise.reject(new Error(`no GitHub answer for ${path}`));

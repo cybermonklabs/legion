@@ -37,13 +37,13 @@ import { z } from "zod";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
-import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
+import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -10218,12 +10218,16 @@ describe("executeDispatchTool", () => {
     ],
   };
 
-  async function readResults(args: Record<string, unknown>, asked: string[] = []) {
+  async function readResults(
+    args: Record<string, unknown>,
+    asked: string[] = [],
+    wire: unknown = threeResults
+  ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42/results") {
         asked.push(target.search);
-        return response(threeResults);
+        return response(wire);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10239,25 +10243,100 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("dispatch_results prints every result of a check with where its commit stands", async () => {
+  /** Each result `text` prints, in the order it prints: its own line, which starts `  - `, and
+   *  the lines under it. */
+  function printedResults(text: string): string[][] {
+    const results: string[][] = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("  - ")) results.push([line]);
+      else if (line.startsWith("    ")) results[results.length - 1]?.push(line);
+    }
+    return results;
+  }
+
+  test("dispatch_results prints the recording sessions and where the results' commits stand", async () => {
     const read = await readResults({});
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - fail by tester at 2222222222222222222222222222222222222222. That commit is none of the compared commits. The check's words moved after this result (result version 3, check version 4). Recorded 2026-11-10T11:30:00Z. Result res-3.",
-        `    Reading: ${longReading}`,
-        "  - pass by reviewer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:45:00Z. Result res-2.",
-        "    Retracted by user alice at 2026-11-10T12:00:00Z. The reason: The reviewer read the tester's run, not their own.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-      ].join("\n")
-    );
+    // Each result as it printed, in order: the id, the recording session and the commit its own
+    // line names, whether that line names pull request #3530, whose head the check compared with,
+    // and whether the retraction and which reading print under it.
+    const retraction = "The reviewer read the tester's run, not their own.";
+    const passReading = "bun test: 1598 pass, 0 fail.";
+    expect(
+      printedResults(read.text).map(([own = "", ...under]) => ({
+        id: ["res-1", "res-2", "res-3"].filter((id) => own.includes(id)),
+        session: ["session-1", "session-2", "session-3"].filter((id) => own.includes(id)),
+        commit: [headCommit, otherCommit].filter((sha) => own.includes(sha)),
+        atHead: own.includes("#3530"),
+        retracted: under.some((line) => line.includes(retraction)),
+        reading: [longReading, passReading].filter((reading) =>
+          under.some((line) => line.includes(reading))
+        ),
+      }))
+    ).toEqual([
+      {
+        id: ["res-3"],
+        session: ["session-3"],
+        commit: [otherCommit],
+        atHead: false,
+        retracted: false,
+        reading: [longReading],
+      },
+      {
+        id: ["res-2"],
+        session: ["session-2"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: true,
+        reading: [passReading],
+      },
+      {
+        id: ["res-1"],
+        session: ["session-1"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: false,
+        reading: [passReading],
+      },
+    ]);
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
+  });
+
+  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+    const [base] = threeResults.checks;
+    const read = await readResults({}, [], {
+      ...threeResults,
+      checks: [
+        {
+          ...base,
+          block_id: "whole",
+          compared_with: [],
+          compared_nothing: "not_yet_due",
+          pass_stands: { answer: "no", reason: "not_yet_due" },
+          results: [],
+        },
+        {
+          ...base,
+          block_id: "part",
+          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
+          compared_with: [],
+          compared_nothing: "no_pull_request_on_branches",
+          pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+          results: [],
+        },
+      ],
+    });
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [whole = "", part = ""] = heads;
+    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
+    expect(whole).not.toContain("legion/ACME-1-p");
+    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
+    expect(part).toContain("legion/ACME-1-p2");
+    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
+    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
+      expect(read.text).not.toContain(code);
+    }
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
@@ -10356,19 +10435,29 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text.split("\n")).toEqual([
-      "Checks of DSP-42:",
-      "",
-      `- k1 (before_merge). Compared with the head of pull request #9 at ${headCommit}, the head of acme/tools#7 at ${linkedCommit}. A pass stands: yes, from tester.`,
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${linkedCommit}. That commit is the head of acme/tools#7. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-1.`,
-      "    The role recorded no reading.",
-      "",
-      "- k4 (after_merge). Compared with branch main. A pass stands: yes, from tester.",
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${mergeCommit}. That commit is on branch main of acme/tools. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-2.`,
-      "    The role recorded no reading.",
-    ]);
+    // The linked pull request prints as GitHub names it in the head line and in the line of the
+    // result at its head, and the linked branch names its repository in the line of the result on
+    // it; the issue's own pull request and branch name none. Each result's line names the session
+    // that recorded it.
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [pullRequests = "", branch = ""] = heads;
+    expect(pullRequests).toContain("acme/tools#7");
+    expect(pullRequests.match(/\S*#9\b/g)).toEqual(["#9"]);
+    expect(branch).toContain("main");
+    expect(branch).not.toContain("acme/tools");
+    const [atLinkedHead = "", onLinkedBranch = ""] = printedResults(read.text).map(
+      ([own = ""]) => own
+    );
+    expect(atLinkedHead).toContain("acme/tools#7");
+    expect(onLinkedBranch).toContain("acme/tools");
+    for (const [own, commit] of [
+      [atLinkedHead, linkedCommit],
+      [onLinkedBranch, mergeCommit],
+    ] as const) {
+      expect(own).toContain(commit);
+      expect(own).toContain("session-1");
+    }
   });
 
   // A result whose commit is taken to be of a repository the issue links a pull request in is
@@ -10596,27 +10685,27 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A check CI proves prints as one line: its derived result, or why it has none, in the sentence
-  // Dispatch wrote. Whether a pass of it stands follows, from the same pass_stands and in the same
-  // words as a recorded check, so the gate reads both kinds alike. The pull-request body line
-  // Dispatch wrote for it follows, since the implementer copies that line. A recorded result
-  // beside it prints exactly as it always has.
+  // A check CI proves prints as one line: the check with its derived result, or with why it has
+  // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
+  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
+  // copies that line, then the derived result's reading. A recorded check beside it prints its one
+  // result, naming the session that recorded it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
       ...recorded,
       block_id: "k5",
       ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
-      text: "The contracts job passes at the head.",
+      text: "The Go test job passes at the head.",
       run: "",
-      ci_check: "contracts",
+      ci_check: "go-checks",
       pass_stands: { answer: "yes", roles: ["ci"] },
       ci: {
-        run: "contracts",
+        run: "go-checks",
         state: "pass",
         case: "success",
-        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
-        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        detail: `CI run go-checks concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go test job passes at the head.`,
       },
       results: [
         {
@@ -10636,7 +10725,7 @@ describe("executeDispatchTool", () => {
             basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
           },
           surface: "the test run",
-          run: "contracts",
+          run: "go-checks",
           observed:
             "conclusion: success\nAll checks passed\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
           negative_control: "Break one case and see the run fail.",
@@ -10704,29 +10793,54 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "",
-        "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
-        "  A pass stands: yes, from ci.",
-        "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\nAll checks passed\\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
-        "",
-        "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
-        "  A pass stands: no.",
-        "  Pull request line: - Check k6 (before_merge): CI run e2e has no result (not_completed)",
-        "",
-        "- k7 (before_merge): no result: GitHub could not be read for the check runs of owner/repo at 1111111111111111111111111111111111111111: 500 Internal Server Error. The lint job passes at the head.",
-        "  A pass stands: not known.",
-        "  Pull request line: - Check k7 (before_merge): CI run lint has no result (github_unreadable)",
-      ].join("\n")
-    );
+    // The output's parts, apart: its title, the recorded check and the three checks CI proves.
+    const [, recordedCheck = "", ...proven] = read.text.split("\n\n");
+    const results = printedResults(recordedCheck);
+    expect(results).toHaveLength(1);
+    const [own = "", ...under] = results[0] ?? [];
+    for (const fact of ["res-1", "session-1", headCommit, "#3530"]) {
+      expect(own).toContain(fact);
+    }
+    expect(under.some((line) => line.includes("bun test: 1598 pass, 0 fail."))).toBe(true);
+    // Each check CI proves, apart. The derived pass: its line names the check, the verdict, the
+    // commit, the producer, the run and that run's case at the commit, and the pull request whose
+    // head that commit is; whether a pass stands names the producer; the reading keeps one line.
+    expect(proven).toHaveLength(3);
+    const [goChecks = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
+    const [passed = "", passStands = "", passLine = "", ...reading] = goChecks;
+    expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
+    expect(passed).toMatch(/\bpass\b/);
+    expect(passed).toMatch(/\bci\b/);
+    for (const fact of [headCommit, derived.ci.run, derived.ci.case, "#3530"]) {
+      expect(passed).toContain(fact);
+    }
+    expect(passed.endsWith(derived.text)).toBe(true);
+    expect(passStands).toMatch(/\byes\b.*\bci\b/);
+    expect(passLine).toContain(derived.ci.line);
+    expect(reading).toHaveLength(1);
+    for (const fact of [
+      "conclusion: success",
+      "All checks passed",
+      "https://github.com/owner/repo/actions/runs/7/job/9001",
+    ]) {
+      expect(reading[0]).toContain(fact);
+    }
+    // A check the run did not decide: its line names the check, no verdict, the sentence Dispatch
+    // wrote and the check's words; whether a pass stands, no or not known; its pull request line;
+    // and no reading.
+    for (const [lines, check, standing] of [
+      [e2e, unconcluded, /\bno\b/],
+      [lint, unread, /\bnot known\b/],
+    ] as const) {
+      const [own = "", stands = "", line = "", ...rest] = lines;
+      expect(own.startsWith(`- ${check.block_id} `)).toBe(true);
+      expect(own).not.toMatch(/\b(pass|fail)\b/);
+      expect(own).toContain(check.ci.detail);
+      expect(own.endsWith(check.text)).toBe(true);
+      expect(stands).toMatch(standing);
+      expect(line).toContain(check.ci.line);
+      expect(rest).toEqual([]);
+    }
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
   });
 
@@ -14498,13 +14612,12 @@ describe("executeDispatchTool", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
     const sha256 = (bytes: ArrayBuffer | Uint8Array) =>
       new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    /** Uploads `bytes` written at `file` under `name`, the bytes AskGate read passed too when
-     *  `gated` says so, and answers the type the upload declared, the sha256 of the bytes it
-     *  sent and the command's answer. */
-    async function upload(name: string, file: string, bytes: Uint8Array, gated: boolean) {
+    /** Uploads `bytes` written at `file` under `name`, and answers the type the upload declared,
+     *  the sha256 of the bytes it sent and the command's answer. */
+    async function upload(name: string, file: string, bytes: Uint8Array) {
       const cwd = makeDirectory();
       writeFileSync(path.join(cwd, file), bytes);
-      return uploadFrom(cwd, name, file, bytes, gated);
+      return uploadFrom(cwd, name, file, bytes);
     }
     /** `upload` from `cwd`, where `bytes` are already written at the file `file` resolves to. Each
      *  request the stub receives is pushed to `requests` as it arrives, before its body is read,
@@ -14514,7 +14627,6 @@ describe("executeDispatchTool", () => {
       name: string,
       file: string,
       bytes: Uint8Array,
-      gated: boolean,
       requests: string[] = []
     ) {
       const declared: string[] = [];
@@ -14572,146 +14684,139 @@ describe("executeDispatchTool", () => {
         env: {},
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
-        ...(gated ? { uploadBytes: bytes } : {}),
       });
       return { declared, sent, text: result.text };
     }
     const text = (body: string) => new TextEncoder().encode(body);
 
-    for (const gated of [false, true]) {
-      const read = gated ? "with the bytes AskGate read" : "read from the path";
-
-      test(`a Markdown name goes up as text/markdown from a .txt path, ${read}`, async () => {
-        const plan = text("# Plan\n\n- [ ] Task one\n");
-        expect(await upload("plan.md", "plan.txt", plan, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(plan)],
-          text:
-            "Uploaded plan.md as version 1, a document " +
-            "(kind doc; artifact slug plan-md; dispatch://DSP-42/artifact/plan-md)",
-        });
-        const draft = text("# Draft\n\n* one\n");
-        expect(await upload("x.markdown", "x.txt", draft, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(draft)],
-          text:
-            "Uploaded x.markdown as version 1, a document " +
-            "(kind doc; artifact slug x-markdown; dispatch://DSP-42/artifact/x-markdown)",
-        });
+    test("a Markdown name goes up as text/markdown from a .txt path", async () => {
+      const plan = text("# Plan\n\n- [ ] Task one\n");
+      expect(await upload("plan.md", "plan.txt", plan)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(plan)],
+        text:
+          "Uploaded plan.md as version 1, a document " +
+          "(kind doc; artifact slug plan-md; dispatch://DSP-42/artifact/plan-md)",
       });
-
-      test(`a name of another extension goes up as its own type from a .md path, ${read}`, async () => {
-        // The reported case (dispatch://INFRA-2946/comment/723f3268-eb1f-487e-b51f-19748db8f585): a
-        // .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
-        // rewrote its text, and the bytes it kept were not the bytes sent.
-        const cases = text("# Cases\n\n* one\n*  two \n");
-        expect(await upload("cases.txt", "cases.md", cases, gated)).toEqual({
-          declared: ["text/plain;charset=utf-8"],
-          sent: [sha256(cases)],
-          text:
-            "Uploaded cases.txt as version 1, a file " +
-            "(kind file; artifact slug cases-txt; dispatch://DSP-42/artifact/cases-txt)",
-        });
-        const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
-        expect(await upload("rows.jsonl", "rows.md", rows, gated)).toEqual({
-          declared: ["application/octet-stream"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.jsonl as version 1, a file " +
-            "(kind file; artifact slug rows-jsonl; dispatch://DSP-42/artifact/rows-jsonl)",
-        });
+      const draft = text("# Draft\n\n* one\n");
+      expect(await upload("x.markdown", "x.txt", draft)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(draft)],
+        text:
+          "Uploaded x.markdown as version 1, a document " +
+          "(kind doc; artifact slug x-markdown; dispatch://DSP-42/artifact/x-markdown)",
       });
+    });
 
-      test(`a name with no extension keeps the path's type, as does one that names the path's own, ${read}`, async () => {
-        const rows = text("one\ntwo\n");
-        expect(await upload("rows.txt", "rows.txt", rows, gated)).toEqual({
-          declared: ["text/plain;charset=utf-8"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.txt as version 1, a file " +
-            "(kind file; artifact slug rows-txt; dispatch://DSP-42/artifact/rows-txt)",
-        });
-        const notes = text("# Notes\n");
-        expect(await upload("Design notes", "notes.md", notes, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(notes)],
-          text:
-            "Uploaded Design notes as version 1, a document " +
-            "(kind doc; artifact slug design-notes; dispatch://DSP-42/artifact/design-notes)",
-        });
-        expect(await upload("chart.png", "chart.png", png, gated)).toEqual({
-          declared: ["image/png"],
-          sent: [sha256(png)],
-          text:
-            "Uploaded chart.png as version 1, a picture " +
-            "(kind image; artifact slug chart-png; dispatch://DSP-42/artifact/chart-png)",
-        });
+    test("a name of another extension goes up as its own type from a .md path", async () => {
+      // A .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
+      // rewrote its text, and the bytes it kept were not the bytes sent.
+      const cases = text("# Cases\n\n* one\n*  two \n");
+      expect(await upload("cases.txt", "cases.md", cases)).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(cases)],
+        text:
+          "Uploaded cases.txt as version 1, a file " +
+          "(kind file; artifact slug cases-txt; dispatch://DSP-42/artifact/cases-txt)",
       });
-
-      test(`a trailing extension of the digits 0 to 9 alone is no extension, ${read}`, async () => {
-        const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
-        expect(await upload("rows.jsonl.1", "rows.md", rows, gated)).toEqual({
-          declared: ["application/octet-stream"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.jsonl.1 as version 1, a file " +
-            "(kind file; artifact slug rows-jsonl-1; dispatch://DSP-42/artifact/rows-jsonl-1)",
-        });
-        const plan = text("# Plan\n\n- [ ] Task one\n");
-        expect(await upload("Plan v1.2", "plan.md", plan, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(plan)],
-          text:
-            "Uploaded Plan v1.2 as version 1, a document " +
-            "(kind doc; artifact slug plan-v1-2; dispatch://DSP-42/artifact/plan-v1-2)",
-        });
+      const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
+      expect(await upload("rows.jsonl", "rows.md", rows)).toEqual({
+        declared: ["application/octet-stream"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.jsonl as version 1, a file " +
+          "(kind file; artifact slug rows-jsonl; dispatch://DSP-42/artifact/rows-jsonl)",
       });
+    });
 
-      // INFRA-4071 R15, review 6011588028: the type comes from the extension that decides
-      // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
-      test(`a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides, ${read}`, async () => {
-        const notes = text("one\ntwo\n");
-        const data = text('{"row_id": 1}\n');
-        expect([
-          await upload("notes.txt.1", "notes.txt", notes, gated),
-          await upload("data.json.1", "data.json", data, gated),
-        ]).toEqual([
-          {
-            declared: ["text/plain;charset=utf-8"],
-            sent: [sha256(notes)],
-            text:
-              "Uploaded notes.txt.1 as version 1, a file " +
-              "(kind file; artifact slug notes-txt-1; dispatch://DSP-42/artifact/notes-txt-1)",
-          },
-          {
-            declared: ["application/json;charset=utf-8"],
-            sent: [sha256(data)],
-            text:
-              "Uploaded data.json.1 as version 1, a file " +
-              "(kind file; artifact slug data-json-1; dispatch://DSP-42/artifact/data-json-1)",
-          },
-        ]);
+    test("a name with no extension keeps the path's type, as does one that names the path's own", async () => {
+      const rows = text("one\ntwo\n");
+      expect(await upload("rows.txt", "rows.txt", rows)).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.txt as version 1, a file " +
+          "(kind file; artifact slug rows-txt; dispatch://DSP-42/artifact/rows-txt)",
       });
+      const notes = text("# Notes\n");
+      expect(await upload("Design notes", "notes.md", notes)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(notes)],
+        text:
+          "Uploaded Design notes as version 1, a document " +
+          "(kind doc; artifact slug design-notes; dispatch://DSP-42/artifact/design-notes)",
+      });
+      expect(await upload("chart.png", "chart.png", png)).toEqual({
+        declared: ["image/png"],
+        sent: [sha256(png)],
+        text:
+          "Uploaded chart.png as version 1, a picture " +
+          "(kind image; artifact slug chart-png; dispatch://DSP-42/artifact/chart-png)",
+      });
+    });
 
-      // A name longer than a path the OS takes is still a name: its type comes from its
-      // extension, so the upload reaches Dispatch, which judges the name's length itself.
-      test(`a name of 4,096 characters reaches the upload route, ${read}`, async () => {
-        const name = `${"a".repeat(4092)}.txt`;
-        const notes = text("one\n");
-        const { declared, sent } = await upload(name, "notes.txt", notes, gated);
-        expect({ declared, sent }).toEqual({
+    test("a trailing extension of the digits 0 to 9 alone is no extension", async () => {
+      const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
+      expect(await upload("rows.jsonl.1", "rows.md", rows)).toEqual({
+        declared: ["application/octet-stream"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.jsonl.1 as version 1, a file " +
+          "(kind file; artifact slug rows-jsonl-1; dispatch://DSP-42/artifact/rows-jsonl-1)",
+      });
+      const plan = text("# Plan\n\n- [ ] Task one\n");
+      expect(await upload("Plan v1.2", "plan.md", plan)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(plan)],
+        text:
+          "Uploaded Plan v1.2 as version 1, a document " +
+          "(kind doc; artifact slug plan-v1-2; dispatch://DSP-42/artifact/plan-v1-2)",
+      });
+    });
+
+    // The type comes from the extension that decides
+    // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
+    test("a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides", async () => {
+      const notes = text("one\ntwo\n");
+      const data = text('{"row_id": 1}\n');
+      expect([
+        await upload("notes.txt.1", "notes.txt", notes),
+        await upload("data.json.1", "data.json", data),
+      ]).toEqual([
+        {
           declared: ["text/plain;charset=utf-8"],
           sent: [sha256(notes)],
-        });
-      });
-    }
+          text:
+            "Uploaded notes.txt.1 as version 1, a file " +
+            "(kind file; artifact slug notes-txt-1; dispatch://DSP-42/artifact/notes-txt-1)",
+        },
+        {
+          declared: ["application/json;charset=utf-8"],
+          sent: [sha256(data)],
+          text:
+            "Uploaded data.json.1 as version 1, a file " +
+            "(kind file; artifact slug data-json-1; dispatch://DSP-42/artifact/data-json-1)",
+        },
+      ]);
+    });
 
-    // INFRA-4071, review at 1299d195: an upload declares text/markdown exactly when AskGate holds
-    // it as a document (gatedWrite, the CLI's gate), which reads the name and the path as the
-    // command resolves it, dropping a trailing `/`, `/.` and `x/..`. At 1299d195 the gate read
-    // the path as written, so `--name Plan --path notes.md/` went up as text/markdown, a document
-    // neither gate held. Each pair whose two answers part is named with both.
-    test("declares text/markdown exactly when AskGate holds the upload as a document", async () => {
+    // A name longer than a path the OS takes is still a name: its type comes from its
+    // extension, so the upload reaches Dispatch, which judges the name's length itself.
+    test("a name of 4,096 characters reaches the upload route", async () => {
+      const name = `${"a".repeat(4092)}.txt`;
+      const notes = text("one\n");
+      const { declared, sent } = await upload(name, "notes.txt", notes);
+      expect({ declared, sent }).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(notes)],
+      });
+    });
+
+    // An upload declares text/markdown exactly when uploadIsDocument holds it as a document, which
+    // reads the name and the path as the command resolves it, dropping a trailing `/`, `/.` and
+    // `x/..`, so `--name Plan --path notes.md/` is a document. Each pair whose two answers part is
+    // named with both.
+    test("declares text/markdown exactly when uploadIsDocument holds the upload as a document", async () => {
       const ABSOLUTE = "<cwd>/notes.md/";
       const pairs: Array<[name: string, sent: string]> = [
         ["Plan", "notes.md/"],
@@ -14736,8 +14841,8 @@ describe("executeDispatchTool", () => {
         const cwd = makeDirectory();
         const file = sent === ABSOLUTE ? `${path.join(cwd, "notes.md")}/` : sent;
         writeFileSync(path.resolve(cwd, file), notes);
-        const held = gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: file }, cwd);
-        const [declared = ""] = (await uploadFrom(cwd, name, file, notes, false)).declared;
+        const held = uploadIsDocument({ name, path: file }, cwd);
+        const [declared = ""] = (await uploadFrom(cwd, name, file, notes)).declared;
         const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
         if (held !== markdown) parted.push({ name, path: sent, held, declared });
       }
@@ -14746,45 +14851,37 @@ describe("executeDispatchTool", () => {
 
     // INFRA-4071 R15, review 6073450576: the digits rule reads the name alone. A name with no
     // extension takes its path's type, and the path counts only when it ends in .md or .markdown
-    // (MARKDOWN_PATH, askgate-marker.ts), which plan.md.1 does not: sent under `a` or `plan`, it is
-    // a file, which AskGate does not hold as a document either.
+    // (MARKDOWN_PATH, upload-checks.ts), which plan.md.1 does not: sent under `a` or `plan`, it is
+    // a file.
     test("a name with no extension sent from plan.md.1 is a file: the path skips no digits", async () => {
       const notes = text("# Notes\n");
       for (const name of ["a", "plan"]) {
-        for (const gated of [false, true]) {
-          const cwd = makeDirectory();
-          writeFileSync(path.join(cwd, "plan.md.1"), notes);
-          expect(uploadIsDocument({ name, path: "plan.md.1" }, cwd)).toBe(false);
-          expect(
-            gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: "plan.md.1" }, cwd)
-          ).toBe(false);
-          expect(await uploadFrom(cwd, name, "plan.md.1", notes, gated)).toEqual({
-            declared: ["application/octet-stream"],
-            sent: [sha256(notes)],
-            text:
-              `Uploaded ${name} as version 1, a file ` +
-              `(kind file; artifact slug ${name}; dispatch://DSP-42/artifact/${name})`,
-          });
-        }
+        const cwd = makeDirectory();
+        writeFileSync(path.join(cwd, "plan.md.1"), notes);
+        expect(uploadIsDocument({ name, path: "plan.md.1" }, cwd)).toBe(false);
+        expect(await uploadFrom(cwd, name, "plan.md.1", notes)).toEqual({
+          declared: ["application/octet-stream"],
+          sent: [sha256(notes)],
+          text:
+            `Uploaded ${name} as version 1, a file ` +
+            `(kind file; artifact slug ${name}; dispatch://DSP-42/artifact/${name})`,
+        });
       }
     });
 
-    // The names and paths are the tester's matrix (test/upload-type-matrix.ts), which AskGate's
-    // pre-check test reads too. The test holds that the gate and the declared type agree on every
-    // pair.
+    // The names and paths are the tester's matrix (test/upload-type-matrix.ts). The test holds that
+    // uploadIsDocument and the declared type agree on every pair.
     // Every path is read in one working directory, where notes.md/, notes.md/. and notes.md/x/..
-    // resolve to notes.md, and each pair goes up both ways, read from the path and with the bytes
-    // AskGate read; each pair whose two answers part is named with both.
+    // resolve to notes.md; each pair whose two answers part is named with both.
     //
-    // INFRA-4071, review 6012684631 at e0d2289b, more paths: `../notes.md/` resolves to the
-    // notes.md one directory up, `<cwd>/notes.md/.` to notes.md by its absolute path, and `a/b/..`
-    // and `notes.md/..` to the directories a and <cwd>. A directory cannot be read, so with no
-    // bytes of AskGate's the command refuses that upload as it reads the path, before anything
-    // goes up; with AskGate's bytes it sends them, and the two answers agree as on every pair.
-    // The gate and the declared type read one predicate (uploadIsDocument), so their agreement
+    // More paths: `../notes.md/` resolves to the notes.md one directory up, `<cwd>/notes.md/.` to
+    // notes.md by its absolute path, and `a/b/..` and `notes.md/..` to the directories a and
+    // <cwd>. A directory cannot be read, so the command refuses that upload as it reads the path,
+    // before anything goes up.
+    // The predicate and the declared type read one function (uploadIsDocument), so their agreement
     // alone would hold were it to read a path as written: a path that resolves to another is
     // also held exactly as the plain path it resolves to is, and each pair held otherwise is named.
-    test("declares text/markdown exactly when AskGate holds the upload as a document, on the tester's matrix", async () => {
+    test("declares text/markdown exactly when uploadIsDocument holds the upload as a document, on the tester's matrix", async () => {
       const notes = text("# Notes\n");
       // The working directory is one of its own inside the row's, so `../notes.md/` names a file
       // the row wrote.
@@ -14811,63 +14908,52 @@ describe("executeDispatchTool", () => {
         writeFileSync(path.join(cwd, file), notes);
       }
       writeFileSync(path.join(root, "notes.md"), notes);
-      const parted: Array<{
-        name: string;
-        path: string;
-        gated: boolean;
-        held: boolean;
-        declared: string;
-      }> = [];
+      const parted: Array<{ name: string; path: string; held: boolean; declared: string }> = [];
       const moved: Array<{ name: string; path: string; held: boolean }> = [];
       const unrefused: Array<{ name: string; path: string; answer: string; requests: string[] }> =
         [];
       for (const name of UPLOAD_MATRIX_NAMES) {
         for (const file of paths) {
           const shown = file === absolute ? "<cwd>/notes.md/." : file;
-          const held = gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: file }, cwd);
+          const held = uploadIsDocument({ name, path: file }, cwd);
           const resolved = plain.get(file);
-          if (
-            resolved !== undefined &&
-            gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: resolved }, cwd) !== held
-          ) {
+          if (resolved !== undefined && uploadIsDocument({ name, path: resolved }, cwd) !== held) {
             moved.push({ name, path: shown, held });
           }
-          for (const gated of [false, true]) {
-            if (!gated && directories.includes(file)) {
-              // The read's own error refuses it, EISDIR or Bun's for a directory ("Directories
-              // cannot be read like files"): the upload rejects, and nothing goes up. A name that is
-              // not Markdown has its file read by the upload, so the read of the names the
-              // owner holds (GET) may go first; no other request leaves.
-              const requests: string[] = [];
-              const answer = await uploadFrom(cwd, name, file, notes, false, requests).then(
-                ({ declared }) => `sent as ${declared.join(", ")}`,
-                (error: unknown) =>
-                  /EISDIR|Directories cannot be read/.test(String(error))
-                    ? undefined
-                    : `rejected with ${String(error)}`
-              );
-              const sentBeyondTheHeldNames = requests.filter(
-                (request) => request !== "GET /api/v1/issues/DSP-42/artifacts"
-              );
-              if (answer !== undefined || sentBeyondTheHeldNames.length > 0) {
-                unrefused.push({ name, path: file, answer: answer ?? "rejected", requests });
-              }
-              continue;
+          if (directories.includes(file)) {
+            // The read's own error refuses it, EISDIR or Bun's for a directory ("Directories
+            // cannot be read like files"): the upload rejects, and nothing goes up. A name that is
+            // not Markdown has its file read by the upload, so the read of the names the
+            // owner holds (GET) may go first; no other request leaves.
+            const requests: string[] = [];
+            const answer = await uploadFrom(cwd, name, file, notes, requests).then(
+              ({ declared }) => `sent as ${declared.join(", ")}`,
+              (error: unknown) =>
+                /EISDIR|Directories cannot be read/.test(String(error))
+                  ? undefined
+                  : `rejected with ${String(error)}`
+            );
+            const sentBeyondTheHeldNames = requests.filter(
+              (request) => request !== "GET /api/v1/issues/DSP-42/artifacts"
+            );
+            if (answer !== undefined || sentBeyondTheHeldNames.length > 0) {
+              unrefused.push({ name, path: file, answer: answer ?? "rejected", requests });
             }
-            const [declared = ""] = (await uploadFrom(cwd, name, file, notes, gated)).declared;
-            const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
-            if (held !== markdown) parted.push({ name, path: shown, gated, held, declared });
+            continue;
           }
+          const [declared = ""] = (await uploadFrom(cwd, name, file, notes)).declared;
+          const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
+          if (held !== markdown) parted.push({ name, path: shown, held, declared });
         }
       }
       expect({ parted, moved, unrefused }).toEqual({ parted: [], moved: [], unrefused: [] });
     });
 
     // A name with no extension takes the type its path gives, so notes.md/ sent from cases.txt is
-    // a file of the bytes sent, which AskGate does not hold either.
+    // a file of the bytes sent.
     test("notes.md/ sent from cases.txt is declared text/plain, a file", async () => {
       const cases = text("# Cases\n");
-      expect(await upload("notes.md/", "cases.txt", cases, false)).toEqual({
+      expect(await upload("notes.md/", "cases.txt", cases)).toEqual({
         declared: ["text/plain;charset=utf-8"],
         sent: [sha256(cases)],
         text:
@@ -14880,7 +14966,7 @@ describe("executeDispatchTool", () => {
     // decides. The command never builds a path of the name for Bun to open, so the upload goes up.
     test("a name holding U+0000 goes up under the type its path gives", async () => {
       const notes = text("# Notes\n");
-      const { declared, sent } = await upload("notes.txt\u0000", "notes.md", notes, false);
+      const { declared, sent } = await upload("notes.txt\u0000", "notes.md", notes);
       expect({ declared, sent }).toEqual({ declared: ["text/markdown"], sent: [sha256(notes)] });
     });
   });
@@ -22603,7 +22689,7 @@ test("dispatch read --history of a full page ends with the route that reads the 
 const OLDER_DISPATCH =
   "This Dispatch (http://dispatch.test) predates post corrections: it has no route by which an " +
   "agent edits or deletes a post or reads the bodies one replaced. Until it is deployed with " +
-  "this release's server, a correction is one more post saying what changed.";
+  "this release's server, leave the post as it is.";
 
 /** One call against a Dispatch older than the post corrections: the routes that build has answer
  *  through `answer`, and every other request gets its router's no-route 404. The client retries

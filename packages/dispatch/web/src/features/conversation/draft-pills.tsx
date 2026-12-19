@@ -1,6 +1,16 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { openInteractiveScope } from "../../api/read-purpose";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -12,7 +22,12 @@ import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import {
+  issueSummaryQuery,
+  ReadReach,
+  summarySpec,
+  useReferenceQuery,
+} from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";
@@ -23,11 +38,13 @@ import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-mode
 /** One pill under the draft: a reference as a reader of the stored text will read it - what it
  *  names, the page it opens, the words the draft wrote it in, whether those words are its address
  *  and what they read as (`RefLink`), and the issue the draft will be written on, which a role
- *  reference is read against (`RecordIssue`). */
+ *  reference is read against (`RecordIssue`) - and the settled draft it was drawn for, the reach
+ *  its link's reads are promoted for (`ReadReach`). */
 interface ReferencePill {
   readonly address: boolean;
   readonly href: string;
   readonly issue: string | undefined;
+  readonly reach: object;
   readonly reads: ReferenceReading;
   readonly reference: string;
   readonly route: DispatchReferenceRoute;
@@ -89,23 +106,41 @@ export function draftSource(
  */
 export function useDraftPills(draft: string, source: DraftSource): readonly ReferencePill[] {
   const text = useSettled(draft, draft === "" ? 0 : SEARCH_DEBOUNCE_MS);
-  const writesQuestion = useMemo(
-    () => readTextReferences(text, {}, { wholeText: true }).needs.questions,
-    [text]
-  );
+  const written = useMemo(() => readTextReferences(text, {}, { wholeText: true }), [text]);
+  // Typing opens no scope of a person's read (`read-purpose.ts`). The pills wait on the reads of
+  // what the draft names. So a draft the typing rests on opens a scope where it names anything,
+  // in that commit and before those reads start, as the search does once its typing rests. A
+  // draft a composer mounts with was not typed at that moment, and opens none.
+  const queryClient = useQueryClient();
+  const lastSettled = useRef(written);
+  useLayoutEffect(() => {
+    if (written === lastSettled.current) return;
+    lastSettled.current = written;
+    if (written.references.length > 0) openInteractiveScope(queryClient);
+  }, [queryClient, written]);
+  const writesQuestion = written.needs.questions;
   const specOf =
     source !== undefined && "needsSpecOf" in source && writesQuestion
       ? source.needsSpecOf
       : undefined;
+  // A read the draft resolves through and kept from the text before - the spec's summary, a
+  // question map a new `#id` is read against, the summary of a key it still names, the reads of a
+  // pill it still draws - keeps its observer, which joins a background refresh of the read already
+  // out without promoting it. Each settled draft (`written`, which changes with the settled text
+  // alone, never as a read answers) is a reach for those reads, so each promotes such a refresh by
+  // its key (`usePromotedOnReach`), the pills' through `ReadReach`; a read new to this draft mounts
+  // inside its scope and is the person's.
   const issueSummary = useReferenceQuery(
-    specOf === undefined ? undefined : issueSummaryQuery(specOf)
+    specOf === undefined ? undefined : issueSummaryQuery(specOf),
+    written
   );
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
       ? textSourceOf("artifact", summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
       : source,
-    { wholeText: true }
+    { wholeText: true },
+    written
   );
   // The issue the draft is written on, which every pill's reference is read against.
   const issue =
@@ -141,6 +176,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
         address: found.form === "address",
         href,
         issue,
+        reach: written,
         reads: drawn.reads,
         reference: found.reference,
         route: found.route,
@@ -148,7 +184,67 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
       });
     }
     return pills;
-  }, [engine, issue, text, reading]);
+  }, [engine, issue, text, reading, written]);
+}
+
+/** The events a press ends at, each read on the window: its `pointerup`; its `pointercancel`,
+ *  which a press the browser cancels sends in place of a release, as a touch it turns into a
+ *  scroll does; and its `contextmenu`, since a menu that opens as the button goes down takes the
+ *  `pointerup` itself. */
+const PRESS_ENDS = ["pointerup", "pointercancel", "contextmenu"] as const;
+
+/**
+ * The draft's pills as the composer draws them (`drawn`), and what it calls as a pointer goes
+ * down in it (`holdThroughPress`). While a press that began in the composer is down, the pills
+ * stay as they were drawn when it began, and the pills read meanwhile (`useDraftPills`) are drawn
+ * once the press has ended and its click has run.
+ *
+ * The pills come once the typing has rested and the page's reads have answered, which can be
+ * while a press is down. The References section (`DraftPills`) stands above the upload's refusal
+ * and Send, so one drawn then moves every control under it, an upload's Retry and Send among
+ * them, from under the pointer: the pointer goes down on one control and comes up on another,
+ * and the click goes to neither.
+ *
+ * The press's end is read on the window in the capture phase (`PRESS_ENDS`), so it is read
+ * wherever the pointer comes up and whatever stops the event on its way. A mouse press's click
+ * is dispatched after its `pointerup` in the same task, so the pills are let go one task later,
+ * and the listeners go with them. A press that begins while the pills are held keeps them held
+ * until its own end. A press that sends the page none of those events keeps them held until the
+ * next one the window reads.
+ */
+function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
+  readonly drawn: readonly ReferencePill[];
+  readonly holdThroughPress: () => void;
+} {
+  const [held, setHeld] = useState<readonly ReferencePill[]>();
+  const drawn = held ?? pills;
+  // What stops following the press under way, drawing nothing: it takes the listeners off the
+  // window and drops the release that press's end has queued.
+  const stopFollowing = useRef<(() => void) | undefined>(undefined);
+  const holdThroughPress = () => {
+    // A press that begins while the pills are held takes the hold over, so a release the press
+    // before it queued does not let them go under this one.
+    stopFollowing.current?.();
+    setHeld(drawn);
+    let release: number | undefined;
+    const stop = () => {
+      window.clearTimeout(release);
+      for (const end of PRESS_ENDS) window.removeEventListener(end, ended, true);
+      stopFollowing.current = undefined;
+    };
+    const ended = () => {
+      release ??= window.setTimeout(() => {
+        stop();
+        setHeld(undefined);
+      }, 0);
+    };
+    for (const end of PRESS_ENDS) window.addEventListener(end, ended, true);
+    stopFollowing.current = stop;
+  };
+  // A References section that goes while its pills are held takes the listeners and the release
+  // with it.
+  useEffect(() => () => stopFollowing.current?.(), []);
+  return { drawn, holdThroughPress };
 }
 
 /** A pill drawn by the renderer's own portal content (`RefLink`) inside the pill's link, so it
@@ -157,7 +253,9 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
  *  Dispatch answers that the target does not exist. `RefLink` keeps the link's href as its own
  *  reading has it - a pinned block of a spec once the issue names the spec's slug. It is read on
  *  the issue the draft is written on, as the stored record will be (`RecordIssue`), so a role
- *  that issue's collaborators record reads as the stored record's link does. */
+ *  that issue's collaborators record reads as the stored record's link does. A pill drawn on
+ *  through a draft settled again keeps its link mounted, whose reads are promoted for that
+ *  settled draft (`ReadReach`). */
 function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
@@ -166,28 +264,45 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
       href={pill.href}
       ref={setAnchor}
     >
-      <RecordIssue.Provider value={pill.issue}>
-        <RefLink
-          address={pill.address}
-          anchor={anchor ?? undefined}
-          reads={pill.reads}
-          route={pill.route}
-          text={pill.text}
-        />
-      </RecordIssue.Provider>
+      <ReadReach.Provider value={pill.reach}>
+        <RecordIssue.Provider value={pill.issue}>
+          <RefLink
+            address={pill.address}
+            anchor={anchor ?? undefined}
+            reads={pill.reads}
+            route={pill.route}
+            text={pill.text}
+          />
+        </RecordIssue.Provider>
+      </ReadReach.Provider>
     </a>
   );
 }
 
-/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. The
- *  sessions and roles they draw are a draft's (`DraftNaming`): each is held in the page's set only
- *  while its pill is drawn, so a reference the writer edits away leaves nothing behind. */
-export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
-  if (pills.length === 0) return null;
+/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. Holds
+ *  what is on screen through any press the composer starts (`holdOn`, `usePillsHeldThroughPress`),
+ *  so a press re-renders only this section and a box that draws no pills does nothing on a press.
+ *  The sessions and roles they draw are a draft's (`DraftNaming`): each stays in the page's set
+ *  only while its pill is drawn, including while a press holds it on screen. */
+export function DraftPills({
+  holdOn,
+  pills,
+}: {
+  holdOn: RefObject<(() => void) | undefined>;
+  pills: readonly ReferencePill[];
+}): ReactNode {
+  const { drawn, holdThroughPress } = usePillsHeldThroughPress(pills);
+  useLayoutEffect(() => {
+    holdOn.current = holdThroughPress;
+    return () => {
+      holdOn.current = undefined;
+    };
+  });
+  if (drawn.length === 0) return null;
   return (
-    <DraftNaming.Provider value={JSON.stringify(pills.map((pill) => pill.reference))}>
+    <DraftNaming.Provider value={JSON.stringify(drawn.map((pill) => pill.reference))}>
       <section aria-label="References" className="flex flex-wrap gap-2">
-        {pills.map((pill) => (
+        {drawn.map((pill) => (
           <DraftReferencePill key={pill.reference} pill={pill} />
         ))}
       </section>

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode, RefObject } from "react";
@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -15,6 +15,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
@@ -322,7 +323,7 @@ function renderBody(
 ): DrawnBody {
   const client =
     given ??
-    new QueryClient({
+    new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
   const artifacts = new Map<string, Artifact>();
@@ -1050,7 +1051,7 @@ function slotClient({
   planHeld?: boolean;
   specHeld?: boolean;
 } = {}): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -1228,7 +1229,7 @@ test("a refused read's line stays drawn while its Retry reads again, its Retry b
 // A refused read asked again while the browser is offline is held, not sent: TanStack Query
 // pauses its fetch until the network is back, and the read, which holds no answer, goes to
 // `pending` with its error cleared and its fetch `paused`, so it is neither in error nor running,
-// and keeps its error count. It still stands failed (`refs/reference-target.ts`'s `standsFailed`),
+// and keeps its error count. It still stands failed (`api/read-failure.ts`'s `standsFailed`),
 // so its line stays drawn with its Retry.
 test("a refused read's line stays drawn while its Retry waits for the network", async () => {
   setViewport(1440);
@@ -1937,7 +1938,9 @@ test("a task stands just above the first task that needs it, not at the top", ()
 // fetch them again on mount. The order follows those blocks when the tree's read changes them.
 test("the written order reads the cached blocks and sends no blocks read of its own", async () => {
   setViewport(1440);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 0 } },
+  });
   const read = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const view = renderBody(issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2")]), {
     client,

@@ -22,6 +22,7 @@ import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
+import { readInPlaceOf, readingAs } from "./read-purpose";
 import type {
   Actor,
   Artifact,
@@ -303,6 +304,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
   github: "GitHub's own answer for an unfurl",
+  "github-account":
+    "the reader's linked GitHub account status: its state, numeric id, login and connection generation",
   "github-link": "a linked pull request as GitHub answers it",
   "github-link-checks": "a linked pull request's checks as GitHub answers them",
   handoff: "one phase handoff with its body: a handoff is no comment or message",
@@ -316,6 +319,16 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "issues advances": "the issues advancing a priority",
   "issues pinned": "the reader's pinned issues",
   "issues project": "a project's issue list",
+  "kept-edits":
+    "the prefix every query of the edits this browser keeps and cannot send sits under, which a Discard reads again",
+  "kept-edits answer":
+    "what the reader's read of a kept edit's document answered: live with its count of deletes, removed, deleted, or nothing",
+  "kept-edits documents":
+    "the documents this browser keeps edits of for the reader, each with its id, rows and name",
+  "kept-edits name": "the name Dispatch gives a document a kept edit belongs to",
+  "kept-edits rows":
+    "the rows of edits this browser keeps of one document: Yjs updates the reader typed, never stored in Dispatch",
+  "kept-edits transport": "the editor's transport module, which reads a kept row's text",
   "known-session": "whether Dispatch holds any record of a session, and its title: no post",
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":
@@ -325,6 +338,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "live credential_requests":
     "the credential requests' view's body: the requests waiting on the reader, as `credential-pending` holds them",
   "machine-logins": "the reader's machine logins",
+  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
@@ -453,6 +467,13 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * a new one and clear the read's stale mark. A delete's event carries the delete's time, as every
  * one this server writes does; one that carried none would have no mark to write, and writes
  * nothing.
+ *
+ * Every read this asks again - after an answer written over a read out, or a refusal corrected -
+ * is the event's, which no one pressed for: a background read, unless the read out it gives up is
+ * a person's. That read may be a Retry's, or one a press holds its control through, and the person
+ * then waits on the read asked in its place (`DispatchQueryClient`). So the read asked again takes
+ * the purpose of a read it gives up that is a person's or that a person's read has met
+ * (`readInPlaceOf`).
  */
 export function markCorrectedPost(
   queryClient: QueryClient,
@@ -488,7 +509,9 @@ export function markCorrectedPost(
         queryClient.setQueryData(query.queryKey, marked);
         out.add(query.queryHash);
       } else {
-        replaceQueryData(queryClient, query.queryKey, marked);
+        readingAs(queryClient, readInPlaceOf(queryClient, query), () =>
+          replaceQueryData(queryClient, query.queryKey, marked)
+        );
       }
       continue;
     }
@@ -626,6 +649,8 @@ function correctRefusal(
 ): boolean {
   const { queryKey } = query;
   const { data, errorUpdateCount, fetchStatus } = query.state;
+  // What the read asked again below reads for, taken from the read out before it is given up.
+  const read = readInPlaceOf(queryClient, query);
   const emptied = fetchStatus === "fetching" && data === undefined && errorUpdateCount > 0;
   if (emptied) {
     void queryClient.cancelQueries({ exact: true, queryKey });
@@ -645,7 +670,9 @@ function correctRefusal(
   if (!askAgain) {
     return false;
   }
-  void queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
+  void readingAs(queryClient, read, () =>
+    queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" })
+  );
   // A read that starts on no answer empties the query's error again (`fetchState`).
   if (refusal !== undefined && query.state.error !== refusal) {
     query.setState({ error: refusal });
@@ -1331,7 +1358,7 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
+  const { deleted_by: _by, title_piece: _piece, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 

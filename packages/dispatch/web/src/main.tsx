@@ -2,12 +2,14 @@
 // when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
 import "./zod-jitless";
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
+import { openPageLoadScope, watchReadGestures } from "./api/read-purpose";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
@@ -17,12 +19,23 @@ import {
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
+import { preloadRouteAt } from "./route-table";
 import "./styles.css";
+
+// TanStack Query tells each query's observers in a timer of its own, so each can force a React
+// commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
+notifyManager.setScheduler(oneTaskNotifications());
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
 // never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+
+// What each read is for (`api/read-purpose.ts`): the reads the page's load mounts are its first
+// load's (`initial`) until they have all answered and the page has gone quiet, and the reads each
+// press or key of a person mounts are theirs (`interactive`), for the page's whole life.
+openPageLoadScope(queryClient);
+watchReadGestures(queryClient, window);
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -30,6 +43,12 @@ if (root === null) {
 }
 
 installChunkFailureRecovery();
+
+// The page at this address loads beside the sign-in read, after the chunk failure handler is in
+// place, rather than once the shell first draws it: a page whose code the browser holds then draws
+// in the shell's first render, with no loading view and no wait for React's retry throttle after
+// one (`preloadRouteAt`, `route-table.tsx`).
+void preloadRouteAt(window.location.pathname);
 
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {

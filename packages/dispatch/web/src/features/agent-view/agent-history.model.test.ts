@@ -468,7 +468,10 @@ function controls({
   actual: { conversation, history },
   link,
 }: Pick<Mount, "actual" | "link">): Controls {
-  // The hook holds every control while a read is loading and while a press still reads on.
+  // The hook holds every control while a read is loading and while a press still reads on. The
+  // model sends no read through the browser's budget, so no read of the view's own waits for its
+  // start here: that case, which frees the controls (`held` in useAgentStream.ts), is the hook's
+  // own rows' (useAgentStream.test.tsx).
   const disabled =
     link !== "live" ||
     history.beforeReplay !== undefined ||
@@ -1855,11 +1858,7 @@ function journalWalk(
       }
       previous = index;
     }
-    // `firstSequence` is the view's record of when it first saw a turn (`applyFrame`), not part
-    // of the turn the host's journal holds.
-    expect(
-      actual.conversation.messages.map(({ firstSequence: _seenAt, ...message }) => message)
-    ).toEqual(turns);
+    expect(actual.conversation.messages).toEqual(turns);
     expect(actual.conversation.results).toEqual(results);
   }
 

@@ -1,17 +1,19 @@
-import { jest } from "bun:test";
 import type { AgentsLiveView } from "@legion/contracts";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, environmentManager } from "@tanstack/react-query";
+import { jest, spyOn } from "bun:test";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
-import { isAgentListRefilling } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
+import { DispatchQueryClient } from "../api/query-client";
 import type { Agent } from "../api/types";
 import { AgentRegistryViews } from "../features/refs/agent-registry";
 import { realClock, tick } from "./fake-clock";
 import type { FakeLiveSocket } from "./live-socket-harness";
 import { answerRegistry } from "./registry-states";
+import { api } from "./shared-api";
+import { isAgentListRefilling } from "../api/client";
 
 export const NOW = Date.parse("2026-12-06T12:00:00Z");
 
@@ -81,7 +83,7 @@ export function page(listed: () => readonly Agent[]) {
     held.set(frame.sub, frame.view);
     record(frame.view);
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (children: ReactNode) => (
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={client}>

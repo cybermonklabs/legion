@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import type { QueryKey } from "@tanstack/react-query";
 
 import { inboxQuery } from "../features/inbox/inbox-query";
 import {
@@ -31,6 +31,7 @@ import {
   projectIssuesQuery,
   referenceTargetsQuery,
 } from "./queries";
+import { DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 
 const DOCUMENT = "11111111-1111-4111-8111-111111111111";
@@ -47,7 +48,7 @@ interface Cached {
 /** Caches `entries`, refreshes for an unknown event of `raw`, and answers the keys it reached, in
  *  the order `entries` lists them. */
 function refreshedBy(raw: unknown, entries: readonly Cached[]): QueryKey[] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   try {
     for (const { key, data } of entries) client.setQueryData(key, data);
     refreshQueries(client, unknownEventTargets(raw));

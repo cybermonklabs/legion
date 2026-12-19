@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
 import { ShellNavigationButton } from "../shell/shell-navigation";
+import { DONE_WORDS } from "./done-words";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
 import { useDrawnInboxCount } from "./useInboxCount";
@@ -19,8 +20,9 @@ import { useDrawnInboxCount } from "./useInboxCount";
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
- * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
- * View. Its badge counts the narrowings even when the panel is closed.
+ * panel over the list - Done, the Inbox section switch, Filter, Mark all read and View. Its badge
+ * counts the narrowings even when the panel is closed. In Done the bar is titled Done, with no
+ * count: the Done control that says where the reader is stands in the closed panel.
  *
  * The name's count is the shell's one Inbox number (`useDrawnInboxCount`), as the navigation's
  * badge draws it: no number at 0, and none while `inboxCountOf` (`useInboxCount.ts`) answers
@@ -28,6 +30,7 @@ import { useDrawnInboxCount } from "./useInboxCount";
  * page.
  */
 export function PhoneInboxBar({
+  done = false,
   main,
   narrowingCount,
   onCloseSearch,
@@ -36,6 +39,8 @@ export function PhoneInboxBar({
   searchBox,
   searching,
 }: {
+  /** Whether the Inbox shows Done. */
+  done?: boolean;
   /** The control row's main action, drawn last. */
   main: PhoneRowParts["main"];
   /** How many narrowings Filter lists, not counting the Inbox section switch. */
@@ -74,11 +79,11 @@ export function PhoneInboxBar({
         <>
           <h1
             className="min-w-0 flex-1 truncate text-base font-semibold"
-            data-inbox-count-pending={inbox.pending || undefined}
+            data-inbox-count-pending={(!done && inbox.pending) || undefined}
           >
-            Inbox
-            {count === 0 ? null : " "}
-            <InboxCountBadge count={count} />
+            {done ? DONE_WORDS.name : "Inbox"}
+            {done || count === 0 ? null : " "}
+            {done ? null : <InboxCountBadge count={count} />}
           </h1>
           <button
             aria-label="Inbox search"

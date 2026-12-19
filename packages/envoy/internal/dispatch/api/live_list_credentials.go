@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The credential_requests list view: the reader's own credential requests, as GET
@@ -480,7 +481,7 @@ func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
 	}
 	// The hold mark is the goroutine's own: the request's may still hold a connection of the pool
 	// while the notification runs (store.ErrNestedAcquire).
-	notifying := store.ForConcurrentWorker(detachedFrom(ctx))
+	notifying := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	b.server.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(notifying, credentialsDecidedNotifyBound)
 		defer cancel()

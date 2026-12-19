@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The list hub's side of GET /ws/live: the list views, each a list one reader holds (listKinds:
@@ -35,7 +35,7 @@ import (
 //
 // A view reads when something marks it (mark) and once as its first subscription comes, on a pool
 // of at most listViewReaders reads at once, apart from the delivery hub's one worker, each read on
-// a connection of its own (store.ForConcurrentRead): the reads of the views one event marks run
+// a connection of its own (poolguard.ForConcurrentRead): the reads of the views one event marks run
 // beside each other, and neither hub's reads wait on the other's. When a marked view reads is the
 // worker's rule (listView.dueAt, live_list_hub_worker.go).
 //
@@ -86,7 +86,7 @@ type listKind struct {
 	parse func(actor model.Actor, view LiveView) (scope string, refusal *LiveError)
 	// read reads the view's body for its reader (listView's reader, actor and viewer), outside the
 	// hub's lock, on ctx, a context of its own that ends with the view and is marked for the
-	// pool (store.ForConcurrentRead), so it takes one connection. Its answer's body is encoded by
+	// pool (poolguard.ForConcurrentRead), so it takes one connection. Its answer's body is encoded by
 	// classes.
 	read func(ctx context.Context, view *listView) (listViewAnswer, error)
 	// start, when set, starts the kind's source for a view the hub has just made, outside the
@@ -650,7 +650,7 @@ func listReader(actor model.Actor) string {
 // listViewer is what actor may see, as every list view of that caller binds it: the one place
 // the list views resolve a viewer (access.Resolve).
 func (s *server) listViewer(ctx context.Context, actor model.Actor) (model.Viewer, error) {
-	return access.Resolve(store.WithTransactionTracking(ctx), s.deps.Store.Pool, actor)
+	return access.Resolve(poolguard.WithTransactionTracking(ctx), s.deps.Store.Pool, actor)
 }
 
 // listViewerFingerprint is viewer as one string, which two viewers share exactly when every

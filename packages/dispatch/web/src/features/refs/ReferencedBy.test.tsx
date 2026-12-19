@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -7,11 +7,14 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -52,7 +55,7 @@ function blockEdge(
  *  status mark and its key. */
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
     key: "CORE-1",
@@ -759,4 +762,57 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   await waitFor(() =>
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );
+});
+
+// A graph excerpt is a cut of its text, and the server leaves the task form's comment out of the
+// excerpt's tree where it can tell the comment is the form's. So the page draws the tree it is
+// sent with the empty cut (`EMPTY_CUT`): a comment still in the tree draws as written, and
+// the page hides nothing the server kept, nor changes the tree.
+test("a graph excerpt whose tree holds a task-shaped comment draws it as the server sent it", async () => {
+  await warmMarkdownRenderer();
+  const tree = formTree("task-form-checked-heading");
+  const before = structuredClone(tree);
+  const { getReferences, view } = renderPanel({
+    edges: [
+      {
+        created_at: createdAt,
+        direction: "in",
+        excerpt: { block_id: "b1", text: "- [x] <!-- -->\n  # Heading CHARLIE", text_tree: tree },
+        kind: "mentions",
+        node: {
+          ...graphNodeFields(),
+          block_id: "b1",
+          document: "dispatch://CORE-2/artifact/plan-md",
+          id: "CORE-2/plan-md#b1",
+          issue_key: "CORE-2",
+          kind: "block",
+          parent: {
+            id: "plan-artifact",
+            kind: "artifact",
+            ref: "dispatch://CORE-2/artifact/plan-md",
+          },
+          project: "CORE",
+          ref: "dispatch://CORE-2/artifact/plan-md#b-b1",
+        },
+        source_seq: 13,
+      },
+    ],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  await waitFor(() => expect(panel.textContent).toContain("Heading CHARLIE"));
+  expect(panel.textContent).toContain(COMMENT);
+  expect(panel.querySelector('li[data-item-type="task"] input[type="checkbox"]')).not.toBeNull();
+  expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
 });

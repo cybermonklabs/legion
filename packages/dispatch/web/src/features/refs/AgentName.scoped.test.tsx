@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
 import { AgentName, useAgentText } from "./AgentName";

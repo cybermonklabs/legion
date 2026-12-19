@@ -8,8 +8,9 @@ import {
   type ServedListViews,
   serveListViews,
 } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   AgentStateRow,
@@ -18,6 +19,7 @@ import type {
   TmuxPlace,
 } from "../../api/types";
 import { applyRevs } from "../delivery/lib/applyDelta";
+import { useCachedAgentText } from "./AgentName";
 import {
   AgentRegistryViews,
   type AgentsRead,
@@ -92,7 +94,7 @@ function page(listed: readonly Agent[] = []) {
   views.agents.serve(listed);
   const fullRoute = spyOn(api, "listAgents").mockResolvedValue([...listed]);
   const statesRoute = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   let navigate: NavigateFunction;
   function Navigation(): ReactNode {
     navigate = useNavigate();
@@ -1096,5 +1098,95 @@ test("the socket reports each agents view under its scope", async () => {
   } finally {
     view.end();
     window.__dispatchLiveViews = undefined;
+  }
+});
+
+// A page draws an agent's name wherever the agent wrote - two hundred of them under one long
+// thread - and each name is a reader of its own session. A frame that moves one session's state
+// draws that session's names again and no other name, since drawing every name at each frame
+// holds the page at every change of any agent.
+test("a frame that changes one session's state draws that session's readers again and no other", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  const drawn: string[] = [];
+  function Name({ id }: { readonly id: string }): ReactNode {
+    const registry = useAgentRegistry({ sessions: [id] });
+    drawn.push(`${id}:${registry.state(id)}`);
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Name id="s-1" />
+        <Name id="s-2" />
+      </>
+    );
+    await waitFor(() => expect(drawn).toContain("s-2:running"));
+    expect(drawn).toContain("s-1:running");
+    drawn.length = 0;
+    await view.views.agents.send([session("s-1"), session("s-2", { state: "unresponsive" })]);
+    await waitFor(() => expect(drawn).toContain("s-2:unresponsive"));
+    expect([...new Set(drawn)]).toEqual(["s-2:unresponsive"]);
+  } finally {
+    view.end();
+  }
+});
+
+// Every body cites sessions by their titles (`useCachedAgentText`, `useAgentText`), and a page
+// draws hundreds of bodies: a frame that moves only a state leaves every title as it was and
+// draws none of them again, while one that renames a session draws them with its new title.
+test("a titles reader is drawn again when a title changes, never when only a state does", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  const drawn: string[] = [];
+  function Titles(): ReactNode {
+    drawn.push(useCachedAgentText().sessionText("s-1", undefined));
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="names" ids={["s-1", "s-2"]} />
+        <Titles />
+      </>
+    );
+    await waitFor(() => expect(drawn.at(-1)).toBe("Title of s-1"));
+    drawn.length = 0;
+    await view.views.agents.send([session("s-1"), session("s-2", { state: "unresponsive" })]);
+    await waitFor(() => expect(reading("names").states).toEqual(["running", "unresponsive"]));
+    expect(drawn).toEqual([]);
+    await view.views.agents.send([
+      session("s-1", { title: "Renamed" }),
+      session("s-2", { state: "unresponsive" }),
+    ]);
+    await waitFor(() => expect(drawn).toEqual(["Renamed"]));
+  } finally {
+    view.end();
+  }
+});
+
+// Every body on a page reads agent titles, each for the agents it cites. Renaming one agent, or
+// the first answer for an agent the page names now, draws again the bodies that cite that agent
+// and no other, since every body drawn at once holds a long page while it draws.
+test("a title change of one session draws again only the titles readers that look that session up", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  const drawn: string[] = [];
+  function Cites({ id }: { readonly id: string }): ReactNode {
+    drawn.push(useCachedAgentText().sessionText(id, undefined));
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="names" ids={["s-1", "s-2"]} />
+        <Cites id="s-1" />
+        <Cites id="s-2" />
+      </>
+    );
+    await waitFor(() => expect(drawn).toContain("Title of s-2"));
+    drawn.length = 0;
+    await view.views.agents.send([session("s-1"), session("s-2", { title: "Renamed" })]);
+    await waitFor(() => expect(drawn).toContain("Renamed"));
+    expect([...new Set(drawn)]).toEqual(["Renamed"]);
+  } finally {
+    view.end();
   }
 });

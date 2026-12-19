@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { QueryCache, QueryClient } from "@tanstack/react-query";
+import { QueryCache } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
+import { DispatchQueryClient } from "./query-client";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -38,7 +39,7 @@ function correction(type: string, id: string): DispatchEvent {
 
 /** Whether `event` refreshes the names read keyed by `addresses`, as the page's cache matches. */
 function refreshesNamesRead(event: DispatchEvent, addresses: string[]): boolean {
-  const client = new QueryClient({ queryCache: new QueryCache() });
+  const client = new DispatchQueryClient({ queryCache: new QueryCache() });
   const key = ["reference-targets", addresses];
   client.setQueryData(key, { targets: [] });
   const query = client.getQueryCache().find({ exact: true, queryKey: key });

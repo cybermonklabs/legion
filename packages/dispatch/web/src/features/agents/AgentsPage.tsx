@@ -17,11 +17,11 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { drawsFailure } from "../../api/read-failure";
 import type {
   Agent,
   MessageDeliveryMode,
@@ -90,6 +90,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -202,6 +203,7 @@ function AgentExchangeReply({
         >
           <div className={textPrimaryOnCanvas}>
             <PostBody
+              taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
@@ -282,6 +284,7 @@ function AgentTargetedMessage({
           >
             <div className={textPrimaryOnCanvas}>
               <PostBody
+                taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
                 source={textSourceOf("message", read.message.id, read.message.issue_key)}
@@ -417,10 +420,10 @@ function AgentMessageList({
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);
     },
   });
-  if (messages.isPending || agentState.isPending) return null;
-  if (messages.isError || agentState.isError) {
+  if ([messages, agentState].some(drawsFailure)) {
     return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
+  if (messages.isPending || agentState.isPending) return null;
   if (all.length === 0) return null;
   const row = (read: MessageRead) => (
     <AgentTargetedMessage
@@ -1855,6 +1858,7 @@ export function AgentsPage(): ReactNode {
               body={draft}
               chosenOpen={chosenOpen}
               delivery={delivery}
+              fieldRef={composition.field}
               mode={{
                 composed: composedBroadcast(
                   { ...composition, delivery },

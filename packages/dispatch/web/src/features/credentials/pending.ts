@@ -1,7 +1,8 @@
 import { hashKey, type QueryClient, type UseQueryResult, useQuery } from "@tanstack/react-query";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { type LiveList, projectedReadQuery, useListView } from "../../api/live-list-projection";
+import { standsFailed } from "../../api/read-failure";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
 /** The reader's own credential requests as a list view: the `credential_requests`
@@ -31,7 +32,7 @@ const credentialRequestsList: LiveList<"pending", CredentialPendingResponse | nu
     return body.pending === null ? null : { pending: rows };
   },
   rowsOf: (read) => read?.pending ?? [],
-  fallback: () => api.getCredentialPending(),
+  fallback: (reader) => reader.getCredentialPending(),
 };
 
 /** Every credential request waiting on the viewer, as the Inbox's credential-requests section
@@ -73,10 +74,11 @@ export function untilRequestLeaves(client: QueryClient, recordId: string): Promi
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has ever loaded: the first read failed with no row to hold - the broker's failure in
- *  the view's first answer, or the route read after a refusal failing. A frame that comes after a
- *  list loaded replaces that list, and a failure after it keeps the list's rows, so a list once
- *  `listed` stays `listed`. */
+ *  no list has ever loaded and a read of it has failed (`standsFailed`): the first read failed
+ *  with no row to hold - the broker's failure in the view's first answer, or the route read after
+ *  a refusal failing - and it keeps reporting that failure while it is read again. A frame that
+ *  comes after a list loaded replaces that list, and a failure after it keeps the list's rows, so
+ *  a list once `listed` stays `listed`. */
 export interface CredentialRequests {
   /** Whether the listed rows are current: false while the read is in error and holds rows of an
    *  earlier answer - after a refusal of the view the rows it held and then the route's, until the
@@ -105,10 +107,10 @@ export function useCredentialRequests(): CredentialRequests {
 export function credentialRequestsOf(
   pending: Pick<
     UseQueryResult<CredentialPendingResponse | null>,
-    "data" | "isError" | "isLoadingError" | "isPending"
+    "data" | "errorUpdateCount" | "isError" | "isPending"
   >
 ): CredentialRequests {
+  if (standsFailed(pending)) return { current: true, requests: [], status: "failed" };
   if (pending.isPending) return { current: true, requests: [], status: "loading" };
-  if (pending.isLoadingError) return { current: true, requests: [], status: "failed" };
   return { current: !pending.isError, requests: pending.data?.pending ?? [], status: "listed" };
 }

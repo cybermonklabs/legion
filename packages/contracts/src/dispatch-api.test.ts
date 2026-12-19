@@ -24,6 +24,7 @@ import {
   type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
+  CHECK_STATES_UNSETTLED,
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
@@ -72,6 +73,7 @@ import {
   ProjectAccessChangedEventPayloadSchema,
   parseAsOfAbsent,
   type ReferenceChangesPayload,
+  ReferenceChangesPayloadSchema,
   type ReplyBlock,
   ReplyBlockSchema,
   retriesUnderKey,
@@ -211,6 +213,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_COMMITTED)).toBe(false);
     expect(retriesUnderKey(409, undefined)).toBe(false);
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
+  });
+
+  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
+  // under that key it is replayed, so neither client asks again into a later settle.
+  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
+    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
+    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+      expect(retriesUnderKey(503, code)).toBe(true);
+    }
+    for (const status of [500, 502, 504]) {
+      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
+    }
   });
 });
 
@@ -534,6 +548,58 @@ test("an issue event parses with a write id and without the member", () => {
     WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
     "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
   ).toBe(false);
+});
+
+test("an issue event keeps a board move cause and rejects malformed causes", () => {
+  const issue = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Keep this card in place",
+    status: "todo",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-4",
+    last_seq: 10,
+    changed: ["rank"],
+  };
+  const cause = { kind: "rank", issue: "BETA-2" };
+  const payload = { ...issue, cause };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const read = {
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    rank: issue.rank,
+    changed: issue.changed,
+  };
+  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
+  for (const malformed of [
+    null,
+    { kind: "other", issue: "BETA-2" },
+    { kind: "rank" },
+    { kind: "rank", issue: 2 },
+    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
+  ]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
+      false
+    );
+  }
 });
 
 test("keeps the thread logins on comment, message and ask event payloads", () => {
@@ -1089,6 +1155,31 @@ test("a truncated write names the kinds it cut beside the targets of the others"
     references_changed_truncated_kinds: ["artifact"],
   } satisfies ReferenceChangesPayload;
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", ...changes })).toMatchObject(changes);
+});
+
+// An issue a write names only as the owner of content it changed carries its own key as
+// `issue_key` (the owner's mark, `changedReferenceFields`), a member every entry already allowed.
+// The exact reference-change fields every written payload embeds keep the mark beside the ask
+// entry's own issue, and the ask, comment and message readers a released agent plugin bundles take
+// the event and read every field they declare as before: the comment's reader keeps what it does
+// not declare, the mark among it, and the ask's and the message's drop reference changes whole.
+test("an ask, a comment and a message whose reference changes mark an issue as the owner of what changed parse as before", () => {
+  const references_changed = [
+    { kind: "ask", id: "ask-9", issue_key: "CORE-1" },
+    { kind: "issue", id: "CORE-1", issue_key: "CORE-1" },
+  ] satisfies ChangedReference[];
+  expect(ReferenceChangesPayloadSchema.parse({ references_changed })).toEqual({
+    references_changed,
+  });
+  expect(
+    AskEventPayloadSchema.parse({ opened_event_id: 12, question: "Ship it?", references_changed })
+  ).toEqual({ opened_event_id: 12, question: "Ship it?" });
+  expect(
+    CommentEventPayloadSchema.parse({ id: "comment-1", body: "Done.", references_changed })
+  ).toEqual({ id: "comment-1", body: "Done.", references_changed });
+  expect(
+    MessageEventPayloadSchema.parse({ id: "message-1", body: "Done.", references_changed })
+  ).toEqual({ id: "message-1", body: "Done." });
 });
 
 test("preserves block-pinned and legacy anchors in ask event payloads", () => {

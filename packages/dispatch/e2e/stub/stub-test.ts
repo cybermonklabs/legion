@@ -45,8 +45,21 @@ import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
-import { liveRecorder, liveRecordingOf, liveReplay } from "./live-frames";
-import { type Har, normalise, retargeted, written } from "./recording";
+import {
+  type LiveClientFrame,
+  answerTo,
+  liveRecorder,
+  liveRecordingOf,
+  liveReplay,
+} from "./live-frames";
+import {
+  type Har,
+  READS_ROUTE,
+  normalise,
+  readsBatchedAnotherWay,
+  retargeted,
+  written,
+} from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
@@ -176,6 +189,26 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         // HAR router with `notFound: "abort"` never falls through. Registered before it, this
         // handler would never run and the build poll would be aborted rather than answered.
         await answerTheBuildPoll(page);
+        // After the HAR router too, for the same reason: a read of several records the page
+        // batched another way than the recording did is answered from the recording's members
+        // (`readsBatchedAnotherWay`); every other request falls through to the HAR router.
+        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
+        await page.route(
+          (url) => url.pathname === READS_ROUTE,
+          (route) => {
+            const answer = readsBatchedAnotherWay(
+              replayed,
+              route.request().method(),
+              route.request().url()
+            );
+            if (answer === undefined) return route.fallback();
+            return route.fulfill({
+              body: answer.body,
+              headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
+              status: answer.status,
+            });
+          }
+        );
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         // The page's subscription of a view this recording holds no answer of was answered with
         // nothing, as a server that has not answered yet answers it. One the page let go during
@@ -187,9 +220,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       }
 
       // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
-      // has no server, no database and no fakes, and `e2e/seed.ts` would spawn `psql` against a
+      // has no server, no database and no fakes, and `e2e/reset.ts` would spawn `psql` against a
       // database that does not exist.
-      const { resetDatabase } = await import("../seed");
+      const { resetDatabase } = await import("../reset");
       const { signIn } = await import("../users");
       await resetDatabase();
       await signIn(context, "alice");

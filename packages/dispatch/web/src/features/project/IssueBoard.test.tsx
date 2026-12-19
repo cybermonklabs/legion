@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
@@ -16,17 +16,21 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { controlBar } from "../../__tests__/chips-line";
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   DispatchEvent,
@@ -118,7 +122,7 @@ function renderBoard(
       : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
   });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
@@ -285,7 +289,7 @@ test("board shows a shared empty state when the project has no issues", async ()
   const view = render(
     <MemoryRouter>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <IssueBoard project="CORE" />
       </QueryClientProvider>
@@ -352,7 +356,7 @@ function renderMoves(
 }
 
 test("a failed move rolls the board back, refetches it and tells the truth about a stale rank", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, issues);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -379,7 +383,7 @@ test("a failed move rolls the board back, refetches it and tells the truth about
 });
 
 test("any other failure shows the server's message and still refetches", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, issues);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -397,7 +401,7 @@ test("any other failure shows the server's message and still refetches", async (
 });
 
 test("two rapid moves on one board run one after the other, the second from the optimistic state", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, issues);
   const settle: Array<(issue: Issue) => void> = [];
@@ -988,7 +992,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
 test("a card a refetch takes away from under the focus hands it to no other card", async () => {
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(keyboardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/projects/CORE"]}>
       <QueryClientProvider client={queryClient}>
@@ -1386,7 +1390,7 @@ test("Needs you and Unread from the URL keep only matching cards on the board", 
 });
 
 test("a labelled move writes the rendered list, names its neighbours, and refetches both lists", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const labels = ["keep"] as const;
   const labelledKey = ["issues", "project", "CORE", "labels", labels] as const;
   const baseKey = ["issues", "project", "CORE"] as const;
@@ -1466,7 +1470,7 @@ function renderControlRow(
       : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
   });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login });
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
@@ -1739,7 +1743,7 @@ test("a pending viewer keeps a URL-only filter disclosure collapsed without pers
     issue({ key: "CORE-1", title: "Guidance" }),
   ]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/projects/CORE?q=guid"]}>
       <QueryClientProvider client={queryClient}>
@@ -1907,7 +1911,7 @@ test("nothing but the reader's open and close writes the stored choice: not a pr
 // reads itself again, and says so, rather than a failure it cannot know of.
 test("a move the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, issues);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -1977,7 +1981,7 @@ function answerTheQuestion(write: () => Promise<StatusChangeAnswer>, held?: Prom
 }
 
 test("board: checking - a second drop while the first is checking waits behind it in the board's one move scope", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const dryRun = Promise.withResolvers<StatusChangeAnswer>();
@@ -2278,6 +2282,56 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
     });
   }
 
+  // The focus that follows the card takes back no scroll the reader made while the dry run was
+  // out: where their wheel moved the window, or the card's own sideways box, by more than 1 px
+  // between the press and the placing of the card, the focus asks for none (`preventScroll`), so
+  // they stay where they scrolled. Where it scrolled nothing, the focus scrolls as the browser's
+  // own does, which brings the card into the box's view in its new column. happy-dom scrolls
+  // nothing, so each case sets where the wheel took the page as it sends the wheel.
+  const scrolls: readonly (readonly [string, (pressed: HTMLElement) => void, FocusOptions?])[] = [
+    [
+      "a wheel over the card that scrolls the window down",
+      () => window.scrollTo(0, 240),
+      { preventScroll: true },
+    ],
+    [
+      "a sideways wheel over the card that scrolls the board's box",
+      (pressed) => {
+        const box = pressed.closest<HTMLElement>('[data-layout-scroll="board"]');
+        if (box === null) throw new Error("the card stands in no sideways box of the board");
+        box.scrollLeft = 240;
+      },
+      { preventScroll: true },
+    ],
+    ["a wheel over the card that scrolls nothing", () => undefined],
+  ];
+  for (const [what, scroll, asked] of scrolls) {
+    test(`the focus that follows the card asks for no scroll where the reader scrolled while the dry run was out, and for the browser's own where they did not (the reader: ${what})`, async () => {
+      const moves = watchMoves();
+      let pressedCard: HTMLElement | undefined;
+      try {
+        const landed = await afterCheckedMove(async ({ pressed }) => {
+          pressedCard = pressed;
+          act(() => {
+            pressed.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+            scroll(pressed);
+          });
+        });
+        expect(landed).toBe("CORE-1 Parent in in_progress");
+        const followed = moves.focused.filter(
+          ({ target }) => target !== pressedCard && target.dataset.boardCard === "CORE-1"
+        );
+        expect(
+          followed.map(({ options }) => options),
+          "the focus that followed the card asked for another scroll"
+        ).toEqual([asked]);
+      } finally {
+        moves.restore();
+        window.scrollTo(0, 0);
+      }
+    });
+  }
+
   // A press of the reader's on a blank spot moves the focus off the card onto the body while the
   // card is still drawn: that body is theirs, not the place the press left, so the focus stays
   // there once the card is placed, whether the press ends in its click or the engine cancels it.
@@ -2403,7 +2457,7 @@ for (const opener of ["the pressed card", "the pressed card's own link", "the bo
 }
 
 test("board: checking - the dry run answers 200, and the move goes as today", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerStatusChanges().mockResolvedValue(fixtureAnswer("dry-run"));
@@ -2433,7 +2487,7 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
 });
 
 test("board: writing - a choice that lands sends the status change, then the card's rank PATCH, and the card moves", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
@@ -2480,7 +2534,7 @@ test("board: writing - a choice that lands sends the status change, then the car
 });
 
 test("board: writing - the rank PATCH answered RANK_INPUT leaves the status standing, says the board changed and refetches", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
@@ -2513,7 +2567,7 @@ test("board: writing - the rank PATCH answered RANK_INPUT leaves the status stan
 });
 
 test("board: a PATCH of a card with no parent and no open child, refused by the rule, asks", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
@@ -2552,7 +2606,7 @@ const boardMovesPending = (queryClient: QueryClient) =>
 // Keep as it is would end it, so its turn of the board's scope ends: the project's lists are read
 // again rather than wait on a question nobody can see, and nothing is written.
 test("board: asking - the board going away ends the move, leaves no board move pending and writes nothing", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
@@ -2628,7 +2682,7 @@ test("board: asking - a list read that fails while the question is open leaves t
 // answer of the person's, so its PATCH still goes, as a card with no parent is saved at once, and
 // the board's move settles once it lands.
 test("board: checking - a dry run answered 200 once the board has gone still sends the PATCH, once, and the board's move settles", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const dryRun = Promise.withResolvers<StatusChangeAnswer>();
@@ -2664,7 +2718,7 @@ test("board: checking - a dry run answered 200 once the board has gone still sen
 // Where the rule would refuse the drop, only the person could say what to do, and they have gone
 // with the board: the question never opens, nothing is written, and the board's turn ends.
 test("board: checking - a dry run answered 409 once the board has gone ends the move, leaves no board move pending and writes nothing", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, parentIssues);
   const dryRun = Promise.withResolvers<StatusChangeAnswer>();
@@ -2817,6 +2871,31 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
     cleanup();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
+  }
+});
+
+// When neither the clipboard nor the legacy fallback can copy a focused card's reference or key,
+// the board announces that the copy failed rather than saying it copied.
+test("y and Shift+Y announce copy failure rather than Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const status = within(board).getByRole("status", { name: "Board announcements" });
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    act(() => alpha.focus());
+
+    await user.keyboard("y");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - dispatch://CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+
+    await user.keyboard("{Shift>}Y{/Shift}");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+  } finally {
+    cleanup();
+    restoreCopy();
   }
 });
 

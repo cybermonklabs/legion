@@ -1,13 +1,14 @@
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
-import type { CredentialPendingRow } from "../../api/types";
+import { DispatchQueryClient } from "../../api/query-client";
+import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { credentialPendingQuery } from "../credentials/pending";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
@@ -42,7 +43,7 @@ function serveCredentials(pending: readonly CredentialPendingRow[] | null): Serv
 }
 
 function newClient(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   return client;
 }

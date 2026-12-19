@@ -1,5 +1,5 @@
-import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -7,8 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 import type { ServedListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { test } from "../../__tests__/unmounting-test";
+import { ApiError } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   Comment,
@@ -49,24 +52,6 @@ afterEach(() => {
   }
   window.localStorage.clear();
 });
-
-/**
- * A row of this file: `bun:test`'s own, but its body ends by unmounting the card inside act
- * (`cleanup`), not in `afterEach`. A card's composer reads its draft's pills once the typing rests
- * (`useDraftPills`' `useSettled`), a real timer of 150 ms from the last key, and Bun gives the event
- * loop a turn between a row's body and its `afterEach`: a timer due then fires with the act
- * environment on and no act scope open, and React reports its setState as an update outside act in
- * `MentionComposer` (run 45797205847, job 139830890038, where a loaded runner ended the body
- * before the timer). The unmount clears the timer before that turn.
- */
-const test = (name: string, body: () => Promise<void>): void =>
-  bunTest(name, async () => {
-    try {
-      await body();
-    } finally {
-      cleanup();
-    }
-  });
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
@@ -163,7 +148,7 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
 }
 
 function renderCard(thread: MyReplyRow): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const tree: ReactNode = (
     <MemoryRouter>
@@ -229,7 +214,7 @@ test("a thread opened at its first unread message is the page's own move", async
     return { bottom: top + 100, height: 100, top } as DOMRect;
   });
   restores.push(rect);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   // The reads the Inbox already holds when it opens a thread in the reading pane: the body
   // draws its messages in the commit it mounts in, which is the commit whose effect places the
@@ -398,7 +383,7 @@ test("a session a live list withholding sessions does not hold is not said to ha
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <MemoryRouter>
@@ -429,7 +414,7 @@ test("a session a refused roster read's route does not list is not said to have 
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <MemoryRouter>
@@ -679,7 +664,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
   spy("getIssueSubscribers", []);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter>
@@ -805,7 +790,7 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
 /** A card for each of `threads`, as the Inbox lists them below 1280 px; the setter draws the list
  *  again with the threads it is handed, over the same client. */
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const tree = (rows: readonly MyReplyRow[]): ReactNode => (
     <MemoryRouter>
@@ -1042,7 +1027,7 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
     } satisfies MessageRead,
   ]);
   const user = userEvent.setup();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   function InboxHost(): ReactNode {
@@ -1129,7 +1114,7 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
       return { bottom: top + 100, height: 100, top } as DOMRect;
     })
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   try {
     render(

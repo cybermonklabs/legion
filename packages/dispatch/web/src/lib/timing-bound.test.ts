@@ -12,7 +12,9 @@ import { createElement, type ReactNode, use } from "react";
 import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
-import { api, createApiClient } from "../api/client";
+import { api } from "../__tests__/shared-api";
+import { createApiClient } from "../api/client";
+import { readerOf } from "../api/read-purpose";
 import {
   InboxOpenContext,
   type InboxOpenTiming,
@@ -402,7 +404,8 @@ function MessageThread(): ReactNode {
   const timing = useInboxOpenRead(MESSAGES_KEY, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
     queryKey: MESSAGES_KEY,
-    queryFn: () => timing.read((press) => api.listIssueMessages("EXAMPLE-1", press)),
+    queryFn: (context) =>
+      timing.read((press) => readerOf(context).listIssueMessages("EXAMPLE-1", press)),
   });
   const root = messages.data?.find((read) => read.message.id === "row-1");
   useInboxOpenResult(

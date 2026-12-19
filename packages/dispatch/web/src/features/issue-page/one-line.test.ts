@@ -1,11 +1,6 @@
 import { expect, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import {
-  environmentManager,
-  QueryClient,
-  QueryClientProvider,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { environmentManager, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import {
   createElement,
@@ -30,7 +25,9 @@ import {
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import {
@@ -424,7 +421,7 @@ test("a plain line's names are kept while the registry's live view names the del
   // does.
   const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // Each answer is the page's states read of both sessions, as the registry's live view lands it.
   const land = (agents: readonly Agent[]) =>
     seedChunk(client, namesValues({ sessions: [writer, helper] }), agents);
@@ -987,7 +984,7 @@ async function onMovedPage<Answer>(
       reads.push(new URLSearchParams(frame.view.query).getAll("id"));
     }
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const control: MoveControl = {};
   try {
     render(

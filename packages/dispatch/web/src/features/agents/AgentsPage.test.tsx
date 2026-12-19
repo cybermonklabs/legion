@@ -1,4 +1,14 @@
-import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -8,16 +18,17 @@ import {
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
+// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, the presses a held clock delivers inside one `act`, and a key pressed during an IME composition or, as Safari sends it, just after one
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { type Commits, recordCommits } from "../../__tests__/commits";
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -34,12 +45,12 @@ import {
 } from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   AGENT_LIST_REFILLING,
   ApiError,
-  api,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
@@ -146,6 +157,19 @@ function ago(ms: number): number {
   return Date.now() - ms;
 }
 
+// The groups read a session's age against the clock: Active within two minutes, Quiet past ten
+// (`agent-groups.ts`). The hook above dates `now` as each row begins, and this one holds the
+// clock there for the row, so a row that runs long, as one can in a loaded parallel run, reads
+// every age as it was written - the Reviewer, seen five minutes before `now`, does not go Quiet
+// while the row draws - a row's own `jest.useFakeTimers()` starts from it, and a time `ago` dates
+// is that far before `now` too.
+beforeEach(() => {
+  setSystemTime(new Date(now));
+});
+afterEach(() => {
+  setSystemTime();
+});
+
 function datedAgents() {
   return [
     {
@@ -233,7 +257,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
   /** Records every commit of the app (`recordCommits`), for a row that counts them. */
@@ -1443,6 +1467,45 @@ test("Agents sends without an issue through the agent message route", async () =
     page.restore();
   }
 });
+
+// One Escape in an agent's composer does one thing. Two rules read Escape there: the composer's
+// own on its form (`MentionComposer`), and the `agents` scope's `back` (`keyboard.ts`), which the
+// composer keeps the key from. The Escape that cancels an IME composition is the input method's,
+// and neither rule acts on it: the draft and the focus stay. The keymap passes over both marks
+// itself (`inputMethodKey`, `features/shell/keymap.ts`), Safari's unmarked keyCode 229 among them,
+// and so does the composer's own rule. A plain Escape after it is the composer's alone: over a
+// draft it asks first, and the focus does not go back to the row as well.
+test.each(COMPOSITION_MARKS)(
+  "an Escape that ends an IME composition in an agent's composer, marked by %s, leaves the draft and the focus there",
+  async (_mark, composing) => {
+    const user = userEvent.setup();
+    const page = renderAgents();
+
+    try {
+      const region = await screen.findByRole("region", { name: "Agents" });
+      const planner = card(region, "Planner");
+      await expand(user, planner, "Planner");
+      const comment = within(planner).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await type(user, comment, "Still composing");
+      // fireEvent: user-event types no key an input method marks (`isComposing`, or Safari's keyCode
+      // 229), so the composition's Escape is sent as the event itself.
+      fireEvent.keyDown(comment, { ...composing, key: "Escape" });
+      expect(comment).toHaveFocus();
+      expect(comment.value).toBe("Still composing");
+      expect(within(planner).queryByText("Discard draft?")).not.toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+      expect(within(planner).getByText("Discard draft?")).toBeInTheDocument();
+      expect(comment).toHaveFocus();
+      expect(comment.value).toBe("Still composing");
+    } finally {
+      page.view.unmount();
+      page.restore();
+    }
+  }
+);
 
 const coreIssue: IssueSummary = {
   advances: [],
@@ -4797,6 +4860,48 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
   }
 });
 
+// Enter on a row opens it and puts the focus in its composer a frame on, once the row's details
+// are drawn. A reader who acts before that frame - a press in the search box, and words typed
+// there - has put the focus where they want it, and a late frame that took it into the row's
+// composer would leave the rest of their words there. Here that frame is held until the reader
+// has typed, as a loaded machine holds it.
+test("a reader who moves to the search box before Enter's frame keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const held: FrameRequestCallback[] = [];
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    const search = within(region).getByRole<HTMLInputElement>("searchbox", {
+      name: "Search agents",
+    });
+    act(() => {
+      planner.focus();
+    });
+    const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      held.push(callback);
+      return held.length;
+    });
+    try {
+      await user.keyboard("{Enter}");
+      expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
+      await user.click(search);
+      await user.keyboard("pl");
+    } finally {
+      frames.mockRestore();
+    }
+    act(() => {
+      for (const callback of held.splice(0)) callback(performance.now());
+    });
+    expect(document.activeElement, "Enter's frame took the focus from the search box").toBe(search);
+    expect(search.value).toBe("pl");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // The Issue list takes the focus as its issues land only while the reader has not moved it since
 // the open. A focus on the page's body then says only that a control went, not who took it: here
 // the reader moved to another agent's mark while the list was loading, and the registry took that
@@ -6956,7 +7061,7 @@ test("an agent that arrives after an empty answer while the grouping count read 
 test("a session count read asked again on mount over a stale kept answer holds the list until it answers", async () => {
   // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The counts stay fresh as long as the app keeps them (`APP_QUERY_DEFAULTS`), so what makes the
   // kept answer stale is the event alone.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
@@ -6998,7 +7103,7 @@ test("a session count read asked again on mount over a stale kept answer holds t
 test("a session count read whose kept answer is fresh is not asked on mount, and the rows draw with the roster's first frame", async () => {
   // On the held clock, so a hold for the counts would still be on when the row reads the list.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
     staleTime: APP_QUERY_DEFAULTS.staleTime,
   });
@@ -7033,7 +7138,7 @@ test("a session count read whose kept answer is fresh is not asked on mount, and
 test("a count read an event asks for before the roster's first frame holds the rows until it answers", async () => {
   // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const { queryKey } of [sessionAskCountsQuery(), userAgentStateQuery()]) {
     queryClient.setQueryDefaults(queryKey, { staleTime: APP_QUERY_DEFAULTS.staleTime });
   }
@@ -7188,7 +7293,7 @@ test("a session count read that fails draws the rows, with no heading's count an
 // retry that answers within the hold has each row first drawn in the group its answer gives.
 test("a session count read tried again after a failure holds the list until the retry answers", async () => {
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The count read is tried once more after a failure, with no wait.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
   const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
@@ -7336,7 +7441,7 @@ test("a first count read the network paused keeps every row and its draft when i
   const online = onlineManager.isOnline();
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The count read is tried once more after a failure, with no wait, once the network is there.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
   const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();

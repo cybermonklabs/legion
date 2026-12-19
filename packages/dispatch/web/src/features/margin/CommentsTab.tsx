@@ -14,6 +14,7 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
+import { MarginReadTogether } from "../refs/reference-reads-together";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -44,6 +45,8 @@ export interface MarginComposer {
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
+  /** Whether a read of the answered asks the reader waits on is out: their Retry's busy. */
+  answeredAsksRetrying: boolean;
   /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
    *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
   arriving: boolean;
@@ -228,14 +231,16 @@ export function MarginAskCard({
       data-margin-item={ask.id}
       data-margin-section={section}
     >
-      <AskCard
-        ask={ask}
-        artifactSlug={artifactSlug}
-        documentLink={false}
-        markRead
-        owner={owner.kind === "document" ? owner : undefined}
-        variant="compact"
-      />
+      <MarginReadTogether gathered={section === "needs-you"}>
+        <AskCard
+          ask={ask}
+          artifactSlug={artifactSlug}
+          documentLink={false}
+          markRead
+          owner={owner.kind === "document" ? owner : undefined}
+          variant="compact"
+        />
+      </MarginReadTogether>
     </div>
   );
 }
@@ -243,6 +248,7 @@ export function MarginAskCard({
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
+  answeredAsksRetrying,
   arriving,
   artifactSlug,
   commentsError,
@@ -323,7 +329,7 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
-            retrying={answeredAsksPending}
+            retrying={answeredAsksRetrying}
           />
         )}
         {commentsError ? (

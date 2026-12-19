@@ -1,13 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -20,6 +21,7 @@ import { credentialPendingQuery, useCredentialRequestsView } from "../features/c
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { errorFrame, serveListViews } from "./live-socket-harness";
+import { api } from "./shared-api";
 
 /** The rail as the shell draws it: under the agents' workspace, and beside the credential
  *  requests' view, which the shell holds on every signed-in page. */
@@ -155,7 +157,7 @@ function renderSidebar(
     project(),
     project({ key: "OPS", name: "Operations", open_asks: 0 }),
   ]);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   railSpies.push({
@@ -477,7 +479,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     () => new Promise<never>(() => {})
   );
   let hideCount = 0;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     createElement(
       MemoryRouter,

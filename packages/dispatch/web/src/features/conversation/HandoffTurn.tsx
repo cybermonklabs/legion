@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-
-import { api } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -16,6 +16,7 @@ import {
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { DwellRef } from "../shell/useDwell";
 import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
@@ -35,24 +36,24 @@ const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespac
 function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
   const handoff = useQuery({
     queryKey: ["handoff", handoffId],
-    queryFn: () => api.getHandoff(handoffId),
+    queryFn: (context) => readerOf(context).getHandoff(handoffId),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const fields = useMemo(
     () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
   );
+  if (handoff.isError || standsFailed(handoff)) {
+    return (
+      <p className={`mt-2 text-sm ${dangerText}`} id={id}>
+        Could not load the handoff.
+      </p>
+    );
+  }
   if (handoff.isPending) {
     return (
       <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
         Loading handoff…
-      </p>
-    );
-  }
-  if (handoff.isError) {
-    return (
-      <p className={`mt-2 text-sm ${dangerText}`} id={id}>
-        Could not load the handoff.
       </p>
     );
   }
@@ -61,6 +62,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     return (
       <div className="mt-2 text-sm" data-handoff-raw id={id}>
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
@@ -77,6 +79,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           <dd className="min-w-0">
             {shape === "prose" ? (
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={text}
                 surface="conversation-handoff-body"
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}

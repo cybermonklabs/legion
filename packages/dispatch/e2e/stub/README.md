@@ -30,8 +30,8 @@ own write's event runs on the real stack.
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
 `e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the
-tool. CI generates the map in each run of `dispatch-ui-harness`, the job of
-`.github/workflows/ci-job-dispatch-ui.yaml` that runs that test.
+tool. CI generates the map in each run of //packages/dispatch:bun_test_harness_cached, the target
+that runs that test in ci.yaml's test-arm64 legs.
 
 Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
 JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.

@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
@@ -41,7 +44,7 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: false, staleTime: 30_000 } },
   });
   try {
@@ -105,7 +108,7 @@ function drawWriter(
 } {
   const { openAsks = [] } = reads;
   const asks = "asks" in reads ? reads.asks : [];
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);
@@ -132,6 +135,60 @@ function drawWriter(
     writer: () => held.writer,
   };
 }
+
+/** A control that sets the line to write on the issue, as the issue's own Reply does
+ *  (`NodeRow.tsx`), which puts the focus in the line a frame on. */
+function WriteOnIssue(): ReactNode {
+  const writer = useOutlineWriter();
+  return (
+    <button onClick={() => writer?.writeOnIssue()} type="button">
+      Write on the issue
+    </button>
+  );
+}
+
+// A Reply, an Answer or an option's press puts the focus in the line a frame on, once the line is
+// drawn. A reader who acts before that frame - a press in another field, and words typed there -
+// has put the focus where they want it, and a late frame that took it into the line would leave
+// the rest of their words there. Here that frame is held until the reader has typed, as a loaded
+// machine holds it.
+test("a reader who moves to another field before the line's frame keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const reads = [
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+  ];
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+        <WriteOnIssue />
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }} data-testid={FOOT_BOX_TEST_ID}>
+          <textarea aria-label="Comment" />
+        </section>
+        <input aria-label="Elsewhere" />
+      </OutlineWriterProvider>
+    </QueryClientProvider>
+  );
+  const frames = framesByHand();
+  try {
+    await user.click(screen.getByRole("button", { name: "Write on the issue" }));
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await frames.run();
+    expect(document.activeElement, "the line's frame took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+    client.clear();
+  }
+});
 
 // When the writer unmounts while its `focus()` is waiting on an animation frame for a field to
 // draw, that frame is cancelled: a box mounted afterwards does not lose the reader's focus to

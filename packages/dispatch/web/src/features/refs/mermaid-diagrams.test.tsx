@@ -3,16 +3,16 @@ import type { MermaidDrawing } from "@legion/proof-editor/mermaid";
 import * as mermaidRenderer from "@legion/proof-editor/mermaid-render";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -25,6 +25,7 @@ import {
   type MermaidReply,
   type MermaidRequest,
 } from "./mermaid-render.worker";
+import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -33,7 +34,7 @@ beforeAll(async () => {
 });
 
 function withQueries(children: ReactNode): ReactNode {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
@@ -128,7 +129,10 @@ describe("Mermaid diagrams", () => {
 
   test("a mermaid block draws its diagram in the preview's shadow root, its source closed behind Mermaid source", async () => {
     const view = render(
-      <MarkdownBody markdown={`Flow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Hi")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Flow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Hi")}`}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -148,7 +152,12 @@ describe("Mermaid diagrams", () => {
   });
 
   test("a source the renderer refuses shows the reason and its source open, and no diagram", async () => {
-    const view = render(<MarkdownBody markdown={`Broken:\n\n${fence("graph TD\n  A -->")}`} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Broken:\n\n${fence("graph TD\n  A -->")}`}
+      />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const [figure] = figuresIn(view.container);
@@ -167,7 +176,10 @@ describe("Mermaid diagrams", () => {
   test("a dispatch reference in a diagram's label is neither linked nor resolved", async () => {
     const view = render(
       withQueries(
-        <MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: see dispatch://CORE-1")} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: see dispatch://CORE-1")}
+        />
       )
     );
     try {
@@ -187,7 +199,9 @@ describe("Mermaid diagrams", () => {
   test("a body ending in an unclosed mermaid fence keeps it as code until the fence closes", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     const streaming = "```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo";
-    const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Alice");
@@ -196,7 +210,9 @@ describe("Mermaid diagrams", () => {
       const code = open[1];
       expect(code).toHaveTextContent("Carol->>Dave: Yo");
       expect(code.closest("figure")).toBeNull();
-      view.rerender(<MarkdownBody markdown={`${done}\n${streaming}\n\`\`\`\n`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}\n\`\`\`\n`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(diagramIn(figuresIn(view.container)[1])?.textContent).toContain("Carol");
     } finally {
@@ -210,6 +226,7 @@ describe("Mermaid diagrams", () => {
   test("a closed mermaid fence followed by a link reference definition draws its diagram", async () => {
     const view = render(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`${fence("sequenceDiagram\n  Alice->>Bob: Hi")}\n[spec]: https://example.com/spec\n`}
       />
     );
@@ -231,7 +248,9 @@ describe("Mermaid diagrams", () => {
       "```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo\n~~~",
     ]) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
@@ -254,14 +273,18 @@ describe("Mermaid diagrams", () => {
       ["- ```mermaid\n  sequenceDiagram\n    Carol->>Dave: Yo", "\n  ```\n"],
     ] as const) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
         const code = view.container.querySelectorAll("pre")[1];
         expect(code?.textContent).toContain("Carol->>Dave: Yo");
         expect(code?.closest("figure")).toBeNull();
-        view.rerender(<MarkdownBody markdown={`${done}\n${streaming}${closing}`} />);
+        view.rerender(
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}${closing}`} />
+        );
         await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       } finally {
         view.unmount();
@@ -278,14 +301,21 @@ describe("Mermaid diagrams", () => {
       ["- ```mermaid\r  sequenceDiagram\r    Carol->>Dave: Yo", "\r  ```\r"],
     ] as const) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`Lead\r${done}\r${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead\r${done}\r${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
         const code = view.container.querySelectorAll("pre")[1];
         expect(code?.textContent).toContain("Carol->>Dave: Yo");
         expect(code?.closest("figure")).toBeNull();
-        view.rerender(<MarkdownBody markdown={`Lead\r${done}\r${streaming}${closing}`} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`Lead\r${done}\r${streaming}${closing}`}
+          />
+        );
         await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       } finally {
         view.unmount();
@@ -297,7 +327,10 @@ describe("Mermaid diagrams", () => {
   // source reaches the worker with its line ends read as LF, and the diagram draws, not refused.
   test("a mermaid block of a body with lone-CR line ends draws its diagram", async () => {
     const view = render(
-      <MarkdownBody markdown={"Lead\r```mermaid\rsequenceDiagram\r  Alice->>Bob: Hi\r```\r"} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={"Lead\r```mermaid\rsequenceDiagram\r  Alice->>Bob: Hi\r```\r"}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -315,7 +348,9 @@ describe("Mermaid diagrams", () => {
   test("a mermaid fence still open inside a typed callout keeps it as code while open and draws once closed", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     const streaming = ':::callout{kind="warning"}\n```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo';
-    const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
       expect(figuresIn(view.container)).toHaveLength(1);
@@ -324,7 +359,9 @@ describe("Mermaid diagrams", () => {
       expect(code?.closest('section[data-proof-block-type="callout"]')).not.toBeNull();
       expect(code?.closest("figure")).toBeNull();
       expect(FakeWorker.sent).toEqual(["sequenceDiagram\n  Alice->>Bob: Hi"]);
-      view.rerender(<MarkdownBody markdown={`${done}\n${streaming}\n\`\`\`\n:::\n`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}\n\`\`\`\n:::\n`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(diagramIn(figuresIn(view.container)[1])?.textContent).toContain("Carol");
     } finally {
@@ -335,8 +372,18 @@ describe("Mermaid diagrams", () => {
   test("a body whose source changes or that unmounts before the worker answers draws only the newest source", async () => {
     // With the engine loaded the body paints in its layout effect, so only the worker is late.
     await warmMarkdownRenderer();
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: First")} />);
-    const gone = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: First")}
+      />
+    );
+    const gone = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")}
+      />
+    );
     // Each superseded code block stays in an element of its own, the one the re-paint replaced
     // and the one the unmount removed; only the cancel keeps a late draw from wrapping it.
     const first = view.container.querySelector("pre");
@@ -346,7 +393,12 @@ describe("Mermaid diagrams", () => {
       expect(gonePre?.textContent).toContain("Gone");
       expect(figuresIn(view.container)).toHaveLength(0);
       gone.unmount();
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")}
+        />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Second");
       // The unmount and the re-paint cancelled both earlier draws in one task, and the cancel's
@@ -364,13 +416,15 @@ describe("Mermaid diagrams", () => {
   test("a source drawn before draws in the layout effect that paints its body", async () => {
     await warmMarkdownRenderer();
     const source = fence("sequenceDiagram\n  Alice->>Bob: Again");
-    const first = render(<MarkdownBody markdown={source} />);
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={source} />);
     try {
       await waitFor(() => expect(figuresIn(first.container)).toHaveLength(1));
     } finally {
       first.unmount();
     }
-    const again = render(<MarkdownBody markdown={`Again:\n\n${source}`} />);
+    const again = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Again:\n\n${source}`} />
+    );
     try {
       expect(figuresIn(again.container)).toHaveLength(1);
       expect(diagramIn(figuresIn(again.container)[0])?.textContent).toContain("Again");
@@ -402,7 +456,9 @@ describe("Mermaid diagrams", () => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Kept");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
@@ -413,7 +469,9 @@ describe("Mermaid diagrams", () => {
       // queues it has run by the repaint below; the ordering has a case of its own below.
       await tick(10);
 
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${diagram}`} />
+      );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
@@ -428,7 +486,13 @@ describe("Mermaid diagrams", () => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Retained");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} preservePaintedNodes />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Lead:\n\n${diagram}`}
+        preservePaintedNodes
+      />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
@@ -437,7 +501,11 @@ describe("Mermaid diagrams", () => {
       expect(first?.open).toBe(true);
 
       view.rerender(
-        <MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} preservePaintedNodes />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Lead, and more of it:\n\n${diagram}`}
+          preservePaintedNodes
+        />
       );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).toBe(first);
@@ -455,7 +523,7 @@ describe("Mermaid diagrams", () => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Remounted");
-    const view = render(<MarkdownBody markdown={diagram} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       await clickTheSummary(user, figuresIn(view.container)[0]);
@@ -465,7 +533,7 @@ describe("Mermaid diagrams", () => {
       realClock();
       view.unmount();
     }
-    const again = render(<MarkdownBody markdown={diagram} />);
+    const again = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
       // Checked before any await: the reader is shown the body already drawn, and already open.
       expect(openIn(again.container)).toEqual([true]);
@@ -481,13 +549,13 @@ describe("Mermaid diagrams", () => {
     const user = userEvent.setup();
     const first = fence("sequenceDiagram\n  Alice->>Bob: First");
     const edited = fence("sequenceDiagram\n  Alice->>Bob: Edited");
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       await clickTheSummary(user, figuresIn(view.container)[0]);
       expect(openIn(view.container)).toEqual([true]);
 
-      view.rerender(<MarkdownBody markdown={edited} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await waitFor(() =>
         expect(diagramIn(figuresIn(view.container)[0] ?? view.container)?.textContent).toContain(
           "Edited"
@@ -495,7 +563,7 @@ describe("Mermaid diagrams", () => {
       );
       expect(openIn(view.container)).toEqual([false]);
 
-      view.rerender(<MarkdownBody markdown={first} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("First");
       expect(openIn(view.container)).toEqual([true]);
     } finally {
@@ -517,7 +585,9 @@ describe("Mermaid diagrams", () => {
       { length: 32 },
       (_, index) => `sequenceDiagram\n  A${index}->>Bob: Hi`
     );
-    const filling = render(<MarkdownBody markdown={sources.map(fence).join("\n")} />);
+    const filling = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={sources.map(fence).join("\n")} />
+    );
     try {
       await waitFor(() => expect(figuresIn(filling.container)).toHaveLength(32));
       for (const figure of figuresIn(filling.container)) await clickTheSummary(user, figure);
@@ -529,7 +599,7 @@ describe("Mermaid diagrams", () => {
     }
     // The oldest of those 32 openings, drawn beside a source the renderer refuses.
     const beside = `${fence(sources[0])}\n${fence("graph TD\n  A -->")}`;
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${beside}`} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${beside}`} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(figuresIn(view.container)[1].querySelector('[role="status"]')?.textContent).toMatch(
@@ -540,7 +610,9 @@ describe("Mermaid diagrams", () => {
       await clickTheSummary(user, figuresIn(view.container)[1]);
       expect(openIn(view.container)).toEqual([true, false]);
       await tick(10);
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${beside}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${beside}`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(openIn(view.container)).toEqual([true, true]);
     } finally {
@@ -561,7 +633,7 @@ describe("Mermaid diagrams", () => {
       (_, index) => `sequenceDiagram\n  A${index}->>Bob: Hi`
     );
     const body = sources.map(fence).join("\n");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${body}`} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${body}`} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(33));
       for (const figure of figuresIn(view.container)) await clickTheSummary(user, figure);
@@ -569,7 +641,9 @@ describe("Mermaid diagrams", () => {
       // A task, as above, so every opening is written down whenever the head runs `toggle`.
       await tick(10);
 
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${body}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${body}`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(33));
       expect(openIn(view.container)).toEqual(sources.map((_, index) => index > 0));
     } finally {
@@ -596,14 +670,21 @@ describe("Mermaid diagrams", () => {
   test("a source the reader opens is open in a body painted anew inside their own click", async () => {
     await warmMarkdownRenderer();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Same task");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
       const summary = first?.querySelector("summary");
       if (summary == null) throw new Error("The drawn block has no Mermaid source summary.");
       summary.addEventListener("click", () => {
-        view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`Lead, and more of it:\n\n${diagram}`}
+          />
+        );
       });
       summary.click();
       const repainted = disclosureIn(figuresIn(view.container)[0]);
@@ -622,7 +703,9 @@ describe("Mermaid diagrams", () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Opened by the code");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
@@ -632,7 +715,9 @@ describe("Mermaid diagrams", () => {
       // A task, as above, so the opening is written down whenever the head runs `toggle`.
       await tick(10);
 
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${diagram}`} />
+      );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
@@ -648,7 +733,12 @@ describe("Mermaid diagrams", () => {
       id,
       markup: '<svg xmlns="http://www.w3.org/2000/svg"><text>From the worker</text></svg>',
     });
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Hi")} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Hi")}
+      />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toBe("From the worker");
@@ -670,7 +760,10 @@ describe("Mermaid diagrams", () => {
     FakeWorker.answer = (request) =>
       request.source.includes("Stuck") ? undefined : answerMermaidRequest(request);
     const view = render(
-      <MarkdownBody markdown={`Big:\n\n${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Big:\n\n${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}`}
+      />
     );
     try {
       await turnsUntil(
@@ -694,7 +787,12 @@ describe("Mermaid diagrams", () => {
       expect(source?.open).toBe(true);
       expect(source?.querySelector("pre code")?.textContent).toContain("Stuck->>Bob: Hi");
 
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: After")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: After")}
+        />
+      );
       await waitFor(() =>
         expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("After")
       );
@@ -721,7 +819,10 @@ describe("Mermaid diagrams", () => {
     resetMermaidDiagrams(50);
     FakeWorker.readyDelayMs = 150;
     const view = render(
-      <MarkdownBody markdown={`Slow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Loaded")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Slow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Loaded")}`}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -749,6 +850,7 @@ describe("Mermaid diagrams", () => {
     };
     const left = render(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}\n${fence("sequenceDiagram\n  Gone->>Bob: Hi")}`}
       />
     );
@@ -757,7 +859,12 @@ describe("Mermaid diagrams", () => {
     } finally {
       left.unmount();
     }
-    const next = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")} />);
+    const next = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")}
+      />
+    );
     try {
       await waitFor(() =>
         expect(diagramIn(figuresIn(next.container)[0] ?? next.container)?.textContent).toContain(
@@ -792,11 +899,11 @@ describe("Mermaid diagrams", () => {
     }
     globalThis.Worker = HeldWorker as unknown as typeof Worker;
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Streamed");
-    const view = render(<MarkdownBody markdown={diagram} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
       await waitFor(() => expect(sent).toHaveLength(1));
       for (const after of ["More", "More text", "More text after it"]) {
-        view.rerender(<MarkdownBody markdown={`${diagram}\n${after}`} />);
+        view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`${diagram}\n${after}`} />);
         await tick(10);
       }
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([false]);
@@ -828,13 +935,18 @@ describe("Mermaid diagrams", () => {
       return request.source.includes("Stuck") ? undefined : answerMermaidRequest(request);
     };
     const stuck = fence("sequenceDiagram\n  Stuck->>Bob: Hi");
-    const left = render(<MarkdownBody markdown={stuck} />);
+    const left = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={stuck} />);
     try {
       await waitFor(() => expect(sent).toHaveLength(1));
     } finally {
       left.unmount();
     }
-    const next = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")} />);
+    const next = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")}
+      />
+    );
     try {
       await waitFor(() =>
         expect(diagramIn(figuresIn(next.container)[0] ?? next.container)?.textContent).toContain(
@@ -848,7 +960,7 @@ describe("Mermaid diagrams", () => {
     }
     // Nothing was cached for the stopped source: the same body mounted again shows it as code and
     // asks the worker for it again.
-    const back = render(<MarkdownBody markdown={stuck} />);
+    const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={stuck} />);
     try {
       expect(figuresIn(back.container)).toHaveLength(0);
       await waitFor(() =>
@@ -868,12 +980,22 @@ describe("Mermaid diagrams", () => {
       logged.mock.calls.filter(
         ([message]) => typeof message === "string" && message.startsWith("Showing Mermaid source")
       );
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: One")} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: One")}
+      />
+    );
     try {
       await waitFor(() => expect(failures()).toHaveLength(1));
       // A streamed turn paints again on every frame; no paint starts a worker or logs again.
       for (const word of ["Two", "Three", "Four"]) {
-        view.rerender(<MarkdownBody markdown={fence(`sequenceDiagram\n  Alice->>Bob: ${word}`)} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={fence(`sequenceDiagram\n  Alice->>Bob: ${word}`)}
+          />
+        );
         await tick(10);
       }
       expect(failures()).toHaveLength(1);
@@ -883,7 +1005,12 @@ describe("Mermaid diagrams", () => {
 
       FakeWorker.startFails = false;
       window.dispatchEvent(new Event("online"));
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Five")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: Five")}
+        />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Five");
       expect(FakeWorker.created).toHaveLength(2);

@@ -12,6 +12,8 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import { isLiveQuery } from "../../api/query-refresh";
+import { BACKGROUND_READ, INTERACTIVE_READ, readInBackground } from "../../api/read-purpose";
+import type { ReadRequestContext } from "../../api/request-context";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
@@ -164,8 +166,8 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
 }
 
 /** One attempt of a write, under the bounds the store gives it: its key, its login and its
- *  deadline. */
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+ *  deadline. A read needed to decide the write uses the purpose of its press, Retry or reload. */
+export type Attempt<T> = (bounds: WriteBounds, read?: ReadRequestContext) => Promise<T>;
 
 /**
  * A kind of write: what its record is (`D`) and how it is kept (`K`), checked as a reload reads it
@@ -500,6 +502,10 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  /** Whether the reader's Retry made it again. No press awaits such a write, but a person's
+   *  press stands behind it, so its landing reads for them (`#landed`). A reload's write has no
+   *  such press until the reader retries it. */
+  pressedAgain: boolean;
   readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
@@ -753,6 +759,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      pressedAgain: false,
       refreshesUnanswered: spec.refreshesUnanswered,
       replaces,
       request: request ?? null,
@@ -853,9 +860,11 @@ export class Writes {
 
   /** Puts the refused `entry` back in its target's line under `key`, at the back, to be made
    *  again: `sent` says whether something has already gone out under that key. A Retry under its
-   *  own key keeps the key it was pressed under (`Write.pressedKey`). */
+   *  own key keeps the key it was pressed under (`Write.pressedKey`). The reader's Retry stands
+   *  behind the write from then on (`Entry.pressedAgain`). */
   #retryUnder(entry: Entry, key: string, sent: boolean): void {
     entry.stop = new AbortController();
+    entry.pressedAgain = true;
     entry.write = {
       ...baseOf(entry.write),
       joined: this.#nextJoin(),
@@ -901,7 +910,8 @@ export class Writes {
    *  one waiting its turn that was never sent, whose press is refused (`WriteDiscardedError`). A
    *  write that is out, or that went out before and waits to go again, is not the reader's to
    *  drop: it may have reached Dispatch, so it stays until Dispatch answers or the reader stops
-   *  it. */
+   *  it. A sign-out discarded while it waited its turn signed no one out, so every write of its
+   *  person it held goes on (`#signOutEnded`). */
   discard(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry === undefined) return false;
@@ -917,6 +927,7 @@ export class Writes {
     this.#emit({ kind: "discarded", write: entry.write });
     this.#settleOut(entry, "discarded");
     this.#advance(entry.write.target);
+    this.#signOutEnded(entry);
     return true;
   }
 
@@ -991,6 +1002,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      pressedAgain: false,
       replaces: [],
       request,
       stop: new AbortController(),
@@ -1325,6 +1337,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      pressedAgain: false,
       request: checks ? null : request,
       stop: new AbortController(),
       replaces: [],
@@ -1495,8 +1508,10 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
+    const purpose =
+      entry.press !== undefined || entry.pressedAgain ? INTERACTIVE_READ : BACKGROUND_READ;
     const decided = (): Promise<void> =>
-      writeUnderKey(entry.attempt, entry.write.key, {
+      writeUnderKey((bounds) => entry.attempt(bounds, purpose), entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
         login: entry.write.login,
         planned: entry.request ?? undefined,
@@ -1526,9 +1541,11 @@ export class Writes {
         // answer says whether the check, read afresh, still names the person who pressed it,
         // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
         // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
-        // a check of its own, and a check paused offline has not answered yet.
+        // a check of its own, and a check paused offline has not answered yet. The write's next
+        // attempt waits on this check, and no write waits for the browser's budget of background
+        // starts, so the check is a person's read.
         unauthorized: async () => {
-          await askSignInAgain(this.#client);
+          await askSignInAgain(this.#client, INTERACTIVE_READ);
           const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
           return (
             state?.status === "success" &&
@@ -1633,7 +1650,13 @@ export class Writes {
    *  where no press awaits it, or where it has no answer and its press does not refresh such a
    *  landing itself (`refreshesUnanswered`): Dispatch sends the write's change to each live-owned
    *  query through its view (`api/live-socket.ts`), and a read of one would subscribe its view
-   *  again, as an Inbox's would its whole list. */
+   *  again, as an Inbox's would its whole list. What the landing reads again - its kind's refresh,
+   *  a listener's, and those queries - reads for the press that awaits the write, or for the
+   *  reader's Retry that made it again: a person's read. A write a reload took up has no press
+   *  behind it, so what its landing reads again is a background read (`readInBackground`). A
+   *  kind's refresh that answers a read-back (`WriteOutcome.readBack`) starts its reads in that
+   *  call, so they read for the landing too, and the outcome carries the read-back for whoever
+   *  waits on it. */
   #landed(entry: Entry, answer: unknown): void {
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
@@ -1649,15 +1672,19 @@ export class Writes {
     this.#outdate(entry.write);
     const refreshedAll =
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
-    const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
-    const landed = { answer, kind: "landed", write: entry.write } as const;
-    const request = entry.request === null ? {} : { request: entry.request };
-    this.#emit(
-      readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
-    );
-    if (refreshedAll) {
-      void this.#client.invalidateQueries({ predicate: (query) => !isLiveQuery(query) });
-    }
+    const land = () => {
+      const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
+      const landed = { answer, kind: "landed", write: entry.write } as const;
+      const request = entry.request === null ? {} : { request: entry.request };
+      this.#emit(
+        readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
+      );
+      if (refreshedAll) {
+        void this.#client.invalidateQueries({ predicate: (query) => !isLiveQuery(query) });
+      }
+    };
+    if (awaited || entry.pressedAgain) land();
+    else readInBackground(this.#client, land);
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
@@ -1667,8 +1694,9 @@ export class Writes {
    *  (`#claimed`), stays claimed. The next write of its target goes. A conflict that stays
    *  takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
    *  refused because someone else is signed in goes with every write of its login, and the page
-   *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
-   *  of theirs it held goes on. */
+   *  reads who is signed in again: a background read, since no write is left to wait on it. A
+   *  refused sign-out leaves its person signed in, so every write of theirs it held goes on
+   *  (`#signOutEnded`). */
   #refused(entry: Entry, refusal: Error): void {
     const press = entry.press;
     press?.reject(refusal);
@@ -1696,11 +1724,14 @@ export class Writes {
     this.#emit({ kind: "refused", refusal, write });
     this.#settleOut(entry, "refused");
     this.#advance(write.target);
-    if (
-      entry.endsWithSession &&
-      write.login !== undefined &&
-      this.#signingOut.delete(write.login)
-    ) {
+    this.#signOutEnded(entry);
+  }
+
+  /** A sign-out of this page's that ended with its person still signed in - refused, or
+   *  discarded while it waited its turn - lets every write of theirs it held go on: none would
+   *  start again until a reload or someone else's sign-in otherwise. */
+  #signOutEnded({ endsWithSession, write }: Entry): void {
+    if (endsWithSession && write.login !== undefined && this.#signingOut.delete(write.login)) {
       this.#advanceEvery();
     }
   }

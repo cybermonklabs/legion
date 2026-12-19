@@ -6,7 +6,7 @@
  *  a write in flight.
  *
  *  Every name here is made up: this repository is public, so nothing names a real person, host or
- *  project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone (plus the
+ *  project. The seed is built from `e2e/api.ts`, `e2e/reset.ts` and `e2e/users.ts` alone (plus the
  *  fake broker's one credential request, which no Dispatch write can seed).
  */
 import { expect, type Locator, type Page } from "@playwright/test";

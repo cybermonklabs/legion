@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -9,9 +9,10 @@ import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingRow } from "../../api/types";
@@ -78,7 +79,7 @@ function expiredSecretRow(overrides: Partial<CredentialPendingRow> = {}): Creden
 /** The section over `credentials`, a list whose rows are current. */
 function renderSection(
   credentials: Omit<CredentialRequests, "current">,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   return render(
     <MemoryRouter>
@@ -288,7 +289,7 @@ test("Dismiss on an expired row sends that record's dismissal and reads nothing"
   const user = userEvent.setup();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);
   const getPending = spyOn(api, "getCredentialPending");
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = spyOn(client, "invalidateQueries");
   try {
     renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
@@ -379,7 +380,7 @@ test("a refused dismissal shows the broker's message and reads nothing", async (
     new ApiError(403, { code: "NOT_APPROVER", error: refusal })
   );
   const getPending = spyOn(api, "getCredentialPending");
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = spyOn(client, "invalidateQueries");
   try {
     renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
@@ -402,7 +403,7 @@ test("a dismissal the reader stopped says it may have been made, not that it fai
   const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
     new NetworkError("/api/v1/credentials/requests/req-9/dismiss", new TypeError("Failed to fetch"))
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   jest.useFakeTimers();
   try {
     renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
@@ -692,7 +693,7 @@ test("a row's request-only session id is shown with no preamble", async () => {
 // A new session changes that view's scope rather than fetching either roster route.
 test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
   const { listAgentStates, views } = answerRegistry([runningAgent()]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (requests: CredentialPendingRow[]) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>

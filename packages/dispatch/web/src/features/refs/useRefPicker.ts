@@ -1,17 +1,20 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
+import { readerOf, requestQueryRead } from "../../api/read-purpose";
+import { useKeptReadError } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
-import { useAgentRows } from "./agent-registry";
+import { agentRowsReadKey, useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -48,6 +51,7 @@ import {
   parseNodeReference,
   shortForm,
 } from "./routes";
+import { cutScope, EMPTY_CUT } from "./task-comments";
 import { textSourceKind, textSourceOf } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
 
@@ -128,7 +132,12 @@ function oneLine(text: string): string {
  *  as nothing while any other raw HTML reads as written. The server reads a body's snippet in the
  *  body mode, which tells a comment from a `<!--` in code, so such a hit's label is the words of
  *  that tree (`bodyWordsOf`); a hit with no tree, which only a client that asked for none gets,
- *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`). */
+ *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`).
+ *
+ *  The snippet's tree is a cut of the record's text, which may have dropped the task around a
+ *  `<!-- -->` or the words after it, so the row draws it with a cut's scope: the comments the
+ *  server judged on the whole text to be the task form's (`snippet_tree_task_comments`), and
+ *  none where it names none (`EMPTY_CUT`). */
 function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
@@ -140,7 +149,9 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
-  return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
+  if (tree === undefined) return { label };
+  const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
+  return { label, prose: { markdown, source, taskComments, tree } };
 }
 
 /** What a hit's node row is called: the thing's own name where it has one - an issue's title, a
@@ -306,7 +317,8 @@ function blockDetail(
  *  edge's excerpt carries the block's own first words, with the tree the server read them into
  *  (`RefPickerRow.prose`). A block's record is the one its node names as its parent - its
  *  document, or the ask, comment or message it is a part of - whose document names a `#id` in
- *  it. */
+ *  it. An excerpt is a cut of the block's text, whose tree the server reads with the task form's
+ *  comment already left out where it can tell, so the row draws it with the empty cut. */
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
@@ -335,7 +347,9 @@ function blockRows(
         kind: blockKindOf(holder.kind),
         label: oneLine(markdown),
         reference: buildDispatchReference(blockRoute),
-        ...(tree === undefined ? {} : { prose: { markdown, source, tree } }),
+        ...(tree === undefined
+          ? {}
+          : { prose: { markdown, source, taskComments: EMPTY_CUT, tree } }),
       },
     ];
   });
@@ -457,6 +471,30 @@ export function useRefPicker({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  // The failure the components' read last saw, kept while it is read again: a 404 is an answer.
+  const architectureError = useKeptReadError(
+    architecture,
+    architectureQuery(componentProject).queryKey
+  );
+  // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
+  // its lists. So the picker asks for each list it starts reading, by its key, in the commit that
+  // starts reading them and before their observers enable them (`requestQueryRead`): each list is
+  // the person's read, and one a background read of the same list has left out - the roster's
+  // route read after a refusal, another control's people, collaborators or components - goes at
+  // once as theirs.
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    if (readsParties) {
+      requestQueryRead(queryClient, agentRowsReadKey());
+      requestQueryRead(queryClient, usersQuery().queryKey);
+    }
+    if (readsCollaborators) {
+      requestQueryRead(queryClient, issueCollaboratorsQuery(issueKey).queryKey);
+    }
+    if (readsComponents) {
+      requestQueryRead(queryClient, architectureQuery(componentProject).queryKey);
+    }
+  }, [componentProject, issueKey, queryClient, readsCollaborators, readsComponents, readsParties]);
   // The rows whose source is a list rather than the query: the parties, the people and the
   // components, built once per answer and filtered below. A keystroke changes the query alone,
   // so it re-runs no sort of the live registry and no date of a row it already has.
@@ -580,7 +618,7 @@ export function useRefPicker({
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
   const parts = useQuery({
     enabled: openedNode !== undefined,
-    queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
+    queryFn: (context) => readerOf(context).getReferences(openedNode ?? "", { kind: "part_of" }),
     queryKey: ["references", "to", openedNode, "part_of"],
   });
   const documents = useQuery({
@@ -621,26 +659,32 @@ export function useRefPicker({
   ) {
     setActiveId(active.id);
   }
+  // A read that stands failed is said to be unreachable while it is read again, not loading
+  // (`drawsFailure`, `drawsLoading`).
   const reads = [
     {
       asked: searching,
-      failed: search.isError,
-      pending: search.isPending || search.isPlaceholderData,
+      failed: drawsFailure(search),
+      pending: drawsLoading(search) || search.isPlaceholderData,
     },
-    { asked: readsCollaborators, failed: collaborators.isError, pending: collaborators.isPending },
-    { asked: readsUsers, failed: users.isError, pending: users.isPending },
+    {
+      asked: readsCollaborators,
+      failed: drawsFailure(collaborators),
+      pending: drawsLoading(collaborators),
+    },
+    { asked: readsUsers, failed: drawsFailure(users), pending: drawsLoading(users) },
     {
       asked: readsComponents,
       // A project with no architecture source answers 404 rather than an empty tree, which is
       // an answer and not a failure (`isSourceNotFound`).
-      failed: architecture.isError && !isSourceNotFound(architecture.error),
-      pending: architecture.isPending,
+      failed: drawsFailure(architecture) && !isSourceNotFound(architectureError),
+      pending: drawsLoading(architecture),
     },
-    { asked: openedNode !== undefined, failed: parts.isError, pending: parts.isPending },
+    { asked: openedNode !== undefined, failed: drawsFailure(parts), pending: drawsLoading(parts) },
     {
       asked: openedSession !== undefined,
-      failed: documents.isError,
-      pending: documents.isPending,
+      failed: drawsFailure(documents),
+      pending: drawsLoading(documents),
     },
   ];
   const waiting =

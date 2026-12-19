@@ -37,8 +37,8 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";

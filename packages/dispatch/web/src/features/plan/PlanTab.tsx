@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { artifactBlocksQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Artifact, ArtifactBlock } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -16,10 +17,11 @@ import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target"
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
 /** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
- *  carries none and for a value the server would refuse, which no stored block holds. */
+ *  carries none and for a value the server would refuse, which no stored block holds. A pointer
+ *  value is text; only a `minutes` attribute's value is a number. */
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return value === undefined ? [] : (parseBlockPointerValue(value) ?? []);
+  return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
 }
 
 /** A block a pointer names, drawn as its own words once the graph answers them and as the
@@ -105,17 +107,17 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
       });
   }, [artifact, data]);
 
+  if (drawsFailure(blocks)) {
+    return (
+      <p className={dangerText} data-testid="plan-error">
+        Could not load the plan's tasks.
+      </p>
+    );
+  }
   if (blocks.isPending) {
     return (
       <p className={textMutedOnCanvas} data-testid="plan-loading">
         Loading tasks…
-      </p>
-    );
-  }
-  if (blocks.isError) {
-    return (
-      <p className={dangerText} data-testid="plan-error">
-        Could not load the plan's tasks.
       </p>
     );
   }

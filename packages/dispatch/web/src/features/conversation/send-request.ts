@@ -10,6 +10,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type {
   AnchorInput,
   AskOption,
@@ -29,6 +30,7 @@ import {
   stoppedWriteNote,
   unkeyedStoppedError,
 } from "../writes/keyed-write";
+import type { Attempt } from "../writes/write-store";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
@@ -192,7 +194,27 @@ export interface SentRequest {
    *  (`StatementAnchor`); absent from every other send. A send that carries one carries no
    *  `anchor` of its own. */
   readonly statement?: StatementAnchor;
+  /** Set on an edit, which this build sends trimmed, as the build before it does
+   *  (`composeRequest`), and on any send the build before kept, which sent an ask's question
+   *  trimmed too: every attempt of it sends and compares them trimmed, so the block offsets it
+   *  keeps point into the body it saves (`sentBody`, `readsAsSent`). Any other send has none,
+   *  and its kept record says so (`HeldSends`, `asWritten`); so has an edit a later build kept
+   *  marked as written, which goes as written. */
+  readonly trimsBody?: true;
 }
+
+/** The trim rule of every edit this build makes (`SentRequest.trimsBody`): an edit goes trimmed,
+ *  its blocks measured in the trimmed text, as the build before this one sends it, since that
+ *  build makes a save this page kept again from its record after a reload in the same tab - a
+ *  rollback, or a page of it served during the roll - trimmed, with the ids the record keeps. An
+ *  ask goes as written: that build sends an ask that went out again as the request it went out
+ *  as. A release may send edits as written again once its rollback target resumes a held edit
+ *  marked as written without trimming it, as this build does (`HeldSends`, `asWritten`): so a
+ *  release whose rollback target is this build may. Read by the composer's request
+ *  (`composeRequest`) and by the kept drafts that weigh an edit's text against the comment
+ *  (`useKeptDrafts`); the block offsets `carriedBlocks` measures assume the trimmed text, so a
+ *  release that sends edits as written measures them in that text too. */
+export const EDIT_TRIMS_BODY = true;
 
 /** The mentions the issue page's box wrote for the reply `request` answers (`SentRequest.seeds`),
  *  which a box over that held send takes out when the reply ends or moves; none where it holds no
@@ -264,7 +286,7 @@ export function commandWithoutTextRefusal(
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
  *  the mode it names or the reply's thread or the session takes, and the reply it answers - or, in
  *  a mode the reader picked outright, the body as written in that mode. */
-function agentMessage({
+export function agentMessage({
   draft,
   pickedDelivery,
   plainDelivery,
@@ -509,7 +531,7 @@ function attempt(
       anchor: selection,
       multiple: ask.multiple,
       options: [...ask.options],
-      question: body.trim(),
+      question: sentBody(sent),
       urgency: ask.urgency,
     };
     return owner.kind === "issue"
@@ -557,14 +579,28 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text: a save
- *  sends the field trimmed, and the field reads each CR LF as LF, so a comment that reads as the
- *  edit would save it holds that edit, and leaves nothing to offer beside it. */
+/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text, as a
+ *  save that sends it as written saves it: the field reads each CR LF as LF, so a comment that
+ *  reads as the edit would save it holds that edit, and leaves nothing to offer beside it. */
 export function readsAs(body: string, text: string): boolean {
-  return textareaValue(body).trim() === textareaValue(text).trim();
+  return textareaValue(body) === textareaValue(text);
 }
 
-/** The one request a save of `edit` makes, with `body`, the text it sends - the draft trimmed:
+/** The body an attempt of `sent` carries: its draft trimmed where it trims its body
+ *  (`trimsBody`), and as written otherwise. */
+export function sentBody(sent: Pick<SentRequest, "draft" | "trimsBody">): string {
+  return sent.trimsBody === true ? sent.draft.body.trim() : sent.draft.body;
+}
+
+/** Whether `body`, a comment's body as Dispatch holds it, reads as what a save of `sent` saves
+ *  (`readsAs`): trimmed, for a save that trims its body. */
+export function readsAsSent(body: string, sent: Pick<SentRequest, "draft" | "trimsBody">): boolean {
+  return sent.trimsBody === true
+    ? textareaValue(body).trim() === textareaValue(sent.draft.body).trim()
+    : readsAs(body, sent.draft.body);
+}
+
+/** The one request a save of `edit` makes, with `body`, the text it sends (`sentBody`):
  *  `PUT /api/v2/comments/{id}/body` held to the ETag its editor read (`SentEdit.ifMatch`), with
  *  the block ids it carried at that revision (`commentBodyRequest`). The store keeps it from the
  *  press (`HeldSends.send`), and every attempt, Retry and reload of the save makes it again. */
@@ -579,29 +615,33 @@ export function commentEditRequest(edit: GuardedEdit, body: string): WriteReques
 
 /**
  * One attempt of a save of `edit` that makes `request` (`commentEditRequest`) through the host's
- * save (`SaveCommentEdit`), `body` being the text it sends. A `PUT` goes under no key, so after an
- * attempt whose answer was lost the same `If-Match` meets the revision that attempt wrote, and
- * Dispatch refuses it `409 PRECONDITION_FAILED`: the refusal alone cannot tell that landing from
- * another save's. The attempt then reads the comment: one that reads as `body` holds this save,
- * which ends as made with that read for its answer; another body is the refusal, and the editor
- * offers the edit beside it; a read that fails leaves the save not confirmed
- * (`unkeyedStoppedError`), never refused, and its Retry makes the same request and asks again.
+ * save (`SaveCommentEdit`), `sent` being the send whose text it saves. A `PUT` goes under no key,
+ * so after an attempt whose answer was lost the same `If-Match` meets the revision that attempt
+ * wrote, and Dispatch refuses it `409 PRECONDITION_FAILED`: the refusal alone cannot tell that
+ * landing from another save's. The attempt then reads the comment: one that reads as the save
+ * (`readsAsSent`) holds this save, which ends as made with that read for its answer; another body
+ * is the refusal, and the editor offers the edit beside it; a read that fails leaves the save not
+ * confirmed (`unkeyedStoppedError`), never refused, and its Retry makes the same request and asks
+ * again.
  */
 export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
-  body: string
-): (bounds: WriteBounds) => Promise<unknown> {
-  return (bounds) =>
+  sent: Pick<SentRequest, "draft" | "trimsBody">
+): Attempt<unknown> {
+  return (bounds, purpose = INTERACTIVE_READ) =>
     edit.save(edit.id, async () => {
       try {
         return await api.saveCommentBody(request, bounds);
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
-        const read = await api.getCommentBody(edit.id).catch(() => {
-          throw unkeyedStoppedError();
-        });
-        if (readsAs(read.answer.body, body)) return read.answer;
+        const read = await api
+          .reading(purpose)
+          .getCommentBody(edit.id)
+          .catch(() => {
+            throw unkeyedStoppedError();
+          });
+        if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;
       }
     });
@@ -640,7 +680,7 @@ export function waitsBesideComment(refusal: unknown): boolean {
 }
 
 /** Whether `refusal`, which ended `request`, an edit, leaves its text beside the comment whatever
- *  body the page holds yet, unless the comment reads as the edit would save it (`readsAs`): the
+ *  body the page holds yet, unless the comment reads as the edit would save it (`readsAsSent`): the
  *  edit waits beside the comment as it reads now (`waitsBesideComment`), or it is one an older
  *  build kept, which any other refusal - its read of the comment failed, or the reader stopped
  *  it - ends before the page can tell whether that build's save landed, so nothing of it may be
@@ -663,12 +703,17 @@ export function offeredBesideComment(request: SentRequest, refusal: unknown): bo
  * under a key of its own, held to the body the editor read. A failed read ends it with
  * `KeptEditUncheckedError`, and Check again reads the comment again.
  */
-export function checkKeptEdit(id: string, latest: string): () => Promise<CommentBodyV2> {
-  return async () => {
-    const read = await api.getCommentBody(id).catch((cause: unknown) => {
-      throw new KeptEditUncheckedError(cause);
-    });
-    if (readsAs(read.answer.body, latest)) return read.answer;
+export function checkKeptEdit(id: string, latest: string): Attempt<CommentBodyV2> {
+  return async (_bounds, purpose = INTERACTIVE_READ) => {
+    const read = await api
+      .reading(purpose)
+      .getCommentBody(id)
+      .catch((cause: unknown) => {
+        throw new KeptEditUncheckedError(cause);
+      });
+    // The older build that kept this edit saved it trimmed, so it is held where the comment reads
+    // as the edit trimmed.
+    if (textareaValue(read.answer.body).trim() === textareaValue(latest).trim()) return read.answer;
     throw new KeptEditNotHeldError();
   };
 }
@@ -692,7 +737,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
  * which is never sent again and whose every attempt the store makes as a read of the comment
  * (`composerSend.resume`, `checkKeptEdit`) - is refused at once, an error of the page's own.
  */
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest): Attempt<unknown> {
   const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {
@@ -701,8 +746,7 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
           new Error("An edit an earlier version of this page kept is never sent again.")
         );
     }
-    const body = sent.draft.body.trim();
-    return editAttempt(edit, commentEditRequest(edit, body), body);
+    return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
   }
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;

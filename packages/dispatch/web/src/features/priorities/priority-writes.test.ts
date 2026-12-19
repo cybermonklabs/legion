@@ -1,11 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS, JSON_REQUEST_MAX_BYTES, utf8Bytes } from "@legion/contracts";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { PatchPriorityInput, Priorities, Priority } from "../../api/types";
@@ -129,11 +130,11 @@ afterEach(() => {
  * each write that went out changed. The page shows the priorities `shown` names: the conflicts of
  * those are its to settle with the reader. A read is fresh until something reads the priorities
  * again, so a page drawn later reads nothing on its own, and every read counted is one a write
- * or a claim started. The page's client is `Client`: TanStack's own, which cancels a read still
- * out for one a later refresh starts, or the app's (`DispatchQueryClient`), which lets that read
- * answer and then reads again.
+ * or a claim started. The page's client is the app's (`DispatchQueryClient`), whose query
+ * functions read through the client it hands them, and which lets a read still out answer and
+ * then reads again where a later refresh asks for it.
  */
-function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = QueryClient) {
+function pageWrites(shown: readonly string[] = []) {
   const whoami = { event_head: "0", kind: "user" as const, login: "alice" };
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const reads: { resolve: (body: Priorities) => void }[] = [];
@@ -149,7 +150,7 @@ function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = 
     return answer.promise;
   });
   const newClient = () => {
-    const made = new Client({
+    const made = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     made.setQueryData(["whoami"], whoami);
@@ -346,7 +347,7 @@ test("a write pressed before the page read what landed goes after it, and that r
 // before it. "A" lands, and the refresh it started is still out when "AB", pressed over it, lands
 // too; that refresh then answers showing "A". It does not show "AB", which the next write names.
 test("a write that landed while a read was out is named still once that read answers with the text before it", async () => {
-  const { answer, read, rename, sentAt } = pageWrites([], DispatchQueryClient);
+  const { answer, read, rename, sentAt } = pageWrites();
   await read(0, "Old");
   void rename("A", "Old");
   await answer(0, false);
@@ -361,7 +362,7 @@ test("a write that landed while a read was out is named still once that read ans
 // The same where the read out at the landing is no write's: the event feed's, for another event,
 // sent before "A" committed.
 test("a write that landed while the event feed's read was out is named once that read answers with the text before it", async () => {
-  const { answer, client, read, rename, sentAt } = pageWrites([], DispatchQueryClient);
+  const { answer, client, read, rename, sentAt } = pageWrites();
   await read(0, "Old");
   void rename("A", "Old");
   await sentAt(0);
@@ -1392,12 +1393,14 @@ test("a page showing a priority takes its refused title, offers it once a read s
   expect(kept("Old")).toEqual([]);
   expect(kept("Bob")).toEqual([]);
   // A "Use my text" pressed now would name "Old" again: nothing is sent, the text stays kept,
-  // and it waits for a read started now, which cancels the one still out.
+  // and it waits for a read asked now, which the page's client starts once the read still out
+  // has answered (`DispatchQueryClient`).
   void rename("Mine", "Old");
   await turns();
   expect(sentCount()).toBe(1);
-  expect(readCount()).toBe(3);
+  expect(readCount()).toBe(2);
   await read(1);
+  expect(readCount()).toBe(3);
   expect(kept("Bob")).toEqual([]);
   await read(2);
   await waitFor(() => expect(kept("Bob")).toEqual(["Mine"]));
@@ -1445,8 +1448,10 @@ test("a write from a field that has not taken in the title another person's chan
 
 // Two writes of one chain, both refused: "A" over "Old", then "B" over "A". The page still reads
 // "Old", which is neither text the second went over, and that says nothing of what it has read:
-// each text waits for the read its claim started, and the second's cancels the first's.
-test("the texts of a refused chain wait for the last read their claims started, whatever the page reads", async () => {
+// each text waits for the read its own claim started. The page's client lets the first claim's
+// read answer, and starts the second's once it has (`DispatchQueryClient`), so "A" is offered
+// with the first and "B" with the second.
+test("the texts of a refused chain each wait for the read their own claim started, whatever the page reads", async () => {
   const { answer, kept, read, rename, sentAt } = pageWrites(SHOWS_P1);
   await read(0);
   void rename("A", "Old");
@@ -1458,7 +1463,7 @@ test("the texts of a refused chain wait for the last read their claims started, 
   expect(kept("Old")).toEqual([]);
   expect(kept("Bob")).toEqual([]);
   await read(1);
-  expect(kept("Bob")).toEqual([]);
+  await waitFor(() => expect(kept("Bob")).toEqual(["A"]));
   await read(2);
   await waitFor(() => expect(kept("Bob")).toEqual(["B", "A"]));
 });

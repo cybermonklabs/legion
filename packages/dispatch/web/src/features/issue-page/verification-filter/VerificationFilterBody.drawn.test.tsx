@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderHookResult,
@@ -15,8 +15,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
@@ -131,7 +132,7 @@ function publishedStatements(
 
 /** A query client for one drawn body, which answers nothing on its own. */
 function testClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
@@ -400,8 +401,8 @@ test("with a check's facts open, no result draws its commit anywhere but the sum
   }
 });
 
-// Each of the seven states a check can be in is told apart by a word and a shape.
-test("each of the seven states a check can be in is drawn by its own word and shape", () => {
+// The checks in this fixture have distinct states, each with its own word and shape.
+test("checks in different states are drawn with distinct words and shapes", () => {
   const withdrawn = {
     actor: { id: "tester", kind: "session" as const },
     created_at: "2026-11-15T10:00:00Z",
@@ -468,7 +469,7 @@ test("each of the seven states a check can be in is drawn by its own word and sh
       NODE_STATE_WORDS.check.unmarked,
       NODE_STATE_WORDS.check.unreadable,
     ]);
-    // Every one of the seven is told from the other six by a shape as well as by a word.
+    // The drawn states differ by shape as well as by word.
     expect(drawn.map((held) => held.shape)).toEqual(
       drawn.map((held) => GLYPH_TOKENS.states.check[held.state as CheckState])
     );
@@ -1055,9 +1056,9 @@ test("a check under a statement keeps the reader's focus and its open earlier re
   }
 });
 
-// The seven states a check can be in are named once over the table, each by its word and its
+// The states a check can be in are named once over the table, each by its word and its
 // shape with how many checks stand in it, so no shape of the table goes unnamed.
-test("the summary names all seven states a check can be in, with how many checks stand in each", () => {
+test("the summary names each check state with how many checks stand in it", () => {
   const met = passing("c-one");
   const failed = failing("c-two");
   const view = drawBody(
@@ -1225,7 +1226,7 @@ test("an issue with no checks and no statements draws the page's own empty line"
 });
 
 // A query that matches nothing keeps the issue's row, which says how the whole issue stands as it
-// does with no query - the covered count, the bar, the legend of the seven states and the chips -
+// does with no query - the covered count, the bar, the check-state legend and the chips -
 // and the table says under its headings, in the page's line for no match, that the query left
 // nothing, as it says a chip's state holds no statement. An issue with nothing at all draws the
 // page's line that it has no checks under a query too, alone in the tree with no row: the line for
@@ -1254,7 +1255,7 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     const issueRow = filtered.container.querySelector('[role="tree"] > [data-verification-issue]');
     expect(issueRow?.getAttribute("tabindex")).toBe("0");
     expect(issueRow?.querySelector("[data-verification-summary]")).not.toBeNull();
-    // Its summary, its legend of seven and its chips are the whole issue's, as with no query.
+    // Its summary, its legend of every check state and its chips are the whole issue's, as with no query.
     for (const selector of [
       "[data-verification-covered]",
       "[data-verification-legend]",
@@ -1272,7 +1273,11 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     expect(textsOf(filtered, "[data-verification-covered]")).toEqual([
       `2 ${VERIFICATION_WORDS.of} 3 ${VERIFICATION_WORDS.covered}`,
     ]);
-    expect(filtered.container.querySelectorAll("[data-check-legend-state]")).toHaveLength(7);
+    expect(
+      [...filtered.container.querySelectorAll("[data-check-legend-state]")].map((entry) =>
+        entry.getAttribute("data-check-legend-state")
+      )
+    ).toEqual(Object.keys(NODE_STATE_WORDS.check));
     expect(textsOf(filtered, "[data-verification-chip]")).toEqual([
       `${VERIFICATION_WORDS.all} 3`,
       `${VERIFICATION_WORDS.states.met} 1`,
@@ -1932,7 +1937,7 @@ test("with a read refused, the view's tree gives its focus to that read's Retry"
 // view's slot when the view is turned on, send no request. Nothing is pressed here: the hook is
 // mounted over a cache whose answers are 31 s old.
 test("the view's own reads of the coverage and the results send no request when they mount 31 s after the page read them", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const answeredAt = Date.now() - 31_000;
@@ -1971,7 +1976,7 @@ test("the view's own reads of the coverage and the results send no request when 
 async function retried(
   refused: "coverage" | "results"
 ): Promise<{ asked: Record<VerificationRead, number>; reads: VerificationReads }> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const blocksRead = spyOn(api, "getArtifactBlocks").mockRejectedValue(
     new Error("The blocks read was asked.")
   );
@@ -2050,7 +2055,7 @@ interface RefusedCoverage {
  * spy's queued answers run in order, so one queued after the refusal is the next request's.
  */
 async function refusedCoverage(): Promise<RefusedCoverage> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
   coverageRead.mockRejectedValueOnce(new Error("Refused."));
   const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);

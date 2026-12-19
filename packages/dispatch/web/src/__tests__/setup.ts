@@ -1,7 +1,7 @@
 // The DOM this file's imports read is registered by `register-dom.ts`, the preload before this
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
-import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, jest, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
@@ -10,9 +10,11 @@ import { configure, getConfig } from "@testing-library/react";
 // `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
+import { backgroundAdmission } from "../api/background-admission";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -245,11 +247,35 @@ notifyManager.setScheduler((callback) => callback());
 // same ask id. A refusal of Approve for the form of The Spec is kept in one too
 // (`form-refusals.ts`), which would show on the next test's card of that ask id.
 // What every draft store kept in the tab's storage goes too, the composers' own with it: their
-// stores go with the test's query client, and the next test's sign-in would take it up.
+// stores go with the test's query client, and the next test's sign-in would take it up. So do the
+// Send takes a live view kept for a reload (`send-takes.ts`).
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
+afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
+
+// Unit rows drive their own clocks and usually model one component, not a whole browser's shared
+// request budget. A mount outside a read scope is still a background read, but making every such
+// row wait on fake-indexeddb would require real event-loop turns as well as its fake clock: a
+// waitFor that advances timers and microtasks cannot finish that transaction. Give the shared
+// page admission an immediate start here without changing any read's purpose. Budget rows use
+// their own injected coordinators, and the rows about the page's own admission explicitly call
+// its real prototype method. Those rows still exercise IndexedDB and the token waits.
+const unitStart = { started: () => undefined };
+let restoreAdmission: (() => void) | undefined;
+beforeEach(() => {
+  restoreAdmission?.();
+  const starts = spyOn(backgroundAdmission, "admit").mockImplementation(async ({ signal }) => {
+    signal?.throwIfAborted();
+    return unitStart;
+  });
+  restoreAdmission = () => starts.mockRestore();
+});
+afterEach(() => {
+  restoreAdmission?.();
+  restoreAdmission = undefined;
+});
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
 // take it up again (`Writes.resume`): each test's are let go, their trying stopped first, since a

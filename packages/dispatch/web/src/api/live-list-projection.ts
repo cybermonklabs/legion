@@ -47,9 +47,11 @@ import {
 import { useSyncExternalStore } from "react";
 
 import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
+import type { DispatchApiClient } from "./client";
 import { type LiveListHandlers, liveSocketFor } from "./live-socket";
 import { LIVE } from "./queries";
 import { readsHeldBack } from "./query-client";
+import { readerOf, readInBackground } from "./read-purpose";
 
 /** The list a list view sends its rows in, by its name in the body: an `agents` view's `agents`,
  *  a `credential_requests` view's `pending`, an `inbox` view's `asks`. */
@@ -88,9 +90,9 @@ export interface LiveList<L extends LiveListName, R> {
   readonly toRead: (body: ListBodies[L], rows: RowOf<L>[]) => R;
   /** The rows the read's data `read` holds. */
   readonly rowsOf: (read: R) => readonly RowOf<L>[];
-  /** Reads the route the view replaces, once, for the read: the rows its failure holds after a
-   *  refusal. */
-  readonly fallback: () => Promise<R>;
+  /** Reads the route the view replaces, once, for the read, through `reader`, the client bound to
+   *  the read's fetch (`readerOf`): the rows its failure holds after a refusal. */
+  readonly fallback: (reader: DispatchApiClient) => Promise<R>;
   /** What each answer of the read runs inside, the view's and the route's alike, where the kind
    *  has one: the Inbox counts each as one of its reads for the threads its rows seed
    *  (`beginInboxFetch`, `features/inbox/ask-thread-freshness.ts`). */
@@ -377,7 +379,7 @@ async function answer<L extends LiveListName, R>(
     projection.fallbackDue = false;
     projection.landed = projection.frames;
     const hold = projection.holds;
-    const route = await list.fallback();
+    const route = await list.fallback(readerOf(context));
     const refused = projection.refusedWith;
     // A frame that came while the route was out ended the refusal, and lands after this answer
     // (`heard`); a view let go meanwhile leaves an answer of no later hold.
@@ -583,7 +585,10 @@ function viewChanged<L extends LiveListName, R>(
 function land<L extends LiveListName, R>(client: QueryClient, list: LiveList<L, R>): void {
   const read = client.getQueryCache().find({ exact: true, queryKey: list.readQuery.queryKey });
   if (read === undefined || read.state.fetchStatus !== "idle") return;
-  void client.fetchQuery({ ...projectedReadQuery(list), staleTime: 0 }).catch(() => undefined);
+  // A landing is no person's read: the route read a refusal makes due is sent as a background one.
+  void readInBackground(client, () =>
+    client.fetchQuery({ ...projectedReadQuery(list), staleTime: 0 })
+  ).catch(() => undefined);
 }
 
 /** One change of `client`'s cache, for the read `list` lands in: a writer's patch of it notes each

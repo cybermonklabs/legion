@@ -1,7 +1,6 @@
 import type { InboxLiveBody } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
 import { type LiveList, listViewQuery, projectedReadQuery } from "../../api/live-list-projection";
 import type { InboxRow } from "../../api/types";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
@@ -21,7 +20,7 @@ const inboxList: LiveList<"asks", InboxRow[]> = {
   readQuery: { queryKey: ["inbox"] },
   toRead: (_body, rows) => rows,
   rowsOf: (read) => read,
-  fallback: () => api.getInbox(),
+  fallback: (reader) => reader.getInbox(),
   answering: async (client, answer) => {
     const fetch = beginInboxFetch(client);
     let asks: InboxRow[] | undefined;

@@ -2,8 +2,11 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
@@ -34,18 +37,12 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
-import {
-  DetailsErrorLine,
-  retryRead,
-  useRetryHandOff,
-  useSaidFailure,
-  useTitlesRetry,
-} from "./details-error";
+import { DetailsErrorLine, useRetryHandOff, useSaidFailure, useTitlesRetry } from "./details-error";
 import {
   CALENDAR_PAGE,
   CIRCLED_DOT,
@@ -359,10 +356,11 @@ export function IssueMarginPanel({
   // what they are called: the rename of one of them moves no `blocked_by`, and the panel the
   // server names for it (`references_changed`) is read again by its exact key, which is not this
   // one, so the title an edge carries here would stay the old one.
+  const blockingKey = ["references", "to", issueReference, "blocked_by"];
   const blocking = useQuery({
     enabled: readingDevelopment,
-    queryFn: () => api.getReferences(issueReference, { kind: "blocked_by" }),
-    queryKey: ["references", "to", issueReference, "blocked_by"],
+    queryFn: (context) => readerOf(context).getReferences(issueReference, { kind: "blocked_by" }),
+    queryKey: blockingKey,
     ...EVENT_FRESH,
   });
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
@@ -385,6 +383,11 @@ export function IssueMarginPanel({
   });
   // A waiting issue whose title is not read is drawn by its key alone, as Blocked by draws one.
   const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingTitles.data, key) }));
+  // Each Retry below is busy only while a read the reader waits on is out, and a press joins the
+  // read out and promotes it (`useReadRetry`).
+  const blockerTitlesRead = useReadRetry(blockerTitles, blockerRead.queryKey);
+  const blockingRead = useReadRetry(blocking, blockingKey);
+  const waitingTitlesRead = useReadRetry(waitingTitles, waitingRead.queryKey);
   // The line of a read that stands failed (`standsFailed`) goes once the read answers; a refresh
   // that fails over an answer the read holds draws no line, and the row keeps what that answer
   // drew. Each titles' Retry notes its own press and the read it was pressed for
@@ -406,7 +409,7 @@ export function IssueMarginPanel({
   // to the None it says, which the row draws only once that read has answered; and that of the
   // Retry of their titles goes to the first issue the row draws.
   const blockedByValue = useRef<HTMLDivElement>(null);
-  const titlesRetry = useTitlesRetry(blockerTitles, blockerRead.queryKey, () =>
+  const titlesRetry = useTitlesRetry(blockerTitlesRead.retry, blockerRead.queryKey, () =>
     firstUsable(
       blockedByValue.current?.querySelector<HTMLElement>(
         `[aria-label="${CSS.escape(blockedByControlName(issue.key, blockers.length))}"]`
@@ -418,7 +421,7 @@ export function IssueMarginPanel({
   const blocksNone = useRef<HTMLSpanElement>(null);
   const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
-  const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
+  const waitingRetry = useTitlesRetry(waitingTitlesRead.retry, waitingRead.queryKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
   // The Repository row's control draws its own refused write, and hands it to the row to say
   // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
@@ -685,11 +688,11 @@ export function IssueMarginPanel({
               row says so rather than drawing keys alone as though they had none. */}
           {standsFailed(blockerTitles) ? (
             <DetailsErrorLine
-              error={blockerTitles.error}
+              error={blockerTitlesRead.error}
               failure={blockerTitles.errorUpdateCount}
               message={TITLES_READ_FAILED}
               {...titlesRetry}
-              retrying={blockerTitles.isFetching}
+              retrying={blockerTitlesRead.retrying}
             />
           ) : null}
         </Row>
@@ -703,12 +706,12 @@ export function IssueMarginPanel({
         <Row glyph={CIRCLED_DOT} label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
           {standsFailed(blocking) ? (
             <DetailsErrorLine
-              error={blocking.error}
+              error={blockingRead.error}
               failure={blocking.errorUpdateCount}
               message="Could not read what this issue blocks."
-              onRetry={retryRead(blocking)}
+              onRetry={() => void blockingRead.retry()}
               {...blockingRetry}
-              retrying={blocking.isFetching}
+              retrying={blockingRead.retrying}
             />
           ) : blocking.isPending ? null : blocks.length === 0 ? (
             <span
@@ -724,11 +727,11 @@ export function IssueMarginPanel({
               <IssueList issues={blocks} />
               {standsFailed(waitingTitles) ? (
                 <DetailsErrorLine
-                  error={waitingTitles.error}
+                  error={waitingTitlesRead.error}
                   failure={waitingTitles.errorUpdateCount}
                   message={TITLES_READ_FAILED}
                   {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
+                  retrying={waitingTitlesRead.retrying}
                 />
               ) : null}
             </>

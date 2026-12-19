@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // work starts each list view's read once it is due, at most listViewReaders at once, until the
@@ -165,7 +165,7 @@ func (h *listHub) read(view *listView) {
 // listViewRead is kind's read of view, on a context of the view's own that ends with it and is
 // marked for the pool, so the read takes one connection beside every other read.
 func listViewRead(kind listKind, view *listView) (listViewAnswer, error) {
-	ctx, err := store.ForConcurrentRead(view.ctx)
+	ctx, err := poolguard.ForConcurrentRead(view.ctx)
 	if err != nil {
 		return listViewAnswer{}, err
 	}

@@ -3,6 +3,9 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -12,15 +15,17 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useProjectArtifact } from "./useProjectArtifact";
+import { projectArtifactKey, useProjectArtifact } from "./useProjectArtifact";
 
 /**
  * The document's subscribed agents, with the unsubscribe the reader makes from that list and the
@@ -32,10 +37,13 @@ import { useProjectArtifact } from "./useProjectArtifact";
  */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
+  const subscribersKey = ["subscribers", artifact.id];
   const subscribers = useQuery({
-    queryKey: ["subscribers", artifact.id],
-    queryFn: () => api.getArtifactSubscribers(artifact.id),
+    queryKey: subscribersKey,
+    queryFn: (context) => readerOf(context).getArtifactSubscribers(artifact.id),
   });
+  const subscribersRetry = useReadRetry(subscribers, subscribersKey);
+  const subscribersFailed = drawsFailure(subscribers);
   const agentText = useCachedAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the
   // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
@@ -63,14 +71,14 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
           unsubscribe.mutate({ artifactId: artifact.id, name: artifact.name, sessionId })
         }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        subscribers={subscribersFailed ? [] : (subscribers.data ?? [])}
       />
-      {subscribers.isError ? (
+      {subscribersFailed ? (
         <QueryError
-          error={subscribers.error}
+          error={subscribersRetry.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          onRetry={() => void subscribersRetry.retry()}
+          retrying={subscribersRetry.retrying}
         />
       ) : null}
       {unsubscribe.isError ? (
@@ -104,6 +112,7 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   // Quote reply and Define on words of a comment or an ask in the document's margin
   // (`threads/quote-reply.ts`).
   useSelectionBarKeys("document");
@@ -124,9 +133,11 @@ export function DocumentPage(): ReactNode {
   if (artifact.isPending || artifact.isError) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
+    const keptEdits = (
+      <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+    );
     // A deleted document answers `410 ARTIFACT_DELETED`, which no read retries, so a reload of its
-    // address draws its deleted page at once, and a delete or a restore made here or by another
-    // session moves the page between the two as the document's read answers again.
+    // address draws its deleted page at once.
     return (
       <ArtifactQueryStates
         deleted={
@@ -136,7 +147,9 @@ export function DocumentPage(): ReactNode {
                 label="Document not found"
                 linkText={notFoundLinkText}
                 to={notFoundTo}
-              />
+              >
+                {keptEdits}
+              </ArtifactNotFound>
             }
             owner={{ project: documentRoute.project }}
             slug={documentRoute.slug}
@@ -144,10 +157,12 @@ export function DocumentPage(): ReactNode {
         }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
+        notFoundBeside={keptEdits}
         notFoundLabel="Document not found"
         notFoundLinkText={notFoundLinkText}
         notFoundTo={notFoundTo}
         query={artifact}
+        queryKey={projectArtifactKey(documentRoute)}
       />
     );
   }

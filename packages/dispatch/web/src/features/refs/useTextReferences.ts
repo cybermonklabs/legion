@@ -6,12 +6,17 @@ import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import { ReferenceReadsHeld } from "./reference-reads-held";
+import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import {
+  answerStillOut,
   issueSummaryQuery,
   questionReferences,
   REFERENCE_READ,
+  ReadReach,
+  readTogetherOptions,
   referencesQuery,
   resolvedPrefixItems,
+  usePromotedOnReach,
   useQuestionMap,
 } from "./reference-target";
 import {
@@ -73,6 +78,9 @@ export interface TextReferences extends ReferenceLinking {
  * whether a body's markdown is a whole stored text, read past the byte order mark it may start
  * with (`TextExtent.wholeText`); the candidates are pieces whatever it says.
  *
+ * Each read it makes is promoted on a change of `reach` (`usePromotedOnReach`): the caller's own
+ * reach where it names one, a draft's settled text, else the card's it is drawn in (`ReadReach`).
+ *
  * A body that writes no key, no `#id` and no prefix - almost every body - starts no query at all
  * and is read once. A body drawn under a hold (`ReferenceReadsHeld`) asks none of its queries
  * until the hold ends: it links what the cache already answers, and the rest as the words stand.
@@ -80,8 +88,11 @@ export interface TextReferences extends ReferenceLinking {
 export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource,
-  { wholeText = false }: TextExtent = {}
+  { wholeText = false }: TextExtent = {},
+  reach?: object
 ): TextReferences {
+  const card = useContext(ReadReach);
+  const reached = reach ?? card;
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
@@ -101,10 +112,16 @@ export function useTextReferences(
   );
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
-  // while the set of issues that exist is unchanged, however often the queries report.
+  // while the set of issues that exist is unchanged, however often the queries report. On a page
+  // that gathers its reads (`ReadTogether`), these go with the page's others
+  // (`readTogetherOptions`); a prefix's graph read below is a read of its own on every page.
   const subscribed = !useContext(ReferenceReadsHeld);
+  const together = useReadsTogether();
+  const summaryReads = keys.map((key) =>
+    readTogetherOptions({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false }, together)
+  );
   const issues = useQueries({
-    queries: keys.map((key) => ({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false })),
+    queries: summaryReads,
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),
     subscribed,
@@ -114,28 +131,35 @@ export function useTextReferences(
   // names the record its text is can: the route answers for a source, not for a page. The map
   // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`
   // typed after the text mounted is such a read made late (`useReferenceQuery`).
-  const questionMap = useQuestionMap(source, questions);
+  const { answer: questionMap, awaiting: mapAwaited } = useQuestionMap(source, questions, reached);
   const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);
 
+  const prefixReads = prefixes.map((reference) => ({
+    ...referencesQuery(reference),
+    ...REFERENCE_READ,
+    retry: false,
+  }));
   const items = useQueries({
-    queries: prefixes.map((reference) => ({
-      ...referencesQuery(reference),
-      ...REFERENCE_READ,
-      retry: false,
-    })),
-    combine: (resolutions): Readonly<Record<string, string>> => {
+    queries: prefixReads,
+    combine: (resolutions) => {
       const resolved: Record<string, string> = {};
       for (const answer of resolutions) {
         Object.assign(resolved, resolvedPrefixItems(answer.data));
       }
-      return resolved;
+      return { awaiting: resolutions.some(answerStillOut), resolved };
     },
     subscribed,
   });
+  usePromotedOnReach(reached, [...summaryReads, ...prefixReads]);
+  // On a page that gathers its reads, the asks a `#id` names and the records behind the prefixes
+  // are read once the map and the graph reads answer, so the page's reads wait for them: the
+  // render they answer in links those references, and the reads it mounts join the page's last
+  // request, which this held back (`useHoldReadsTogether`).
+  useHoldReadsTogether(subscribed && (mapAwaited || items.awaiting));
 
   const facts = useMemo(
-    () => ({ issues, items, origins, questions: askedQuestions }),
-    [askedQuestions, issues, items, origins]
+    () => ({ issues, items: items.resolved, origins, questions: askedQuestions }),
+    [askedQuestions, issues, items.resolved, origins]
   );
   const reading: TextReading = useMemo(
     () =>

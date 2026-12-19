@@ -1,5 +1,4 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -7,8 +6,9 @@ import { type ReactNode, useState } from "react";
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
@@ -61,7 +61,7 @@ const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
 function draw(node: ReactNode) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -238,6 +238,34 @@ test("on an ask that offers options the action reads Ask back until an option is
     expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
   } finally {
     other.unmount();
+  }
+});
+
+// The body's question and options stand in a card that a decision block draws inside its live
+// document, so a keystroke that draws them again holds the reader's typing up. The box is the one
+// part of the body a keystroke draws: the rest is drawn again when a fact of the words changes,
+// such as the box going from empty to holding them, and not at each keystroke.
+test("a keystroke in the answer box draws the box and not the question or the options", async () => {
+  const user = userEvent.setup();
+  const drawn: string[] = [];
+  const counted: AskTextRenderer = (text) => {
+    drawn.push(text.markdown);
+    return <p>{text.markdown}</p>;
+  };
+  const view = draw(<Body ask={openAsk({ id: "ask-typed" })} renderText={counted} />);
+  try {
+    const root = bodyOf(view.container);
+    await within(root).findByRole("radio", { name: "Hold" });
+    const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (box === null) throw new Error("the body draws no answer box");
+    await user.click(box);
+    await user.keyboard("C");
+    drawn.length = 0;
+    await user.keyboard("an we wait?");
+    expect(box).toHaveValue("Can we wait?");
+    expect(drawn).toEqual([]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -958,7 +986,7 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
   const user = userEvent.setup();
   const rewrite = mock(() => Promise.reject(new Error("Quota exceeded")));
   const initial = openAsk();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

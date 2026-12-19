@@ -14,7 +14,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -25,7 +25,9 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   BroadcastSummary,
   Comment,
@@ -150,7 +152,7 @@ const comment: Comment = {
 const commentRead: CommentRead = { comment, replies: [] };
 
 function queryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 function Providers({ children }: { children: ReactNode }): ReactNode {
@@ -174,6 +176,7 @@ function Transcript({ messages }: { messages: KeyedMessage[] }): ReactNode {
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={undefined}
+        composer={runtime.thread.composer}
         contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
         empty="Nothing yet."
         front
@@ -293,6 +296,8 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
   try {
     const turn = await within(view.container).findByTestId("agent-message-assistant");
     const reasoning = within(turn).getByTestId("agent-reasoning");
+    // A settled turn's reasoning is folded away until a press opens it.
+    await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
     await waitFor(() => expect(turn.querySelectorAll(CORE_1_DRAWN)).toHaveLength(2));
     // Both parts are full bodies, not previews: the heading and list render as blocks (so the
     // text runs together where blocks meet), and nothing of the syntax survives.
@@ -821,7 +826,10 @@ describe("a Dispatch picture on every surface", () => {
     );
     try {
       const assistant = await within(view.container).findByTestId("agent-message-assistant");
-      await expectBlockPicture(within(assistant).getByTestId("agent-reasoning"));
+      const reasoning = within(assistant).getByTestId("agent-reasoning");
+      // A settled turn's reasoning is folded away until a press opens it.
+      await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
+      await expectBlockPicture(reasoning);
       expect(within(assistant).getAllByRole("img", { name: "shot.png" })).toHaveLength(2);
       for (const testId of ["agent-message-user", "agent-message-other", "agent-dispatch-reply"]) {
         await expectBlockPicture(await within(view.container).findByTestId(testId));

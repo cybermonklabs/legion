@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   render,
@@ -16,7 +16,9 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -189,7 +191,7 @@ function renderPane(
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = <ArchitecturePage project="CORE" />;
   const view = render(
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
@@ -594,12 +596,12 @@ test("a failed import shows the banner with the last model's commit and hatches 
 
   const stale = renderPane(
     fixture({
-      sources: [legionSource({ last_sync_at: new Date(Date.now() - 11 * 60_000).toISOString() })],
+      sources: [legionSource({ last_sync_at: new Date(Date.now() - 71 * 60_000).toISOString() })],
     })
   );
   try {
     const source = await screen.findByTestId("architecture-source");
-    expect(source).toHaveTextContent("checked 11 minutes ago (stale)");
+    expect(source).toHaveTextContent("checked 1 hour ago (stale)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {

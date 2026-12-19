@@ -1221,3 +1221,69 @@ test(
   },
   rowLimit("short")
 );
+
+test(
+  "a line of the route without its user_agent, status, elapsed_ms and bytes cannot be measured, and is named by its time",
+  async () => {
+    const torn =
+      'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user';
+    const run = await look(
+      "torn-line",
+      { log: [...fullLines(times(200, 50)), torn, ...summaryLines(times(200, 50))] },
+      settled
+    );
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(
+          "the line of /api/v1/priorities at 2026-11-25T09:15:00.000Z holds no user_agent, status, elapsed_ms and bytes"
+        ),
+        verdict: verdict(run),
+        reads: summaryReads(run),
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
+  },
+  rowLimit("short")
+);
+
+// The fields a line writes after `bytes` include text the caller sent - the page's `web_build`,
+// `web_browser`, `web_tab` and `web_read` - and slog quotes a value that holds a space, escaping
+// each quote in it, so such a value can carry a run of `user_agent`, `status`, `elapsed_ms` and
+// `bytes` of its own. The look reads the run that follows the line's own `user_agent` value, the
+// one the handler wrote. Here 21 full reads of 9 s each name a browser whose value carries the run
+// of a fast summary: read by their real runs the full read is over 200 ms over 200 reads, and
+// people's summaries stay the 200 below 2,048 bytes, where the forged runs would have made those
+// reads 221 summaries of 1 ms and left the full read short of 200 reads.
+test(
+  "a line whose web_browser value carries a forged run is measured by its real run",
+  async () => {
+    const forged = (line: string) =>
+      `${line} web_build=/assets/index-a.js web_browser="\\" user_agent=x status=200 elapsed_ms=1 bytes=151 \\"" web_tab=0123456789abcdef0123456789abcdef web_read=background started_at=2026-11-25T08:59:51.000Z`;
+    const log = [
+      ...fullLines(times(21, 9000)).map(forged),
+      ...fullLines(distinct.slice(21)),
+      ...summaryLines(distinct),
+    ];
+    const run = await look("forged-browser", { log, probeLog: probeLogLines(distinct) }, settled);
+    expect(
+      {
+        code: run.code,
+        people: run.lines.filter((line) => line.startsWith("the three hours hold")),
+        verdict: verdict(run),
+      },
+      said(run)
+    ).toEqual({
+      code: 1,
+      people: [
+        "the three hours hold 200 summaries that people sent, below 2048 bytes: no verdict reads them",
+      ],
+      verdict: [
+        "the full read: p90 9000 ms over 200 reads, over 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+      ],
+    });
+  },
+  rowLimit("short")
+);

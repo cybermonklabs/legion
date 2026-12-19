@@ -27,6 +27,7 @@ export function ComposerFoot({
   hint,
   pills,
   redrawOrder,
+  pillsHold,
   sendBusy,
   sendMark,
   submitReason,
@@ -47,6 +48,8 @@ export function ComposerFoot({
   /** The order class that draws the group on the side of Send its box grows on
    *  (`composerRedrawOrder`). */
   readonly redrawOrder: string;
+  /** Filled by `DraftPills` while it is drawn: holds the pills through a press (`holdOn`). */
+  readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
@@ -112,7 +115,7 @@ export function ComposerFoot({
         {hint}
         {/* Outside a press hold, an empty group is no flex item and adds no gap. */}
         <div className={`flex flex-col ${gap} empty:hidden ${redrawOrder}`} ref={redrawGroup}>
-          {compact ? null : <DraftPills pills={pills} />}
+          {compact ? null : <DraftPills holdOn={pillsHold} pills={pills} />}
           {children}
         </div>
       </div>

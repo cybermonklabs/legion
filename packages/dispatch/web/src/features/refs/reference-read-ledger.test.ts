@@ -5,15 +5,16 @@ import {
   type QueryKey,
   QueryObserver,
   type QueryObserverOptions,
-  QueryClient as TanStackQueryClient,
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { api } from "../../__tests__/shared-api";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactText,
@@ -23,6 +24,7 @@ import type {
   EventType,
   GraphReferences,
   IssueReferenceSummary,
+  MessageRead,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -252,9 +254,30 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
+/** An issue message of `key` by bob, as its read answers it. */
+function messageReadOf(key: string, id: string): MessageRead {
+  return {
+    message: {
+      author: { id: "bob", kind: "user" },
+      body: "Ship on Friday.",
+      broadcast_id: null,
+      created_at: "2026-11-30T00:00:00Z",
+      deliveries: [],
+      id,
+      in_reply_to: null,
+      issue_key: key,
+      reply_block: null,
+      target: null,
+      ...messageCorrectionFields(),
+    },
+    replies: [],
+  };
+}
+
 /** Every request a read of the four families sends, spied, in the order sent: `summary CORE-1`,
- *  `ask ask-1`, `comment comment-1`, `references dispatch://CORE-1`; and a document's text, which
- *  a hover over a link to the document warms (`text artifact-4`). */
+ *  `ask ask-1`, `comment comment-1`, `references <link>`; a document's text, which
+ *  a hover over a link to the document warms (`text artifact-4`); and an issue message, which a
+ *  link to the message reads (`message m-1`). */
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
@@ -276,6 +299,10 @@ function stubReads(): string[] {
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
         : Promise.resolve(answer);
+    }),
+    spyOn(api, "getMessage").mockImplementation((key, id) => {
+      sent.push(`message ${id}`);
+      return Promise.resolve(messageReadOf(key, id));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
@@ -401,7 +428,7 @@ async function mountPage(client: QueryClient, sent: readonly string[]): Promise<
 /** The requests `incoming` sends from the loaded page, by read. */
 async function requestsFor(incoming: DispatchEvent): Promise<Record<ReadName, number>> {
   const sent = stubReads();
-  const client = new TanStackQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const unmount = await mountPage(client, sent);
   try {
     const loaded = sent.length;
@@ -546,6 +573,26 @@ const ROWS: Readonly<Record<string, Row>> = {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "spec.md" }),
     reads: { summary: 1 },
   },
+  // The server names the issue whose document a version changed as the owner of that content,
+  // `issue_key` equal to its key (`refs.CountedChanges`): the issue's own panel lists no edge into
+  // its documents, so the version leaves it alone.
+  "document version: a version that changed a cited block, naming its issue as the block's owner, reads the summary and the block with its document's panel, and not the issue's own panel":
+    {
+      event: event("artifact.version", {
+        artifact_id: "artifact-3",
+        name: "spec.md",
+        references_changed: [
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+          { id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+        ],
+      }),
+      reads: { specBlock: 1, specPanel: 1, summary: 1 },
+    },
   // Ask edit, answer and recipient.
   "ask edit: an edit reads the ask once": {
     event: event("ask.edited", { anchor: null, id: "ask-1", issue_key: "CORE-1" }),
@@ -611,6 +658,44 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
+  "backlinks: a citation of a block alone, naming its issue as the block's owner, reads the block and its document's panel, and not the issue's own panel":
+    {
+      event: commentWrite("comment.created", "comment-7", {
+        references_changed: [
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+          { id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+        ],
+      }),
+      reads: { specBlock: 1, specPanel: 1 },
+    },
+  // A write that cites the issue itself names it with no mark, whatever else of it the write cites.
+  "backlinks: a citation of an issue and of a block of its document reads the issue's own panel, the block and the document's panel":
+    {
+      event: commentWrite("comment.created", "comment-7", {
+        references_changed: [
+          { id: "CORE-1", kind: "issue" },
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+        ],
+      }),
+      reads: { issuePanel: 1, specBlock: 1, specPanel: 1 },
+    },
+  "backlinks: an issue key that is not the issue's own is no owner's mark, and the issue's panel reads":
+    {
+      event: commentWrite("comment.created", "comment-5", {
+        references_changed: [{ id: "CORE-2", issue_key: "CORE-1", kind: "issue" }],
+      }),
+      reads: { citedPanel: 1 },
+    },
   // Access loss and gain. No GET route is scoped by project at this head (`api/project_scope.go`):
   // a summary, an ask, a comment and a reference list answer the same whoever may see the
   // project, and a list's edges and an ask's count leave out only what an author reserves
@@ -735,15 +820,19 @@ function renderLink(client: QueryClient, route: DispatchReferenceRoute) {
 
 /** A link of each family events keep fresh: a document of an issue, whose link and hover read
  *  the issue's summary (an issue's own link reads the same summary, and its hover the full
- *  issue), and a block of a document. An ask's or a comment's read keeps the app's defaults
- *  (`askQuery`, `commentQuery`). */
+ *  issue), a block of a document, and an ask, a comment and an issue message, whose link and
+ *  hover read the post alone (`askReferenceQuery`, `commentReferenceQuery`,
+ *  `messageReferenceQuery`). */
 const LINKS = [
   ["an issue's summary", "dispatch://CORE-1/artifact/notes-md", "summary CORE-1"],
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
+  ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
+  ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
+  ["a message's read", "dispatch://CORE-1/message/m-1", "message m-1"],
 ] as const;
 
-// A read events keep fresh (the rules above name its key) is never stale by its age: under the
-// app's defaults (`APP_QUERY_DEFAULTS`, stale after 30 s, fetched again on focus once stale) a
+// A read events keep fresh (an event refresh rule names its key) is never stale by its age: under
+// the app's defaults (`APP_QUERY_DEFAULTS`, stale after 30 s, fetched again on focus once stale) a
 // link that came back to the screen, a window focus or a hover 31 s after the read answered would
 // send it again for nothing.
 test.each(LINKS)(

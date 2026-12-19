@@ -6,6 +6,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -25,7 +27,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { MentionField } from "../conversation/MentionField";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -75,8 +78,11 @@ export function CreateIssueDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const titleRef = useRef<HTMLInputElement>(null);
+  const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
+  const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
+  const projectsFailed = drawsFailure(projects);
   const routeProject = unknownToShell(location.pathname, newPage)
     ? undefined
     : routeProjectOf(location.pathname);
@@ -106,6 +112,7 @@ export function CreateIssueDialog({
       // Made, with no answer to open: the draft goes, so a second press makes nothing, and the
       // dialog says what was made (`mutation.unanswered`).
       setTitle("");
+      resetTextareaHistory(specRef.current?.textarea() ?? null, "");
       setSpec("");
     },
   });
@@ -120,7 +127,6 @@ export function CreateIssueDialog({
     available[0]?.key ??
     "";
   const trimmedTitle = title.trim();
-  const trimmedSpec = spec.trim();
   // What the draft still lacks, which refuses Create and Create anyway alike; a create already
   // in flight is the other thing that holds them, and that one is each button's `busy`.
   const refusal =
@@ -130,7 +136,7 @@ export function CreateIssueDialog({
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
-        ...(trimmedSpec === "" ? {} : { spec: trimmedSpec }),
+        ...(spec.trim() === "" ? {} : { spec }),
         ...(force ? { force } : {}),
       })
     );
@@ -169,13 +175,13 @@ export function CreateIssueDialog({
             <MultiSelect
               disabled={mutation.isPending}
               emptyMessage={
-                projects.isPending
+                projects.isPending && !projectsFailed
                   ? "Loading projects…"
-                  : projects.isError || available.length > 0
+                  : projectsFailed || available.length > 0
                     ? "No project matches that."
                     : "No projects yet"
               }
-              error={projects.isError ? "Could not load projects." : null}
+              error={projectsFailed ? "Could not load projects." : null}
               label="Project"
               mode="single"
               onOpenChange={setProjectListOpen}
@@ -188,7 +194,7 @@ export function CreateIssueDialog({
               value={selectedProject === "" ? undefined : selectedProject}
             >
               {selectedProject === ""
-                ? projects.isPending
+                ? projects.isPending && !projectsFailed
                   ? "Loading projects…"
                   : "Choose a project"
                 : undefined}
@@ -199,11 +205,11 @@ export function CreateIssueDialog({
               No projects yet — create one under Settings first.
             </p>
           ) : null}
-          {projects.isError ? (
+          {projectsFailed ? (
             <QueryError
               message="Could not load projects."
-              onRetry={() => void projects.refetch()}
-              retrying={projects.isFetching}
+              onRetry={() => void projectsRetry.retry()}
+              retrying={projectsRetry.retrying}
             />
           ) : null}
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
@@ -224,6 +230,7 @@ export function CreateIssueDialog({
           <MentionField
             body={spec}
             className="text-sm"
+            fieldRef={specRef}
             held={mutation.isPending}
             label="Spec (optional)"
             onChange={(change) => setSpec(change.body)}

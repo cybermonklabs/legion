@@ -31,7 +31,6 @@ import { useLocation } from "react-router-dom";
 import {
   AGENT_LIST_REFILLING,
   ApiError,
-  api,
   isAgentListRefilling,
   NetworkError,
 } from "../../api/client";
@@ -265,7 +264,7 @@ function chunkList(
     readQuery: { queryKey: ["agent-states", values] },
     toRead: readOf,
     rowsOf: (read) => read.rows,
-    fallback: async () => routeAnswer(await api.listAgentStates(sessions, roles)),
+    fallback: async (reader) => routeAnswer(await reader.listAgentStates(sessions, roles)),
     ...(slot === undefined ? {} : { slot }),
   };
 }
@@ -284,8 +283,15 @@ const seenAgentsList: LiveList<"agents", AgentsRead<SeenAgentRow>> = {
   readQuery: { queryKey: ["agents"] },
   toRead: (body, rows) => readOf(body, seenRows(body, rows)),
   rowsOf: (read) => read.rows,
-  fallback: async () => routeAnswer((await api.listAgents()).map(seenRowOf)),
+  fallback: async (reader) => routeAnswer((await reader.listAgents()).map(seenRowOf)),
 };
+
+/** The key of the read the view of every session with `seen` lands in (`useAgentRows`): what a
+ *  person's opening of a reader of every session asks for (`requestQueryRead`), so its route read
+ *  after a refusal, where one is out, goes as theirs. */
+export function agentRowsReadKey(): QueryKey {
+  return seenAgentsList.readQuery.queryKey;
+}
 
 /** The view of every session without `seen`: the state rows alone, read from `GET /api/v1/agents`
  *  after a refusal. The route orders its rows by seen time, so they are sorted into the view's
@@ -297,7 +303,8 @@ const stateRowsList: LiveList<"agents", AgentsRead<AgentStateRow>> = {
   readQuery: { queryKey: ["agent-states", "all"] },
   toRead: readOf,
   rowsOf: (read) => read.rows,
-  fallback: async () => routeAnswer((await api.listAgents()).map(stateRowOf).sort(ORDERS.agents)),
+  fallback: async (reader) =>
+    routeAnswer((await reader.listAgents()).map(stateRowOf).sort(ORDERS.agents)),
 };
 
 /** One session's scoped view with `seen`, for its conversation page: its full row, or after a
@@ -310,7 +317,7 @@ function seenSessionList(sessionId: string): LiveList<"agents", AgentsRead<Agent
     readQuery: { queryKey: ["agent-states", "seen", sessionId] },
     toRead: (body, rows) => readOf(body, seenRows(body, rows)),
     rowsOf: (read) => read.rows,
-    fallback: async () => routeAnswer(await api.listAgentStates([sessionId], [])),
+    fallback: async (reader) => routeAnswer(await reader.listAgentStates([sessionId], [])),
   };
 }
 
@@ -383,7 +390,12 @@ export function registeredTitle(
   agents: readonly Titled[] | undefined,
   sessionId: string
 ): string | undefined {
-  const title = registeredAgent(agents, sessionId)?.title.trim();
+  return agents === undefined ? undefined : titleIn(registryLookup(agents).titles, sessionId);
+}
+
+/** The title `titles` gives `sessionId`, by `registeredTitle`'s rule. */
+function titleIn(titles: ReadonlyMap<string, string>, sessionId: string): string | undefined {
+  const title = titles.get(sessionId)?.trim();
   return title === undefined || title === "" ? undefined : title;
 }
 
@@ -476,6 +488,8 @@ class RegistryPage extends Subscribed {
   /** The chunks holding a reader's values, by the places of those chunks, so a reader reads the
    *  same array until the set's chunks change (`#cut` starts the views again). */
   #views = new Map<string, readonly (readonly string[])[]>();
+  /** The views the cut before this one answered (`chunksOf`). */
+  #earlierViews = new Map<string, readonly (readonly string[])[]>();
   #statesReaders = 0;
   #viewState: ViewState = { chunks: [], states: false };
 
@@ -567,7 +581,14 @@ class RegistryPage extends Subscribed {
     const view = ordered.join(",");
     let chunks = this.#views.get(view);
     if (chunks === undefined) {
-      chunks = ordered.map((index) => this.#chunks[index] ?? []);
+      const next = ordered.map((index) => this.#chunks[index] ?? []);
+      // A cut that left this reader's chunks as they were answers the array it answered before,
+      // so a name joining another chunk draws no reader of this one again.
+      const earlier = this.#earlierViews.get(view);
+      chunks =
+        earlier?.length === next.length && earlier.every((chunk, index) => chunk === next[index])
+          ? earlier
+          : next;
       this.#views.set(view, chunks);
     }
     return chunks;
@@ -637,6 +658,7 @@ class RegistryPage extends Subscribed {
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
+    this.#earlierViews = this.#views;
     this.#views = new Map();
     this.#viewState = { ...this.#viewState, chunks };
   }
@@ -705,8 +727,16 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
 /** What the views settled for each value, as one immutable snapshot per change. */
 class StatesSnapshot {
   #titles: ReadonlyMap<string, string> | undefined;
+  /** The titles a snapshot before this one gave, which this one gives again while its own are
+   *  the same, until it has given its own. */
+  #earlier: ReadonlyMap<string, string> | undefined;
 
-  constructor(readonly entries: ReadonlyMap<string, StatesEntry>) {}
+  constructor(
+    readonly entries: ReadonlyMap<string, StatesEntry>,
+    earlier?: ReadonlyMap<string, string>
+  ) {
+    this.#earlier = earlier;
+  }
 
   entry(value: string): StatesEntry | undefined {
     return this.entries.get(value);
@@ -717,7 +747,9 @@ class StatesSnapshot {
     return this.entries.get(SESSION + sessionId);
   }
 
-  /** Every session named by id with its title, as the answer naming it last listed it. */
+  /** Every session named by id with its title, as the answer naming it last listed it: the same
+   *  map as the snapshot before gave while they are the same, so a reader of titles alone is
+   *  drawn again only when a title changes, never when a state does. */
   titles(): ReadonlyMap<string, string> {
     if (this.#titles === undefined) {
       const titles = new Map<string, string>();
@@ -727,10 +759,29 @@ class StatesSnapshot {
         const row = registeredAgent(entry.answer?.rows, sessionId);
         if (row !== undefined) titles.set(sessionId, row.title);
       }
-      this.#titles = titles;
+      const earlier = this.#earlier;
+      this.#titles = earlier !== undefined && sameTitles(earlier, titles) ? earlier : titles;
+      this.#earlier = undefined;
     }
     return this.#titles;
   }
+
+  /** The titles this snapshot gave, else the ones it holds from before: what the next snapshot
+   *  gives again while its own are the same. */
+  lastTitles(): ReadonlyMap<string, string> | undefined {
+    return this.#titles ?? this.#earlier;
+  }
+}
+
+function sameTitles(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [sessionId, title] of left) {
+    if (right.get(sessionId) !== title) return false;
+  }
+  return true;
 }
 
 /**
@@ -745,6 +796,9 @@ class StatesLedger extends Subscribed {
   readonly #subscriptions = new Map<string, number>();
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
+
+  /** The titles of the current snapshot (`StatesSnapshot.titles`). */
+  readonly titles = (): ReadonlyMap<string, string> => this.#snapshot.titles();
 
   /** An answer naming `values`. A value whose entry is current, with no failure, keeps that entry
    *  while the answer's row of it is the same field by field and the view's word on what it
@@ -798,7 +852,7 @@ class StatesLedger extends Subscribed {
       entries.delete(value);
     }
     if (entries === undefined) return;
-    this.#snapshot = new StatesSnapshot(entries);
+    this.#snapshot = new StatesSnapshot(entries, this.#snapshot.lastTitles());
     this.notify();
   }
 
@@ -818,7 +872,7 @@ class StatesLedger extends Subscribed {
       entries.set(value, entry);
     }
     if (entries === undefined) return;
-    this.#snapshot = new StatesSnapshot(entries);
+    this.#snapshot = new StatesSnapshot(entries, this.#snapshot.lastTitles());
     this.notify();
   }
 }
@@ -1279,11 +1333,8 @@ export function useAgentRegistry(
   useRegistryNaming(page, held ? NO_VALUES : values, enabled, naming.keep ?? draft === undefined);
   const full = useHeldFullList(client, page, held);
   useStatesReads(page, values, enabled && full === undefined, held);
-  const states = useSyncExternalStore(
-    held ? followNothing : ledger.subscribe,
-    ledger.snapshot,
-    ledger.snapshot
-  );
+  const statesOf = useMemo(() => readerStates(ledger, values), [ledger, values]);
+  const states = useSyncExternalStore(held ? followNothing : ledger.subscribe, statesOf, statesOf);
   return useMemo(
     () =>
       full?.answered === undefined
@@ -1294,6 +1345,25 @@ export function useAgentRegistry(
           ),
     [client, full, states, values]
   );
+}
+
+/**
+ * The ledger's snapshots as a reader of `values` follows them: the snapshot it gave last, while
+ * the entries of `values` stay as they were in it. A reader draws its own sessions' and roles'
+ * states, rows and titles, each read from those entries, so a frame that changes another
+ * session's entry, or names a session for the first time, draws it again no more than it draws a
+ * name that names none of them. Its `state`, `title` and `lastSeen` of a session it does not name
+ * answer from that snapshot: a reader names every session it draws.
+ */
+function readerStates(ledger: StatesLedger, values: readonly string[]): () => StatesSnapshot {
+  let kept: StatesSnapshot | undefined;
+  return () => {
+    const next = ledger.snapshot();
+    if (kept === undefined || values.some((value) => kept?.entry(value) !== next.entry(value))) {
+      kept = next;
+    }
+    return kept;
+  };
 }
 
 /** One of the registry's lists as a view takes it: the rows of the last answer that brought rows
@@ -1639,6 +1709,11 @@ class TextNames extends Subscribed {
  * and holds no name, so a title it gives stays current only while another reader holds that
  * session in the page's set. Under a hold (`ReferenceReadsHeld`) it reads that source as it
  * renders and follows none of its changes until the hold ends.
+ *
+ * From the states reads, a reader is drawn again only when a title it looked up changes, or any
+ * title once it went through all of them (`TitlesFollow`): every body on a page reads titles, so
+ * renaming one agent, or the first answer for agents the page names now, draws only the bodies
+ * that name them. From the full list it is drawn again at each answer of the list.
  */
 export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
   const client = useQueryClient();
@@ -1646,25 +1721,103 @@ export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
   const held = useContext(ReferenceReadsHeld);
   const full = useHeldFullList(client, page, held);
   const listed = (full?.answered?.data as AgentsRead<AgentRow> | undefined)?.rows;
-  const states = useSyncExternalStore(
+  const follow = useMemo(() => new TitlesFollow(ledger.titles), [ledger]);
+  const version = useSyncExternalStore(
     held ? followNothing : ledger.subscribe,
-    ledger.snapshot,
-    ledger.snapshot
+    follow.version,
+    follow.version
   );
+  const fromStates = follow.viewAt(version);
   return useMemo(
-    () =>
-      listed === undefined
-        ? {
-            title: (sessionId: string) =>
-              registeredTitle(states.session(sessionId)?.answer?.rows, sessionId),
-            titles: states.titles(),
-          }
-        : {
-            title: (sessionId: string) => registeredTitle(listed, sessionId),
-            titles: registryLookup(listed).titles,
-          },
-    [listed, states]
+    () => (listed === undefined ? fromStates : sourceTitles(registryLookup(listed).titles)),
+    [fromStates, listed]
   );
+}
+
+/**
+ * What one reader of titles has drawn from the states reads, and so what it follows: each session
+ * whose title it looked up, and every title once it went through them all (`size`, `keys`, a
+ * walk), as a reader that shows every agent does. Each lookup reads the titles as the ledger holds
+ * them then, so a render for any reason draws current titles; `version` moves only when a title
+ * the reader looked up changed, which is when React draws it again.
+ */
+class TitlesFollow {
+  readonly #source: () => ReadonlyMap<string, string>;
+  readonly #looked = new Set<string>();
+  #every = false;
+  #seen: ReadonlyMap<string, string> | undefined;
+  #version = 0;
+  #view:
+    | { readonly at: number; readonly titles: Pick<AgentRegistry, "title" | "titles"> }
+    | undefined;
+
+  constructor(source: () => ReadonlyMap<string, string>) {
+    this.#source = source;
+  }
+
+  readonly version = (): number => {
+    const now = this.#source();
+    const seen = this.#seen;
+    if (seen === now) return this.#version;
+    if (
+      seen !== undefined &&
+      (this.#every ||
+        [...this.#looked].some((sessionId) => seen.get(sessionId) !== now.get(sessionId)))
+    ) {
+      this.#version += 1;
+    }
+    this.#seen = now;
+    return this.#version;
+  };
+
+  /** The titles as the reader takes them at `version`: one object per version, so what a reader
+   *  builds from them is built again exactly when it is drawn again. */
+  viewAt(version: number): Pick<AgentRegistry, "title" | "titles"> {
+    if (this.#view?.at === version) return this.#view.titles;
+    const looked = (sessionId: string): string | undefined => {
+      this.#looked.add(sessionId);
+      return this.#source().get(sessionId);
+    };
+    const every = (): ReadonlyMap<string, string> => {
+      this.#every = true;
+      return this.#source();
+    };
+    const titles: ReadonlyMap<string, string> = {
+      entries: () => every().entries(),
+      forEach: (each, thisArg) => every().forEach(each, thisArg),
+      get: looked,
+      has: (sessionId) => looked(sessionId) !== undefined,
+      keys: () => every().keys(),
+      get size() {
+        return every().size;
+      },
+      values: () => every().values(),
+      [Symbol.iterator]: () => every()[Symbol.iterator](),
+    };
+    const view = sourceTitles(titles);
+    this.#view = { at: version, titles: view };
+    return view;
+  }
+}
+
+/** The registry's titles over `titles`, the title of a session by `registeredTitle`'s rule. */
+function sourceTitles(
+  titles: ReadonlyMap<string, string>
+): Pick<AgentRegistry, "title" | "titles"> {
+  return { title: (sessionId: string) => titleIn(titles, sessionId), titles };
+}
+
+/** The titles `useRegistryTitles` gives, as the client holds them at the call: for a caller that
+ *  names a session once, as a press is made, and draws no name. It follows none of their changes,
+ *  so a title that changes draws nothing of its caller again. */
+export function registryTitlesNow(client: QueryClient): Pick<AgentRegistry, "title" | "titles"> {
+  const { ledger, page } = registryOf(client);
+  const full = heldFullList(page.fullSeen.any(), page.fullStates.any());
+  const listed =
+    full !== undefined && liveAnswered(client, full.readQuery.queryKey)
+      ? client.getQueryData<AgentsRead<AgentRow>>(full.readQuery.queryKey)?.rows
+      : undefined;
+  return sourceTitles(listed === undefined ? ledger.titles() : registryLookup(listed).titles);
 }
 
 /**

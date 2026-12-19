@@ -1,10 +1,11 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
   keptLongAgo,
@@ -14,9 +15,11 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { ApiError, type WriteBounds, type WriteMethod } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -47,7 +50,7 @@ const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names an
 /** The shell's indicator over one app's write queue, which the test drives directly: the rows are
  *  the queue's, whichever surface made them. */
 function mountIndicator(): { client: QueryClient; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -343,7 +346,7 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
 /** Mounts `ShellPage` over one app's write queue; answers the queue, what takes `Elsewhere` off
  *  the page, and the unmount. */
 function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes: Writes } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -1256,6 +1259,44 @@ test("a conflict reads why, offers the reader's text to copy and Discard, and no
   } finally {
     unmount();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+  }
+});
+
+// When neither the clipboard nor the legacy fallback copies the reader's draft from a conflict,
+// the button says so rather than claiming "Copied".
+test("a conflict's Copy your text button reports copy failure rather than Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const text = "My title,\n  on two lines";
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: { text },
+          kind: draftedWrite,
+          label: "Rename the priority “P1”",
+          method: "PATCH",
+          presentation: "indicator",
+          write: () =>
+            Promise.reject(
+              new ApiError(409, { code: "PRIORITY_CHANGED", error: "the title was written" })
+            ),
+        })
+        .catch(() => undefined);
+    });
+    await settle();
+    const indicator = await screen.findByTestId("pending-writes");
+
+    await user.click(within(indicator).getByRole("button", { name: "Copy your text" }));
+    expect(
+      await within(indicator).findByRole("button", { name: "Copy failed - select the text" })
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("button", { name: "Copied" })).toBeNull();
+  } finally {
+    unmount();
+    restoreCopy();
   }
 });
 

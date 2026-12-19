@@ -2,7 +2,7 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
@@ -23,12 +23,14 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -99,6 +101,7 @@ import {
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { framesByHand } from "./outline-fixtures";
 import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -224,7 +227,7 @@ const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
  *  reads are never stale, so none of those is read again by its age or a window focus; a read that
  *  holds no answer, as one whose first read failed does, is stale all the same. */
 function detailsQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
 }
@@ -2618,11 +2621,12 @@ test("the titles' Retry whose blockers changed elsewhere to a set whose read fai
 // The reader presses the titles' Retry, and while its read is out another session changes the
 // issues this one waits on to a set whose titles Details failed to read too. Drawing that set reads
 // its titles again, and that read stands failed while it is out, so the line stays, with its Retry
-// and the focus, and the reader presses Retry again, which joins that read. The session then puts
-// back the set of the first press, whose read fails, so the line stays, and changes the set again
-// to that of the second press, whose read is still out. The first press's read failing answers the
-// first press alone: once the second press's read answers, the line goes for that answer, and the
-// focus Retry held goes on to the row's control rather than to the page's body.
+// and the focus. That read is automatic, so no person waits on it and the Retry is not busy. The
+// reader presses Retry again, which joins that read. The session then puts back the set of the
+// first press, whose read fails, so the line stays, and changes the set again to that of the
+// second press, whose read is still out. The first press's read failing answers the first press
+// alone: once the second press's read answers, the line goes for that answer, and the focus Retry
+// held goes on to the row's control rather than to the page's body.
 test("the titles' Retry pressed again under another set hands its focus to the row's control once that press's read answers, though the first press's read failed meanwhile", async () => {
   const details = titlesRetryDetails();
   const otherRead = Promise.withResolvers<ReferenceTargets>();
@@ -2632,7 +2636,13 @@ test("the titles' Retry pressed again under another set hands its focus to the r
     details.titles.mockImplementationOnce(() => otherRead.promise);
     details.drawBlockers(["CORE-4"]);
     await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.otherSet)?.fetchStatus).toBe("fetching")
+    );
+    expect(
+      retry,
+      "the titles' Retry reads busy while only an automatic read of the new set is out"
+    ).not.toHaveAttribute("aria-busy");
     expect(document.activeElement, "the titles' Retry lost the focus as the set changed").toBe(
       retry
     );
@@ -3443,7 +3453,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -5046,7 +5056,7 @@ test("Add reads no control on a change inside Details' history, and reads one on
  *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
  *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */
 function renderDetailsDrawer(details: IssueDetails) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   return render(
@@ -5153,7 +5163,7 @@ test("Add lists the same entries while Details is closed as once it is open agai
   }
 });
 
-/** The issue of the two cases below: a value for every property Add lists but the parent and the
+/** The issue of the three cases below: a value for every property Add lists but the parent and the
  *  assignee, so Add lists Parent, whose entry it always reaches, and Assignee, which it lists only
  *  while it finds the header's assignee control. */
 const parentAndAssigneeOnly: IssueDetails = {
@@ -5341,6 +5351,69 @@ test("Add's Assignee closes an open Details, then opens the header's assignee li
       ).not.toBeNull()
     );
   } finally {
+    unmount?.();
+    await removeHeader?.();
+    listUsers.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// Add's Assignee presses the header's assignee trigger two frames on, once Details has closed, and
+// its list opens with the focus in the list's text box. A reader who acts in those frames - a press
+// in another field, and words typed there - has put the focus where they want it, and a late frame
+// that opened the list would take the focus from that field and leave the rest of their keys in
+// the list's box. Here both frames are held until the reader has typed, as a loaded machine holds
+// them.
+test("a reader who moves to another field before Add's Assignee reaches the header keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // Open, the assignee's list would read who has signed in.
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
+  const assignee = assigneeControlName("CORE-1");
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
+  try {
+    removeHeader = await drawAssigneeHeader();
+    document.body.append(elsewhere);
+    unmount = renderDetails(undefined, OPEN_DRAWER).unmount;
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const frames = framesByHand();
+    try {
+      await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
+      await user.click(elsewhere);
+      await user.keyboard("ab");
+      // The first frame only asks for the second.
+      await frames.run();
+      await frames.run();
+    } finally {
+      frames.restore();
+    }
+    expect(document.activeElement, "Add's frames took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+    expect(
+      screen.queryByRole("listbox", { name: `${assignee} options` }),
+      "Add's frames opened the header's assignee list"
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: pickNamed(assignee) }),
+      "the header's assignee trigger says its list is open"
+    ).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    elsewhere.remove();
     unmount?.();
     await removeHeader?.();
     listUsers.mockRestore();
@@ -6114,7 +6187,7 @@ function DocumentEditor(): ReactNode {
 test("the margin's own cards are drawn only while a document's editor is on the page", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(
@@ -6238,7 +6311,7 @@ test("a request for the Labels row opens a closed Development in the drawer that
   const { restore } = stubIssueApi();
   const kept = userPreferenceStorageKey("alice", "issue.margin-sections");
   window.localStorage.setItem(kept, "development");
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(
@@ -6331,7 +6404,7 @@ function IssueKeys(): null {
 /** The details slot and the margin's own content in a column, under the issue page's keys
  *  (`IssueKeys`), so the key `l` reads the labels' control the slot draws for `details`. */
 function renderWithKeys(details: IssueDetails) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   return render(
@@ -6458,7 +6531,7 @@ test("while the labels are saving, the key l is off, and on again once the save 
 // still turns it off.
 test("with Details closed, l is on for the labels control, and off while its row inside Details is hidden or inert", async () => {
   const { restore } = stubIssueApi();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(

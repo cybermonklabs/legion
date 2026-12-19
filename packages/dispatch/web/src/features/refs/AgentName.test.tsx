@@ -1,14 +1,16 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, environmentManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { answerRegistry, seedChunk, serveRegistry } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Actor, Agent } from "../../api/types";
+import { DispatchQueryClient, queryRetry } from "../../api/query-client";
+import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {

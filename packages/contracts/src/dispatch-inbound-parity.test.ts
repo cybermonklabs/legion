@@ -690,6 +690,18 @@ const RECORDED: readonly Sample[] = [
   },
   {
     parser: "comment",
+    name: "an issue marked as the owner of what the write changed",
+    frame: {
+      id: "comment-1",
+      body: "Done.",
+      references_changed: [
+        { kind: "ask", id: "ask-9", issue_key: "CORE-1" },
+        { kind: "issue", id: "CORE-1", issue_key: "CORE-1" },
+      ],
+    },
+  },
+  {
+    parser: "comment",
     name: "a hydrated mention delivery",
     frame: {
       id: "comment-mention-1",
@@ -1279,7 +1291,7 @@ const LOOSER: readonly Sample[] = [
 const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER];
 
 /** How many samples this file holds; stated so a sample lost to an edit is a failure. */
-const SAMPLE_COUNT = 538;
+const SAMPLE_COUNT = 539;
 
 /** Where the two parsers disagree on `sample`, in words; empty when they agree. */
 function disagreement(sample: Sample): string | null {

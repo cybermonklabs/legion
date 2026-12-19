@@ -2,8 +2,10 @@ import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -42,6 +44,7 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
@@ -50,7 +53,12 @@ import {
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
-import { ARTIFACTS_NOT_LOADED, RemoveDocument, removalIsOffered } from "./DocumentWayBack";
+import {
+  ARTIFACTS_NOT_LOADED,
+  CLOSED_ISSUE_DELETE_REFUSAL,
+  RemoveDocument,
+  removalIsOffered,
+} from "./DocumentWayBack";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
   const common = {
@@ -238,6 +246,8 @@ function ReferenceLinkRow({
         <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
       ) : (
         <PlainText
+          // refs/heads.go itemExcerpt cuts the name to 240 runes; no ordinals accompany it.
+          taskComments={EMPTY_CUT}
           markdown={row.name}
           source={source}
           surface="artifacts-reference-name"
@@ -378,7 +388,15 @@ const References = memo(function References({
  * chip); and its actions (copy the reference, download, delete). When the row is too narrow a
  * group moves to the next line whole.
  */
-function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: string }): ReactNode {
+function ArtifactRow({
+  artifact,
+  isClosed,
+  issueKey,
+}: {
+  artifact: Artifact;
+  isClosed: boolean;
+  issueKey: string;
+}): ReactNode {
   const versions = versionsNewestFirst(artifact.versions);
   const latestVersion = versions[0];
 
@@ -448,10 +466,16 @@ function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: str
           </a>
         )}
         {/* A delete is offered only where the server can take one: a document of this issue
-            that is neither its primary document nor a document that plays a role, since those
-            are refused whatever state they are in (`removalIsOffered`), on an open or a closed
-            issue alike. Every other refusal is the server's, shown in the delete's dialog. */}
-        {removalIsOffered(artifact) ? <RemoveDocument artifact={artifact} /> : null}
+            that is neither its spec nor a document that plays a role, since those are refused
+            whatever state they are in (`removalIsOffered`). A closed issue's is refused here, as
+            Dispatch refuses it. Every other refusal is the server's, shown in the delete's
+            dialog. */}
+        {removalIsOffered(artifact) ? (
+          <RemoveDocument
+            artifact={artifact}
+            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+          />
+        ) : null}
       </div>
     </li>
   );
@@ -492,23 +516,25 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const artifacts = useQuery({
     enabled: issueKey !== undefined,
     queryKey: ["artifacts", issueKey],
-    queryFn: () => {
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Artifact list requires an issue route.");
       }
-      return api.listArtifacts(issueKey);
+      return readerOf(context).listArtifacts(issueKey);
     },
   });
+  const referencesKey = ["issue", issueKey, "references"];
   const references = useQuery({
     enabled: issueKey !== undefined,
-    queryKey: ["issue", issueKey, "references"],
-    queryFn: () => {
+    queryKey: referencesKey,
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Issue references require an issue route.");
       }
-      return api.getIssueReferences(issueKey);
+      return readerOf(context).getIssueReferences(issueKey);
     },
   });
+  const referencesRetry = useReadRetry(references, referencesKey);
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -550,11 +576,11 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
+  if (drawsFailure(artifacts)) {
+    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
+  }
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
-  }
-  if (artifacts.isError) {
-    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
   const actions: BarActionProps[] = [
@@ -584,13 +610,14 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {/* A references read that fails - a read cut at the server's bound among them, which the
-          shared retry policy leaves to this Retry - says so rather than hiding the section. */}
-      {references.isError ? (
+          shared retry policy leaves to this Retry - says so rather than hiding the section, and
+          goes on saying so while it is read again (`standsFailed`). */}
+      {drawsFailure(references) ? (
         <QueryError
-          error={references.error}
-          message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => void references.refetch()}
-          retrying={references.isFetching}
+          error={referencesRetry.error}
+          message={`References unavailable: ${apiErrorMessage(referencesRetry.error, "the read failed")}`}
+          onRetry={() => void referencesRetry.retry()}
+          retrying={referencesRetry.retrying}
         />
       ) : references.data === undefined ? null : (
         <References references={references.data} />
@@ -605,7 +632,12 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
             {visibleArtifacts.map((artifact) => (
-              <ArtifactRow artifact={artifact} issueKey={issueKey} key={artifact.id} />
+              <ArtifactRow
+                artifact={artifact}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                key={artifact.id}
+              />
             ))}
           </ul>
         )}

@@ -4,7 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
   type KeyboardEvent,
@@ -20,6 +20,9 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading, standsFailed } from "../../api/read-failure";
+import { personWaitsOn } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -59,6 +62,7 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -198,7 +202,10 @@ function ResultOption({
   // 24-word window and cuts a longer one to that window around the match, and the server
   // balances that cut before it reads it, so nothing here parses or marks anything. The
   // sentinels the server leaves in `snippet` itself come out for the literal text a preview
-  // falls back to where no tree reached it.
+  // falls back to where no tree reached it. The tree is a cut of the hit's text, which may have
+  // dropped the task around a `<!-- -->` or the words after it, so it is drawn with a cut's scope:
+  // the comments the server judged on the whole text to be the task form's
+  // (`snippet_tree_task_comments`), and none where it names none (`EMPTY_CUT`).
   const source = snippetSegments(result.snippet)
     .map((segment) => segment.text)
     .join("");
@@ -254,6 +261,7 @@ function ResultOption({
           markdown={source}
           source={record}
           surface="search-result"
+          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
           tree={result.snippet_tree}
           wholeText
         />
@@ -468,6 +476,7 @@ function useSearchNarrowing({
   projects: UseQueryResult<Project[]>;
 }): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
+  const projectsFailed = drawsFailure(projects);
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
@@ -501,13 +510,13 @@ function useSearchNarrowing({
           <MultiSelect
             {...filterList("project")}
             emptyMessage={
-              projects.isPending
+              projects.isPending && !projectsFailed
                 ? "Loading projects…"
-                : projects.isError || projectList.length > 0
+                : projectsFailed || projectList.length > 0
                   ? "No project matches that."
                   : "No projects yet"
             }
-            error={projects.isError ? "Could not load projects." : null}
+            error={projectsFailed ? "Could not load projects." : null}
             label="Project"
             mode="single"
             onPick={(project) => set({ project })}
@@ -628,9 +637,9 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   // The rows this open offers, decided on its first render, while focus is still on whatever
-  // opened the bar, since `useDialog` moves it into the input after that commit. Read any
-  // later and a `when()` that asks what is focused would answer "the bar", withdrawing every
-  // row bound to the card, row or control the reader was actually on.
+  // opened the bar, since `useDialog` moves it into the input in the commit that render makes.
+  // Read any later and a `when()` that asks what is focused would answer "the bar", withdrawing
+  // every row bound to the card, row or control the reader was actually on.
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   // Every global key is masked while any dialog is open; the palette keeps `$mod+k` as its own
@@ -668,12 +677,20 @@ function PaletteDialog({
   const {
     asked,
     search,
+    searchKey,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   // The project chip's own list, which every open of the bar offers, and the rows a query that
   // names a project leads to.
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
+  // Each read's Retry is the reader's read, which joins a read out and promotes it. A read that
+  // failed keeps its failure and Retry while an automatic refetch reads it again, however long
+  // that refetch waits for admission (`standsFailed`). Once the reader waits on a failed
+  // search's read, as after its Retry, the bar says Searching… in place of the failure while
+  // that read is out (`useReadRetry`'s `retrying`).
+  const searchRead = useReadRetry(search, searchKey);
+  const projectsRead = useReadRetry(projects, projectsQuery().queryKey);
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
@@ -913,18 +930,18 @@ function PaletteDialog({
     }
     onClose();
   };
-  // While the search the list shows is out - its first answer, or a refetch behind a cached one
-  // - its hits can still arrive above the More actions, so an arrow aimed at the list now would
-  // land on whatever row then sits there: until the search answers, the arrows walk only the
-  // rows above the More actions, and with none they do nothing. A highlight the reader moved
-  // into the More actions after an earlier answer keeps moving over the whole list. The pause's
-  // search running behind a painted keyword list is not this case: it re-ranks rows already
-  // listed, and the highlight is held by id, so no row moves out from under an arrow.
-  // `isFetching`, not the message's `isPending`: with a stale cached answer `isPending` is false
-  // while the refetch runs.
-  const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
-  const firstMore = rows.length - footRows;
-  const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
+  // While the search the reader waits on is out - its first answer, or a refetch behind a cached
+  // one that the reader asked for - its hits can still arrive above the More actions, so an arrow
+  // aimed at the list now would land on whatever row then sits there: until the search answers,
+  // the arrows walk only the rows above the More actions, and with none they do nothing. A
+  // highlight the reader moved into the More actions after an earlier answer keeps moving over
+  // the whole list. The pause's search running behind a painted keyword list is not this case: it
+  // re-ranks rows already listed, and the highlight is held by id, so no row moves out from under
+  // an arrow. Nor is a background refresh of the hits in hand, which no arrow promotes and which
+  // can wait for the browser's budget of background starts as long as the page lives: the
+  // reader's search is answered, so the arrows walk the whole list. Whether a person waits on the
+  // search is read from its query as the key lands (`personWaitsOn`), not from the last render:
+  // the reader's fetch can start after the render that drew the list, and draw nothing new.
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // A key that is part of an input method's composition, or the one that ends it
     // (`inputMethodKey`), is the composition's, and its default stays the browser's: it moves no
@@ -936,7 +953,13 @@ function PaletteDialog({
       // The browser's own move is what this cancels: the box is the dialog's first focusable,
       // so the dialog's Tab trap, which acts at either end, leaves this key alone.
       event.preventDefault();
-    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && walkable > 0) {
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const out = queryClient.getQueryCache().get(hashKey(searchKey));
+      const searchOut =
+        waitingForQuery || (queryEnabled && out !== undefined && personWaitsOn(queryClient, out));
+      const firstMore = rows.length - footRows;
+      const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
+      if (walkable === 0) return;
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
       // From no highlight, Down takes the first row and Up the last.
@@ -1128,16 +1151,17 @@ function PaletteDialog({
               Search with a short phrase: {searchText.length} characters is over the{" "}
               {SEARCH_QUERY_MAX}-character limit
             </p>
-          ) : waitingForQuery || search.isPending ? (
+          ) : waitingForQuery ||
+            drawsLoading(search) ||
+            (standsFailed(search) && searchRead.retrying) ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-          ) : search.isError && search.data === undefined ? (
+          ) : standsFailed(search) ? (
             <div className="shrink-0 p-3">
               <QueryError
                 message="Search failed."
                 onRetry={() => {
-                  void search.refetch();
+                  void searchRead.retry();
                 }}
-                retrying={search.isFetching}
               />
             </div>
           ) : results.length === 0 ? (
@@ -1150,16 +1174,16 @@ function PaletteDialog({
               Showing the best {results.length} of {search.data.total}
               {search.data.total_capped === true ? "+" : ""} matches
             </p>
-          ) : projects.isError && needle !== "" ? (
+          ) : needle !== "" && (projects.isError || standsFailed(projects)) ? (
             // Projects are rows of this list too, so a query that found none has to say
             // whether that is because the list of them never arrived.
             <div className="shrink-0 p-3">
               <QueryError
                 message="Could not load projects."
                 onRetry={() => {
-                  void projects.refetch();
+                  void projectsRead.retry();
                 }}
-                retrying={projects.isFetching}
+                retrying={projectsRead.retrying}
               />
             </div>
           ) : null}

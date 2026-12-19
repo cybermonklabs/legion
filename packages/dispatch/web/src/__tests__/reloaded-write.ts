@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
 
 import type { WriteRequest } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
 
@@ -14,7 +15,7 @@ import { plainWrite, type Writes, writesOf } from "../features/writes/write-stor
 
 /** A client signed in as `alice`, as the shell's cache holds the reader while a surface runs. */
 export function signedInClient(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

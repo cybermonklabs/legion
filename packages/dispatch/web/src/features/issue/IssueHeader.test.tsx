@@ -1,23 +1,20 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
+import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import type { WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -134,7 +131,7 @@ function header(drawn: IssueDetails = details): {
   user: UserEvent;
 } {
   const isClosed = drawn.closed_at !== null;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(issueQuery(base.key).queryKey, drawn);
@@ -353,15 +350,14 @@ test("Enter and Escape that end an IME composition in Safari, at keyCode 229, sa
 // Chromium and Firefox mark such a key `isComposing`; Safari sends it after the composition's end,
 // unmarked, with keyCode 229 (`inputMethodKey`). A plain key after it still ends the edit: Escape
 // puts the issue's title back and writes nothing, and Enter writes the title, once.
-test.each([
-  ["Enter", "isComposing"],
-  ["Enter", "keyCode 229"],
-  ["Escape", "isComposing"],
-  ["Escape", "keyCode 229"],
-] as const)(
+test.each(
+  (["Enter", "Escape"] as const).flatMap((key) =>
+    COMPOSITION_MARKS.map(([mark, marked]) => [key, mark, marked] as const)
+  )
+)(
   "an %s that ends a composition in the title's editor, marked by %s, leaves the editor open with its draft and writes nothing, and a plain one ends the edit",
-  async (key, mark) => {
-    const client = new QueryClient({
+  async (key, _mark, marked) => {
+    const client = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
@@ -374,7 +370,7 @@ test.each([
       const title = view.q.getByRole("textbox", { name: "Issue title" });
       await view.user.clear(title);
       await view.user.paste("Pin it from the header");
-      pressInputMethodKey(title, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
+      pressInputMethodKey(title, key, marked);
       expect(title).toBeInTheDocument();
       expect(title).toHaveValue("Pin it from the header");
       expect(title).toHaveFocus();
@@ -578,7 +574,7 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
 // issue read as unpinned again wherever the state was next drawn. Nothing reads the state here,
 // as when the reader has left the page, so the pin's settling does not read it again over that.
 test("a read of the state asked while the header's pin is out does not put back the unpinned state its answer replaced", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = renderHeader(client, <Header state={unpinnedState} />);
@@ -738,7 +734,7 @@ test.each(["click", "Enter"] as const)(
 // Details holds (`HeaderDetails`), it drops nothing and closes nothing; a plain Escape after it
 // drops the draft and closes the box. The title's box takes the same keys in the rows above.
 test("an input method's Escape in the route's or the parent's box keeps the edit, and a plain Escape ends it", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = renderHeader(client, <Header state={unpinnedState} />);
@@ -833,7 +829,7 @@ test.each([
 // (`ISSUE_CLOSED`), so a closed issue's box and clear control are disabled.
 test("Details holds Due date directly after Repository, and a closed issue's is disabled", async () => {
   for (const isClosed of [false, true]) {
-    const client = new QueryClient({
+    const client = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const dated: IssueDetails = {
