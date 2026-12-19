@@ -61,6 +61,7 @@ go_binary(
 
 go_test(
     name = "dispatch-seed_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 230.8 s
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",

@@ -198,6 +198,7 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
     name = "api_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 645.1 s
     srcs = [
         "acceptance_refusals_test.go",
         "acceptance_status_test.go",
@@ -522,6 +523,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -543,6 +545,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",

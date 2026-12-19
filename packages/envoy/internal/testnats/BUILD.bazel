@@ -155,6 +155,7 @@ go_library(
 
 go_test(
     name = "testnats_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "callout_image_test.go",
         "callout_test.go",
@@ -311,6 +312,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "testnats_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "testnats_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
@@ -336,6 +338,7 @@ exports_files(
 # keep
 go_test_part(
     name = "testnats_plain_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "testnats_test",
     args = [],
     race = "off",

@@ -230,8 +230,10 @@ jobs:
           impacted=()
           if [ "$route" = pull_request ]; then
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
+            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt" "$RUNNER_TEMP/base-tests.jsonl"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
+            # A test whose timeout rose needs a reason on the line that sets it (ci-job-targets.md, "Test timeouts").
+            .github/scripts/ci-targets/timeout_raises.py --base "$RUNNER_TEMP/base-tests.jsonl"
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"

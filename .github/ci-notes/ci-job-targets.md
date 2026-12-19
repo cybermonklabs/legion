@@ -205,6 +205,22 @@ The pull-request and references browser shards are selected by graph reach on pu
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+## Test timeouts
+
+Each test that no tag `manual` takes out of CI carries its Bazel `timeout` in its BUILD call (or the `.bzl` call that declares it), by the rule INFRA-6469's owner session decided: the shortest category that holds twice its longest passing attempt in CI's runs of the last 7 days, so a timeout goes down only where that maximum is at most half the new category; a test those runs never passed keeps main's timeout. A passing attempt the cache served counts, once per stored execution: it reports the time of the CI execution that stored it.
+The timeouts of 2026-12-18 come from the build-event files of 292 `ci.yaml` runs of 2026-12-13 to 18 that ran tests (pull requests, merge groups that passed, failed or were cancelled, dispatches and scheduled runs), every such file on the box that measured them. A target written in a loop takes the longest of its group, and its line says so; 18 tests whose cache-served or own-run times reached more than half a shorter category keep main's timeout, as that session decided.
+A measurement holds only for the tree it ran on: a test whose package (its directory or one under it) main changed after the window ended, 2026-12-18 01:42:38Z, keeps main's timeout, since no run has passed its current tree; its line says so. That held back 308 of the lowerings, `dispatch_alone_test` among them, whose seven HNSW freeze rows #8940 added after the window and which a 300 s timeout failed in run 50319847239.
+A merge group's legs run at a load where a test takes two to three times its quiet time, so every lowered timeout also holds twice the slowest time its target recorded in any CI run in the data, any status, merge-group and pull-request legs included; the one target that fell short, `registry_test` (a failed attempt of 870.2 s in run 49518205898), keeps main's long.
+A test whose call gives neither a timeout nor a size runs under `short`, 60 s, not Bazel's `moderate` (`bazel/timeouts.bzl`), so a new test that runs longer fails by name as Bazel's TIMEOUT, as does a test that slows past its timeout.
+A `deadline` never raises the timeout: deadline.sh runs the test under the lesser of the two.
+`.bazelrc` gives each category the same seconds everywhere: 60, 300, 900 and 4200.
+
+On the `pull_request` route, `targets` runs `.github/scripts/ci-targets/timeout_raises.py` after `impacted.sh`, which writes the base's tests (`bazel query 'tests(//...)'` in the base's worktree, its server loaded by bazel-diff).
+It compares each test's timeout at the head (its `timeout`, or the one its `size` implies) with the base's, or with `short` for a test the base does not hold, and fails the job by name for each raise whose line that sets it carries no comment: `timeout = "long",  # <why>`, or a comment on the line above.
+It finds that line through the head rule's instantiation stack: the first `timeout =` line, from the BUILD file's call inward, past the macros under `bazel/`, which set no test's timeout.
+Where `impacted.sh` wrote no base, the check says UNKNOWN and passes, as the selection then runs every test.
+A lowered timeout needs no reason.
+
 ## The check-state targets
 
 A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).

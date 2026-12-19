@@ -5,6 +5,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 # Postgres and no outside network; pg_test.py reads Envoy's DSN corpus.
 harness_test(
     name = "unittest_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 95.2 s
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/search-measure",

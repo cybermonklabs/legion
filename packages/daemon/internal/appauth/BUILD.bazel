@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "appauth_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "appauth_test.go",
         "bundle_directory_test.go",

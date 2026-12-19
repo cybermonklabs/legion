@@ -35,6 +35,7 @@ go_binary(
 
 go_test(
     name = "dispatch-modules_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 57.2 s
     srcs = [
         "baseline_test.go",
         "check_test.go",

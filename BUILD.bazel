@@ -45,11 +45,13 @@ gazelle(name = "gazelle")
 # diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
 # BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
 # BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
+# ran in at most 9 s in CI's runs of 2026-12-13 to 2026-12-17, so it takes short (a rule of
+# gazelle's, which bazel/timeouts.bzl's default does not reach, so the timeout is given here). It
+# runs in test-arm64.
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.1 s
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )

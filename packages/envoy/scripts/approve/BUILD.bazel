@@ -23,6 +23,7 @@ bun_test(
 # the typecheck.
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 37.7 s
     before = GEN_API,
     command = [
         "bun",

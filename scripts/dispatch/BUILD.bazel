@@ -20,6 +20,7 @@ _DATA = glob(
 # the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 64.1 s
     srcs = glob(["**/*.test.ts"]),
     before = GEN_API,
     bun_args = ["scripts/dispatch"],
@@ -50,6 +51,7 @@ bun_script_test(
 # from the root), over the Dispatch API's generated types (GEN_API).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.2 s
     before = GEN_API,
     command = [
         "bun",
