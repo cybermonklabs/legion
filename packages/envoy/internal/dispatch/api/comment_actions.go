@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -63,7 +64,7 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 //
 // What is left is a credential that proves no session on a call that names none either. Where
 // it holds the person scope it is a person's own - their browser's cookie, or a personal token
-// of theirs - and the caller is that person (actingPerson), the path the person half of the
+// of theirs - and the caller is that person (actingPersonOf), the path the person half of the
 // author rule has always taken and the one the spec keeps for a personal token. Without it
 // such a token could correct nothing: bearerSessionActor would ask its body to name a session
 // (400 ACTOR_KIND), and a session is not the author of the comment its owner wrote in a
@@ -75,12 +76,14 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 // beside it, and falls back to that person only where the session it resolved is not the ask's
 // author (asks.go).
 //
-// The person's act names the agent beside them, from `?session=` (actingPerson). The body
+// The person's act names the agent beside them, from `?session=` (actingPersonOf). The body
 // names no writer at all in that arm, so actSessionFromBody would have nothing to read.
 //
-// ok is false once it has written the refusal.
+// The decision is correctionActorOf's; the warnings of a lone carriage return and the access
+// log's session are this wrapper's, as actingPerson and bearerSessionActor write them. ok is
+// false once it has written the refusal.
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
@@ -89,10 +92,48 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 	// bearerSessionActor reads, through the predicates it reads them with (server.go), so a
 	// body naming anything but the session it acts as is answered there and not silently taken
 	// as its owner's own write.
-	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
-		return s.actingPerson(w, r)
+	sent := requestSessionSent(r)
+	asPerson := correctionActsAsPerson(caller, supplied)
+	if asPerson && (caller.Credential.TokenID != "" || caller.Credential.Session != "") {
+		warnOfALoneCR(r, "session", sent)
 	}
-	return s.requireActor(w, r, supplied)
+	actor, err := correctionActorOf(caller, human, supplied, sent)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if !asPerson && !human {
+		if !credentialProvesSession(caller) {
+			warnOfALoneCR(r, "actor.id", actor.ID)
+		}
+		accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
+	}
+	return actor, true
+}
+
+// correctionActsAsPerson is whether correctionActor takes the caller as the person its credential
+// acts for (actingPersonOf): a credential that proves no session, holding the person scope, on a
+// call whose body names no writer.
+func correctionActsAsPerson(caller model.Actor, supplied *model.Actor) bool {
+	return !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson)
+}
+
+// correctionActorOf is correctionActor's decision, which a capability check of a correction makes
+// too: the writer a correction by caller records, optionalActor's caller and human its answer, with
+// supplied the body's actor and sent the session parameter as the request sent it
+// (requestSessionSent), or its refusal.
+func correctionActorOf(caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
+	if correctionActsAsPerson(caller, supplied) {
+		return actingPersonOf(caller, sent)
+	}
+	if human {
+		return caller.Recorded(), nil
+	}
+	actor, err := sessionActorOf(caller, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor.Recorded(), nil
 }
 
 // lockedCommentForCorrection is the prologue both corrections of a comment take, the comment

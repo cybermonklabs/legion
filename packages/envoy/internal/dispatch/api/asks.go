@@ -555,7 +555,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		if !held {
 			return model.Ask{}, false
 		}
-		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
+		if person, ok = s.actSessionFromBody(w, r, person, input.Actor); !ok {
 			return model.Ask{}, false
 		}
 		asThePerson = &person

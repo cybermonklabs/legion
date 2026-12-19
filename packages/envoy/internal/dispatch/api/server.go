@@ -2714,27 +2714,38 @@ func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
 // is dropped unread and the caller's credential alone decides the act, and four of the mutating
 // rows a person's scope opened are DELETEs with no body at all. A browser's actor names no agent
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
-// always was.
-func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+// always was. It writes the refusal itself and answers false (actSessionOf).
+func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
+	acting, err := actSessionOf(actor, supplied)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	return acting, true
+}
+
+// actSessionOf is actSessionFromBody's decision, which a capability check of such a write makes
+// too: actor with the session supplied names recorded on its act, or the refusal of a session
+// other than the one its credential proved.
+func actSessionOf(actor model.Actor, supplied *model.Actor) (model.Actor, error) {
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
 		named = strings.TrimSpace(supplied.ID)
 	}
 	if actor.Act == nil || named == "" {
-		return actor, true
+		return actor, nil
 	}
 	if actor.Act.Session != "" && actor.Act.Session != named {
-		writeError(w, r, apicode.ActorSessionMismatch,
+		return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
-		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act
 	act.SessionProven = act.SessionProven && act.Session == named
 	act.Session = named
 	actor.Act = &act
-	return actor, true
+	return actor, nil
 }
 
 // warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.

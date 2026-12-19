@@ -240,7 +240,7 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
 	// The acting session the body names, where the caller's credential proved none: both routes
 	// decode an actor, and a personal token names its session nowhere else.
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -553,7 +553,7 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
 	// The acting session the body names, where the caller's credential proved none, as the
 	// answer route reads it: a personal token names its session nowhere else.
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}

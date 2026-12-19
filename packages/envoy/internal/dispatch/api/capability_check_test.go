@@ -341,14 +341,17 @@ func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string
 	return answered
 }
 
-// capabilityRequest is the body of class's check of command.
+// capabilityRequest is the body of class's check of command. An acting class names its session in
+// policy, where policy names no actor of its own.
 func capabilityRequest(class credentialClass, command string, targets map[string]string, policy map[string]any) map[string]any {
 	named := map[string]any{}
 	for name, value := range policy {
 		named[name] = value
 	}
-	if actor := class.actor(); actor != nil {
-		named["actor"] = actor
+	if _, chosen := named["actor"]; !chosen {
+		if actor := class.actor(); actor != nil {
+			named["actor"] = actor
+		}
 	}
 	return map[string]any{"command": command, "targets": targets, "policy": named}
 }

@@ -35,26 +35,27 @@ func OpenApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 }
 
 // OpenApprovalAskForDocuments returns the newest open approval ask naming any of artifactIDs, or
-// nil; like OpenApprovalAsk it takes no row lock, the caller holding the document owner's lock. A
-// request about to name several documents is found by any one of them, so a request opened over
-// an issue's Verification document alone is the one a later request over the spec and that
-// document renews: two open requests naming one document would ask a person twice about it and
-// strand whichever they did not answer.
-func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []string) (*model.Ask, error) {
-	return openApprovalAskAmong(ctx, tx, artifactIDs, nil)
+// nil, read on q; like OpenApprovalAsk it takes no row lock, the caller holding the document
+// owner's lock, or reading on a capability check's read-only transaction. A request about to name
+// several documents is found by any one of them, so a request opened over an issue's Verification
+// document alone is the one a later request over the spec and that document renews: two open
+// requests naming one document would ask a person twice about it and strand whichever they did
+// not answer.
+func OpenApprovalAskForDocuments(ctx context.Context, q store.Queryer, artifactIDs []string) (*model.Ask, error) {
+	return openApprovalAskAmong(ctx, q, artifactIDs, nil)
 }
 
 // openApprovalAskAmong is OpenApprovalAskForDocuments with each ask of restored, whose restore the
 // caller's transaction has queued and not yet written (WriteRestoredAsks), read as that restore
 // leaves it: open, with no answer and no resolution.
-func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
+func openApprovalAskAmong(ctx context.Context, q store.Queryer, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
 	args := []any{artifactIDs}
 	if len(restored) > 0 {
 		state = `(a.state = 'open' or a.id = any($2::uuid[]))`
 		args = append(args, restored)
 	}
-	row := tx.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		select `+AskColumns+`
 		from asks a
 		where a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]

@@ -164,7 +164,7 @@ func (s *server) askFollowerActor(
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, named)
 	default:
 		// The body still has to name a session, so a bearer that names none is told that first,
 		// as it always was (400 ACTOR_KIND).

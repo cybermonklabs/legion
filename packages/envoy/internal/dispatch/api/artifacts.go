@@ -2214,12 +2214,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	if artifact.Retired {
-		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
+	if err := editedDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// release ends the conditional edit gate once: right after the commit, which is all a later
@@ -2600,21 +2596,29 @@ func (s *server) loadArtifactOfPath(ctx context.Context, q queryer, r *http.Requ
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r)
 	}
-	key := r.PathValue("key")
-	if key == "" {
-		return s.loadArtifact(ctx, q, r.PathValue("id"))
-	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
+	return s.loadDocumentOfPath(ctx, q, r, owner, r.Pattern)
+}
+
+// loadDocumentOfPath is loadArtifactOfPath's read of an issue's or a project's document, a deleted
+// one among them: by its {id}, or by the {key} and {slug} of path among the documents of owner, the
+// owner its route's row names (routeRow.DocumentOwner), pattern. A capability check of a route that
+// reads its document so reads it from the planned step's path.
+func (s *server) loadDocumentOfPath(ctx context.Context, q queryer, path pathValues, owner documentOwnerKind, pattern string) (model.Artifact, error) {
+	key := path.PathValue("key")
+	if key == "" {
+		return s.loadArtifact(ctx, q, path.PathValue("id"))
+	}
 	switch owner {
 	case documentOwnerIssue:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"))
+		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{IssueKey: &key}, path.PathValue("slug"))
 	case documentOwnerProject:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{Project: key}, r.PathValue("slug"))
+		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{Project: key}, path.PathValue("slug"))
 	}
-	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
 }
 
 const documentHintLimit = 8
@@ -3250,6 +3254,20 @@ func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.A
 	})
 }
 
+// editedDocumentRefusal is applyEdits' refusal of an edit of artifact, the document its path names,
+// that the row decides before the edit takes any lock: an artifact that is no document, 400
+// NOT_DOCUMENT, and a retired document (readRetiredDocumentRefusal), whose latest saved version q
+// reads.
+func editedDocumentRefusal(ctx context.Context, q queryer, artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	if artifact.Retired {
+		return readRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
+	}
+	return nil
+}
+
 // refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
 // write of new text, where its row reads retired in tx, and nil where it does not. tx holds the lock
 // of the document's owner, which docs.RetireDocument takes before it writes artifact_retirements
@@ -3431,11 +3449,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	switch {
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
-		_, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx), readsDeleted)
-		if err == nil && !markWrite {
-			err = refuseClosed(open, refusedWhenClosed)
-		}
-		if err != nil {
+		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, lockedOwnerRead(tx), markWrite); err != nil {
 			return refused(err)
 		}
 	case artifact.Project != "":
@@ -3456,14 +3470,34 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 			return refused(err)
 		}
 	}
-	locked, err := loadArtifactRowByID(ctx, tx, artifact.ID)
-	if err == nil && !markWrite {
-		err = artifactDeletedError(locked)
-	}
+	locked, err := artifactWriteRow(ctx, tx, artifact.ID, markWrite)
 	if err != nil {
 		return refused(err)
 	}
 	return tx, locked, target, open, true
+}
+
+// issueArtifactWriteOpen is openArtifactWrite's check of issueKey, the issue whose artifact a
+// write names, read through read (lockedOwnerRead for the write, pooledOwnerRead for a capability
+// check): the refusal of ownerStatus, and of a closed issue (refuseClosed) unless markWrite, the
+// removal, which refuses a closed issue's document itself. It answers whether the issue is open.
+func issueArtifactWriteOpen(ctx context.Context, issueKey string, read ownerRead, markWrite bool) (bool, error) {
+	_, open, err := ownerStatus(ctx, issueOwner(issueKey), read, readsDeleted)
+	if err == nil && !markWrite {
+		err = refuseClosed(open, refusedWhenClosed)
+	}
+	return open, err
+}
+
+// artifactWriteRow is openArtifactWrite's read of the artifact id names, on q: the row, refused
+// 410 ARTIFACT_DELETED where an earlier build's delete marked it (artifactDeletedError), unless
+// markWrite, the removal, which answers such a document itself.
+func artifactWriteRow(ctx context.Context, q queryer, id string, markWrite bool) (model.Artifact, error) {
+	locked, err := loadArtifactRowByID(ctx, q, id)
+	if err == nil && !markWrite {
+		err = artifactDeletedError(locked)
+	}
+	return locked, err
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

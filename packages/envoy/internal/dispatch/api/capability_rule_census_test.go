@@ -128,9 +128,10 @@ func TestEveryRuleAMappedWriteRunsIsJudgedByTheCapabilityRoute(t *testing.T) {
 // route's judge does not name at-call has a state in a family's capabilityMatrixStates literal,
 // read from the source of the capability_matrix_<family>_test.go files: a case of a tool bound to
 // that route whose state makes the rule refuse, or why no fixture can produce its refusal, or the
-// binding whose fixed body no planned step's inputs reach its branch from. The rules of routeLayers
-// are the credential classes' own, which each case meets for every class. Each case a state names
-// is one a family declares.
+// binding whose fixed body no planned step's inputs reach its branch from. A state keyed
+// "<METHOD> <pattern> <rule>" holds for that route alone, in place of the rule's own, so a reason
+// that holds on one route exempts no other. The rules of routeLayers are the credential classes'
+// own, which each case meets for every class. Each case a state names is one a family declares.
 func TestEveryCensusRuleHasAMatrixState(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
@@ -149,7 +150,10 @@ func TestEveryCensusRuleHasAMatrixState(t *testing.T) {
 			if _, named := reach[route].atCall[rule.function]; rule.origin != censusFromHandler || named {
 				continue
 			}
-			state, held := states[rule.function]
+			state, held := states[route+" "+rule.function]
+			if !held {
+				state, held = states[rule.function]
+			}
 			asks := slices.ContainsFunc(state.cases, func(named string) bool {
 				tool, _, _ := strings.Cut(named, "/")
 				return slices.Contains(bound[tool], route)
@@ -422,6 +426,7 @@ var capabilityCensusWalkStops = map[string]string{
 	"api.scanSearchRows":                 "it reads search hits into an answer's body, as the related-item check of a write's advice does after its commit, and refuses nothing",
 	"api.storedMarkdown":                 "the near-copy gate's reading of a spec as the store would hold it: markdown the parse or the render refuses is handed back as it came, so it refuses nothing",
 	"api.readDocumentBlocks":             "the advice's count of a document's blocks: markdown the parse refuses leaves the count out of the advice, so it refuses nothing",
+	"api.server.anchorBlock":             "the anchor's block position in a write's read-back: a document it cannot read leaves the answer without the position, and it returns only the request's own context error, so it refuses nothing",
 }
 
 // capabilityCensusSiteStops are the refusals of the server the census does not count, by the
@@ -515,12 +520,53 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"POST /api/v2/artifacts/{id}/edits": {
 		"docs.Service.NamedVersion":    {reason: "the edit's named version, which the write reaches only after ApplyOps, named at-call on every edit", atCall: "docs.Service.ApplyOps"},
 		"docs.Service.SnapshotVersion": {reason: "the edit's snapshot, which the write reaches only after ApplyOps, named at-call on every edit", atCall: "docs.Service.ApplyOps"},
+		"docs.Ledger.Commit":           {reason: "the commit of the edit's document writes, which the write reaches only after ApplyOps, named at-call on every edit", atCall: "docs.Service.ApplyOps"},
+		"graphstore.QueueCaused":       {reason: "the version's block index under its event, which the write reaches only after ApplyOps, named at-call on every edit", atCall: "docs.Service.ApplyOps"},
+		"docs.Service.AcquireConditionalEdit": {reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
+			"as a lock not taken in time: no read can judge it"},
+	},
+	"POST /api/v2/artifacts/{id}/approval-requests": censusApprovalRequestStops,
+	"POST /api/v2/artifacts/{id}/plan-reviews": {
+		"docs.Ledger.Commit": {reason: "the ledger refuses only the document writes it applies, and a plan review queues none: its review row and its event"},
+	},
+	"DELETE /api/v2/artifacts/{id}": {
+		"graphstore.Write":       {reason: censusRemovalNodesReason},
+		"graphstore.QueueNodes":  {reason: censusRemovalNodesReason},
+		"graphstore.QueueCaused": {reason: censusRemovalNodesReason},
+		"graphstore.WriteState":  {reason: censusRemovalNodesReason},
 	},
 	"PUT /api/v2/comments/{id}/state": {
 		"docs.Service.NamedVersion":   {reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", atCall: "docs.Service.AcceptSuggestion"},
 		"docs.Service.SuggestionKind": {reason: "stored state: both branches ignore its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, which no write of this server produces"},
 	},
 }
+
+// censusApprovalRequestStops are the entries POST /api/v2/artifacts/{id}/approval-requests
+// reaches that no input of a step and no row a write of this server stores can make refuse, or
+// whose refusal is no answer of the call.
+var censusApprovalRequestStops = map[string]routeStop{
+	"docs.Service.Text":           {reason: censusApprovalCoverageReason},
+	"docs.Service.TextWithBlocks": {reason: censusApprovalCoverageReason},
+	"pmdoc.ParseRendering":        {reason: censusApprovalCoverageReason},
+	"pmdoc.Render":                {reason: censusApprovalCoverageReason},
+	"specform.ExtractDocument": {reason: "the form of The Spec's parse of the stored version text the request names, which the judge reaches through refuseSpecForm: " +
+		"it refuses only stored text the parser refuses, which no write of this server produces"},
+	"graphstore.QueueNodes":     {reason: censusApprovalNodesReason},
+	"graphstore.QueueCaused":    {reason: censusApprovalNodesReason},
+	"asks.PlannedFollow.Queue":  {reason: censusApprovalNodesReason},
+	"docs.Ledger.Commit":        {reason: censusApprovalLedgerReason},
+	"docs.Ledger.CommitReading": {reason: censusApprovalLedgerReason},
+}
+
+const (
+	censusApprovalCoverageReason = "the coverage the answer carries (approvalCoverage), read before the request's transaction: a read of it that fails is logged, " +
+		"and the request is recorded all the same, so no refusal of it is the call's answer"
+	censusApprovalNodesReason  = "the request's node, its facts and its requester's follow (openApprovalAsk, renewApprovalAsk), over nodes and words the server builds"
+	censusApprovalLedgerReason = "the ledger refuses only the document writes it applies, and an approval request queues none: " +
+		"the request is on no block and has no anchor"
+	censusRemovalNodesReason = "the removal's writes of the document's node, gone, of the first node the store did not hold, and of the stale lenses on it, " +
+		"gone, over nodes the server builds from the row it removes and the person who removes it"
+)
 
 // withStops is the union of each route stop map of stops, a later map's stop in place of an
 // earlier one's of the same function.

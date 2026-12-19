@@ -29,7 +29,11 @@ package api
 //     about one state: targets and policy are what the check sends and, merged, the arguments the
 //     call sends, but for policy's actor, which the check puts in the step's body and the call
 //     sends only through added, the members only the call's body carries (an actor, prose, a
-//     reason the check leaves out). traced fails the case on a pg_advisory or owner_lock statement
+//     reason the check leaves out), and withheld the arguments only the call names (a required
+//     argument the check leaves out, which GoingCaller refuses a call without). lookup names a
+//     target the fill made with an id it drew, such as an ask's: argument name to one statement
+//     selecting that id as text, read on the check twin, whose id the call twin's clone shares.
+//     traced fails the case on a pg_advisory or owner_lock statement
 //     in the check's transaction. want gives each class's verdict: wantAllowed() (the call answers
 //     2xx), wantDenied(code) (the call answers that code, a 4xx, with the step's message),
 //     wantRuleAtCall(code), wantTargetNotReadable(), or wantGap(reason) (no step, and no call is
@@ -147,13 +151,15 @@ var capabilityMatrixClasses = []string{
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
 // check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement.
 type capabilityMatrixCase struct {
-	tool    string
-	state   string
-	targets map[string]string
-	policy  map[string]any
-	added   map[string]any
-	traced  bool
-	want    func(class credentialClass) matrixWant
+	tool     string
+	state    string
+	targets  map[string]string
+	policy   map[string]any
+	added    map[string]any
+	withheld map[string]any
+	lookup   map[string]string
+	traced   bool
+	want     func(class credentialClass) matrixWant
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
@@ -259,7 +265,18 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	t.Helper()
 	what := each.tool + " on " + each.state + " as " + rig.class.name
 	want := each.want(rig.class)
-	body := capabilityRequest(rig.class, each.tool, each.targets, each.policy)
+	targets := maps.Clone(each.targets)
+	for name, statement := range each.lookup {
+		if targets == nil {
+			targets = map[string]string{}
+		}
+		var id string
+		if err := rig.check.database.Pool.QueryRow(t.Context(), statement).Scan(&id); err != nil {
+			t.Fatalf("%s: look up the target %s: %v", what, name, err)
+		}
+		targets[name] = id
+	}
+	body := capabilityRequest(rig.class, each.tool, targets, each.policy)
 	request := rig.class.request(t, http.MethodPost, capabilityChecksPath, body)
 	trace := &capabilityTrace{}
 	if each.traced {
@@ -289,8 +306,9 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	step := answer.Steps[0]
 	// policy.actor is no argument of a tool: the check moves it into the step's body, and the call
 	// sends it in its body through added.
-	arguments := callArguments(each.targets, each.policy)
+	arguments := callArguments(targets, each.policy)
 	delete(arguments, "actor")
+	maps.Copy(arguments, each.withheld)
 	call := rig.makeCall(t, rig.class, each.tool, arguments, each.added)
 	if step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)
