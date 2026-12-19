@@ -476,6 +476,47 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	}
 }
 
+// A request's line names the source of its backlink count it noted, the last noting winning, as
+// the field right after read_shape: after the run of timings and github_calls, which stays whole,
+// and before the credential and the search fields. A source noted on a detached context names
+// nothing on the line.
+func TestARequestThatNotesACountSourceCarriesIt(t *testing.T) {
+	for _, source := range []string{CountSourceStored, CountSourceLive, CountSourceNone} {
+		t.Run(source, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v1/issues/{key}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+				NoteCountSource(r.Context(), "earlier")
+				NoteCountSource(r.Context(), source)
+				NoteCountSource(Detached(r.Context()), "detached")
+				NoteReadShape(r.Context(), "referenced_by_count=stored")
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/issues/ACME-1", nil))
+			got := line(t, logged)
+			accesslogtest.Timings(t, got)
+			carries(t, got, ` roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote("referenced_by_count=stored")+
+				` count_source=`+source+` credential=shared-token search_key=0123456789abcdef search_shape=keyword`)
+			for _, forbidden := range []string{"earlier", "detached"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+		})
+	}
+}
+
+// A request that notes no count source carries no count field.
+func TestARequestThatNotesNoCountSourceCarriesNoCountField(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if got := line(t, logged); strings.Contains(got, "count_source") {
+		t.Fatalf("access-log line %q carries a count field", got)
+	}
+}
+
 // The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
 // not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
 // inbox_gated and inbox_quoted, in that order, after every field the line writes today (the

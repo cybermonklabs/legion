@@ -1,0 +1,570 @@
+package refs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A lost mark is one a check deletes after its write committed and before the worker took it.
+// The worker, settled, leaves the stored count
+// of that write's issue off Q; the sweep then finds the part that differs, marks the issue alone
+// and logs the part, and the worker, settled again, stores Q.
+
+// wantBacklinkParts is every part issue's stored count must hold now, read through q from the
+// oracle (refstest.WantBacklinkParts).
+func wantBacklinkParts(t *testing.T, q store.Queryer, issue string) map[string]int {
+	t.Helper()
+	return refstest.WantBacklinkParts(t, q, issue)
+}
+
+// loseBacklinkMarks commits write alone in its transaction and then deletes every raw mark it
+// left, before any worker takes one: a mark lost after its write committed. It fails t where the
+// write left no mark, which would make the loss no loss.
+func loseBacklinkMarks(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
+	t.Helper()
+	before := lastMark(t, database.Pool)
+	commitBacklinkWrite(t, database, write)
+	if marks := markIDsAbove(t, database.Pool, before); len(marks) == 0 {
+		t.Fatal("the write left no raw mark, so there is no mark for the check to lose")
+	}
+	if _, err := database.Pool.Exec(context.Background(), `delete from backlink_marks where id > $1`, before); err != nil {
+		t.Fatalf("lose the write's raw marks: %v", err)
+	}
+}
+
+// backlinkSweepLines is every line logs holds whose msg is msg, each as its attributes.
+func backlinkSweepLines(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == msg {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestSweep holds the sweep to finding each kind of lost mark on an existing count, each over the
+// correctness seed with every count stored, on a database of its own:
+//
+//   - lost-public-mark: a comment's mention of ACME-4, which every reader sees, so ACME-4's first
+//     part is stored one below the count;
+//   - lost-author-mark: a second block of the comment whose first block is reserved for alice,
+//     reserved for alice too and citing ACME-2, so ACME-2's part of alice alone is one below;
+//   - missing-part: a block of that comment reserved for alice that cites ACME-4, whose count had
+//     no part of alice, so alice's part is counted and not stored;
+//   - extra-part: the removal of the link of alice's block into ACME-2, so alice's part of ACME-2
+//     is stored and no longer counted.
+//
+// In each the write's raw marks are lost, the worker settles and leaves the stored count off Q;
+// the sweep compares every issue, marks that one issue alone (op sweep) and logs exactly the part
+// that differs with its stored and counted numbers, `none` for a part that is not there; and the
+// worker, settled again, stores Q for every reader.
+func TestSweep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// aliceBlock is a block b of the seed's comment whose first block is reserved for alice, itself
+	// reserved for alice, citing issue.
+	aliceBlock := func(seed markSeed, block, issue string) func(tx pgx.Tx) {
+		return func(tx pgx.Tx) {
+			item := seed.items[ItemComment][0]
+			insertItemBlock(t, tx, ItemComment, item, block, 1)
+			execFixture(t, tx, "reserve the block for alice", `
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('comment_block', $1, 'paragraph', 'author', 'live', now(), $2, 0)
+			`, itemBlockNodeID(ItemComment, item, block), backlinkAliceMadeBy)
+			insertItemBlockRef(t, tx, ItemComment, item, block, "issue", issue)
+		}
+	}
+	for _, c := range []struct {
+		name, issue string
+		// part is the reader whose part differs, nobody for the first part.
+		part  func(t *testing.T, q store.Queryer) string
+		write func(t *testing.T, seed markSeed) func(tx pgx.Tx)
+	}{
+		{"lost-public-mark", "ACME-4", func(*testing.T, store.Queryer) string { return "" }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+			return func(tx pgx.Tx) {
+				execFixture(t, tx, "cite ACME-4 from the seed's comment", `
+					insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
+				`, seed.comment)
+			}
+		}},
+		{"lost-author-mark", "ACME-2", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+			return aliceBlock(seed, "b2", "ACME-2")
+		}},
+		{"missing-part", "ACME-4", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+			return aliceBlock(seed, "b2", "ACME-4")
+		}},
+		{"extra-part", "ACME-2", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+			return func(tx pgx.Tx) {
+				tables, err := ItemComment.tables()
+				if err != nil {
+					t.Fatal(err)
+				}
+				execFixture(t, tx, "remove the link of alice's block into ACME-2", `
+					delete from `+tables.refs+` where `+tables.item+` = $1::uuid and block_id = 'b1' and to_kind = 'issue' and to_id = 'ACME-2'
+				`, seed.items[ItemComment][0])
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database, seed, worker := backlinkSettledSeed(t, "definition")
+			logs := &logtest.Buffer{}
+			worker.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+			part := c.part(t, database.Pool)
+			stored := storedBacklinkParts(t, database.Pool, c.issue, worker.Definition)
+			if want := wantBacklinkParts(t, database.Pool, c.issue); !maps.Equal(stored, want) {
+				t.Fatalf("before the write %s stores %v, want %v", c.issue, stored, want)
+			}
+			loseBacklinkMarks(t, database, c.write(t, seed))
+			settleBacklinks(t, database, worker)
+			want := wantBacklinkParts(t, database.Pool, c.issue)
+			if after := storedBacklinkParts(t, database.Pool, c.issue, worker.Definition); !maps.Equal(after, stored) || maps.Equal(after, want) {
+				t.Fatalf("with the write's marks lost and the worker settled %s stores %v, want what it stored before, %v, and not the count now, %v", c.issue, after, stored, want)
+			}
+			wantDifference := func(parts map[string]int) any {
+				if count, ok := parts[part]; ok {
+					return fmt.Sprint(count)
+				}
+				return "none"
+			}
+			wantStored, wantCounted := wantDifference(stored), wantDifference(want)
+			if wantStored == wantCounted {
+				t.Fatalf("the write leaves %s's part %q at %v: the case loses no mark of that part", c.issue, part, wantStored)
+			}
+
+			before := lastMark(t, database.Pool)
+			swept, err := worker.sweep(ctx)
+			if err != nil {
+				t.Fatalf("the sweep: %v", err)
+			}
+			if swept.compared != 5 || swept.marked != 1 {
+				t.Errorf("the sweep compared %d issues and marked %d, want the seed's 5 compared and %s alone marked", swept.compared, swept.marked, c.issue)
+			}
+			requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", backlinkSweepReason, []string{c.issue})})
+			lines := backlinkSweepLines(t, logs, "dispatch: backlink count differs")
+			if len(lines) != 1 || lines[0]["definition"] != worker.Definition || lines[0]["issue"] != c.issue || lines[0]["part"] != part ||
+				fmt.Sprint(lines[0]["stored"]) != wantStored || fmt.Sprint(lines[0]["counted"]) != wantCounted || lines[0]["level"] != "WARN" {
+				t.Errorf("the sweep logged %v, want one WARN line naming definition %s, issue %s, part %q, stored %v and counted %v",
+					lines, worker.Definition, c.issue, part, wantStored, wantCounted)
+			}
+
+			settleBacklinks(t, database, worker)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+		})
+	}
+}
+
+// backlinkSweepRecord is the sweep's record in a definition's row: the first sweep that ended,
+// and the last, each start and end zero where unset.
+type backlinkSweepRecord struct {
+	firstStarted, firstEnded, lastStarted, lastEnded time.Time
+}
+
+// equal says r and other hold the same four instants.
+func (r backlinkSweepRecord) equal(other backlinkSweepRecord) bool {
+	return r.firstStarted.Equal(other.firstStarted) && r.firstEnded.Equal(other.firstEnded) &&
+		r.lastStarted.Equal(other.lastStarted) && r.lastEnded.Equal(other.lastEnded)
+}
+
+// readBacklinkSweepRecord is definition's sweep record, read through q.
+func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) backlinkSweepRecord {
+	t.Helper()
+	var record backlinkSweepRecord
+	var firstStarted, firstEnded, lastStarted, lastEnded *time.Time
+	if err := q.QueryRow(context.Background(), `
+		select first_sweep_started_at, first_sweep_ended_at, last_sweep_started_at, last_sweep_ended_at
+		from backlink_count_definitions where id = $1
+	`, definition).Scan(&firstStarted, &firstEnded, &lastStarted, &lastEnded); err != nil {
+		t.Fatalf("read the sweep record of definition %s: %v", definition, err)
+	}
+	for _, field := range []struct {
+		from *time.Time
+		to   *time.Time
+	}{{firstStarted, &record.firstStarted}, {firstEnded, &record.firstEnded}, {lastStarted, &record.lastStarted}, {lastEnded, &record.lastEnded}} {
+		if field.from != nil {
+			*field.to = *field.from
+		}
+	}
+	return record
+}
+
+// requireTheSweepEndedLine holds the nth `sweep ended` line logs holds to swept: its start, its
+// end and its length, the end less the start, to the nanosecond.
+func requireTheSweepEndedLine(t *testing.T, logs *logtest.Buffer, n int, swept backlinkSwept, definition string) {
+	t.Helper()
+	lines := backlinkSweepLines(t, logs, "dispatch: backlink count sweep ended")
+	if len(lines) <= n {
+		t.Fatalf("the sweeps logged %d `sweep ended` lines, want line %d", len(lines), n+1)
+	}
+	line := lines[n]
+	started, startErr := time.Parse(time.RFC3339Nano, fmt.Sprint(line["started_at"]))
+	ended, endErr := time.Parse(time.RFC3339Nano, fmt.Sprint(line["ended_at"]))
+	length, isLength := line["length"].(float64)
+	if startErr != nil || endErr != nil || !isLength || !started.Equal(swept.started) || !ended.Equal(swept.ended) ||
+		time.Duration(length) != swept.ended.Sub(swept.started) || line["definition"] != definition {
+		t.Errorf("`sweep ended` line %d is %v, want definition %s, started_at %s, ended_at %s and length %s",
+			n+1, line, definition, swept.started, swept.ended, swept.ended.Sub(swept.started))
+	}
+	if started := backlinkSweepLines(t, logs, "dispatch: backlink count sweep started"); len(started) <= n {
+		t.Errorf("the sweeps logged %d `sweep started` lines, want one beside each `sweep ended` line", len(started))
+	}
+}
+
+func TestTheSweepRecordsItsLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	logs := &logtest.Buffer{}
+	identity := newBacklinkIdentity(database.Pool, "backlink-sweeper", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild())
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the process's definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatalf("the process holds no definition; its lines:\n%s", logs.String())
+	}
+	worker := identity.worker(definition)
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+
+	stopped := identity.worker(definition)
+	stopped.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, _ string) error {
+		if point == backlinkCountAfterPublicPart {
+			return errBacklinkStopped
+		}
+		return nil
+	}
+	if _, err := stopped.sweep(ctx); !errors.Is(err, errBacklinkStopped) {
+		t.Fatalf("the sweep stopped in its first count answers %v, want the fault that stopped it", err)
+	}
+	interrupted := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if interrupted.firstStarted.IsZero() || !interrupted.firstEnded.IsZero() || !interrupted.lastStarted.Equal(interrupted.firstStarted) || !interrupted.lastEnded.IsZero() {
+		t.Fatalf("after a sweep that stopped the record is %+v, want both starts its start and no end", interrupted)
+	}
+
+	first, err := worker.sweep(ctx)
+	if err != nil {
+		t.Fatalf("the first sweep: %v", err)
+	}
+	if first.compared != 5 || first.marked != 0 {
+		t.Errorf("the first sweep compared %d issues and marked %d, want the seed's 5 compared and none marked", first.compared, first.marked)
+	}
+	record := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if !first.started.After(interrupted.firstStarted) || !first.ended.After(first.started) ||
+		!record.equal(backlinkSweepRecord{firstStarted: first.started, firstEnded: first.ended, lastStarted: first.started, lastEnded: first.ended}) {
+		t.Errorf("after the first sweep that ended, from %s to %s, the record is %+v, want both pairs that sweep's, after the stopped one's start %s",
+			first.started, first.ended, record, interrupted.firstStarted)
+	}
+	requireTheSweepEndedLine(t, logs, 0, first, definition.ID)
+
+	second, err := worker.sweep(ctx)
+	if err != nil {
+		t.Fatalf("the second sweep: %v", err)
+	}
+	record = readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if second.started.Before(first.ended) ||
+		!record.equal(backlinkSweepRecord{firstStarted: first.started, firstEnded: first.ended, lastStarted: second.started, lastEnded: second.ended}) {
+		t.Errorf("after the second sweep, from %s to %s, the record is %+v, want the first pair kept and the last that sweep's", second.started, second.ended, record)
+	}
+	requireTheSweepEndedLine(t, logs, 1, second, definition.ID)
+
+	leased, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunBacklinkSweep(leased, identity, storetest.Leases(t, database.Pool))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	testwait.Eventually(t, "the sweep run under its lease to end", func() bool {
+		return readBacklinkSweepRecord(t, database.Pool, definition.ID).lastEnded.After(second.ended)
+	})
+	cancel()
+	testwait.Receive(t, "RunBacklinkSweep to return once its context ends", done)
+	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); !record.firstStarted.Equal(first.started) || !record.firstEnded.Equal(first.ended) {
+		t.Errorf("after the leased sweep the record is %+v, want the first pair kept, from %s to %s", record, first.started, first.ended)
+	}
+	var served int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1`,
+		fmt.Sprintf("%s/%d", BacklinkSweepLease, BacklinkSweepPeriod.Nanoseconds())).Scan(&served); err != nil {
+		t.Fatalf("read the sweep's record of the periods it served: %v", err)
+	}
+	if served != 1 {
+		t.Errorf("duty_passes holds %d rows of the sweep's lease and period, want the one the leased sweep served", served)
+	}
+	if lines := backlinkSweepLines(t, logs, "dispatch: backlink count differs"); len(lines) != 0 {
+		t.Errorf("sweeps over settled counts logged differences: %v", lines)
+	}
+	if strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Errorf("the sweeps logged an error:\n%s", logs.Lines(`"level":"ERROR"`))
+	}
+}
+
+// backlinkSweepStart is where the fake clock of the sweep loops below starts: mid-morning of the
+// day 2026-12-08, so the sweep's period they run in starts at that day's UTC midnight and a retry
+// a minute later, or a second process an hour later, falls in it.
+var backlinkSweepStart = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+
+// backlinkSweepPool is the pool a check hands an identity to fail or hold the transactions of its
+// sweeps: every statement goes to the pool beneath it, and each BeginTx asks begin first, whose
+// error fails it. A sweep opens one transaction for each issue it compares, in its order, so the
+// nth call of begin while it runs is the nth issue's.
+type backlinkSweepPool struct {
+	BacklinkPool
+	begin func() error
+}
+
+func (p *backlinkSweepPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.begin(); err != nil {
+		return nil, err
+	}
+	return p.BacklinkPool.BeginTx(ctx, options)
+}
+
+// sweepingBacklinkProcess is a process of this build over a database of its own with the
+// correctness seed, its definition filled and settled, whose pool asks begin before each
+// transaction it opens (backlinkSweepPool). It answers the database, the seed, the process and a
+// worker of the process's definition. begin answers nil until the check arms it, since the fill
+// and the settling open transactions too.
+func sweepingBacklinkProcess(t *testing.T, begin func() error) (*store.Store, markSeed, *backlinkProcess, *BacklinkWorker) {
+	t.Helper()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	logs := &logtest.Buffer{}
+	pool := &backlinkSweepPool{BacklinkPool: database.Pool, begin: begin}
+	process := &backlinkProcess{identity: newBacklinkIdentity(pool, "backlink-sweeper", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild()), logs: logs}
+	process.tick(t)
+	return database, seed, process, process.fill(t, database)
+}
+
+// loseACME4sMark commits a mention of ACME-4 from the seed's comment, loses its raw marks before
+// any worker takes one (loseBacklinkMarks), and lets worker settle: ACME-4's stored count is then
+// one below its count, the lost mark the sweep exists to find. It fails t where it is not.
+func loseACME4sMark(t *testing.T, database *store.Store, seed markSeed, worker *BacklinkWorker) {
+	t.Helper()
+	loseBacklinkMarks(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-4 from the seed's comment", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
+		`, seed.comment)
+	})
+	settleBacklinks(t, database, worker)
+	if stored, want := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition), wantBacklinkParts(t, database.Pool, "ACME-4"); maps.Equal(stored, want) {
+		t.Fatalf("with the write's marks lost and the worker settled ACME-4 stores %v, its count now: the write loses no mark", stored)
+	}
+}
+
+// startBacklinkSweep runs identity's sweep loop (runBacklinkSweepOn) over database on a fake clock
+// that starts at start, under a lease pool of its own, until the check ends. It answers the clock,
+// which moves only where the check moves it.
+func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkIdentity, start time.Time) *clocktest.Fake {
+	t.Helper()
+	fake := clocktest.New(start)
+	leases := storetest.Leases(t, database.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runBacklinkSweepOn(ctx, fake, identity, leases)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the sweep loop to return once its context ends", done)
+	})
+	return fake
+}
+
+// backlinkSweepServedDays is the start of each day duty_passes holds the sweep's lease served, read
+// through q.
+func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `select boundary from duty_passes where lease = $1`,
+		fmt.Sprintf("%s/%d", BacklinkSweepLease, BacklinkSweepPeriod.Nanoseconds()))
+	if err != nil {
+		t.Fatalf("read the days the sweep's lease served: %v", err)
+	}
+	days, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		t.Fatalf("read the days the sweep's lease served: %v", err)
+	}
+	return days
+}
+
+// TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds holds the sweep's daily period
+// to a sweep that ended. Over the correctness seed, filled and settled, with a mark lost on ACME-4,
+// which the sweep ranks after ACME-2, the first attempt of RunBacklinkSweep's loop fails at
+// ACME-2's transaction: it compares and marks nothing, records no end, and leaves the day
+// unserved in duty_passes. The loop waits to try again, and once the fault is gone its retry,
+// inside the same day, compares every issue, marks ACME-4 alone, records the sweep's end, and only
+// then records the day. A second process whose attempt falls later in that day finds it served and
+// runs no sweep, and the worker, settled, stores Q.
+func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var refuse atomic.Bool
+	database, seed, process, worker := sweepingBacklinkProcess(t, func() error {
+		if refuse.CompareAndSwap(true, false) {
+			return errBacklinkStopped
+		}
+		return nil
+	})
+	definition := process.current(t)
+	loseACME4sMark(t, database, seed, worker)
+	rows, err := database.Pool.Query(ctx, backlinkSweepRankSQL, definition.ID)
+	if err != nil {
+		t.Fatalf("rank the issues the sweep compares: %v", err)
+	}
+	if ranked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(ranked) < 2 || ranked[0] == "ACME-4" {
+		t.Fatalf("the sweep ranks the issues %v (%v), want ACME-4, whose mark is lost, after the first issue, whose transaction the check fails", ranked, err)
+	}
+	before := lastMark(t, database.Pool)
+
+	refuse.Store(true)
+	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
+	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep loop to wait to try again after its first issue failed", retryAt)
+
+	failed := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if failed.lastStarted.IsZero() || !failed.lastEnded.IsZero() || !failed.firstEnded.IsZero() {
+		t.Errorf("after the attempt whose first issue failed the record is %+v, want a start and no end", failed)
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+		t.Errorf("after the attempt whose first issue failed duty_passes records the days %v served, want the day left unserved", days)
+	}
+	if marks := readMarks(t, database.Pool, before); len(marks) != 0 {
+		t.Errorf("the attempt whose first issue failed marked %v, want no mark: it compared no issue", marks)
+	}
+	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep"); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
+		!strings.Contains(fmt.Sprint(lines[0]["error"]), errBacklinkStopped.Error()) {
+		t.Errorf("the attempt whose first issue failed logged %v, want one ERROR line naming the fault", lines)
+	}
+	if lines := backlinkSweepLines(t, process.logs, "dispatch duty: leased pass incomplete; its period is left unserved"); len(lines) != 1 {
+		t.Errorf("the attempt whose first issue failed logged %d lines that its period was left unserved, want one:\n%s", len(lines), process.logs.String())
+	}
+
+	fake.Advance(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep loop to wait out the day its retry served", retryAt.Add(BacklinkSweepPeriod))
+
+	record := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if record.lastEnded.IsZero() || !record.lastStarted.After(failed.lastStarted) ||
+		!record.equal(backlinkSweepRecord{firstStarted: record.lastStarted, firstEnded: record.lastEnded, lastStarted: record.lastStarted, lastEnded: record.lastEnded}) {
+		t.Errorf("after the retry the record is %+v, want the retry's start and end as both the first and the last sweep's, after the failed attempt's start %s", record, failed.lastStarted)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", backlinkSweepReason, []string{"ACME-4"})})
+	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count differs"); len(lines) != 1 || lines[0]["issue"] != "ACME-4" || lines[0]["definition"] != definition.ID {
+		t.Errorf("the retry logged %v, want one line naming ACME-4's difference", lines)
+	}
+	started := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep started")
+	ended := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep ended")
+	if len(started) != 2 || len(ended) != 1 {
+		t.Errorf("the two attempts logged %d `sweep started` lines and %d `sweep ended` lines, want 2 and 1", len(started), len(ended))
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("after the retry duty_passes records the days %v served, want 2026-12-08 alone", days)
+	}
+
+	if got := duty.ExclusiveAttempt(ctx, nil, storetest.Leases(t, database.Pool), BacklinkSweepLease, retryAt.Add(time.Hour), BacklinkSweepPeriod, func(context.Context) bool {
+		t.Error("a second process's attempt later in the day ran a sweep of its own")
+		return true
+	}); got != duty.AlreadyServed {
+		t.Errorf("a second process's attempt later in the day came to %v, want AlreadyServed", got)
+	}
+
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+}
+
+// TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition holds the same rule to a sweep
+// that stops where the catalog moves under it. Over the correctness seed, filled and settled, the
+// loop's first attempt compares ACME-2 and stands at the transaction of the next issue while the
+// check commits a migration that changes a column the count reads. The attempt stops there with
+// ErrBacklinkCatalogMoved, registers the definition over the new catalog, records no end and
+// leaves the day unserved. The check then fills that definition and loses a mark on ACME-4 under
+// it, and the retry, inside the same day, compares every issue under the new definition, marks
+// ACME-4 alone, records the end of the new definition's sweep, and only then records the day. The
+// first definition's sweep never ends.
+func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing.T) {
+	t.Parallel()
+	var armed atomic.Bool
+	var begins atomic.Int32
+	moved := newBacklinkHold()
+	database, seed, process, _ := sweepingBacklinkProcess(t, func() error {
+		if armed.Load() && begins.Add(1) == 2 {
+			moved.stand()
+		}
+		return nil
+	})
+	definition := process.current(t)
+
+	armed.Store(true)
+	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
+	// Registered after the loop's own cleanup, so it runs before it: a check that fails while the
+	// loop stands must let it go to see its context end.
+	t.Cleanup(moved.release)
+	testwait.Receive(t, "the sweep to stand at its second issue's transaction", moved.standing)
+	applyBacklinkTestMigration(t, database, newestMigration(t, database)+1,
+		`alter table public.document_blocks alter column type type character varying(200)`)
+	moved.release()
+	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep loop to wait to try again after the catalog moved under it", retryAt)
+
+	next := process.current(t)
+	if next.ID == definition.ID || next.Catalog == definition.Catalog {
+		t.Fatalf("after the attempt the process holds %+v, want the definition over the new catalog and not %+v", next, definition)
+	}
+	stopped := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if stopped.lastStarted.IsZero() || !stopped.lastEnded.IsZero() || !stopped.firstEnded.IsZero() {
+		t.Errorf("after the attempt the record of the first definition is %+v, want a start and no end", stopped)
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+		t.Errorf("after the attempt the catalog moved under duty_passes records the days %v served, want the day left unserved", days)
+	}
+	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep"); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
+		!strings.Contains(fmt.Sprint(lines[0]["error"]), ErrBacklinkCatalogMoved.Error()) {
+		t.Errorf("the attempt logged %v, want one ERROR line naming the moved catalog", lines)
+	}
+
+	refilled := process.fill(t, database)
+	loseACME4sMark(t, database, seed, refilled)
+	before := lastMark(t, database.Pool)
+	fake.Advance(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep loop to wait out the day its retry served", retryAt.Add(BacklinkSweepPeriod))
+
+	if record := readBacklinkSweepRecord(t, database.Pool, next.ID); record.lastEnded.IsZero() || !record.lastStarted.After(stopped.lastStarted) {
+		t.Errorf("after the retry the record of the new definition is %+v, want a sweep that ended, started after the first definition's %s", record, stopped.lastStarted)
+	}
+	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); !record.equal(stopped) {
+		t.Errorf("after the retry the record of the first definition is %+v, want what the stopped attempt left, %+v", record, stopped)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", backlinkSweepReason, []string{"ACME-4"})})
+	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count differs"); len(lines) != 1 || lines[0]["issue"] != "ACME-4" || lines[0]["definition"] != next.ID {
+		t.Errorf("the retry logged %v, want one line naming ACME-4's difference under definition %s", lines, next.ID)
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("after the retry duty_passes records the days %v served, want 2026-12-08 alone", days)
+	}
+
+	settleBacklinks(t, database, refilled)
+	requireBacklinkCountsAreQ(t, database, next.ID, backlinkReaders)
+}

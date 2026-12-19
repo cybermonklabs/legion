@@ -755,6 +755,8 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
 // members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
 // reads of the route.
+// It takes no form of the backlink count: referenced_by_count is the live count, and the
+// request's line names it live, or none where include= does not name it.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -807,7 +809,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.DesignGates = &parts.designGates
 	}
 	if wants("referenced_by_count") {
-		answer.ReferencedByCount = &parts.referencedByCount
+		answer.ReferencedByCount = parts.referencedByCount
 	}
 	if wants("open_asks") {
 		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")

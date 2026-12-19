@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"log/slog"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // packages/contracts/src/dispatch-api-live.ts defines the Live* and DeliveryLive* frame types
@@ -19,7 +22,9 @@ import (
 // subscribes to views by kind. A delivery view is answered a snapshot (the matching
 // GET route's body and a revision per key), then only deltas: list items by id, map entries by
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
-// event by event, and the agent view one session's live conversation.
+// event by event, the agent view one session's live conversation, and the backlink_count view one
+// issue's stored count of what references it as the subscription starts, then one frame each time
+// that count moves (backlink_count_relay.go).
 
 // The five delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
 // three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
@@ -33,10 +38,12 @@ const (
 	legionIssueView      = "legion_issue"
 )
 
-// The two views beside the delivery views: the event feed, and one session's live conversation.
+// The three views beside the delivery views: the event feed, one session's live conversation, and
+// one issue's stored backlink count.
 const (
-	liveEventsView = "events"
-	liveAgentView  = "agent"
+	liveEventsView        = "events"
+	liveAgentView         = "agent"
+	liveBacklinkCountView = "backlink_count"
 )
 
 // DeliveryLiveWindow is a window by preset (7, 14, 28 or 84 days), whose end stays at the
@@ -59,13 +66,14 @@ type DeliveryLiveView struct {
 	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
 	// Issue is the one issue a legion_issue view names, the key GET /api/v1/issues/{key}/legion
-	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
-	// server's decodeSocketClientFrame, in internal/dispatch/api), which type-checks every member
-	// its struct declares, so a typed field would refuse a frame whose issue is a number or an
-	// object on any kind, although non-legion_issue kinds ignore it. Raw, the decode accepts an
-	// `issue` member of any JSON type on every kind; only legion_issue's parse reads it, as a
-	// string, and refuses what is not one (the server's parseLegionIssueLiveView), and every other
-	// kind ignores it whatever its type.
+	// reads, and the one a backlink_count view names, held as the frame's raw JSON. The socket's
+	// decode is a plain json.Unmarshal (the server's decodeSocketClientFrame, in
+	// internal/dispatch/api), which type-checks every member its struct declares, so a typed field
+	// would refuse a frame whose issue is a number or an object on any kind, although other kinds
+	// ignore it. Raw, the decode accepts an `issue` member of any JSON type on every kind; only
+	// legion_issue's parse and the backlink_count view's start read it, as a string, and refuse
+	// what is not one (parseLegionIssueLiveView, startBacklinkCountView), and every other kind
+	// ignores it whatever its type.
 	Issue json.RawMessage `json:"issue,omitempty"`
 }
 
@@ -89,7 +97,8 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; or an agent view, which names the session it watches.
+// events view, by its kind alone; an agent view, which names the session it watches; or a
+// backlink_count view, which names its issue (DeliveryLiveView.Issue).
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
@@ -98,8 +107,8 @@ type LiveView struct {
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
 // already holds under Sub, of whatever kind. Resume, from a reconnecting page, is its view's kind's:
 // a DeliveryLiveResume for a delivery view, an EventsLiveResume for the events view, and none for
-// an agent view. It stays raw until the socket has read the view's kind, and is then decoded as
-// that kind's alone, so a resume of another kind's shape is refused.
+// an agent view or a backlink_count view. It stays raw until the socket has read the view's kind,
+// and is then decoded as that kind's alone, so a resume of another kind's shape is refused.
 type LiveSubscribe struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -202,6 +211,72 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
+// LiveBacklinkCount says the stored count of what references Issue moved, under some definition
+// of the count, or that the subscription Sub has just started. A subscription's first frame, sent
+// once the subscription is registered with the relay, carries Count: the subscribing reader's
+// stored count of the issue, as GET /api/v1/issues/{key}?referenced_by_count=stored answers it for
+// that reader, or null where none is stored, so a page whose number is that count reads nothing
+// more. Every later frame, a notice, carries no count member at all, so no notice can show a reader
+// a number of a count it may not read: the page reads the issue again for the number. It is no
+// event: it moves no cursor of the event feed.
+type LiveBacklinkCount struct {
+	Type  string                 `json:"type"`
+	Sub   string                 `json:"sub"`
+	Issue string                 `json:"issue"`
+	Count liveBacklinkFrameCount `json:"count,omitzero"`
+}
+
+// liveBacklinkFrameCount is a backlink_count frame's count member: on the first frame (sent) the
+// reader's stored count, a number, or null where none is stored; on a notice no member, which
+// omitzero leaves out (IsZero).
+type liveBacklinkFrameCount struct {
+	sent   bool
+	stored refs.StoredBacklinkCount
+}
+
+// IsZero reports a frame that carries no count member: a notice.
+func (c liveBacklinkFrameCount) IsZero() bool { return !c.sent }
+
+// MarshalJSON writes the member a first frame carries: the number, or null where none is stored.
+func (c liveBacklinkFrameCount) MarshalJSON() ([]byte, error) {
+	if !c.stored.Stored {
+		return []byte("null"), nil
+	}
+	return strconv.AppendInt(nil, int64(c.stored.Count), 10), nil
+}
+
+// UnmarshalJSON reads a member the frame carries, null or a number, so a frame decodes as a page
+// reads it; a frame with no member leaves the zero value, a notice's.
+func (c *liveBacklinkFrameCount) UnmarshalJSON(data []byte) error {
+	var count *int
+	if err := json.Unmarshal(data, &count); err != nil {
+		return err
+	}
+	*c = liveBacklinkFrameCount{sent: true}
+	if count != nil {
+		c.stored = refs.StoredBacklinkCount{Count: *count, Stored: true}
+	}
+	return nil
+}
+
+// LogValue is the member as the relay's line names it: the number, or none.
+func (c liveBacklinkFrameCount) LogValue() slog.Value {
+	if !c.stored.Stored {
+		return slog.StringValue("none")
+	}
+	return slog.IntValue(c.stored.Count)
+}
+
+// liveBacklinkCount is sub's frame for issue: its first, which carries first, the reader's stored
+// count of the issue, or, where first is nil, a notice, which carries no count.
+func liveBacklinkCount(sub, issue string, first *refs.StoredBacklinkCount) LiveBacklinkCount {
+	frame := LiveBacklinkCount{Type: liveBacklinkCountView, Sub: sub, Issue: issue}
+	if first != nil {
+		frame.Count = liveBacklinkFrameCount{sent: true, stored: *first}
+	}
+	return frame
+}
+
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
 // an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
 // its session stops answering while the view holds its frames for a replay; or the relay dropped
@@ -230,10 +305,10 @@ func liveEnded(sub, reason string) LiveEnded {
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
 // (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
+// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND, a legion_issue view's and a backlink_count
+// view's), the socket's own (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent view's
+// (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription it
+// refuses, and is empty for a frame Dispatch could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`

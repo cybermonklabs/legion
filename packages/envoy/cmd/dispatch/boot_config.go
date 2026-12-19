@@ -298,6 +298,16 @@ type bootConfig struct {
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
 	MergeBotFast bool
+	// BacklinkWorkerOff runs no mark loop, no fill and no sweep of the issue's backlink count in
+	// this process: it takes no mark and stores no count, and its reads answer what other processes
+	// stored. Only DISPATCH_TEST_BACKLINK_WORKER=0, under the test hooks, sets it
+	// (backlinkWorkerOff).
+	BacklinkWorkerOff bool
+	// BacklinkHoldIssues is the issue keys this process's backlink count leaves uncounted, by its
+	// fill, its mark loop and its sweep alike, from its start until DELETE
+	// /api/v1/_test/backlink-hold (a browser case of a page whose issue the fill has not reached).
+	// Only DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks, sets it (backlinkHoldIssues).
+	BacklinkHoldIssues []string
 	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
 	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
 	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.

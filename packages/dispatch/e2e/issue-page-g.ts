@@ -67,7 +67,7 @@ export const PHONE = { height: 844, width: 390 } as const;
 export const READER = "alice";
 
 /** The selectors the readers pass into the browser. */
-const SELECTORS = {
+export const SELECTORS = {
   answerAuthor: "[data-answer-author]",
   answerLine: "[data-node-answer]",
   answerText: "[data-answer-text]",

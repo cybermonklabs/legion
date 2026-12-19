@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "visibility": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "visibility"
+  ],
+  "type": "object"
+}

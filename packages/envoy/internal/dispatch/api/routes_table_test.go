@@ -911,6 +911,9 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
 		// A document made by mistake is removed by the person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
+		// The test hook's hard removal records the person whose credential it is as the one who
+		// removed the artifact, so it is the person's as the removal above it is.
+		"POST /api/v1/artifacts/{id}/_test/remove",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

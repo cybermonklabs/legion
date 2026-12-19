@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the nine timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -44,7 +44,17 @@ func (startup *startupState) openLeasePool() {
 	//     commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
-	//     own below, because no wake announces either: a death commits nothing.
+	//     own below, because no wake announces either: a death commits nothing. The backlink
+	//     count's mark loop (refs.RunBacklinkMarks, on refs.BacklinkMarksChannel, which every write
+	//     the issue's count reads notifies at its commit) is woken the same way; after a pass that
+	//     skipped an issue another worker's claim held, and only then, it is woken too by a count's
+	//     commit, which let a claim go: a notice on refs.BacklinkCountsChannel, which a count that
+	//     stored a changed part set, in any process, sends at its commit
+	//     (refs.BacklinkIdentity.CountCommitted), or the end of a round of this process's fill that
+	//     counted an issue. It is woken as well when the identity timer below registers a
+	//     definition the process did not hold, and passes every 5 s besides
+	//     (refs.BacklinkFallbackTick), which bounds what a wake lost any other way costs, a claim
+	//     whose holder's commit sent no signal among them.
 	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
 	//     on a process with an embedder once it has registered, and part of which it then repeats
 	//     on a timer of its own (runCoverage), and the search items fill (api.RunSearchItemsFill),
@@ -75,14 +85,28 @@ func (startup *startupState) openLeasePool() {
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
 	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it)
-	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
-	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
-	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
-	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time. The task progress reconciliation
+	//     first pass of a display parser version runs until every stored text has a tree at it),
+	//     the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent of NATS
+	//     and the embedder) and the backlink count's sweep (refs.RunBacklinkSweep, lease
+	//     backlink-count-sweep, once a day from its first attempt at start, tried again with a
+	//     growing wait until a sweep ends, which compares every stored count with a count made now
+	//     and marks each issue whose count differs), each recording its passes in duty_passes.
+	//     Four more poll without a lease, apart from duty_passes: the search items worker
+	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full), which runs
+	//     in every process and records no pass, because each of its batches takes the one
+	//     transaction-scoped advisory lock the search items fill's batches take too, so two
+	//     processes' workers and the fill write search_items one batch at a time; the backlink
+	//     count's identity timer (refs.RunBacklinkIdentity, every second), which reads the catalog
+	//     the count's statement reads in one statement and registers the build's definition again
+	//     when it moved, since no notification announces a migration another process committed;
+	//     the backlink count's fill (refs.RunBacklinkFill), which counts every issue the definition
+	//     holds no count of, starts at once when the identity timer registers a definition the
+	//     process did not hold (each registration signals the fill and the mark loop in this
+	//     process), and otherwise reads every 5 s (refs.BacklinkFallbackTick) whether the
+	//     process's definition, which the identity timer may change, has a fill to run; and the
+	//     backlink count's report (refs.RunBacklinkReport, every minute), which records the age of
+	//     the definition's oldest mark as a row, a gauge and a line, and refreshes the
+	//     definition's seen_at. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
 	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.
@@ -112,8 +136,11 @@ func (startup *startupState) openLeasePool() {
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
 	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
 	//     delivery intakes (each delivers from its durable only while it holds that durable's
-	//     duty.Hold, which delivery.StartIntakes takes) and the Legion state intake (likewise under
-	//     its own durable's hold, legion.StartIntake).
+	//     duty.Hold, which delivery.StartIntakes takes), the Legion state intake (likewise under
+	//     its own durable's hold, legion.StartIntake) and the backlink count's mark loop and fill
+	//     (each raw mark the mark loop takes `for update skip locked`, and each issue either counts
+	//     by its row of backlink_count_claims, `for update skip locked`, which the workers of every
+	//     definition share).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -124,9 +151,13 @@ func (startup *startupState) openLeasePool() {
 	//     a wake of this process's own, so it has to run in every process), the room sync
 	//     registered on it (it serves the rooms resident in this process: it catches them up with
 	//     the other processes' writes and answers their room queries), the document sockets'
-	//     schema re-check (it closes this process's own sockets) and the GitHub rate reading
+	//     schema re-check (it closes this process's own sockets), the GitHub rate reading
 	//     (runRateReading: the own calls it reports are this process's, and its lines name the
-	//     process).
+	//     process), the backlink count's identity timer (it keeps this process's own definition,
+	//     which its worker counts and its reads answer under; each registration is an upsert under
+	//     the advisory lock distribution takes) and the backlink count's report (each process
+	//     reports its own queue and its own sight of its definition, so two pods write two lines a
+	//     minute, which the queue-age alert reads as two samples).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
@@ -216,6 +247,9 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
+	// The backlink count's daily sweep (refs.RunBacklinkSweep): a leased loop like the rest, which
+	// holds its connection for the whole of a sweep, hours on production's data.
+	leases.backlinkSweep = reserve("backlink count sweep")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
 	// reserved here so that this process's count is the same with the setting off.

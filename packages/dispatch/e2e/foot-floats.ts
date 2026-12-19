@@ -14,11 +14,14 @@ export function updateBanner(page: Page): Locator {
 /** Routes `page` so that every `PATCH` of the issue `refusedKey` is refused, which leaves the
  *  change pending. */
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
-    if (route.request().method() === "PATCH")
-      await route.fulfill({ status: 403, json: { error: "Move refused" } });
-    else await route.continue();
-  });
+  await page.route(
+    (url: URL) => url.pathname === `/api/v1/issues/${refusedKey}`,
+    async (route) => {
+      if (route.request().method() === "PATCH")
+        await route.fulfill({ status: 403, json: { error: "Move refused" } });
+      else await route.continue();
+    }
+  );
 }
 
 /** Routes `page` so that both floats can show: every `PATCH` of the issue `refusedKey` is
