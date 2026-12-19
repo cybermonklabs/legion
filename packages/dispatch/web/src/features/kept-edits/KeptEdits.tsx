@@ -76,7 +76,7 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
   const query = useQuery({
     enabled: login !== undefined,
     queryFn: async (): Promise<KeptDocument[]> => {
-      const { listKeptDocuments } = await loadKeptStore();
+      const { listKeptDocuments } = await loadKeptStore(login);
       const held = await listKeptDocuments(login);
       const documents = await Promise.all(
         held.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
@@ -131,9 +131,11 @@ function savedRange(entry: KeptEntry): string {
  *  so and stays. */
 function KeptEditEntry({
   entry,
+  login,
   onApply,
 }: {
   readonly entry: KeptEntry;
+  readonly login: string | undefined;
   readonly onApply: (() => Promise<void>) | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -190,7 +192,7 @@ function KeptEditEntry({
             void (async () => {
               setRefusal(undefined);
               try {
-                const { discardPendingEdits } = await loadKeptStore();
+                const { discardPendingEdits } = await loadKeptStore(login);
                 await discardPendingEdits(entry.keys);
               } catch (error) {
                 setRefusal(
@@ -273,7 +275,7 @@ function useCurrentDocument({
     const show = () => {
       setCurrent(writable && synced ? connection?.doc : undefined);
     };
-    void Promise.all([runtime.loadTransport(), keptInputSettled()]).then(([connect]) => {
+    void Promise.all([runtime.loadTransport(), keptInputSettled(login)]).then(([connect]) => {
       if (stopped) {
         return;
       }
@@ -369,7 +371,7 @@ export function KeptEditsPanel({
   const login = hostLogin ?? signedIn;
   const rows = useQuery({
     enabled: login !== undefined,
-    queryFn: async () => (await loadKeptStore()).readKeptRows(artifactId, login),
+    queryFn: async () => (await loadKeptStore(login)).readKeptRows(artifactId, login),
     queryKey: ["kept-edits", "rows", artifactId, login],
     staleTime: 0,
   });
@@ -444,7 +446,7 @@ export function KeptEditsPanel({
     return null;
   }
   const apply = async (entry: KeptEntry): Promise<void> => {
-    const { applyKeptRows } = await loadKeptStore();
+    const { applyKeptRows } = await loadKeptStore(login);
     await applyKeptRows(entry.keys, { deleteCount: answerDeleteCount, login });
     applied();
     await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
@@ -468,6 +470,7 @@ export function KeptEditsPanel({
               <KeptEditEntry
                 entry={entry}
                 key={entry.keys.map((key) => key.join(":")).join(" ")}
+                login={login}
                 onApply={entry.applies ? () => apply(entry) : undefined}
               />
             ))}

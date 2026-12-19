@@ -69,16 +69,17 @@ export function keptEditsPath(artifactId: string, { readOnly = false } = {}): st
 }
 
 /** The page's move of the input a page kept as it went into the store (`keptInputMoved`, once per
- *  load), with each edit the store would not take shown as not saved on its document's page
- *  (`UnsavedInput`). Every reader of saved rows and every document's admission waits for it. It
- *  never rejects. */
-export async function keptInputSettled(): Promise<void> {
+ *  load), with each edit of `login`, the signed-in login, that the store would not take shown as
+ *  not saved on its document's page (`UnsavedInput`): another login's stays unshown, as its saved
+ *  rows do. Every reader of saved rows and every document's admission waits for it. It never
+ *  rejects. */
+export async function keptInputSettled(login: string | undefined): Promise<void> {
   try {
     const { keptInputMoved } = await importWhenOnline(
       () => import("@legion/proof-editor/unload-fallback")
     );
     const unrecorded = await keptInputMoved();
-    if (unrecorded.length > 0) (await loadKeptTransport()).showKeptInputNotSaved(unrecorded);
+    if (unrecorded.length > 0) (await loadKeptTransport()).showKeptInputNotSaved(unrecorded, login);
   } catch (error) {
     console.error("Could not move the input a page kept as it went into the store", error);
   }
@@ -86,11 +87,11 @@ export async function keptInputSettled(): Promise<void> {
 
 /** The store of saved edits alone (`@legion/proof-editor/pending-store`), which reads and discards
  *  rows with no Yjs: the Inbox's line reads it on every load. It waits for the page's move of the
- *  input a page kept as it went (`keptInputSettled`). */
-export async function loadKeptStore() {
+ *  input a page kept as it went, as signed in as `login` (`keptInputSettled`). */
+export async function loadKeptStore(login: string | undefined) {
   const [store] = await Promise.all([
     importWhenOnline(() => import("@legion/proof-editor/pending-store")),
-    keptInputSettled(),
+    keptInputSettled(login),
   ]);
   return store;
 }

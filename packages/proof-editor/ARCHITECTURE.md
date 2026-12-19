@@ -71,7 +71,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   Where `localStorage` refuses an edit's write (a full quota), the page logs it and keeps no later edit of that connection's run of that document, each of which builds on the refused one; every other run is still kept.
   A connection a session closed counts too until an answer for it holds no unsaved input, so input a socket close or the switch to the deleted page left as not saved is kept as well.
   The next load moves those edits into the store once (`keptInputMoved`), before any reader of saved rows reads and before a document opens, and removes only the keys it read and recorded.
-  An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy.
+  An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
 ## Build and deploy
 

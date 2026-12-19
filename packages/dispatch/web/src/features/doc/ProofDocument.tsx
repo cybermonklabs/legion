@@ -1230,7 +1230,7 @@ export function ProofDocument({
           // failure, and deletes no saved row: the block shows the rows the browser kept of it.
           (error: unknown) => admissionBlock(error)
         );
-      void Promise.all([textRead, loadTransport(), keptInputSettled()])
+      void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
         .then(([block, connect]) => {
           if (!mounted) {
             return;
