@@ -212,6 +212,10 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				err = w.readRoutine(body, true)
 			case "CreateFunctionStmt":
 				err = w.readRoutine(body, false)
+			case "DefineStmt":
+				w.readOperator(body)
+			case "CreateCastStmt":
+				w.readCast(body)
 			}
 			if err != nil {
 				return err
@@ -333,6 +337,65 @@ func (w *sqlWalker) readUpdate(raw json.RawMessage) {
 	if ok && eventRelation(fields["relation"]) {
 		w.readUpdateTargets(fields["targetList"])
 	}
+}
+
+// readOperator refuses an operator whose function is nextval or setval, of any schema: each use
+// of the operator calls that function on its operand, with no call in the SQL that names the
+// sequence.
+func (w *sqlWalker) readOperator(raw json.RawMessage) {
+	fields, ok := objectFields(raw)
+	if !ok || rawString(fields["kind"]) != "OBJECT_OPERATOR" {
+		return
+	}
+	definition, _ := rawList(fields["definition"])
+	for _, item := range definition {
+		element, ok := namedNode(item, "DefElem")
+		if !ok {
+			continue
+		}
+		elementFields, ok := objectFields(element)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(rawString(elementFields["defname"])) {
+		case "function", "procedure":
+			if name, ok := sequenceFunction(elementFields["arg"]); ok {
+				w.add(DynamicSQL, "operator whose function is "+name)
+			}
+		}
+	}
+}
+
+// readCast refuses a cast whose function is nextval or setval, of any schema, as readOperator
+// does an operator.
+func (w *sqlWalker) readCast(raw json.RawMessage) {
+	fields, ok := objectFields(raw)
+	if !ok {
+		return
+	}
+	// The parser writes the function's ObjectWithArgs fields without the node name.
+	function, ok := objectFields(fields["func"])
+	if !ok {
+		return
+	}
+	if name, ok := sequenceFunction(function["objname"]); ok {
+		w.add(DynamicSQL, "cast whose function is "+name)
+	}
+}
+
+// sequenceFunction answers the function a name list or a type name names, where it is nextval or
+// setval.
+func sequenceFunction(raw json.RawMessage) (string, bool) {
+	if typeName, ok := namedNode(raw, "TypeName"); ok {
+		if fields, ok := objectFields(typeName); ok {
+			raw = fields["names"]
+		}
+	}
+	name, ok := functionName(raw)
+	if !ok || (name != "nextval" && name != "setval") {
+		return "", false
+	}
+	return name, true
 }
 
 func (w *sqlWalker) readCopy(raw json.RawMessage) {
@@ -472,6 +535,11 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	for _, body := range bodies {
 		switch strings.ToLower(language) {
 		case "plpgsql":
+			// PostgreSQL's parser writes a scalar variable's default into the tree it returns, but
+			// not a record's, so the walk below would never read a record's default expression.
+			if recordDefault(body) {
+				w.add(DynamicSQL, "unreadable PL/pgSQL record default")
+			}
 			var err error
 			if isDo {
 				err = w.readPLpgSQLBody(rowtypeDeclarationsAsRecord(body))
@@ -503,7 +571,25 @@ var (
 	// A declaration `<name> <relation>%rowtype;` in unquoted identifiers, at the section's start
 	// or after the declaration before it.
 	rowtypeDeclaration = regexp.MustCompile(`(?i)(^|;)(\s*)([a-z_][a-z0-9_$]*)(\s+)(?:[a-z_][a-z0-9_$]*\.)?[a-z_][a-z0-9_$]*%rowtype(\s*;)`)
+	// A declaration of a record or of a relation's row type, in any spelling of its names, that
+	// gives it a default: `:=`, `=` or `default`, after an optional `constant`, `collate` or `not
+	// null`. Its name may follow a comment, so it is matched after any space, not only after the
+	// declaration before it; a string holding such text is refused too, which only costs a refusal.
+	recordDefaultDeclaration = regexp.MustCompile(`(?is)(?:^|[\s;])(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s+(?:constant\s+)?` +
+		`(?:record|(?:(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s*\.\s*)?(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s*%\s*rowtype)` +
+		`(?:\s+collate\s+(?:"[^"]*"|[a-z_][a-z0-9_$.]*))?(?:\s+not\s+null)?\s*(?::=|=|\bdefault\b)`)
 )
+
+// recordDefault reports whether a DECLARE section of body gives a record or row-type variable a
+// default.
+func recordDefault(body string) bool {
+	for _, section := range declareSection.FindAllString(body, -1) {
+		if recordDefaultDeclaration.MatchString(section[len("declare"):]) {
+			return true
+		}
+	}
+	return false
+}
 
 // rowtypeDeclarationsAsRecord declares each `<name> <relation>%rowtype` of a DECLARE section as
 // `<name> record`. PostgreSQL's parser reads a routine with no catalog, so it cannot resolve an

@@ -77,7 +77,8 @@ func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []s
 // naming the sequence, and a write to it takes RowExclusiveLock on that table, not on events,
 // which is the lock the horizon dates a writer by. A child's or a partition's rows are rows of
 // events too, so the horizon would pass an id a write to one still holds open. A view or a
-// SQL-body function that names the sequence depends on it here as well; a plpgsql body records no
+// function with a SQL-standard body that names the sequence depends on it here as well; a body
+// written as a string, in SQL or PL/pgSQL, a DO block, an operator or a cast records no
 // dependency, which TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the text for. And a
 // function named like one of Postgres's sequence functions that is not Postgres's own is refused
 // by its name alone: its body need not name the sequence to draw from it (currval(text) calling
