@@ -309,6 +309,24 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 	})
 }
 
+// An edit no snapshot has read when the start begins is work a move would leave behind: the
+// start's first read snapshots it, so the start refuses to move and names it. Unlike the subtests
+// above, nothing here snapshots the edit before the start does, so the test fails if that read
+// stops snapshotting.
+func TestStartAtBranchRefusesAnEditNoSnapshotHasRead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.squashMerge()
+	f.writeIn(f.ws, "unsnapshotted.txt")
+	started, err := f.start()
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal of the edit no snapshot had read", started)
+	}
+	if !strings.Contains(err.Error(), "reaches work that no bookmark and no tag holds") {
+		t.Fatalf("StartAtBranch = %v, want the refusal of work the move would leave behind", err)
+	}
+}
+
 // A bookmark whose commit origin does not hold is refused, and the working copy does not move: a
 // start would put the next change on a commit no push reached. That is a branch only the workspace
 // has, for which the fetch finds nothing and exits 0, and a local bookmark one commit ahead of its
