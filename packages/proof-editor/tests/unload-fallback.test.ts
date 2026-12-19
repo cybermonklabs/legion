@@ -9,7 +9,12 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import * as Y from "yjs";
 
-import { discardPendingEdits, readKeptRows } from "../src/pending-edits";
+import {
+  discardPendingEdits,
+  openPendingEdits,
+  readKeptRows,
+  setPageHiding,
+} from "../src/pending-edits";
 import { startPendingSync } from "../src/pending-sync";
 import {
   moveUnloadFallback,
@@ -21,6 +26,7 @@ import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
 import {
   artifactId,
+  paragraphText,
   SERVER,
   serverWith,
   syncStatusFrame,
@@ -377,4 +383,61 @@ test("two tabs moving the same kept edits at once answer none unrecorded, and lo
   expect({ first: first.unrecorded, second: second.unrecorded }).toEqual({ first: [], second: [] });
   expect(await Promise.all(rows.map(recorded))).toEqual([true, true, true]);
   expect(Object.keys(snapshot(storage))).toEqual([]);
+});
+
+// A page the back-forward cache brings back (`pageshow`) keeps the keys its `pagehide` wrote: the
+// page lives on, and nothing removes them. Its next `pagehide` keeps an edit no store has
+// confirmed yet a second time, under a key of its own. The next load records both copies, each a
+// saved row, and removes both keys; the document's admission applies the edit once and sends each
+// copy, and each row goes only at the answer 1 to a frame that carried it.
+test("an edit kept twice across a back-forward cache return is applied once, and each copy goes at its own answer", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [row] = rowsTyped(artifact, 31, " kept twice");
+  if (row === undefined) throw new Error("rows");
+  cleanups.push(() => setPageHiding(false));
+
+  setPageHiding(true);
+  const firstKeys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  setPageHiding(false);
+  expect(
+    firstKeys.every((key) => storage.getItem(key) !== null),
+    "the page shown again keeps the key"
+  ).toBe(true);
+  setPageHiding(true);
+  const laterKeys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  expect([...firstKeys, ...laterKeys].every((key) => storage.getItem(key) !== null)).toBe(true);
+  expect(laterKeys).toHaveLength(1);
+  setPageHiding(false);
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 2, unrecorded: [] });
+  expect(Object.keys(snapshot(storage))).toEqual([]);
+  expect(await readKeptRows(artifact, "alice")).toHaveLength(2);
+
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(serverWith("Seed", 100)), SERVER);
+  const sent: Uint8Array[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    deleteCount: 2,
+    doc,
+    onChange: () => {},
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: openPendingEdits(artifact, doc.clientID, 2, { document: WRITER, login: "alice" }),
+    writer: { document: WRITER, login: "alice" },
+  });
+  cleanups.push(() => sync.destroy());
+  sync.socketOpened();
+  sync.authenticated(false);
+  await sync.synced();
+
+  expect(paragraphText(doc).toString(), "the edit applies once").toBe("Seed kept twice");
+  expect(sent.map((update) => [...update])).toEqual([[...row.update], [...row.update]]);
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await readKeptRows(artifact, "alice"), "one answer drops one copy").toHaveLength(1);
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
