@@ -248,10 +248,10 @@ func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
 // TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor holds the
 // migration's update of the row that stood before the column to its reason. The column's default,
 // now(), is the migration transaction's start, and a change of the fill can commit after that start
-// while the migration waits for the table's lock, as a batch under way does. On a database migrated
-// to the version before it, a holder moves the fill's cursor and keeps its transaction open; the
-// migration, in a transaction begun after that, waits for the table's lock; the holder reads the
-// database's clock and commits. progress_at must then be no earlier than that reading, and no later
+// while the migration waits for the table's lock. On a database migrated to the version before it,
+// a holder runs a fill batch and keeps its transaction open; the migration, in a transaction begun
+// after that, waits for the table's lock; the holder reads the database's clock and commits.
+// progress_at must then be no earlier than that reading, and no later
 // than the clock read after the migration commits.
 //
 // The migration runs under its own 500 ms lock_timeout. Where the holder does not commit inside it
@@ -291,8 +291,19 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := holder.Exec(ctx, `update meaning_vectors_fill set id = $1`, fmt.Sprintf("LABL-%d", attempt)); err != nil {
-			t.Fatalf("move the fill's cursor in the holder: %v", err)
+		if _, err := holder.Exec(ctx, `update meaning_vectors_fill
+			set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
+			t.Fatalf("reset the fill's cursor in the holder: %v", err)
+		}
+		var written int64
+		var done, paused bool
+		if err := holder.QueryRow(ctx, `select written, done, paused from meaning_vectors_fill_batch(200)`).
+			Scan(&written, &done, &paused); err != nil || done || paused {
+			t.Fatalf("run the holder's fill batch: written=%d done=%t paused=%t error=%v", written, done, paused, err)
+		}
+		var moved bool
+		if err := holder.QueryRow(ctx, `select (kind, id) is distinct from ('issue', '') from meaning_vectors_fill`).Scan(&moved); err != nil || !moved {
+			t.Fatalf("the holder's fill batch moved its cursor=%t error=%v", moved, err)
 		}
 		migration, err := migrationConn.Begin(ctx)
 		if err != nil {
