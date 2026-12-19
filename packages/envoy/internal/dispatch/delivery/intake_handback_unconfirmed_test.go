@@ -247,8 +247,9 @@ func closedChannel(ch <-chan struct{}) bool {
 
 // holdReleased reports whether the delivery durable's hold has no live row: its holder freed it,
 // which the intake's stop does by a lapse that keeps the row with its token and mark
-// (heldDurable.releaseHold, duty.Hold.Lapse). The rigs that read it keep the row live a day ahead
-// (keepHoldRowLive), so no span of the wall clock lapses it first.
+// (heldDurable.releaseHold, duty.Hold.Lapse). The rigs that read it give the holder's takes and
+// renewals day-long rows (startIntakeProcessWithDayLongRows, dayLongHoldRows), so no span of the
+// wall clock lapses the row first, and a stop that does not free the hold leaves it live.
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var gone bool
