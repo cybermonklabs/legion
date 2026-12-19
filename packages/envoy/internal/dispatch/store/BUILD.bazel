@@ -290,6 +290,7 @@ go_test(
         "statement_timeout_test.go",
         "store_clock_test.go",
         "store_test.go",
+        "suggestion_lock_order_test.go",
         "template_ladder_test.go",
         "text_tree_statement_timeout_test.go",
         "text_versions_plan_test.go",
