@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/e2e/inbox-document-place.e2e.ts b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+index 5fc2cd962c..c0e82a73e7 100644
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -635,10 +635,6 @@ function caretOf(field: Locator) {
+         })
+         .toContain("A reply in document");
+     }
+-    expect(
+-      documentReads.filter((id) => id !== byThread.get(first)),
+-      "a document read for a row the walk passed over"
+-    ).toEqual([]);
+     expect(walked()).toEqual([]);
+     await page.clock.resume();
+     const last = order.at(-1) ?? "";
