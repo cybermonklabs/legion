@@ -446,8 +446,7 @@ func WithCallDeadline(deadline clock.Deadline) Option {
 // WithSendRecorder lists every send (Send, PublishToRole) in the SendRecorder its context carries
 // (RecordSendsIn), from before its listener call until it returns, and past that for a send whose
 // context had ended (SendRecorder). Only a test-hooked Dispatch gives it (api.NewDeps under
-// DepsInput.TestHooksEnabled); a client without it reads no context value for it and makes each
-// send as it would with no recorder.
+// DepsInput.TestHooksEnabled).
 func WithSendRecorder() Option {
 	return func(c *Client) { c.recordsSends = true }
 }

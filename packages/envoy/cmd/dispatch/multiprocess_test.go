@@ -7883,22 +7883,6 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 // cancelled, or its context's error for one whose context ended another way.
 const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
-// sendNamed is what line, a contextEndedLine, names the send under key: live, ended, its
-// context's error, or "" where the line does not name it. slog's text handler quotes a value with
-// a space in it, as an error's text has.
-func sendNamed(line, key string) string {
-	_, value, named := strings.Cut(line, " sends."+key+"=")
-	if !named {
-		return ""
-	}
-	if quoted, err := strconv.QuotedPrefix(value); err == nil {
-		unquoted, _ := strconv.Unquote(quoted)
-		return unquoted
-	}
-	value, _, _ = strings.Cut(value, " ")
-	return value
-}
-
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
 // is answered only once Dispatch has had the request's cancellation, so the answer reaches only a
@@ -7910,13 +7894,11 @@ func sendNamed(line, key string) string {
 // net/http ends the context, the one of the three that comes before the context's end.
 //
 // underRequest says the held send is the request's own, made while its handler runs and holding
-// it, as the direct message's is. Its handler cannot return while the send is held, so the cut
-// ends its context while it runs: the test waits for that line alone, and requires the line to
-// name the held send live. A line naming it ended is a send on the request's own context, and
-// fails the test by name; one naming another error, or not naming it at all, fails it too, with
-// what the line says. A send its process makes on a context of its own, as the mention sender
-// does, is named on no line, so for it the release comes on whichever of the three comes first.
-// It answers the send's idempotency key.
+// it, as the direct message's is, so the cut ends its context while that handler runs: for such a
+// send the test waits for that line alone and requires it to name the held send live. A send its
+// process makes on a context of its own, as the mention sender does, is named on no line, so for
+// it the release comes on whichever of the three comes first. It answers the send's idempotency
+// key.
 func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string, underRequest bool) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
@@ -7963,20 +7945,14 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
 		}
 	case underRequest:
-		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...)
-			return logged, logged
+		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
+			lines := p.logLines(ended...)
+			if len(lines) == 0 {
+				return "", false
+			}
+			return lines[len(lines)-1], true
 		})
-	default:
-		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
-			return logged, logged
-		})
-	}
-	if underRequest {
-		lines := p.logLines(ended...)
-		line := lines[len(lines)-1]
-		switch named := sendNamed(line, held.subject); named {
+		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
 		case "live":
 		case "ended":
 			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
@@ -7985,6 +7961,11 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 		default:
 			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
 		}
+	default:
+		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
+			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			return logged, logged
+		})
 	}
 	sends.Release()
 	return held.subject

@@ -13,16 +13,6 @@ import (
 // ends while its route's handler still runs (reportsContextEnd).
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
-// Each send the line names is in the group sendsGroup, under its idempotency key: sendLive while
-// its context is live, sendEnded once that context is cancelled, which is what a request's end
-// does to it, and the context's error itself for one that ended another way, such as a deadline
-// of its own, so that a reader does not take that end for the request's.
-const (
-	sendsGroup = "sends"
-	sendLive   = "live"
-	sendEnded  = "ended"
-)
-
 // routeOwnHandler is route's handler as routeLayers puts every layer around it: under
 // Deps.TestHooksEnabled, the handler that reports its context's end (reportsContextEnd), and on
 // every other server route.Handler itself, so a server without test hooks serves the handler as
@@ -46,17 +36,17 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 // limit ends and never when its client goes. A read of several records serves each one through
 // routeLayers (reference_reads.go), so one cut there writes a line for each record still read.
 //
-// handler runs on a child of that context of this function's own, which carries a
+// The handler runs on a child of that context of this function's own, which carries a
 // dispatchenvoy.SendRecorder; the listener client of a test-hooked server lists in it every send
 // made on a context made from the child (dispatchenvoy.WithSendRecorder). When this function's
-// goroutine runs, the handler's context has ended, and that end cancels the context's children,
-// the child among them, in the same call as it starts the goroutine, in no fixed order. So the
-// goroutine cancels the child itself before it reads the recorder: a send made on a context the
-// standard library derived from the handler's is named ended, and a send whose settle runs on
-// that context fails at its settle; a send made on context.WithoutCancel of it is named live. A
-// send linked to the handler's context in any other way - a context.AfterFunc, or a detached
-// context something cancels later - can still read live, and a send made on a context not made
-// from the handler's, such as the mention sender's own, is not named at all.
+// goroutine runs, that context has ended, and that end cancels its children, the child among them,
+// in the same call as it starts the goroutine, in no fixed order. So the goroutine cancels the
+// child itself before it reads the recorder: a send made on a context the standard library derived
+// from the child is named ended, and a send whose settle runs on such a context fails at its
+// settle; a send made on context.WithoutCancel of it is named live. A send linked to that context
+// in any other way - a context.AfterFunc, or a detached context something cancels later - can
+// still read live, and a send made on a context not made from it, such as the mention sender's
+// own, is not named at all.
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
@@ -74,18 +64,21 @@ func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// sendsAttr is the line's group of the sends listed, each under its key (sendsGroup).
+// sendsAttr is the line's group "sends" of the sends listed, each under its idempotency key. A
+// cancelled context is what a request's end does to a send, so it reads "ended"; a context that
+// ended another way, such as a deadline of its own, reads as its error, so that a reader does not
+// take that end for the request's.
 func sendsAttr(sends []dispatchenvoy.RecordedSend) slog.Attr {
 	attrs := make([]any, len(sends))
 	for i, send := range sends {
-		state := sendLive
+		state := "live"
 		switch {
 		case errors.Is(send.Err, context.Canceled):
-			state = sendEnded
+			state = "ended"
 		case send.Err != nil:
 			state = send.Err.Error()
 		}
 		attrs[i] = slog.String(send.Key, state)
 	}
-	return slog.Group(sendsGroup, attrs...)
+	return slog.Group("sends", attrs...)
 }

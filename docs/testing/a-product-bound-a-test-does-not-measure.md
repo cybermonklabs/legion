@@ -25,10 +25,9 @@ A test that measures an issuer's answer, not these bounds, must not mistake a sl
 
 - A test that asks whether a held send outlives its request reads the line a test-hooked Dispatch writes when a request's context ends while its route's handler runs (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
   The line names, by its idempotency key, each listener send the handler has in flight and each one whose context ended before it returned: `live`, `ended` for one whose context was cancelled, or the error of a context that ended another way, such as a deadline of its own.
-  The hook serves the handler on a child of the handler's context that carries an `envoy.SendRecorder`, the listener client lists in it every send made on a context made from that child (`envoy.WithSendRecorder`), and the hook cancels the child before it reads the list.
-  Only a Dispatch under `DISPATCH_TEST_HOOKS=1` has the hook and gives its client the option; without the test hooks the client reads no context value for it and makes each send as before.
-  `cancelOnceHeld` fails a held send the line names `ended`, names with another error, or does not name.
-  The line tells a send that outlives its request only from one whose context the standard library derived from the handler's.
+  The hook serves the handler on a child of the context routeLayers gives it, a child that carries an `envoy.SendRecorder`; the listener client lists in it every send made on a context made from that child (`envoy.WithSendRecorder`), and the hook cancels the child before it reads the list.
+  Only a Dispatch under `DISPATCH_TEST_HOOKS=1` has the hook and gives its client the option.
+  The line tells a send that outlives its request only from one whose context the standard library derived from the context routeLayers gives the handler.
   A send linked to the request in another way, through a `context.AfterFunc` or a detached context that something cancels later, can still read `live`; a send made on a context of its process's own, as the mention sender's is (`comment_mention_sender.go`), is on no line.
 
 - The token-expiry clock is not the wall clock used for IO give-up.
