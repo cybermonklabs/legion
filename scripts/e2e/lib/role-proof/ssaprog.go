@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/ssa"
@@ -41,12 +42,16 @@ func newProgram(l *listing) *program {
 	p := &program{
 		l:           l,
 		fset:        l.r.fset,
-		prog:        ssa.NewProgram(l.r.fset, ssa.BareInits),
+		prog:        ssa.NewProgram(l.r.fset, ssa.BareInits|ssa.InstantiateGenerics),
 		repo:        map[*types.Package]*typedPkg{},
 		pkgs:        map[*typedPkg]*ssa.Package{},
 		decls:       map[*types.Func]*funcNode{},
 		lits:        map[litKey]*funcNode{},
 		byFn:        map[*ssa.Function]*funcNode{},
+		instances:   map[*ssa.Function]*funcNode{},
+		synth:       map[synthKey]*funcNode{},
+		methods:     map[methodKey]methodTarget{},
+		instVars:    map[instVarKey]*types.Var{},
 		roots:       map[*typedPkg][]*funcNode{},
 		specs:       map[*typedPkg][]*funcNode{},
 		taken:       map[*typedPkg]addresses{},
@@ -169,11 +174,6 @@ func (p *program) indexSyntax(t *typedPkg) {
 	}
 }
 
-func isPointer(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Pointer)
-	return ok
-}
-
 func (p *program) indexBodies(t *typedPkg) {
 	sp := p.pkgs[t]
 	for _, f := range t.files {
@@ -232,7 +232,9 @@ func (p *program) indexAnon(t *typedPkg, outer *funcNode, anons []*ssa.Function)
 		switch syntax := anon.Syntax().(type) {
 		case *ast.FuncLit:
 			n.lit = syntax
-			p.lits[litKey{t, syntax}] = n
+			if rootOf(anon).Origin() == nil {
+				p.lits[litKey{t, syntax}] = n
+			}
 		case *ast.RangeStmt:
 			n.yield = syntax
 		default:
@@ -252,47 +254,201 @@ func (p *program) specAt(t *typedPkg, pos token.Pos) *funcNode {
 	return nil
 }
 
-func (p *program) thunkNode(fn *ssa.Function, m *types.Func) *funcNode {
-	if n := p.byFn[fn]; n != nil {
+// bodyNode is the body that a function value, a callee or a method of the program enters: a
+// declaration or a function literal of the repository, an instance of a repository generic
+// function, or SSA's wrapper, thunk or bound method of a method; nil where the function is outside
+// the repository or has no body. holder is the package whose code names fn.
+func (p *program) bodyNode(fn *ssa.Function, holder *typedPkg) *funcNode {
+	switch {
+	case fn.Parent() != nil:
+		n := p.byFn[fn]
+		if n == nil {
+			defect("the SSA function %s is no body the program indexed", fn)
+		}
+		return n
+	case fn.Origin() != nil:
+		return p.instanceNode(fn)
+	case fn.Synthetic != "":
+		return p.syntheticNode(fn, holder)
+	}
+	if obj, ok := fn.Object().(*types.Func); ok {
+		return p.decls[obj]
+	}
+	return nil
+}
+
+func (p *program) instanceNode(fn *ssa.Function) *funcNode {
+	if n, ok := p.instances[fn]; ok {
 		return n
 	}
-	t := p.repo[m.Pkg()]
-	if t == nil {
-		t = p.promotedOnto(fn)
+	var n *funcNode
+	obj, _ := fn.Origin().Object().(*types.Func)
+	if origin := p.decls[obj]; origin != nil && len(fn.Blocks) > 0 {
+		n = p.newFunc(origin.pkg, nil)
+		n.fn, n.decl, n.sig = fn, origin.decl, fn.Signature
+		p.markFunc(origin.pkg, fn)
+		p.setResults(n)
+		p.indexAnon(origin.pkg, n, fn.AnonFuncs)
 	}
-	if t == nil || len(fn.Blocks) == 0 {
-		return nil
-	}
-	n := p.newFunc(t, nil)
-	n.fn, n.thunk, n.sig = fn, m, fn.Signature
-	p.setResults(n)
-	p.byFn[fn] = n
+	p.instances[fn] = n
 	return n
 }
 
-func (p *program) promotedOnto(fn *ssa.Function) *typedPkg {
-	named := promotedType(fn)
-	if named == nil {
-		return nil
-	}
-	return p.repo[named.Obj().Pkg()]
+type synthKey struct {
+	fn  *ssa.Function
+	pkg *typedPkg
 }
 
-func promotedType(fn *ssa.Function) *types.Named {
-	var recv types.Type
-	switch sig := fn.Signature; {
-	case sig.Recv() != nil:
-		recv = sig.Recv().Type()
-	case sig.Params().Len() > 0:
-		recv = sig.Params().At(0).Type()
-	default:
+// syntheticNode is SSA's wrapper of a promoted method, thunk of a method expression or bound
+// method of a method value, under the package that declares its receiver's named type, or under
+// holder where that type is an interface or has no name; nil where the receiver's named type is
+// declared outside the repository, whose method is then classified as a function outside it.
+func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
+	if len(fn.Blocks) == 0 {
 		return nil
 	}
-	named, ok := types.Unalias(derefType(recv)).(*types.Named)
-	if !ok || types.IsInterface(named) {
+	t := holder
+	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && !types.IsInterface(named) {
+		t = p.repo[named.Obj().Pkg()]
+	}
+	if t == nil {
 		return nil
 	}
-	return named
+	key := synthKey{fn, t}
+	if n := p.synth[key]; n != nil {
+		return n
+	}
+	n := p.newFunc(t, nil)
+	n.fn, n.sig = fn, fn.Signature
+	p.synth[key] = n
+	p.markFunc(t, fn)
+	p.setResults(n)
+	return n
+}
+
+func receiverOf(fn *ssa.Function) types.Type {
+	switch {
+	case fn.Signature.Recv() != nil:
+		return fn.Signature.Recv().Type()
+	case strings.HasPrefix(fn.Synthetic, "bound") && len(fn.FreeVars) == 1:
+		return fn.FreeVars[0].Type()
+	case strings.HasPrefix(fn.Synthetic, "thunk") && len(fn.Params) > 0:
+		return fn.Params[0].Type()
+	}
+	return nil
+}
+
+type methodKey struct {
+	t    types.Type
+	pkg  *types.Package
+	name string
+}
+
+type methodTarget struct {
+	body *funcNode
+	fn   *types.Func
+}
+
+// methodBody is what a call of m on a value of dynamic type t enters, by the method set SSA gives
+// t: a repository method or instance, or SSA's wrapper of a promoted method; fn is the method a
+// call outside the repository is classified as. The fixpoints read the targets the templates
+// resolved, so a type converted to an interface has each of its methods resolved before them.
+func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) methodTarget {
+	key := methodKey{p.intern(t), nil, m.Name()}
+	if !m.Exported() {
+		key.pkg = m.Pkg()
+	}
+	p.memoMu.RLock()
+	target, ok := p.methods[key]
+	p.memoMu.RUnlock()
+	if ok {
+		return target
+	}
+	if p.built {
+		defect("the method %s of %s was not resolved before the fixpoints ran", m.Name(), t)
+	}
+	if sel := p.prog.MethodSets.MethodSet(t).Lookup(m.Pkg(), m.Name()); sel != nil {
+		target.fn = sel.Obj().(*types.Func)
+		if fn := p.prog.MethodValue(sel); fn != nil {
+			target.body = p.bodyNode(fn, holder)
+		}
+	}
+	p.memoMu.Lock()
+	p.methods[key] = target
+	p.memoMu.Unlock()
+	return target
+}
+
+func (p *program) resolveMethods(t types.Type, holder *typedPkg) {
+	methods := p.prog.MethodSets.MethodSet(t)
+	for i := range methods.Len() {
+		p.methodBody(t, methods.At(i).Obj().(*types.Func), holder)
+	}
+}
+
+func (p *program) targetObj(t methodTarget) *object {
+	switch {
+	case t.body != nil:
+		return p.bodyObj(t.body)
+	case t.fn != nil:
+		return p.funcObj(t.fn)
+	}
+	return nil
+}
+
+type instVarKey struct {
+	fn *ssa.Function
+	v  *types.Var
+	i  int
+}
+
+// instVar is the variable of an instance's or a wrapper's body for v, a variable of the generic
+// declaration whose type there is a type parameter, or for the i-th parameter of a body that has
+// no variable for it: the SSA form of an instance names its generic declaration's variables, so
+// each instance gets one of its own, typed by the instance.
+func (p *program) instVar(fn *ssa.Function, v *types.Var, i int, name string, pos token.Pos, t types.Type) *types.Var {
+	key := instVarKey{fn, v, i}
+	p.memoMu.RLock()
+	iv := p.instVars[key]
+	p.memoMu.RUnlock()
+	if iv != nil {
+		return iv
+	}
+	var pkg *types.Package
+	if v != nil {
+		pkg = v.Pkg()
+	}
+	p.memoMu.Lock()
+	defer p.memoMu.Unlock()
+	if iv = p.instVars[key]; iv == nil {
+		iv = types.NewParam(pos, pkg, name, t)
+		p.instVars[key] = iv
+	}
+	return iv
+}
+
+// paramVar is the variable of the i-th parameter of fn's body, the receiver first.
+func (p *program) paramVar(fn *ssa.Function, i int) *types.Var {
+	prm := fn.Params[i]
+	v, _ := prm.Object().(*types.Var)
+	if v != nil && types.Identical(v.Type(), prm.Type()) {
+		return v
+	}
+	return p.instVar(fn, nil, i, prm.Name(), prm.Pos(), prm.Type())
+}
+
+// freeVarVar is the variable of a bound method's receiver, the one free variable of SSA's bound
+// wrapper, which holds the receiver's value rather than an address.
+func (p *program) freeVarVar(fn *ssa.Function, i int) *types.Var {
+	fv := fn.FreeVars[i]
+	return p.instVar(fn, nil, -1-i, fv.Name(), fv.Pos(), fv.Type())
+}
+
+func rootOf(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
 }
 
 func (p *program) localVar(pos token.Pos, t types.Type, fn *ssa.Function) *types.Var {
@@ -309,16 +465,25 @@ type localKey struct {
 }
 
 func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*types.Var {
-	if !pos.IsValid() || fn.Pkg == nil {
+	root := rootOf(fn)
+	pkg := root.Pkg
+	if origin := root.Origin(); origin != nil {
+		pkg = origin.Pkg
+	}
+	if !pos.IsValid() || pkg == nil {
 		return nil
 	}
 	elem := derefType(t)
 	var vars []*types.Var
-	for _, v := range p.locals[localKey{fn.Pkg.Pkg, pos}] {
-		if v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
-			if !v.IsField() && types.Identical(v.Type(), elem) {
-				vars = append(vars, v)
-			}
+	for _, v := range p.locals[localKey{pkg.Pkg, pos}] {
+		if v.IsField() || (v.Pkg() != nil && v.Parent() == v.Pkg().Scope()) {
+			continue
+		}
+		switch {
+		case types.Identical(v.Type(), elem):
+			vars = append(vars, v)
+		case root.Origin() != nil:
+			vars = append(vars, p.instVar(root, v, 0, v.Name(), v.Pos(), elem))
 		}
 	}
 	if len(vars) > 0 {
@@ -341,7 +506,7 @@ func (p *program) markAddresses() {
 		p.markFunc(t, p.pkgs[t].Func("init"))
 	}
 	for _, n := range p.bodies {
-		if n.fn != nil && n.thunk == nil {
+		if n.fn != nil {
 			p.markFunc(n.pkg, n.fn)
 		}
 	}
@@ -413,7 +578,7 @@ func (p *program) template(n *funcNode) *template {
 		return n.tmpl
 	}
 	n.tmpl = &template{}
-	if n.fn == nil {
+	if n.fn == nil || generic(n.fn) {
 		return n.tmpl
 	}
 	g := newGenerator(p, n.fn, n)

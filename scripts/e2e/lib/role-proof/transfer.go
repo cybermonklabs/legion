@@ -102,9 +102,6 @@ func (g *generator) scanSyntax(n *funcNode) {
 			if kind := markerKind(obj); kind >= 0 {
 				t.items = append(t.items, item{kind: kind, pos: x.Pos(), text: obj.Pkg().Name() + "." + obj.Name(), in: n.holder(), site: x.Pos(), callee: obj.Pkg().Path() + "." + obj.Name()})
 			}
-			if inst, ok := info.Instances[x]; ok {
-				g.instance(obj, inst)
-			}
 		case *ast.AssignStmt:
 			if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
 				for i, lhs := range x.Lhs {
@@ -178,42 +175,24 @@ func (g *generator) blankValue(n *funcNode, e ast.Expr) {
 		return
 	}
 	sig, _ := info.TypeOf(e).(*types.Signature)
+	if body := g.p.decls[fn]; body != nil && generic(body.fn) {
+		n.tmpl.uses = append(n.tmpl.uses, valueUse{source{obj: g.p.unknown(e.Pos(), place{}, "the generic function %s, assigned to the blank identifier, whose instance SSA does not build", types.ExprString(e))}, sig})
+		return
+	}
 	n.tmpl.uses = append(n.tmpl.uses, valueUse{source{obj: g.p.funcObj(fn)}, sig})
 }
 
+// methodExpr is the value of a method expression assigned to the blank identifier, which SSA
+// drops: the method SSA gives the receiver type, entered with its first argument as the receiver.
 func (g *generator) methodExpr(e *ast.SelectorExpr, sel *types.Selection) []source {
 	m := sel.Obj().(*types.Func)
-	switch {
-	case types.IsInterface(sel.Recv()):
-		return []source{g.ifaceExpr(sel.Recv(), m, sel.Type())}
-	case len(sel.Index()) == 1:
-		return []source{{obj: g.p.funcObj(m)}}
+	if types.IsInterface(sel.Recv()) {
+		return []source{{obj: g.p.unknown(e.Pos(), place{}, "the method expression %s of an interface's method, assigned to the blank identifier", types.ExprString(e))}}
 	}
-	if promoted := g.p.prog.MethodSets.MethodSet(sel.Recv()).Lookup(m.Pkg(), m.Name()); promoted != nil {
-		if fn := g.p.prog.MethodValue(promoted); fn != nil {
-			if n := g.thunk(fn, m); n != nil {
-				return []source{{obj: g.p.litObj(n)}}
-			}
-		}
+	if o := g.p.targetObj(g.p.methodBody(sel.Recv(), m, g.node.pkg)); o != nil {
+		return []source{{obj: o}}
 	}
-	return []source{{obj: g.p.unknown(e.Pos(), place{}, "the method expression %s, a promoted method whose SSA wrapper the walk cannot enter", types.ExprString(e))}}
-}
-
-func (g *generator) ifaceExpr(iface types.Type, m *types.Func, sig types.Type) source {
-	n := g.p.newNode(sig)
-	g.t().mvals = append(g.t().mvals, methodValue{node: n, iface: iface, method: m})
-	if !g.p.inRepo(m.Pkg()) {
-		g.t().flows = append(g.t().flows, flow{from: source{obj: g.p.funcObj(m)}, to: n})
-	}
-	return source{node: n}
-}
-
-func (g *generator) thunk(fn *ssa.Function, m *types.Func) *funcNode {
-	n := g.p.thunkNode(fn, m)
-	if n != nil {
-		g.p.markFunc(g.node.pkg, fn)
-	}
-	return n
+	return nil
 }
 
 func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
@@ -229,34 +208,6 @@ func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
 	}
 	for _, src := range srcs {
 		g.t().uses = append(g.t().uses, valueUse{src, fn.Signature})
-	}
-}
-
-func (g *generator) instance(obj types.Object, inst types.Instance) {
-	var params *types.TypeParamList
-	switch o := obj.(type) {
-	case *types.Func:
-		if sig, ok := o.Type().(*types.Signature); ok {
-			params = sig.TypeParams()
-		}
-	case *types.TypeName:
-		if named, ok := types.Unalias(o.Type()).(*types.Named); ok {
-			params = named.TypeParams()
-		}
-	}
-	if params == nil || inst.TypeArgs == nil {
-		return
-	}
-	for i := range min(params.Len(), inst.TypeArgs.Len()) {
-		arg := inst.TypeArgs.At(i)
-		methods := types.NewMethodSet(arg)
-		if !isPointer(arg) {
-			methods = types.NewMethodSet(types.NewPointer(arg))
-		}
-		if types.IsInterface(arg) || methods.Len() == 0 {
-			continue
-		}
-		g.t().convs = append(g.t().convs, conversion{typ: arg, iface: params.At(i).Constraint()})
 	}
 }
 
@@ -285,10 +236,7 @@ func (g *generator) transfer(instr ssa.Instruction) {
 		*ssa.IndexAddr, *ssa.Lookup, *ssa.Next, *ssa.Range, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice:
 	case *ssa.ChangeType:
 		g.convertedFields(x)
-	case *ssa.Field:
-		g.genericFieldElems(x.X.Type(), x.Field, g.posOr(x.Pos(), x.X))
-	case *ssa.FieldAddr:
-		g.genericFieldElems(derefType(x.X.Type()), x.Field, g.posOr(x.Pos(), x.X))
+	case *ssa.Field, *ssa.FieldAddr:
 	case *ssa.Panic, *ssa.RunDefers, *ssa.Jump, *ssa.If, *ssa.DebugRef:
 	case *ssa.MakeClosure:
 		g.srcOf(x)
@@ -402,19 +350,23 @@ func ssaShape(v ssa.Value) string {
 
 func (g *generator) read(v ssa.Value) []source {
 	switch x := v.(type) {
-	case *ssa.Const, *ssa.Global, *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.FreeVar, *ssa.Builtin,
+	case *ssa.Const, *ssa.Global, *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Builtin,
 		*ssa.BinOp, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice, *ssa.Next, *ssa.Range, *ssa.Select:
 		return nil
+	case *ssa.FreeVar:
+		if !strings.HasPrefix(g.fn.Synthetic, "bound") || !g.p.tracked(x.Type()) {
+			return nil
+		}
+		return nodeSource(g.p.varNode(g.p.freeVarVar(g.fn, slices.Index(g.fn.FreeVars, x))))
 	case *ssa.Function:
 		return g.funcValue(x)
 	case *ssa.MakeClosure:
 		return g.closure(x)
 	case *ssa.Parameter:
-		pv, _ := x.Object().(*types.Var)
-		if pv == nil || !g.p.tracked(pv.Type()) {
+		if !g.p.tracked(x.Type()) {
 			return nil
 		}
-		return nodeSource(g.p.varNode(pv))
+		return nodeSource(g.p.varNode(g.p.paramVar(g.fn, slices.Index(g.fn.Params, x))))
 	case *ssa.UnOp:
 		switch x.Op {
 		case token.MUL:
@@ -438,19 +390,19 @@ func (g *generator) read(v ssa.Value) []source {
 	case *ssa.Extract:
 		return g.extract(x.Tuple, x.Index)
 	case *ssa.ChangeType:
-		return g.converted(x, x.X, "ChangeType")
+		return g.converted(x.X)
 	case *ssa.Convert:
-		return g.converted(x, x.X, "Convert")
+		return g.converted(x.X)
 	case *ssa.MultiConvert:
-		return g.converted(x, x.X, "MultiConvert")
+		return g.converted(x.X)
 	case *ssa.ChangeInterface:
-		return g.converted(x, x.X, "ChangeInterface")
+		return g.converted(x.X)
 	case *ssa.SliceToArrayPointer:
 		return g.srcOf(x.X)
 	case *ssa.Slice:
 		return g.srcOf(x.X)
 	case *ssa.MakeInterface:
-		return g.typed(g.converted(x, x.X, "MakeInterface"), x.X.Type(), x.Type())
+		return g.typed(g.converted(x.X), x.X.Type(), x.Type())
 	case *ssa.TypeAssert:
 		if x.CommaOk {
 			return nil
@@ -470,10 +422,7 @@ func (g *generator) posOr(pos token.Pos, v ssa.Value) token.Pos {
 	return v.Pos()
 }
 
-func (g *generator) converted(v, from ssa.Value, kind string) []source {
-	if isTypeParam(from.Type()) && g.p.tracked(v.Type()) {
-		return g.unseen(g.posOr(v.Pos(), from), place{}, v.Type(), "a value converted from a value of a type parameter (SSA %s)", kind)
-	}
+func (g *generator) converted(from ssa.Value) []source {
 	return g.srcOf(from)
 }
 
@@ -505,23 +454,6 @@ func (g *generator) fieldCopy(from, to *types.Var, pos token.Pos) {
 		return
 	}
 	g.storeVar(to, g.fieldValue(from, to.Type(), nil, pos))
-}
-
-func (g *generator) genericFieldElems(st types.Type, i int, pos token.Pos) {
-	named, ok := types.Unalias(st).(*types.Named)
-	if !ok || named.TypeArgs().Len() == 0 {
-		return
-	}
-	fields, ok := named.Underlying().(*types.Struct)
-	if !ok {
-		return
-	}
-	f := g.p.field(st, i)
-	for _, e := range typeParamElems(f.Type(), fields.Field(i).Type(), nil, nil) {
-		if n := g.p.elemNode(e); n != nil {
-			g.flowAll(g.unseen(pos, g.p.elemPlace(e), e, "an element of the field %s of a generic type's instance, whose declared element type is a type parameter (SSA field selection)", f.Name()), n)
-		}
-	}
 }
 
 func (g *generator) extract(tuple ssa.Value, i int) []source {
@@ -630,9 +562,6 @@ func (g *generator) globalRead(v *types.Var, pos token.Pos) []source {
 
 func (g *generator) fieldValue(f *types.Var, t types.Type, base func() []source, pos token.Pos) []source {
 	if !g.p.tracked(f.Type()) {
-		if g.p.tracked(t) {
-			return g.unseen(pos, varPlace(f), t, "the field %s of a generic type's instance, whose declared type is a type parameter (SSA field selection)", f.Name())
-		}
 		return nil
 	}
 	if !g.p.inRepo(f.Pkg()) {
@@ -653,32 +582,14 @@ func (g *generator) fieldValue(f *types.Var, t types.Type, base func() []source,
 }
 
 func (g *generator) funcValue(fn *ssa.Function) []source {
-	if fn.Parent() != nil {
-		n := g.p.byFn[fn]
-		if n == nil {
-			defect("the SSA function %s is no body the program indexed", fn)
-		}
-		return []source{{obj: g.p.litObj(n)}}
-	}
-	if origin := fn.Origin(); origin != nil {
-		return []source{{obj: g.p.funcObj(origin.Object().(*types.Func))}}
+	if n := g.p.bodyNode(fn, g.node.pkg); n != nil {
+		return []source{{obj: g.p.bodyObj(n)}}
 	}
 	obj, ok := fn.Object().(*types.Func)
 	if !ok {
 		defect("the SSA function %s, used as a value in %s, names no function", fn, g.fn)
 	}
-	if fn.Signature.Recv() == nil && obj.Type().(*types.Signature).Recv() != nil {
-		if n := g.thunk(fn, obj); n != nil {
-			return []source{{obj: g.p.litObj(n)}}
-		}
-		if iface := fn.Signature.Params().At(0).Type(); types.IsInterface(iface) {
-			return []source{g.ifaceExpr(iface, obj, fn.Signature)}
-		}
-		if !g.p.inRepo(obj.Pkg()) && g.p.promotedOnto(fn) != nil {
-			return []source{{obj: g.p.unknown(0, place{}, "the method expression %s.%s, a promoted method whose SSA wrapper the walk cannot enter", typeText(fn.Signature.Params().At(0).Type()), obj.Name())}}
-		}
-	}
-	return []source{{obj: g.p.funcObj(obj)}}
+	return []source{{obj: g.p.funcObj(obj.Origin())}}
 }
 
 func (g *generator) closure(mc *ssa.MakeClosure) []source {
@@ -687,30 +598,17 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 		return g.funcValue(fn)
 	}
 	m, ok := fn.Object().(*types.Func)
-	if !ok || len(mc.Bindings) != 1 {
+	if !ok || len(mc.Bindings) != 1 || !strings.HasPrefix(fn.Synthetic, "bound") {
 		defect("the closure %s in %s is neither a literal nor a method value", mc, g.fn)
 	}
-	if origin := fn.Origin(); origin != nil {
-		m = origin.Object().(*types.Func)
-	}
 	recv := g.srcOf(mc.Bindings[0])
-	if r := m.Type().(*types.Signature).Recv(); r != nil && types.IsInterface(r.Type()) {
-		n := g.p.newNode(mc.Type())
-		g.t().mvals = append(g.t().mvals, methodValue{node: n, iface: mc.Bindings[0].Type(), method: m, recv: recv, bound: true})
-		if !g.p.inRepo(m.Pkg()) {
-			g.t().flows = append(g.t().flows, flow{from: source{obj: g.bound(m, mc.Bindings[0].Type(), recv)}, to: n})
+	if n := g.p.bodyNode(fn, g.node.pkg); n != nil {
+		if g.p.tracked(fn.FreeVars[0].Type()) {
+			g.flowAll(recv, g.p.varNode(g.p.freeVarVar(fn, 0)))
 		}
-		return []source{{node: n}}
+		return []source{{obj: g.p.bodyObj(n)}}
 	}
-	if !g.p.inRepo(m.Pkg()) {
-		return []source{{obj: g.bound(m, mc.Bindings[0].Type(), recv)}}
-	}
-	if body := g.p.decls[m.Origin()]; body != nil && body.sig != nil {
-		if r := body.sig.Recv(); r != nil && g.p.tracked(r.Type()) {
-			g.flowAll(recv, g.p.varNode(r))
-		}
-	}
-	return []source{{obj: g.p.funcObj(m)}}
+	return []source{{obj: g.bound(m, mc.Bindings[0].Type(), recv)}}
 }
 
 func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {
@@ -880,24 +778,17 @@ func (g *generator) site(instr ssa.CallInstruction) *callSite {
 		s.fnType = c.Signature()
 	default:
 		s.fnType = c.Value.Type()
-		if isTypeParam(s.fnType) {
-			s.fnType = c.Signature()
-		}
 		s.sig = c.Signature()
 		fn, static := c.Value.(*ssa.Function)
 		switch {
 		case static && fn.Signature.Recv() != nil:
-			m, _ := fn.Object().(*types.Func)
-			if origin := fn.Origin(); origin != nil {
-				m, _ = origin.Object().(*types.Func)
-			}
-			if m == nil || len(raw) == 0 {
-				defect("the method call %s in %s names no method", instr, g.fn)
+			if len(raw) == 0 {
+				defect("the method call %s in %s names no receiver", instr, g.fn)
 			}
 			s.sig = fn.Signature
 			s.recv, s.hasRecv, s.recvType = g.srcOf(raw[0]), true, staticType(raw[0])
 			s.natsRecv = isNATS(fn.Signature.Recv().Type())
-			s.callee = []source{{obj: g.p.funcObj(m)}}
+			s.callee = g.funcValue(fn)
 			raw = raw[1:]
 		case static:
 			s.callee = g.funcValue(fn)
@@ -1053,9 +944,10 @@ func (g *generator) callExpr(instr ssa.CallInstruction) *ast.CallExpr {
 				}
 			}
 		}
-		if m := g.node.thunk; m != nil {
-			at := m.Pos()
-			return &ast.CallExpr{Fun: &ast.SelectorExpr{X: &ast.Ident{Name: recvTypeName(m), NamePos: at}, Sel: &ast.Ident{Name: m.Name(), NamePos: at}}, Lparen: at, Rparen: at}
+		if fn := rootOf(g.fn); fn.Synthetic != "" && fn.Origin() == nil {
+			at := fn.Pos()
+			name := syntheticName(fn)
+			return &ast.CallExpr{Fun: &ast.Ident{Name: name, NamePos: at}, Lparen: at, Rparen: at}
 		}
 	}
 	defect("the call %s in %s at %s has no call expression in the source", instr, g.fn, g.p.fset.Position(pos))

@@ -14,40 +14,35 @@ type state struct {
 	parent     *state
 	candidates bool
 
-	pts          map[*node]map[*object]bool
-	held         map[*node][]*object
-	reach        map[*funcNode]bool
-	order        []*funcNode
-	edges        map[*funcNode]map[*funcNode]bool
-	copies       map[*node][]*node
-	sockFlows    map[*node][]*node
-	sites        map[*node][]*callSite
-	recvSites    map[*node][]*callSite
-	escs         map[*node][]escapeTo
-	mvRecvs      map[*node][]methodValue
-	ifaceSites   map[string][]*callSite
-	mvals        map[string][]methodValue
-	rtypes       map[types.Type]bool
-	byMethod     map[string][]types.Type
-	dispatched   map[siteObject]bool
-	mvDispatched map[mvKey]bool
-	callees      map[*callSite][]*object
-	escaped      map[escapeKey]bool
-	escapedVia   map[*callSite][]*funcNode
-	handed       map[*funcNode][]handedFunc
-	madeCalls    map[*callSite][]*funcNode
-	promoted     map[*node][]promotedUse
-	promotedSeen map[promotedUse]bool
-	startsMemo   map[*funcNode]bool
-	usesSeen     map[valueUse]bool
-	valueUses    map[types.Type][]valueUse
-	valueSites   map[types.Type][]candidateSite
-	callbacks    map[*callSite][]source
-	filed        map[filing]bool
-	calleeless   map[*callSite]bool
-	emptied      map[*callSite]bool
-	work         []pending
-	track        *consulted
+	pts        map[*node]map[*object]bool
+	held       map[*node][]*object
+	reach      map[*funcNode]bool
+	order      []*funcNode
+	edges      map[*funcNode]map[*funcNode]bool
+	copies     map[*node][]*node
+	sockFlows  map[*node][]*node
+	sites      map[*node][]*callSite
+	recvSites  map[*node][]*callSite
+	escs       map[*node][]escapeTo
+	ifaceSites map[string][]*callSite
+	rtypes     map[types.Type]bool
+	byMethod   map[string][]types.Type
+	dispatched map[siteObject]bool
+	callees    map[*callSite][]*object
+	escaped    map[escapeKey]bool
+	escapedVia map[*callSite][]*funcNode
+	handed     map[*funcNode][]handedFunc
+	madeCalls  map[*callSite][]*funcNode
+	startsMemo map[*funcNode]bool
+	usesSeen   map[valueUse]bool
+	valueUses  map[types.Type][]valueUse
+	valueSites map[types.Type][]candidateSite
+	callbacks  map[*callSite][]source
+	filed      map[filing]bool
+	calleeless map[*callSite]bool
+	emptied    map[*callSite]bool
+	work       []pending
+	track      *consulted
 }
 
 type consulted struct {
@@ -141,12 +136,6 @@ type siteObject struct {
 	o    *object
 }
 
-type mvKey struct {
-	n    *node
-	f    *types.Func
-	recv *types.Var
-}
-
 type escapeTo struct {
 	holder *funcNode
 	call   *callSite
@@ -168,40 +157,35 @@ func (s *state) boundValue(bound *node) source {
 
 func newState(b *binary, parent *state) *state {
 	s := &state{
-		p:            b.p,
-		bin:          b,
-		parent:       parent,
-		pts:          map[*node]map[*object]bool{},
-		held:         map[*node][]*object{},
-		reach:        map[*funcNode]bool{},
-		edges:        map[*funcNode]map[*funcNode]bool{},
-		copies:       map[*node][]*node{},
-		sockFlows:    map[*node][]*node{},
-		sites:        map[*node][]*callSite{},
-		recvSites:    map[*node][]*callSite{},
-		escs:         map[*node][]escapeTo{},
-		mvRecvs:      map[*node][]methodValue{},
-		ifaceSites:   map[string][]*callSite{},
-		mvals:        map[string][]methodValue{},
-		rtypes:       map[types.Type]bool{},
-		byMethod:     map[string][]types.Type{},
-		dispatched:   map[siteObject]bool{},
-		mvDispatched: map[mvKey]bool{},
-		callees:      map[*callSite][]*object{},
-		escaped:      map[escapeKey]bool{},
-		escapedVia:   map[*callSite][]*funcNode{},
-		handed:       map[*funcNode][]handedFunc{},
-		madeCalls:    map[*callSite][]*funcNode{},
-		promoted:     map[*node][]promotedUse{},
-		promotedSeen: map[promotedUse]bool{},
-		startsMemo:   map[*funcNode]bool{},
-		usesSeen:     map[valueUse]bool{},
-		valueUses:    map[types.Type][]valueUse{},
-		valueSites:   map[types.Type][]candidateSite{},
-		callbacks:    map[*callSite][]source{},
-		filed:        map[filing]bool{},
-		calleeless:   map[*callSite]bool{},
-		emptied:      map[*callSite]bool{},
+		p:          b.p,
+		bin:        b,
+		parent:     parent,
+		pts:        map[*node]map[*object]bool{},
+		held:       map[*node][]*object{},
+		reach:      map[*funcNode]bool{},
+		edges:      map[*funcNode]map[*funcNode]bool{},
+		copies:     map[*node][]*node{},
+		sockFlows:  map[*node][]*node{},
+		sites:      map[*node][]*callSite{},
+		recvSites:  map[*node][]*callSite{},
+		escs:       map[*node][]escapeTo{},
+		ifaceSites: map[string][]*callSite{},
+		rtypes:     map[types.Type]bool{},
+		byMethod:   map[string][]types.Type{},
+		dispatched: map[siteObject]bool{},
+		callees:    map[*callSite][]*object{},
+		escaped:    map[escapeKey]bool{},
+		escapedVia: map[*callSite][]*funcNode{},
+		handed:     map[*funcNode][]handedFunc{},
+		madeCalls:  map[*callSite][]*funcNode{},
+		startsMemo: map[*funcNode]bool{},
+		usesSeen:   map[valueUse]bool{},
+		valueUses:  map[types.Type][]valueUse{},
+		valueSites: map[types.Type][]candidateSite{},
+		callbacks:  map[*callSite][]source{},
+		filed:      map[filing]bool{},
+		calleeless: map[*callSite]bool{},
+		emptied:    map[*callSite]bool{},
 	}
 	if parent == nil {
 		s.takenElements()
@@ -374,6 +358,9 @@ func (s *state) activate(fn *funcNode) {
 	if !s.bin.linked[fn.pkg] {
 		defect("a fixpoint of %s entered %s, of %s, which the binary does not link", s.bin.id, fn.name(s.p.fset), fn.pkg.id)
 	}
+	if fn.fn != nil && generic(fn.fn) {
+		defect("a fixpoint of %s entered the generic body of %s, which runs only as its instances", s.bin.id, fn.name(s.p.fset))
+	}
 	s.reach[fn] = true
 	s.order = append(s.order, fn)
 	t := s.p.template(fn)
@@ -388,9 +375,6 @@ func (s *state) activate(fn *funcNode) {
 	}
 	for _, c := range t.convs {
 		s.addConversion(c, fn)
-	}
-	for _, mv := range t.mvals {
-		s.addMethodValue(mv)
 	}
 	for _, src := range t.escapes {
 		s.addEscape(src, escapeTo{holder: fn})
@@ -488,7 +472,6 @@ func (s *state) settle() {
 		var empty []*callSite
 		var files []candidateSite
 		var noCallee []bool
-		var unbound []pending
 		for _, fn := range s.reachable() {
 			t := s.p.template(fn)
 			for _, site := range t.calls {
@@ -511,22 +494,14 @@ func (s *state) settle() {
 					}
 				}
 			}
-			for _, mv := range t.mvals {
-				if o := s.methodValueUnseen(mv); o != nil && !s.has(mv.node, o) {
-					unbound = append(unbound, pending{mv.node, o})
-				}
-			}
 		}
-		if len(empty) == 0 && len(files) == 0 && len(unbound) == 0 {
+		if len(empty) == 0 && len(files) == 0 {
 			s.checkHeld()
 			return
 		}
 		for _, site := range empty {
 			s.emptied[site] = true
 			s.unknownResults(site)
-		}
-		for _, u := range unbound {
-			s.add(u.n, u.o)
 		}
 		for i, cs := range files {
 			s.filed[filing{cs.site, cs.callback}] = true
@@ -538,27 +513,12 @@ func (s *state) settle() {
 	}
 }
 
-func (s *state) methodValueUnseen(mv methodValue) *object {
-	switch {
-	case mv.bound && s.p.repoInterface(mv.iface) && !slices.ContainsFunc(s.sourceObjects(mv.recv), dispatchable):
-		return s.p.obj(objKey{kind: objUnknown, why: "a method value of an interface value that holds no dynamic type the walk can see"})
-	case !slices.ContainsFunc(s.objects(mv.node), callable):
-		return s.p.obj(objKey{kind: objUnknown, why: "a method value that holds no method the walk can see"})
-	}
-	return nil
-}
-
 func (s *state) checkHeld() {
 	for _, fn := range s.reachable() {
 		t := s.p.template(fn)
 		for _, site := range t.calls {
 			if s.holdsNothing(site) {
 				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, site.callExpr(), site.holder.name(s.p.fset))
-			}
-		}
-		for _, mv := range t.mvals {
-			if !slices.ContainsFunc(s.objects(mv.node), callable) {
-				defect("a fixpoint of %s reached a method value of %s in %s, which holds neither a method nor an unknown", s.bin.id, mv.method.FullName(), fn.name(s.p.fset))
 			}
 		}
 	}
@@ -717,9 +677,6 @@ func (s *state) addRuntimeType(t types.Type) {
 			for _, site := range l.ifaceSites[name] {
 				s.ifaceDispatch(site, t)
 			}
-			for _, mv := range l.mvals[name] {
-				s.methodValueDispatch(mv, t)
-			}
 		}
 	}
 }
@@ -734,79 +691,30 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 		return
 	}
 	for i := range iface.NumMethods() {
-		f, field, recv := s.p.methodOf(c.typ, iface.Method(i))
-		switch {
-		case field != nil:
-			s.promote(promotedUse{field: field, method: f, holder: holder})
-		case recv != nil:
-			s.escape(s.p.boundTo(f, recv), escapeTo{holder: holder})
-		case f != nil:
-			s.bindReceiver(f, c.value)
-			s.escape(s.p.funcObj(f), escapeTo{holder: holder})
+		target := s.p.methodBody(c.typ, iface.Method(i), holder.pkg)
+		o := s.p.targetObj(target)
+		if o == nil {
+			continue
 		}
+		if target.body != nil {
+			s.bindReceiver(target.body, c.value)
+		}
+		s.escape(o, escapeTo{holder: holder})
 	}
 }
 
-func (s *state) bindReceiver(f *types.Func, recv []source) {
-	body := s.p.decls[f.Origin()]
-	if body == nil || body.sig == nil {
+func (s *state) bindReceiver(body *funcNode, recv []source) {
+	fn := body.fn
+	if fn == nil || fn.Signature.Recv() == nil || len(fn.Params) == 0 {
 		return
 	}
-	r := body.sig.Recv()
-	if r == nil || !s.p.tracked(r.Type()) {
+	v := s.p.paramVar(fn, 0)
+	if !s.p.tracked(v.Type()) {
 		return
 	}
 	for _, src := range recv {
-		s.addFlow(src, s.p.varNode(r))
+		s.addFlow(src, s.p.varNode(v))
 	}
-}
-
-func (s *state) addMethodValue(mv methodValue) {
-	name := mv.method.Name()
-	s.mvals[name] = append(s.mvals[name], mv)
-	for l := s; l != nil; l = l.parent {
-		for _, t := range l.byMethod[name] {
-			s.methodValueDispatch(mv, t)
-		}
-	}
-	for _, src := range mv.recv {
-		if src.obj != nil {
-			s.methodValueObject(mv, src.obj)
-			continue
-		}
-		s.mvRecvs[src.node] = append(s.mvRecvs[src.node], mv)
-		for _, o := range s.objects(src.node) {
-			s.methodValueObject(mv, o)
-		}
-	}
-}
-
-func (s *state) methodValueObject(mv methodValue, o *object) {
-	switch o.kind {
-	case objType:
-		s.methodValueDispatch(mv, o.typ)
-	case objUnknown, objMade:
-		if !s.p.repoInterface(mv.iface) {
-			return
-		}
-		why := "a method value of an interface value code outside the repository made, whose dynamic type the walk cannot see"
-		if o.kind == objUnknown {
-			why = "a method value of an interface value whose dynamic type the walk cannot see: " + o.why
-		}
-		var at place
-		if len(o.places) > 0 {
-			at = o.places[0]
-		}
-		s.add(mv.node, s.p.obj(objKey{kind: objUnknown, why: why, at: at}))
-	}
-}
-
-func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (f *types.Func, field, recv *types.Var) {
-	iface, ok := ifaceType.Underlying().(*types.Interface)
-	if !ok || !p.implements(t, ifaceType, iface) {
-		return nil, nil, nil
-	}
-	return p.methodOf(t, m)
 }
 
 type implKey struct{ t, iface types.Type }
@@ -816,98 +724,12 @@ func (p *program) implements(t, ifaceType types.Type, iface *types.Interface) bo
 }
 
 func (s *state) ifaceDispatch(site *callSite, t types.Type) {
-	switch f, field, recv := s.p.implementation(t, site.iface, site.method); {
-	case field != nil:
-		s.promote(promotedUse{field: field, method: f, site: site})
-	case recv != nil:
-		s.dispatch(site, s.p.boundTo(f, recv))
-	case f != nil:
-		s.dispatch(site, s.p.funcObj(f))
-	}
-}
-
-func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
-	f, field, recv := s.p.implementation(t, mv.iface, mv.method)
-	switch {
-	case field != nil:
-		s.promote(promotedUse{field: field, method: f, mv: mv.node})
-		return
-	case f == nil:
+	iface, ok := site.iface.Underlying().(*types.Interface)
+	if !ok || !s.p.implements(t, site.iface, iface) {
 		return
 	}
-	key := mvKey{mv.node, f, recv}
-	for l := s; l != nil; l = l.parent {
-		if l.mvDispatched[key] {
-			return
-		}
-	}
-	s.mvDispatched[key] = true
-	if recv != nil {
-		s.add(mv.node, s.p.boundTo(f, recv))
-		return
-	}
-	s.add(mv.node, s.p.funcObj(f))
-	s.bindReceiver(f, mv.recv)
-}
-
-type promotedUse struct {
-	field  *types.Var
-	method *types.Func
-	site   *callSite
-	mv     *node
-	holder *funcNode
-}
-
-func (s *state) promote(u promotedUse) {
-	for l := s; l != nil; l = l.parent {
-		if l.promotedSeen[u] {
-			return
-		}
-	}
-	s.promotedSeen[u] = true
-	if s.bin.taken.vars[u.field] {
-		s.applyPromoted(u, s.p.unknown(0, varPlace(u.field), "the embedded field %s, whose address is taken", u.field.Name()))
-		return
-	}
-	n := s.p.varNode(u.field)
-	s.promoted[n] = append(s.promoted[n], u)
-	for _, o := range s.objects(n) {
-		s.applyPromoted(u, o)
-	}
-}
-
-func (s *state) applyPromoted(u promotedUse, o *object) {
-	callee := o
-	switch o.kind {
-	case objType:
-		f, inner, recv := s.p.methodOf(o.typ, u.method)
-		switch {
-		case inner != nil:
-			s.promote(promotedUse{field: inner, method: f, site: u.site, mv: u.mv, holder: u.holder})
-			return
-		case f == nil:
-			return
-		case recv != nil:
-			callee = s.p.boundTo(f, recv)
-		default:
-			s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
-			callee = s.p.funcObj(f)
-		}
-		if u.site == nil && u.mv == nil {
-			s.escape(callee, escapeTo{holder: u.holder})
-			return
-		}
-	case objMade:
-		callee = s.p.obj(objKey{kind: objUnknown, v: u.field, why: fmt.Sprintf("the embedded field %s, which holds an interface value code outside the repository made, whose dynamic type the walk cannot see", u.field.Name())})
-	case objUnknown, objSocket, objConn:
-	default:
-		return
-	}
-	switch {
-	case u.site != nil:
-		s.dispatch(u.site, callee)
-	case u.mv != nil:
-		s.add(u.mv, callee)
+	if o := s.p.targetObj(s.p.methodBody(t, site.method, site.holder.pkg)); o != nil {
+		s.dispatch(site, o)
 	}
 }
 
@@ -940,143 +762,56 @@ func (s *state) dispatch(site *callSite, o *object) {
 func (s *state) enter(site *callSite, body *funcNode, bound *node) {
 	s.edge(site.holder, body)
 	s.activate(body)
-	if body.sig == nil {
+	fn := body.fn
+	if fn == nil {
 		return
 	}
-	args, argTypes, recv, recvType := site.args, site.argTypes, site.recv, site.recvType
-	params := body.sig.Params()
-	sig := calleeSig(site)
+	all := site.args
 	switch {
 	case bound != nil:
-		recv, recvType = []source{s.boundValue(bound)}, bound.typ
-	case body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0:
-		args, argTypes, recv, recvType = args[1:], argTypes[1:], args[0], argTypes[0]
+		all = append([][]source{{s.boundValue(bound)}}, all...)
+	case fn.Signature.Recv() != nil && site.hasRecv:
+		all = append([][]source{site.recv}, all...)
 	}
-	var generic *object
-	unseen := func(n *node) {
-		if generic == nil {
-			generic = s.p.unknown(site.call.Pos(), place{}, "a value that a call of %s passes through a type parameter (SSA call across a generic function's instance)", body.name(s.p.fset))
-		}
-		s.add(n, generic)
-		s.addUnseenSocket(n, generic)
-	}
-	elems := func(declared, actual types.Type) {
-		for _, e := range typeParamElems(declared, actual, nil, nil) {
-			if n := s.p.elemNodeOf(s.p.intern(e)); n != nil {
-				unseen(n)
-			}
-		}
-	}
-	for i := range params.Len() {
-		v := params.At(i)
-		if body.sig.Variadic() && i == params.Len()-1 {
+	last := len(fn.Params) - 1
+	for i := range fn.Params {
+		v := s.p.paramVar(fn, i)
+		if fn.Signature.Variadic() && i == last {
 			if site.ellipsis {
-				if i < len(argTypes) {
-					elems(v.Type(), argTypes[i])
+				if i < len(all) && s.p.tracked(v.Type()) {
+					for _, src := range all[i] {
+						s.addFlow(src, s.p.varNode(v))
+					}
 				}
 				continue
 			}
 			elem := s.p.elemNode(containerElem(v.Type()))
-			for j := i; j < len(args); j++ {
-				elems(containerElem(v.Type()), argTypes[j])
-				for _, src := range args[j] {
+			for j := i; j < len(all); j++ {
+				for _, src := range all[j] {
 					s.addFlow(src, elem)
 				}
 			}
 			continue
 		}
-		if i >= len(args) {
-			continue
-		}
-		elems(v.Type(), argTypes[i])
-		if !s.p.tracked(v.Type()) {
+		if i >= len(all) || !s.p.tracked(v.Type()) {
 			continue
 		}
 		pn := s.p.varNode(v)
-		for _, src := range args[i] {
+		for _, src := range all[i] {
 			s.addFlow(src, pn)
 		}
-		if len(args[i]) == 0 && isTypeParam(argTypes[i]) {
-			unseen(pn)
-		}
 	}
-	if r := body.sig.Recv(); r != nil {
-		elems(r.Type(), recvType)
-		if s.p.tracked(r.Type()) {
-			for _, src := range recv {
-				s.addFlow(src, s.p.varNode(r))
-			}
-			if len(recv) == 0 && isTypeParam(recvType) {
-				unseen(s.p.varNode(r))
-			}
-		}
-	}
-	results := body.sig.Results()
 	for i, r := range site.results {
 		switch {
 		case r == nil:
 		case i < len(body.results) && body.results[i] != nil:
 			s.addFlow(source{node: body.results[i]}, r)
 		default:
-			unseen(r)
-		}
-		if sig != nil && i < results.Len() && i < sig.Results().Len() {
-			elems(results.At(i).Type(), sig.Results().At(i).Type())
-		}
-	}
-}
-
-func isTypeParam(t types.Type) bool {
-	_, ok := types.Unalias(t).(*types.TypeParam)
-	return ok
-}
-
-func typeParamElems(x, y types.Type, seen []*types.Named, out []types.Type) []types.Type {
-	if x == nil || y == nil {
-		return out
-	}
-	for _, t := range []types.Type{x, y} {
-		if n, ok := types.Unalias(t).(*types.Named); ok {
-			if slices.Contains(seen, n.Origin()) {
-				return out
-			}
-			seen = append(seen, n.Origin())
+			unknown := s.p.unknown(site.call.Pos(), place{}, "a result of %s that its body keeps in no location (SSA call)", body.name(s.p.fset))
+			s.add(r, unknown)
+			s.addUnseenSocket(r, unknown)
 		}
 	}
-	pair := func(ex, ey types.Type) {
-		switch {
-		case isTypeParam(ex) && !isTypeParam(ey):
-			out = append(out, ey)
-		case isTypeParam(ey) && !isTypeParam(ex):
-			out = append(out, ex)
-		case !isTypeParam(ex):
-			out = typeParamElems(ex, ey, seen, out)
-		}
-	}
-	switch ux := x.Underlying().(type) {
-	case *types.Pointer:
-		if uy, ok := y.Underlying().(*types.Pointer); ok {
-			return typeParamElems(ux.Elem(), uy.Elem(), seen, out)
-		}
-	case *types.Slice:
-		if uy, ok := y.Underlying().(*types.Slice); ok {
-			pair(ux.Elem(), uy.Elem())
-		}
-	case *types.Array:
-		if uy, ok := y.Underlying().(*types.Array); ok {
-			pair(ux.Elem(), uy.Elem())
-		}
-	case *types.Chan:
-		if uy, ok := y.Underlying().(*types.Chan); ok {
-			pair(ux.Elem(), uy.Elem())
-		}
-	case *types.Map:
-		if uy, ok := y.Underlying().(*types.Map); ok {
-			pair(ux.Key(), uy.Key())
-			pair(ux.Elem(), uy.Elem())
-		}
-	}
-	return out
 }
 
 func (s *state) natsInputs(site *callSite) []source {
@@ -1226,7 +961,7 @@ func (s *state) escape(o *object, to escapeTo) {
 	}
 	s.escaped[key] = true
 	if o.recv != nil {
-		s.bindReceiver(o.fn, []source{s.boundValue(o.recv)})
+		s.bindReceiver(body, []source{s.boundValue(o.recv)})
 	}
 	if to.via != nil {
 		s.escapedVia[to.via] = append(s.escapedVia[to.via], body)
@@ -1288,16 +1023,10 @@ func (s *state) solve() {
 			for _, to := range l.escs[w.n] {
 				s.escape(w.o, to)
 			}
-			for _, u := range l.promoted[w.n] {
-				s.applyPromoted(u, w.o)
-			}
 			if w.o.kind == objType {
 				for _, site := range l.recvSites[w.n] {
 					s.ifaceDispatch(site, w.o.typ)
 				}
-			}
-			for _, mv := range l.mvRecvs[w.n] {
-				s.methodValueObject(mv, w.o)
 			}
 		}
 	}

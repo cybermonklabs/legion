@@ -27,7 +27,6 @@ type funcNode struct {
 	lit     *ast.FuncLit
 	spec    *ast.ValueSpec
 	yield   *ast.RangeStmt
-	thunk   *types.Func
 	sig     *types.Signature
 	outer   *funcNode
 	results []*node
@@ -51,8 +50,8 @@ func (n *funcNode) pos() token.Pos {
 		return n.spec.Pos()
 	case n.yield != nil:
 		return n.yield.Pos()
-	case n.thunk != nil:
-		return n.thunk.Pos()
+	case n.fn != nil:
+		return n.fn.Pos()
 	}
 	return token.NoPos
 }
@@ -66,8 +65,8 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 		return fmt.Sprintf("the function literal at %s:%d", at.Filename, at.Line)
 	case n.yield != nil:
 		return n.outer.describe(fset)
-	case n.thunk != nil:
-		return "the method expression " + thunkName(n)
+	case n.fn != nil && n.fn.Synthetic != "":
+		return syntheticName(n.fn)
 	}
 	return "the initializer of the package-level " + specKey(n.spec) + " of " + n.pkg.id
 }
@@ -78,19 +77,37 @@ func (n *funcNode) name(fset *token.FileSet) string {
 		return holderName(n)
 	case n.yield != nil:
 		return n.outer.name(fset)
-	case n.thunk != nil:
-		return thunkName(n)
+	case n.fn != nil && n.fn.Synthetic != "":
+		return syntheticName(n.fn)
 	}
 	return n.describe(fset)
 }
 
-func thunkName(n *funcNode) string {
-	m := n.thunk
-	if m.Pkg() == nil {
-		recv := promotedType(n.fn).Obj()
-		return recv.Pkg().Path() + "." + recv.Name() + "." + m.Name() + " as a method expression"
+// syntheticName names SSA's thunk, bound method or promotion wrapper by the type it is a method
+// of, so a method expression W.Error of error's Error promoted onto W reads as W's.
+func syntheticName(fn *ssa.Function) string {
+	recv := "?"
+	switch t := types.Unalias(derefType(receiverOf(fn))).(type) {
+	case *types.Named:
+		recv = t.Obj().Name()
+		if pkg := t.Obj().Pkg(); pkg != nil {
+			recv = pkg.Path() + "." + recv
+		}
+	case nil:
+	default:
+		recv = types.TypeString(t, nil)
 	}
-	return m.Pkg().Path() + "." + recvTypeName(m) + "." + m.Name() + " as a method expression"
+	name := fn.Name()
+	if m, ok := fn.Object().(*types.Func); ok {
+		name = m.Name()
+	}
+	switch {
+	case strings.HasPrefix(fn.Synthetic, "thunk"):
+		return recv + "." + name + " as a method expression"
+	case strings.HasPrefix(fn.Synthetic, "bound"):
+		return recv + "." + name + " as a method value"
+	}
+	return recv + "." + name + ", promoted through an embedded field"
 }
 
 type node struct {
@@ -169,14 +186,6 @@ type conversion struct {
 	value      []source
 }
 
-type methodValue struct {
-	node   *node
-	iface  types.Type
-	method *types.Func
-	recv   []source
-	bound  bool
-}
-
 type valueUse struct {
 	src source
 	sig *types.Signature
@@ -187,7 +196,6 @@ type template struct {
 	sockFlows []flow
 	calls     []*callSite
 	convs     []conversion
-	mvals     []methodValue
 	uses      []valueUse
 	starts    []*types.Func
 	escapes   []source
@@ -260,21 +268,25 @@ type addresses struct {
 }
 
 type program struct {
-	l      *listing
-	fset   *token.FileSet
-	prog   *ssa.Program
-	repo   map[*types.Package]*typedPkg
-	pkgs   map[*typedPkg]*ssa.Package
-	decls  map[*types.Func]*funcNode
-	lits   map[litKey]*funcNode
-	byFn   map[*ssa.Function]*funcNode
-	roots  map[*typedPkg][]*funcNode
-	specs  map[*typedPkg][]*funcNode
-	taken  map[*typedPkg]addresses
-	calls  map[token.Pos]*ast.CallExpr
-	cases  map[token.Pos]bool
-	locals map[localKey][]*types.Var
-	ids    typeutil.Map
+	l         *listing
+	fset      *token.FileSet
+	prog      *ssa.Program
+	repo      map[*types.Package]*typedPkg
+	pkgs      map[*typedPkg]*ssa.Package
+	decls     map[*types.Func]*funcNode
+	lits      map[litKey]*funcNode
+	byFn      map[*ssa.Function]*funcNode
+	instances map[*ssa.Function]*funcNode
+	synth     map[synthKey]*funcNode
+	methods   map[methodKey]methodTarget
+	instVars  map[instVarKey]*types.Var
+	roots     map[*typedPkg][]*funcNode
+	specs     map[*typedPkg][]*funcNode
+	taken     map[*typedPkg]addresses
+	calls     map[token.Pos]*ast.CallExpr
+	cases     map[token.Pos]bool
+	locals    map[localKey][]*types.Var
+	ids       typeutil.Map
 
 	vars        map[*types.Var]*node
 	elems       map[types.Type]*node
@@ -375,9 +387,20 @@ func (p *program) newFunc(t *typedPkg, outer *funcNode) *funcNode {
 
 func (p *program) buildTemplates() {
 	for i := 0; i < len(p.bodies); i++ {
-		p.template(p.bodies[i])
+		n := p.bodies[i]
+		for _, c := range p.template(n).convs {
+			p.resolveMethods(c.typ, n.pkg)
+			p.resolveMethods(types.NewPointer(c.typ), n.pkg)
+		}
 	}
 	p.built = true
+}
+
+// generic reports a generic declaration's own body, or a function literal in one: SSA builds it,
+// but only its instances run, so no fixpoint enters it.
+func generic(fn *ssa.Function) bool {
+	root := rootOf(fn)
+	return root.TypeParams().Len() > 0 && len(root.TypeArgs()) == 0
 }
 
 func (p *program) setResults(n *funcNode) {
@@ -495,7 +518,7 @@ func (p *program) field(st types.Type, i int) *types.Var {
 	if !ok {
 		defect("the field selection %d of %s names no field of a struct", i, st)
 	}
-	if _, named := st.(*types.Named); named {
+	if named, ok := st.(*types.Named); ok && named.TypeArgs().Len() == 0 {
 		return s.Field(i).Origin()
 	}
 	return p.intern(st).Underlying().(*types.Struct).Field(i)
@@ -527,6 +550,17 @@ func (p *program) funcObj(fn *types.Func) *object {
 	return p.obj(objKey{kind: objFunc, fn: fn.Origin()})
 }
 func (p *program) litObj(n *funcNode) *object { return p.obj(objKey{kind: objLit, lit: n}) }
+
+// bodyObj is a body's value: a declaration by its function, so a call of it reads as a call of
+// that function, and a function literal, an instance or a wrapper by its body.
+func (p *program) bodyObj(n *funcNode) *object {
+	if n.decl != nil && n.fn.Origin() == nil && n.fn.Synthetic == "" {
+		if obj, ok := n.fn.Object().(*types.Func); ok && p.decls[obj] == n {
+			return p.funcObj(obj)
+		}
+	}
+	return p.litObj(n)
+}
 
 func (p *program) bodyOf(o *object) *funcNode {
 	switch o.kind {
@@ -792,36 +826,6 @@ func (p *program) repoInterface(t types.Type) bool {
 		}
 	}
 	return true
-}
-
-func (p *program) methodOf(t types.Type, m *types.Func) (f *types.Func, iface, recv *types.Var) {
-	obj, index, _ := types.LookupFieldOrMethod(t, true, m.Pkg(), m.Name())
-	f, ok := obj.(*types.Func)
-	if !ok {
-		return nil, nil, nil
-	}
-	var field *types.Var
-	held := t
-	for _, i := range index[:len(index)-1] {
-		st := derefType(held)
-		if _, ok := st.Underlying().(*types.Struct); !ok {
-			return f, nil, nil
-		}
-		field = p.field(st, i)
-		held = field.Type()
-	}
-	switch {
-	case field == nil:
-	case p.repoInterface(held):
-		return f, field, nil
-	case types.Identical(held, f.Type().(*types.Signature).Recv().Type()):
-		return f, nil, field
-	}
-	return f, nil, nil
-}
-
-func (p *program) boundTo(f *types.Func, recv *types.Var) *object {
-	return p.obj(objKey{kind: objFunc, fn: f.Origin(), recv: p.varNode(recv)})
 }
 
 func (p *program) follows(t types.Type) bool {

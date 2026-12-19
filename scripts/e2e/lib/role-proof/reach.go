@@ -429,8 +429,8 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 }
 
 func holderName(fn *funcNode) string {
-	if fn.thunk != nil {
-		return thunkName(fn)
+	if fn.decl == nil && fn.fn != nil && fn.fn.Synthetic != "" {
+		return syntheticName(fn.fn)
 	}
 	pkg, _, _ := strings.Cut(fn.pkg.id, " ")
 	if decl := fn.holder(); decl != nil {
@@ -727,12 +727,16 @@ func writesTo(st *state, places map[place]bool) []string {
 				case objLit:
 					f = o.lit
 				}
-				if f == nil || f.sig == nil {
+				if f == nil || f.fn == nil {
 					continue
 				}
-				params := f.sig.Params()
+				off := 0
+				if f.fn.Signature.Recv() != nil {
+					off = 1
+				}
+				params := f.fn.Signature.Params()
 				for i := range params.Len() {
-					pn := p.varNodeOf(params.At(i).Origin())
+					pn := p.varNodeOf(p.paramVar(f.fn, i+off))
 					if pn == nil || i >= len(site.args) {
 						continue
 					}

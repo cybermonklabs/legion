@@ -572,7 +572,7 @@ func (b *binary) seed() *state {
 			if !ok {
 				continue
 			}
-			if n := p.vars[v]; n != nil {
+			if n := p.varNodeOf(v); n != nil {
 				for _, o := range b.state.objects(n) {
 					seed.add(n, o)
 				}
@@ -580,7 +580,7 @@ func (b *binary) seed() *state {
 		}
 	}
 	for _, f := range held.fields {
-		if n := p.vars[f]; n != nil {
+		if n := p.varNodeOf(f); n != nil {
 			for _, o := range b.state.objects(n) {
 				seed.add(n, o)
 			}
@@ -608,19 +608,53 @@ func (b *binary) seed() *state {
 	return seed
 }
 
+// held is the shared package state of the binary: the types of the package-level variables of
+// the repository packages it links, their fields and elements, and the fields and elements of each
+// dynamic type the binary's fixpoint holds in one of those locations, closed over.
 func (b *binary) held() *heldTypes {
-	if b.heldState == nil {
-		b.heldState = &heldTypes{p: b.p}
-		for _, t := range b.pkgs {
-			scope := t.types.Scope()
-			for _, name := range scope.Names() {
-				if v, ok := scope.Lookup(name).(*types.Var); ok {
-					b.heldState.add(v.Type())
+	if b.heldState != nil {
+		return b.heldState
+	}
+	h := &heldTypes{p: b.p}
+	var nodes []*node
+	for _, t := range b.pkgs {
+		scope := t.types.Scope()
+		for _, name := range scope.Names() {
+			if v, ok := scope.Lookup(name).(*types.Var); ok {
+				h.add(v.Type())
+				if n := b.p.varNodeOf(v); n != nil {
+					nodes = append(nodes, n)
 				}
 			}
 		}
 	}
-	return b.heldState
+	fields, elems := 0, 0
+	for {
+		for ; fields < len(h.fields); fields++ {
+			if n := b.p.varNodeOf(h.fields[fields]); n != nil {
+				nodes = append(nodes, n)
+			}
+		}
+		for ; elems < len(h.elems); elems++ {
+			if n := b.p.elemNodeOf(h.elems[elems]); n != nil {
+				nodes = append(nodes, n)
+			}
+		}
+		if len(nodes) == 0 {
+			break
+		}
+		batch := nodes
+		nodes = nil
+		for _, n := range batch {
+			for _, o := range b.state.objects(n) {
+				if o.kind == objType {
+					h.add(o.typ)
+				}
+			}
+		}
+	}
+	b.heldState = h
+	return h
 }
 
 func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
@@ -799,11 +833,6 @@ func (b *binary) startClosure() *startClosure {
 			if body != nil {
 				cands.bodies = append(cands.bodies, body)
 			}
-			for _, mv := range t.mvals {
-				if use.src.node != nil && mv.node == use.src.node {
-					cands.methods = append(cands.methods, ifaceMethod{mv.iface, mv.method})
-				}
-			}
 		}
 		for _, site := range t.calls {
 			for _, src := range site.callee {
@@ -836,25 +865,16 @@ func (b *binary) startClosure() *startClosure {
 				funcType(src.node.typ)
 			}
 		}
-		for _, mv := range t.mvals {
-			e.methods = append(e.methods, ifaceMethod{mv.iface, mv.method})
-		}
 		for _, conv := range t.convs {
 			if seenType.At(conv.typ) == nil {
 				seenType.Set(conv.typ, true)
 				c.converted = append(c.converted, conv.typ)
 			}
 			for _, ct := range []types.Type{conv.typ, types.NewPointer(conv.typ)} {
-				methods := types.NewMethodSet(ct)
+				methods := p.prog.MethodSets.MethodSet(ct)
 				for i := range methods.Len() {
-					f, ok := methods.At(i).Obj().(*types.Func)
-					if !ok {
-						continue
-					}
-					if body := p.decls[f.Origin()]; body != nil {
+					if body := p.methodBody(ct, methods.At(i).Obj().(*types.Func), fn.pkg).body; body != nil {
 						e.bodies = append(e.bodies, body)
-					} else if recv := f.Type().(*types.Signature).Recv(); recv != nil && types.IsInterface(recv.Type()) {
-						e.methods = append(e.methods, ifaceMethod{recv.Type(), f})
 					}
 				}
 			}
@@ -919,11 +939,8 @@ func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
 		if starts || !ok || !types.Implements(t, it) {
 			continue
 		}
-		switch f, field, _ := c.p.methodOf(t, m); {
-		case field != nil:
-			starts = c.methodStarts(field.Type(), f)
-		case f != nil:
-			starts = c.starts[c.p.decls[f.Origin()]]
+		if body := c.p.methodBody(t, m, nil).body; body != nil {
+			starts = c.starts[body]
 		}
 	}
 	c.methMemo[key] = starts
