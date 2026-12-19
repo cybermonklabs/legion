@@ -109,9 +109,8 @@ func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, read keptNotic
 // row, the stream sequence of the last notice its read recorded and the identity of the stream it
 // counts in. keptNoticeStart and moveKeptNoticeCursor take one of them and run that cursor's own
 // statements, each naming its table literally, so the module's scans of its statements read which
-// table each one writes (TestNoProjectionRowIsWrittenWithoutTheStore and
-// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus in internal/dispatch/api); any other name is
-// no cursor's, and either function panics on it.
+// table each one writes (the code-rule analyzers projectionwrites and itemwriters, internal/lint);
+// any other name is no cursor's, and either function panics on it.
 const (
 	keptExpiryCursor  = "outbox_kept_expiry_cursor"
 	keptForwardCursor = "outbox_kept_forward_cursor"

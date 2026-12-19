@@ -369,14 +369,14 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 
 // TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder holds the settle of a forward notice
 // (settleKeptForward) to the lock order written on api/inbox_read.go's markInboxReadThreads. It is
-// a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed lists: in the batch
-// that appends each attempt's receipt it records the session the attempt reached, under that
-// receipt (graphstore.QueueReached over graphstore.LatestEvent), as the API's settle of a sent
-// attempt does (completeCommentDelivery, completeMessageDelivery). Its steps are that settle's:
-// the receipt's owner lock (events.Broker.LockOwners), then, in the batch, the owner's row, which
-// the receipt's append takes before it inserts the receipt, and then the session's node row,
-// whose base attributes name the receipt. The receipt is an issue's event, so the settle never
-// takes the issue's project's row.
+// a store write call site graphstoretest's StoreWriteCallSites lists (the code-rule analyzer
+// storewriters): in the batch that appends each attempt's receipt it records the session the
+// attempt reached, under that receipt (graphstore.QueueReached over graphstore.LatestEvent), as the
+// API's settle of a sent attempt does (completeCommentDelivery, completeMessageDelivery). Its steps
+// are that settle's: the receipt's owner lock (events.Broker.LockOwners), then, in the batch, the
+// owner's row, which the receipt's append takes before it inserts the receipt, and then the
+// session's node row, whose base attributes name the receipt. The receipt is an issue's event, so
+// the settle never takes the issue's project's row.
 //
 // The settle runs as the expiry pass runs it, in the record of the notice (recordKeptForward), on
 // a connection of its own, over the forward notice of a copy that one queued attempt of a post on
