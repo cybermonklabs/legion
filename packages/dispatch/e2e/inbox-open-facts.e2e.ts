@@ -2698,16 +2698,17 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
       pumpedBeforeProbe += 1;
     }
     await page.evaluate(installMoveProbe, { scrollTop: moveCase.scrollTop ?? 0 });
-    const read = () =>
+    const readMoveFacts = () =>
       page.evaluate(() => {
-        const facts = window.__moveFacts;
-        if (facts === undefined) throw new Error("the seventh fact's probe is not on the page");
-        return facts;
+        const recorded = window.__moveFacts;
+        if (recorded === undefined) throw new Error("the seventh fact's probe is not on the page");
+        return recorded;
       });
     let painted = false;
     for (let frame = 0; frame < 120 && !painted; frame += 1) {
       await fact.frame();
-      const { entries } = await read();
+      // Frames run only when commanded here, so this read holds the frame just made.
+      const { entries } = await readMoveFacts();
       painted = moveCase.painted.every((id) => entries.some((entry) => entry.element === id));
     }
     for (let frame = 0; frame < 3; frame += 1) await fact.frame();
@@ -2715,7 +2716,7 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
     await moveCase.move(fact, () => held.resolve());
     for (let frame = 0; frame < 8; frame += 1) await fact.frame(true);
     for (let frame = 0; frame < 6; frame += 1) await fact.frame();
-    const facts = await read();
+    const facts = await readMoveFacts();
     const box = await page.evaluate(() => {
       const rect = document.getElementById("moved")?.getBoundingClientRect();
       if (rect === undefined) throw new Error("the fact's page lost #moved");
