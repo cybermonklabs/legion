@@ -15,7 +15,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The turn-end stale-ask check (`hooks/session-hook.ts stop-open-asks`) on the real Claude Code
 // binary: Claude Code runs with this package as `--plugin-dir` (whose `dist/` CI extracts from
-// `verify-build` before the tests), with an isolated HOME, CLAUDE_CONFIG_DIR and
+// `//packages/claude-envoy:built` before the tests), with an isolated HOME, CLAUDE_CONFIG_DIR and
 // DISPATCH_STATE_DIR, against one stand-in serving both the Messages API (`ANTHROPIC_BASE_URL`)
 // and Dispatch (`DISPATCH_URL`). LEGION_TEST_CLAUDE names the pinned binary; without it the file
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
