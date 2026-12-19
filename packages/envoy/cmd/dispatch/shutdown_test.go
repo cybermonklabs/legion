@@ -1853,19 +1853,6 @@ func printOutput(process *dispatchProcess) string {
 	return out
 }
 
-// unprinted is the part of process's output after what a failure last printed (printOutput), all
-// of it where none did, and nothing for a process that never started. It notes that part as
-// printed too.
-func unprinted(process *dispatchProcess) string {
-	if process == nil {
-		return ""
-	}
-	out := process.Output.String()
-	from := min(int(process.printed.Load()), len(out))
-	process.printed.Store(int64(len(out)))
-	return out[from:]
-}
-
 // outputs is the whole output of each of its processes under the label a failure gives it, read
 // when it is printed: a wait that returns it as its reading prints it when it gives up, and no
 // attempt copies it.

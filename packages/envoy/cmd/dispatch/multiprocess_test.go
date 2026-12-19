@@ -4151,6 +4151,19 @@ func (p *dispatchPair) logOutputsOnFailure(t *testing.T) {
 	})
 }
 
+// unprinted is the part of process's output after what a failure last printed (printOutput), all
+// of it where none did, and nothing for a process that never started. It notes that part as
+// printed too.
+func unprinted(process *dispatchProcess) string {
+	if process == nil {
+		return ""
+	}
+	out := process.Output.String()
+	from := min(int(process.printed.Load()), len(out))
+	process.printed.Store(int64(len(out)))
+	return out[from:]
+}
+
 // ───── documents ───────────────────────────────────────────────────────────
 
 // A spec tab is open on one process while the other writes the document. The write announces
