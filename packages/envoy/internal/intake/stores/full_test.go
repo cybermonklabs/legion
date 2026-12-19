@@ -55,7 +55,7 @@ func githubDelivery(n int, body []byte) delivery.Delivery {
 func largeBody(t *testing.T, n int) []byte {
 	t.Helper()
 	var body map[string]any
-	require.NoError(t, json.Unmarshal(intaketest.GitHubFixture(t, "issue-comment-created.json"), &body))
+	require.NoError(t, json.Unmarshal(intaketest.GitHubFixture(t, "recorded/issue_comment-created.json"), &body))
 	body["intake_test_padding"] = fmt.Sprintf("%d-%s", n, strings.Repeat("x", delivery.InlineLimit+64<<10))
 	padded, err := json.Marshal(body)
 	require.NoError(t, err)
@@ -91,14 +91,14 @@ func (a account) requireReadBack(t *testing.T, stored []delivery.Delivery) {
 // (full_store) on; the receiver's own answer is held by its rows, which need a receiver.
 func TestAFullStoreRefusesWith503AndKeepsEveryStoredDelivery(t *testing.T) {
 	t.Parallel()
-	small := func(t *testing.T) []byte { return intaketest.GitHubFixture(t, "issue-comment-created.json") }
+	small := func(t *testing.T) []byte { return intaketest.GitHubFixture(t, "recorded/issue_comment-created.json") }
 	for _, row := range []struct {
 		name        string
 		option      intaketest.Option
 		body        func(t *testing.T, n int) []byte
 		description string
 	}{
-		{"the delivery stream at its byte limit", intaketest.DeliveriesLimit(8 << 10), func(t *testing.T, _ int) []byte { return small(t) }, "maximum bytes exceeded"},
+		{"the delivery stream at its byte limit", intaketest.DeliveriesLimit(64 << 10), func(t *testing.T, _ int) []byte { return small(t) }, "maximum bytes exceeded"},
 		{"the delivery stream at its message limit", intaketest.DeliveriesMessages(3), func(t *testing.T, _ int) []byte { return small(t) }, "maximum messages exceeded"},
 		{"the body store at its byte limit", intaketest.BodiesLimit(2 << 20), largeBody, "maximum bytes exceeded"},
 	} {
