@@ -149,6 +149,27 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 	})
 }
 
+// adoptionRefused tells the project's controller of a phase task's send that the adoption gate
+// refused past worker_background_hours (supervise's Deps.AdoptionRefused, refuseHeldSend), in a
+// controller notice of kind adoption-refused whose words name the waiting claim, its task, the
+// holder and what holds. It is told once for each launch of the waiting claim and each bound
+// period, across a restart, whoever holds: the event id names the waiting claim, its launch, the
+// task and the period, and never the holder, since the holder can change while the task stays
+// held.
+func (p plan) adoptionRefused(ctx context.Context, waiting supervise.Claim, refusal supervise.AdoptionRefusal) (bool, error) {
+	if p.enqueueOnce == nil {
+		return false, nil
+	}
+	id := fmt.Sprintf("adoption-refused:%s:%d:%s:%d", waiting.Token, waiting.Generation, refusal.DeliveryID, refusal.Period)
+	reason := fmt.Sprintf("Phase task %s for %s has waited to adopt its working copy since %s, past worker_background_hours (%s), "+
+		"so the daemon refuses its send at each decision; the task stays pending. %s. "+
+		"End that work or turn in the holder's session, or stop, suspend or retry the holding claim; the task goes at the next decision that finds nothing holding.",
+		refusal.DeliveryID, waiting.Token, refusal.FirstHeld.UTC().Format(time.RFC3339), refusal.Bound, refusal.Hold)
+	return p.enqueueOnce(ctx, waiting.Issue, id, record.ControllerNotice{
+		Kind: record.AdoptionRefusedNotice, Role: waiting.Role, Phase: refusal.Phase, Reason: reason,
+	})
+}
+
 // launchVariants is the one reader a launch's arms come from: the experiments the project
 // declares, resolved against the answers the daemon's own store recorded for the launch's unit
 // and against the launch's role (experiment.Launch, which decides which keys to read and which

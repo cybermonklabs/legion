@@ -1662,12 +1662,20 @@ type Deps struct {
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
-	// to allow adoption.
+	// AdoptionBackgroundLimit is `worker_background_hours`, the bound of a phase task's hold by the
+	// adoption gate: when a turn or background hold notifies the architect, and how long after the
+	// task's first hold the gate refuses its send (refuseHeldSend). It never allows the adoption.
+	// Zero bounds nothing.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
+	// AdoptionRefused tells the project's controller of a send the adoption gate refused past
+	// AdoptionBackgroundLimit, and reports whether it queued the notice. The machine asks it at
+	// the first refusal of each bound period and of each launch of the waiting claim
+	// (refuseHeldSend); a failed write is asked again at the next refusal. nil tells nobody, and
+	// the refusal is still written on the task.
+	AdoptionRefused func(context.Context, Claim, AdoptionRefusal) (bool, error)
 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
@@ -2846,6 +2854,9 @@ type Machine struct {
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
 	adoptionTurnHold       adoptionTurnHold
+	// adoptionFirstHold is the bound of the pending task's hold by the adoption gate, and what the
+	// controller was last told of its refusal (refuseHeldSend). Memory only.
+	adoptionFirstHold adoptionFirstHold
 	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
 	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
 	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent

@@ -1643,7 +1643,9 @@ func FailureViewOf(c supervise.Claim) *ClaimFailureView {
 // key's own presence says; Phase, the issue phase it was queued for, empty for a task of no
 // phase (an operator's own, an architect's); QueuedAt, when it was queued; and SendFailures with
 // LastSendError, how many sends of it came back without reaching a turn and the error the last
-// of them failed with, each absent for a task no send has failed for.
+// of them failed with, each absent for a task no send has failed for. A send the adoption gate
+// refused once its hold passed `worker_background_hours` is one of them, and its error names the
+// claim that holds the working copy and what holds it (supervise's refuseHeldSend).
 //
 // The task's own text is never here. The operator routes serve it whole (DeliveryView), and what
 // an agent decides on is that a worker holds a task and has held it since a moment it can read,

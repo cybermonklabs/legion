@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -103,5 +105,76 @@ func TestATurnAdoptionNoticeNamesTheTurnCauseAndDeduplicatesByDelivery(t *testin
 	}
 	if rows := outboxRows(t, pool); rows != 2 {
 		t.Fatalf("outbox holds %d rows after background and new-delivery turn notices, want 2", rows)
+	}
+}
+
+// A send the adoption gate refused past worker_background_hours (supervise's refuseHeldSend) is
+// told to the project's controller in a controller notice of kind adoption-refused, a wake, which
+// names the waiting claim, its task, the holder and what holds. One refusal is told once for each
+// launch of the waiting claim and each bound period, across a restart, whoever holds: the same
+// launch and period told again writes nothing, and a new launch or a further period is told.
+func TestAnAdoptionRefusalTellsTheControllerOncePerLaunchAndBound(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	boot := func() plan {
+		w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: "LEGION"}
+		return plan{enqueueOnce: w.enqueueOutboxOnce}
+	}
+	waiting := supervise.Claim{Token: "legion-legion-legion-209-tester", Issue: "LEGION-209", Role: "tester", Generation: 3}
+	refusal := supervise.AdoptionRefusal{
+		DeliveryID: "outbox:1", Phase: phase.Testing, Holder: "legion-legion-legion-209-implementer",
+		Hold:      "legion-legion-legion-209-implementer reported background work (subagent) running at 2026-01-01T00:00:00Z",
+		FirstHeld: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Age: 4 * time.Hour, Bound: 4 * time.Hour, Period: 1,
+	}
+	ctx := context.Background()
+	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || !written {
+		t.Fatalf("first refusal: written=%v, err=%v; want one queued controller notice", written, err)
+	}
+	rows, err := pool.Query(ctx, `select id, kind, issue, payload from outbox where kind = $1`, string(record.OutboxKindControllerNotice))
+	if err != nil {
+		t.Fatalf("read the controller notice rows: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
+	})
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("controller notice rows = %+v, %v; want one", queued, err)
+	}
+	payload, err := record.DecodeOutboxPayload(queued[0])
+	if err != nil {
+		t.Fatalf("decode the controller notice row: %v", err)
+	}
+	notice, ok := payload.(record.ControllerNotice)
+	if !ok || notice.Kind != record.AdoptionRefusedNotice || notice.Role != waiting.Role || notice.Phase != phase.Testing || queued[0].Issue != waiting.Issue {
+		t.Fatalf("controller notice = %T %+v on %s, want an adoption-refused notice of the tester's testing task on %s", payload, notice, queued[0].Issue, waiting.Issue)
+	}
+	if class, classed := record.ControllerNoticeClass(notice.Kind); !classed || class != record.ClassWake {
+		t.Fatalf("the class of %s = %q, %t; want a wake", notice.Kind, class, classed)
+	}
+	for _, want := range []string{refusal.DeliveryID, string(waiting.Token), string(refusal.Holder), "subagent", "worker_background_hours"} {
+		if !strings.Contains(notice.Reason, want) {
+			t.Fatalf("the controller notice's reason %q names no %q", notice.Reason, want)
+		}
+	}
+
+	// The controller took the notice, and the daemon restarted.
+	if _, err := pool.Exec(ctx, "delete from outbox where issue = $1", waiting.Issue); err != nil {
+		t.Fatalf("remove the delivered notice: %v", err)
+	}
+	refusal.Holder, refusal.Hold = "legion-legion-legion-209-architect", "legion-legion-legion-209-architect reported background work (async-job) running"
+	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || written {
+		t.Fatalf("the same launch and period after a restart, another holder: written=%v, err=%v; want no second notice", written, err)
+	}
+	waiting.Generation++
+	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || !written {
+		t.Fatalf("a new launch of the waiting claim: written=%v, err=%v; want a new notice", written, err)
+	}
+	refusal.Period++
+	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || !written {
+		t.Fatalf("a further bound: written=%v, err=%v; want a new notice", written, err)
+	}
+	if rows := outboxRowsOfKind(t, pool, waiting.Issue, record.OutboxKindControllerNotice); rows != 2 {
+		t.Fatalf("outbox holds %d controller notices after the new launch and the further bound, want 2", rows)
 	}
 }

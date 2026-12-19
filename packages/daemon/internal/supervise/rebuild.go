@@ -340,6 +340,9 @@ func (m *Machine) giveBackHeld() {
 //     keeps the cache so a refused claim write does not repeat a log or notice already sent.
 //   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A
 //     refused claim write must neither restart the wait nor repeat a notice.
+//   - adoptionFirstHold: keeps the bound of the pending task's hold by the adoption gate and what
+//     the controller was told of its refusal. A refused claim write must neither restart the
+//     bound nor tell the controller again.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.

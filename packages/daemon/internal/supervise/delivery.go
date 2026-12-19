@@ -265,6 +265,9 @@ type Delivery struct {
 	// cleared (confirmCarrying), so a task that got through carries zeroes. LastSendError is the
 	// far side's text as the daemon keeps any far side's error text (storetext.FarSideError), set
 	// so in memory as well as in the store, and the whole text is in the log (table.go's refused).
+	// The adoption gate's refusal of a send it has held past worker_background_hours is the other
+	// silent wait this records (refuseHeldSend): the three are written together at each such
+	// refusal, charged nothing, and LastSendError is the daemon's own sentence naming the holder.
 	SendFailures      int
 	LastSendFailureAt time.Time
 	LastSendError     string

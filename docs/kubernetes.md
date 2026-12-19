@@ -214,6 +214,10 @@ This section is a file of its own: [`docs/rollbacks/20261115060739_claim_suspend
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md`](rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md#rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write).
 
+#### Rolling back the release that refuses a send the adoption gate holds past its bound
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-refuses-a-send-the-adoption-gate-holds-past-its-bound.md`](rollbacks/sections/rolling-back-the-release-that-refuses-a-send-the-adoption-gate-holds-past-its-bound.md#rolling-back-the-release-that-refuses-a-send-the-adoption-gate-holds-past-its-bound).
+
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This section is a file of its own: [`docs/rollbacks/20261119003157_conflict_reads_and_merge_forward.md`](rollbacks/20261119003157_conflict_reads_and_merge_forward.md#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase).

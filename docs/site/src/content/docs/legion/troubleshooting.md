@@ -1781,6 +1781,19 @@ It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
 
+**A phase task the adoption gate holds past `worker_background_hours` has its send refused, and the controller is told.**
+The bound counts from the task's first hold of any kind in the daemon, a turn or send hold or a background hold, across changing holders and across relaunches of the waiting claim.
+A daemon restart starts it again, since no stored record dates that first hold.
+Below the bound the task waits as described above.
+At or past it, each decision that still holds the task refuses its send, and the task stays pending.
+The daemon tries again at the next decision, at the latest at the next sweep (`probe_interval_seconds`), and sends the task once nothing holds it.
+Each refusal goes on the task's record of failed sends, so the waiting claim's `pendingTask` in `read_state` shows `sendFailures` and a `lastSendError` that names the holding claim and what holds the working copy: a turn or a send, the background work and its kinds, or a turn report that has not come.
+The refusal charges no prompt budget.
+The daemon also queues an `adoption-refused` notice for the project's controller.
+It sends this notice at the first refusal, again for each further `worker_background_hours` the hold lasts, and again after each launch of the waiting claim.
+So a controller's `suspend` and `resume_agent` of the waiting claim get a new notice when the hold continues after the resume, whichever claim holds.
+The controller ends the hold: it stops, suspends or retries the holding claim, or asks the holder's agent to end the work.
+
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
@@ -1816,6 +1829,10 @@ A search that finds no line for a time before the first line does not show that 
   `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
+
+- `supervise: the adoption gate has held this phase task past worker_background_hours; its send is refused, and the task stays pending until nothing holds the working copy` is one refused send, written at each decision that refuses it.
+  `holder` names the holding claim, `hold` what holds the working copy, `firstHeld` the task's first hold and `age` how long ago that was.
+  `controller` says what became of the controller's notice: `queued`, `told before` for a launch and bound already told, `not written` for a claim of another project's issue, or `no route` for a deployment with no workflow.
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
 - `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
