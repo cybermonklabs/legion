@@ -497,6 +497,61 @@ theorem gate_shut_on_rerun (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   rw [hk2, inputDone_rejoined] at this
   exact Bool.noConfusion this
 
+/-! ## The statement before the first-start rule joined it -/
+
+/-- `pass_rejoins_stale` as it read before the merge with LEGION's decision with CHECK of 2026-12-18 15:28Z (a task
+before its first step waits for the engine's start): a passed attester at any place. -/
+def PassRejoinsStaleAnyPlace : Prop :=
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ∀ j, j < st.s.tasks.length →
+      implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
+      JoinReady st.s (st.s.tasks.getD j default) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
+      HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
+      (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
+
+def firstStartImpl : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+def firstStartTest : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true }
+
+/-- `a` implements, passed at `h1`; its tester `t`, passed at place `at`, its join current at `h1`, holds a pass of `a`
+at `h0` (stale). -/
+def firstStartCase (at' : Int64) : Stepping :=
+  { s := { (default : State) with
+      attests := true, runningAgentsKnown := true,
+      tasks := [
+        { (default : Task) with
+          id := "a", line := [firstStartImpl], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1" },
+        { (default : Task) with
+          id := "t", line := [firstStartTest], «at» := at', state := TaskPassed, needs := ["a"], passedHead := "ht",
+          joinedHead := "ht", joinedInputs := [{ key := "a", head := "h1" }] }],
+      evidence := [{ (default : Attestation) with
+        task := "a", attester := "t", position := 1, sourceHead := "h0", readHead := "ht", verdict := VerdictPass }] },
+    effects := [], «at» := 300 }
+
+/-- **The old statement is false on the combined copy.** At `firstStartCase 0`, `t` passed before its first step holds
+stale evidence, its join ready and current, implementing nothing, off main; the pass leaves it, as LEGION's first-start
+rule says. The control: at place 1 the pass rejoins it. -/
+theorem first_start_counterexample :
+    ¬ PassRejoinsStaleAnyPlace ∧
+      (settlePass (firstStartCase 1)).s.tasks.getD 1 default =
+        Rejoined ((firstStartCase 1).s.tasks.getD 1 default) := by
+  refine ⟨fun h => ?_, by decide +kernel⟩
+  have hj := h (firstStartCase 0) (by decide +kernel) rfl rfl 1 (by decide) (by decide +kernel) (by decide +kernel)
+    (by unfold JoinReady; decide +kernel) (Or.inl (by decide +kernel))
+    ((ownEvidenceStale_iff _ _).mp (by decide +kernel)) (by decide +kernel)
+  have hn : (settlePass (firstStartCase 0)).s.tasks.getD 1 default ≠
+      Rejoined ((firstStartCase 0).s.tasks.getD 1 default) := by
+    decide +kernel
+  exact hn hj
+
+/--
+info: 'Workflow.StaleEvidence.first_start_counterexample' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms first_start_counterexample
+
 /-- info: 'Workflow.StaleEvidence.gate_shut_on_rerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_shut_on_rerun
 /-- info: 'Workflow.StaleEvidence.ownEvidenceStale_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

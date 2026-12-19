@@ -195,6 +195,39 @@ theorem route_ends_merged :
       closeFact r5 600 = r5 ∧ unmergedHeads r5 = [] := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
+/-- Fact 3 with only `m`'s own pull request merged to main: the issue's pull request #12 stays open at `hm`. -/
+def mergedOwnOnly (s : State) : State :=
+  { s with tasks := s.tasks.set 1 { (s.tasks.getD 1 default) with pullState := PullRequestMerged } }
+
+def r3c : State := factOf r2 [.write (mergedOwnOnly r2)] 320
+
+def report4c : State × List Effect :=
+  step (runActs r3c [.write (startedT r3c), .event (NewDelivered 400 (r3c.owed.headD default).effect)])
+    (NewReport 410 implReport)
+
+/-- **The control of `fact4_takes_merge`.** With the issue's pull request open, fact 4's report is taken: `t` passes at
+`h1`, and the settle's stale-join rejoin (LEGION 2026-12-18 20:16Z) rejoins `m`, on main, its join holding `t` at `h0`:
+running at its review, waiting for its join, attempt 2; no merge is taken. -/
+theorem fact4_control :
+    (report4c.1.tasks.getD 0 default).state = TaskPassed ∧ (report4c.1.tasks.getD 0 default).passedHead = "h1" ∧
+      onMain (report4c.1.tasks.getD 1 default) = true ∧
+      (report4c.1.tasks.getD 1 default).wait = WaitJoin ∧ (report4c.1.tasks.getD 1 default).joinAttempt = 2 ∧
+      (report4c.1.tasks.getD 1 default).«at» = 1 ∧
+      report4c.2.any (fun e => e.kind == EffectTakeMerge) = false := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- **What can move at the route's end.** `m` waits at its review for its join to be ready, which waits on `t`; `t`
+runs at its implementation, its run of generation 4 open and its row not completed, so its report is owed (M3). Each
+report at a head other than the merged `hm` is refused (409 `HANDOFF_NO_PULL_REQUEST`) until an own pull request of
+the issue is open again, as fact 4's was. -/
+theorem route_next_moves :
+    r5.openRuns.any (fun r => r.task == "t" && r.place == 1 && r.generation == r5.generation) = true ∧
+      (rowAt r5.rows "t" 1 Implementer).completed = 0 ∧ (r5.tasks.getD 0 default).wait = "" ∧
+      (step r5 (NewReport 610 { implReport with key := "impl-3" })).2.map (·.kind) = [EffectRefuse] ∧
+      ((step r5 (NewReport 610 { implReport with key := "impl-3" })).2.headD default).refuse.code =
+        "HANDOFF_NO_PULL_REQUEST" := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
 /-! ## The Go table (`core/workflow/main_gate_table_test.go`, `TestMainGateTable`), field for field -/
 
 /-- `t` implements, passed at `h1`, a read of its own head `h1` standing, in `state`. -/
@@ -249,5 +282,9 @@ theorem go_table :
 #guard_msgs in #print axioms route_ends_merged
 /-- info: 'Workflow.Witnesses.MainGateRoute.go_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms go_table
+/-- info: 'Workflow.Witnesses.MainGateRoute.fact4_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fact4_control
+/-- info: 'Workflow.Witnesses.MainGateRoute.route_next_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_next_moves
 
 end Workflow.Witnesses.MainGateRoute

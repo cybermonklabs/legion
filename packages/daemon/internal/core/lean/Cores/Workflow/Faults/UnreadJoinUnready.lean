@@ -59,6 +59,55 @@ theorem refutes : ¬ WaitsWhileJoinUnready directNeedsPass := by
   rw [this, ht] at hp
   exact absurd hp (by decide)
 
+/-! ## Rows 8b and 5 as they read before the pull-moved return joined them -/
+
+/-- Row 8b as main's #9982 states it (68f353c6): the settle's last pass leaves each task whose join is not ready. -/
+def WaitsWhileJoinUnreadyAny (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, (readInputs st.s (st.s.tasks.getD j default)).2 = false →
+    (pass st).s.tasks.getD j default = st.s.tasks.getD j default
+
+/-- Row 5 as main's #9982 states it (68f353c6): where the read lacks nothing, the start says no run stands. -/
+def NamesLackingTwo (why : State → Task → Task → FailedInput) : Prop :=
+  ∀ s t u,
+    (readLacksInput s t = true →
+      (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧ (why s t u).head = u.joinedHead) ∧
+    (readLacksInput s t = false →
+      (why s t u).unread = true ∧ (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
+
+/-- `transitiveCase` with `t`'s own head read at `head-t` and its own pull request pushed to `head-t2` after its pass
+(`pullMovedAfterPass`, LEGION 2026-12-18 08:34Z). -/
+def tMoved : Task :=
+  { tImpl with joinedInputs := [{ key := "head:t", head := "head-t" }], pullHead := "head-t2" }
+
+def movedCase : Stepping :=
+  { s := { throughAttester TaskRunning with tasks := [iTask TaskRunning, nTask, tMoved] }, effects := [], «at» := 100 }
+
+theorem movedCase_contract : Contract movedCase.s := by
+  unfold Contract ImplementsAtSteps
+  decide +kernel
+
+/-- **Row 8b before the pull-moved return is false on the combined copy.** At `movedCase`, `t`'s join is not ready
+(`i` runs again) and its own pull request moved after its pass: the copy's last pass returns `t` to its implementation
+(running at place 1), so it does not leave it. -/
+theorem row8b_counterexample : ¬ WaitsWhileJoinUnreadyAny returnLacking := by
+  intro h
+  have hj := h movedCase movedCase_contract 2 (by decide) (by decide +kernel)
+  have hn : (returnLacking movedCase).s.tasks.getD 2 default ≠ movedCase.s.tasks.getD 2 default := by decide +kernel
+  exact hn hj
+
+/-- **Row 5 before the pull-moved return is false on the combined copy.** A task that implements nothing, whose need is
+not in the plan (so its needs are not done and no read is due), is neither lacking nor unreadable: its return, the
+pull-moved return, carries its passed head and says nothing of a run. -/
+theorem row5_counterexample : ¬ NamesLackingTwo lackingWhy := by
+  intro h
+  have := (h (default : State) { (default : Task) with needs := ["x"] } default).2 (by decide +kernel)
+  exact absurd this.1 (by decide +kernel)
+
+/-- info: 'Workflow.Faults.UnreadJoinUnready.row8b_counterexample' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms row8b_counterexample
+/-- info: 'Workflow.Faults.UnreadJoinUnready.row5_counterexample' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms row5_counterexample
+
 /-- info: 'Workflow.Faults.UnreadJoinUnready.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.UnreadJoinUnready.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
