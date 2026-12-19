@@ -51,11 +51,19 @@ func internalUnder(importPath, dir string) bool {
 	return strings.HasPrefix(importPath, envoyModule+"/internal/"+dir+"/")
 }
 
-// oauthwireExemption is a pure wire contract used by the bus's connection proof.
-const oauthwireExemption = envoyModule + "/internal/cipher/oauthwire"
+// contractExemptions are pure broker contracts, no broker implementation: oauthwire, used by the
+// bus's connection proof, and the credential-request record with the DPoP proof and GitHub name
+// shapes it reads, which the bus links through natscred's account session (cipherclient).
+var contractExemptions = []string{
+	envoyModule + "/internal/cipher/githubname",
+	envoyModule + "/internal/cipher/oauthwire",
+	envoyModule + "/internal/cipher/proof",
+	envoyModule + "/internal/cipher/record",
+}
 
 // The receiver links no CI store, GitHub client, Dispatch or broker implementation.
-// The pure cievidence and oauthwire contracts are allowed but need not be imported.
+// The pure cievidence contracts and the broker contracts (contractExemptions) are allowed but need
+// not be imported.
 func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 	t.Parallel()
 	deps := goList(t, "-deps", "./cmd/intake-receiver")
@@ -64,7 +72,7 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 	}
 	refused := func(dep string) bool {
 		switch {
-		case dep == oauthwireExemption:
+		case slices.Contains(contractExemptions, dep):
 			return false
 		case dep == envoyModule+"/internal/cistore", strings.HasPrefix(dep, envoyModule+"/internal/cistore/"),
 			dep == envoyModule+"/cievidence/kvask", strings.HasPrefix(dep, envoyModule+"/cievidence/kvask/"),
