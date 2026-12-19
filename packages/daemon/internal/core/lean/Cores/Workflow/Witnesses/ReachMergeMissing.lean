@@ -161,10 +161,10 @@ def tReport : Report :=
     record := "rec-t", version := 1, session := "s-t" }
 
 def acts1 : List Act := [.event (NewReport 200 tReport)]
-def r1 : State := factOf step r0 acts1 210 []
+def r1 : State := factOf step r0 acts1 210 [] []
 
-theorem acts1_ok : FactActs step 210 [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `t`'s pass of `w` at `hw`, read at `h`. -/
 def tPassW : Attestation :=
@@ -201,7 +201,7 @@ def readOf (s : State) (inputs : List Input) : State :=
   withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t")
 
 def acts2 (s : State) : List Act := [.write (readOf s answer)]
-def r2 : State := factOf step r1 (acts2 r1) 300 []
+def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
 /-- The answer that also holds `attestation:w:v:1` at `r`: every input `t`'s read compares. -/
 def full : List Input :=
@@ -219,10 +219,10 @@ theorem guard_takes :
       ReadAnswerOK r1 2 answer ∧ ReadAnswerOK r1 2 full ∧ ReadAnswerOK r1 2 ownOnly := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
+theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-- `t` has no next move in `r2`, whatever notices reach: it waits for its attestation (not idle, no join or agent
 wait), its read of `h` stands, and it waits for no task (`WaitsForCases` false of each: `w` and `v` are done, `v`'s
@@ -236,8 +236,8 @@ theorem t_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r2 (r2.tasks
 fixpoint of the close; `t` waits for its attestation at the merge's gate, its read standing, its joins without
 `attestation:w:v:1`, so the fence is false while every other term of the gate holds. -/
 theorem route_stalls :
-    Stalls.Stalls r1 (acts2 r1) 300 [] (r2.tasks.getD 2 default) ∧ Inv r2 ∧ Progress.Kept r2 ∧
-      closeFact step r2 400 [] = r2 ∧
+    Stalls.Stalls r1 (acts2 r1) 300 [] [] (r2.tasks.getD 2 default) ∧ Inv r2 ∧ Progress.Kept r2 ∧
+      closeFact step r2 400 [] [] = r2 ∧
       MergeMissingAttestationHead r2 ∧ (r2.tasks.getD 2 default).wait = WaitAttestation ∧
       readStands r2 (r2.tasks.getD 2 default) = true ∧
       headOf (r2.tasks.getD 2 default).joinedInputs "attestation:w:v:1" = "" ∧
@@ -250,12 +250,12 @@ theorem route_stalls :
 
 /-! ## Controls -/
 
-def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 []
+def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 
-theorem full_ok : FactActs step 300 [] r1 [] [.write (readOf r1 full)] := by
+theorem full_ok : FactActs step 300 [] [] r1 [] [.write (readOf r1 full)] := by
   refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-- The answer that holds every input the read compares (the Prop a Go contract would keep) opens the gate: `t` moves
 to its merge, its own pull request open (M8), and every open task has a next move. -/
@@ -274,7 +274,7 @@ theorem answer_closes :
       headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t").joinedInputs x.key = x.head := by
   decide +kernel
 
-def r2own : State := factOf step r1 [.write (readOf r1 ownOnly)] 300 []
+def r2own : State := factOf step r1 [.write (readOf r1 ownOnly)] 300 [] []
 
 /-- **Why fact 2's answer holds `v` and `w`.** b66's answer, `t`'s own head alone, which the guard takes, is written in
 place of `t`'s joined inputs (E1, `answeredTask`): its join no longer holds `v` and `w`, so the close's settle rejoins `t`

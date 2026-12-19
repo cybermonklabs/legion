@@ -470,13 +470,13 @@ def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 d
 def acts2 (s : State) : List Act := [.write (readOf s)]
 
 /-- The state the first fact leaves with the plant. -/
-def planted1 : State := factOf stepWith b1 acts1 210 []
+def planted1 : State := factOf stepWith b1 acts1 210 [] []
 
 /-- The state the second fact leaves with the plant. -/
-def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300 []
+def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300 [] []
 
 /-- The first fact with the copy's step. -/
-def copied1 : State := factOf step b1 acts1 210 []
+def copied1 : State := factOf step b1 acts1 210 [] []
 
 /-- The plan's needs: `a` below `c`. -/
 def rank (id : String) : Nat := if id == "c" then 1 else 0
@@ -486,13 +486,13 @@ def rank (id : String) : Nat := if id == "c" then 1 else 0
 /-- A fact's close leaves an issue that wants agents with an open task that has no next move: `FactKeepsProgress`
 fails for the step. -/
 theorem refute_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act} {at_ : Core.Time}
-    {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
-    (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
-    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
-    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
+    {mid post : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid post s [] acts)
+    (hout : (factOf stepFn s acts at_ mid post).outOfWorkflow = false)
+    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid post).tasks) (hf : Finished t = false)
+    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid post) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2 hout t
-    ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid post (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2 hout
+    t ⟨hm, hf⟩)
 
 theorem b1_inv : Inv b1 := by inv_dec rank
 
@@ -503,11 +503,11 @@ theorem b1_kept : Progress.Kept b1 := Progress.kept_empty rfl
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=
   .report (by decide +kernel) (by decide +kernel)
 
-theorem acts1_plant : FactActs stepWith 210 [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_plant : FactActs stepWith 210 [] [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem acts1_copy : FactActs step 210 [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_copy : FactActs step 210 [] [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- s2's rule on the first fact: the report writes a fail of `a`, whose own pull request merged to main, from `c`'s
 own row's approval; `a` is not returned (`revocable`) and stands as on main (finished); `c` waits for attestation, its
@@ -525,10 +525,10 @@ theorem planted1_waits (reaches : Notice → Prop) :
 /-- The read's answer is a write of the engine of a read due that its guard takes (`ReadAnswerOK`: of `c`'s joined
 head, the join ready, the answer `a` at the head the read expects and `c`'s own head, the pull request at the joined
 head), which leaves the loader's contract, no hold and the running steps as they were. -/
-theorem acts2_plant : FactActs stepWith 300 [] planted1 [] (acts2 planted1) := by
+theorem acts2_plant : FactActs stepWith 300 [] [] planted1 [] (acts2 planted1) := by
   refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-- With the plant, after the read's answer `c` is open and has no next move, whatever notices reach: it waits for
 attestation, so it is neither idle nor waiting for its agent or a join; the read of its head stands, so none is due;
@@ -555,7 +555,7 @@ reviewer's report, then the read's answer (`RunKeepsProgress`, `ProgressStated.l
 theorem run_refutes : ¬ RunKeepsProgress stepWith := by
   intro h
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact hn (h (fun _ => True) b1 [(acts1, 210, []), (acts2 planted1, 300, [])] (invL_of b1_inv) b1_kept
+  exact hn (h (fun _ => True) b1 [(acts1, 210, [], []), (acts2 planted1, 300, [], [])] (invL_of b1_inv) b1_kept
     ⟨factActsL_of acts1_plant, factActsL_of acts2_plant, trivial⟩ 2 (by decide) (by decide) (fun _ _ _ => trivial)
     hout _ ⟨hm, hf⟩)
 
@@ -572,11 +572,11 @@ the configuration of the SHARED stall `ReviewRoundOpen` (`ProgressClose.lean`). 
 next move (M7); #10082 owes no round notice, so the copy's result leaves `c` with no next move, and the same fact is a
 control of that stall (`Stalls`, `ProgressStalls.lean`): it refutes guarantee 1 for the copy's step. -/
 theorem control_reviewRoundOpen :
-    FactActs step 210 [] b1 [] acts1 ∧
+    FactActs step 210 [] [] b1 [] acts1 ∧
       (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound, EffectReadInputs] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       Close.ReviewRoundOpen copied1 (copied1.tasks.getD 1 default) ∧
-      Stalls.Stalls b1 acts1 210 [] (copied1.tasks.getD 1 default) :=
+      Stalls.Stalls b1 acts1 210 [] [] (copied1.tasks.getD 1 default) :=
   ⟨acts1_copy, by decide +kernel, by decide +kernel, by decide +kernel,
     ⟨b1_inv, b1_kept, acts1_copy, by decide +kernel, by decide +kernel, by decide +kernel,
       fun _ => Stalls.idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)

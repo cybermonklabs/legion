@@ -123,11 +123,11 @@ def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 /-- **The witness still stalls on this core.** The close at 300 leaves `testerOnMain` as it is; it keeps `Inv` and
 `Kept`; `b` is done, on main and uncovered, and no rule moves it; `a` has no next move. -/
 theorem witness_stuck :
-    Stalls.Stalls testerOnMain [] 300 [] inputAgain ∧ factOf step testerOnMain [] 300 [] = testerOnMain ∧
+    Stalls.Stalls testerOnMain [] 300 [] [] inputAgain ∧ factOf step testerOnMain [] 300 [] [] = testerOnMain ∧
       Progress.Kept testerOnMain ∧ attesterCovered testerOnMain mainTester = false ∧
       taskAttested testerOnMain "a" = false ∧
       FinishedAttesterUncovered testerOnMain ∧ onMain mainTester = true := by
-  have hc : factOf step testerOnMain [] 300 [] = testerOnMain := by decide +kernel
+  have hc : factOf step testerOnMain [] 300 [] [] = testerOnMain := by decide +kernel
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -146,9 +146,9 @@ done-attester rerun (the SHARED fix of the classification's row "Stale-evidence 
 383d1656), so with `b` off main the close changes nothing and `a` has no next move: `FinishedAttesterUncovered` holds
 off main too. -/
 theorem witness_off_main_stalls :
-    Stalls.Stalls offMain [] 300 [] inputAgain ∧ factOf step offMain [] 300 [] = offMain ∧
+    Stalls.Stalls offMain [] 300 [] [] inputAgain ∧ factOf step offMain [] 300 [] [] = offMain ∧
       FinishedAttesterUncovered offMain ∧ onMain (offMain.tasks.getD 1 default) = false := by
-  have hc : factOf step offMain [] 300 [] = offMain := by decide +kernel
+  have hc : factOf step offMain [] 300 [] [] = offMain := by decide +kernel
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -230,10 +230,10 @@ def cFail : Report :=
     record := "rec-c3", version := 1, session := "s-c" }
 
 def acts1 : List Act := [.event (NewReport 200 cFail)]
-def r1 : State := factOf step r0 acts1 210 []
+def r1 : State := factOf step r0 acts1 210 [] []
 
-theorem acts1_ok : FactActs step 210 [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `c`'s fail of `a` at `h0`, at its second join attempt. -/
 def cFailA : Attestation :=
@@ -266,17 +266,17 @@ def mergedTasks (s : State) : List Task :=
 def mergedB (s : State) : State := { s with tasks := mergedTasks s }
 
 def acts2 (s : State) : List Act := [.write (mergedB s)]
-def r2 : State := factOf step r1 (acts2 r1) 300 []
+def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
 theorem gitHub_merge (s : State) (h : GitHubWrite s s.pullRequest s.rows (mergedTasks s)) :
     EngineWrite s (mergedB s) (mergeTakes s (mergedTasks s)) [] :=
   EngineWrite.gitHub s _ s.linked s.rows _ h
 
 set_option maxRecDepth 100000 in
-theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
+theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, _, [], gitHub_merge r1 (by unfold GitHubWrite; decide +kernel), by contract_dec rank,
     by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-- `b` stands on main by its own pull request and is done; `a`'s start is still owed. -/
 theorem fact2_route :
@@ -310,12 +310,12 @@ def aReport : Report :=
 /-- The run's start, the delivery of `a`'s owed start, and the implementer's report. -/
 def acts3 (s : State) : List Act :=
   [.write (startedA s), .event (NewDelivered 400 (s.owed.headD default).effect), .event (NewReport 410 aReport)]
-def r3 : State := factOf step r2 (acts3 r2) 420 []
+def r3 : State := factOf step r2 (acts3 r2) 420 [] []
 
-theorem acts3_ok : FactActs step 420 [] r2 [] (acts3 r2) := by
+theorem acts3_ok : FactActs step 420 [] [] r2 [] (acts3 r2) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r2 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Fact 3 as the copy takes it: `a` passed at `h1`, its read due; the close rejoined `c` (its row failed) and passed
 over `b`, which is done. -/
@@ -340,12 +340,12 @@ def answer : List Input := [{ key := "head:a", head := "h1" }]
 def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a")
 
 def acts4 (s : State) : List Act := [.write (readOf s)]
-def r4 : State := factOf step r3 (acts4 r3) 500 []
+def r4 : State := factOf step r3 (acts4 r3) 500 [] []
 
-theorem acts4_ok : FactActs step 500 [] r3 [] (acts4 r3) := by
+theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
   refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 theorem r4_inv : Inv r4 ∧ Progress.Kept r4 := ⟨by inv_dec rank, by decide +kernel⟩
 
@@ -376,14 +376,14 @@ def cPass : Report :=
 
 def acts5 (s : State) : List Act :=
   [.write (joinedC s), .write (startedC (joinedC s)), .event (NewReport 600 cPass)]
-def r5 : State := factOf step r4 (acts5 r4) 610 []
+def r5 : State := factOf step r4 (acts5 r4) 610 [] []
 
-theorem acts5_ok : FactActs step 610 [] r4 [] (acts5 r4) := by
+theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
   refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `c`'s pass of `a` at `h1`, at its third join attempt. -/
 def cPassA : Attestation :=
@@ -402,8 +402,8 @@ fact 5 meets its contract and leaves `a` open with no next move (`Stalls`). Its 
 is a fixpoint of the close; `b` is done, on main by its own pull request, and does not cover `a` at `h1`; `c` covers
 `a`; `taskAttested a` is false. -/
 theorem route_stalls :
-    Stalls.Stalls r4 (acts5 r4) 610 [] (r5.tasks.getD 0 default) ∧ Inv r5 ∧ Progress.Kept r5 ∧
-      closeFact step r5 700 [] = r5 ∧
+    Stalls.Stalls r4 (acts5 r4) 610 [] [] (r5.tasks.getD 0 default) ∧ Inv r5 ∧ Progress.Kept r5 ∧
+      closeFact step r5 700 [] [] = r5 ∧
       FinishedAttesterUncovered r5 ∧ r5.evidence = [bPassA, cPassA] ∧ (r5.tasks.getD 0 default).state = TaskPassed ∧
       readStands r5 (r5.tasks.getD 0 default) = true ∧ onMain (r5.tasks.getD 1 default) = true ∧
       (r5.tasks.getD 1 default).state = TaskDone ∧ attesterCovered r5 (r5.tasks.getD 1 default) = false ∧
@@ -419,35 +419,35 @@ theorem route_stalls :
 /-! ## Controls -/
 
 /-- The route without fact 2: `b`'s own pull request stays open. -/
-def r3o : State := factOf step r1 (acts3 r1) 420 []
-def r4o : State := factOf step r3o (acts4 r3o) 500 []
-def r5o : State := factOf step r4o (acts5 r4o) 610 []
+def r3o : State := factOf step r1 (acts3 r1) 420 [] []
+def r4o : State := factOf step r3o (acts4 r3o) 500 [] []
+def r5o : State := factOf step r4o (acts5 r4o) 610 [] []
 
-theorem acts3o_ok : FactActs step 420 [] r1 [] (acts3 r1) := by
+theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem acts4o_ok : FactActs step 500 [] r3o [] (acts4 r3o) := by
+theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
   refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
-theorem acts5o_ok : FactActs step 610 [] r4o [] (acts5 r4o) := by
+theorem acts5o_ok : FactActs step 610 [] [] r4o [] (acts5 r4o) := by
   refine ⟨trivial, _, [], .joinAnswer r4o 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **Restated from b66's `control_not_on_main`** (there, without fact 2, fact 3's close reran `b`: M5). #10082 has no
 done-attester rerun (the SHARED fix of the classification's row "Stale-evidence rerun", `infra-6532/reach-rules`
 383d1656): the same facts without fact 2 reach the same stall with `b` off main. From `r4o`, which keeps `Inv` and
 `Kept`, fact 5 meets its contract and leaves `a` open with no next move; the result is `FinishedAttesterUncovered`. -/
 theorem route_off_main_stalls :
-    Stalls.Stalls r4o (acts5 r4o) 610 [] (r5o.tasks.getD 0 default) ∧ FinishedAttesterUncovered r5o ∧
+    Stalls.Stalls r4o (acts5 r4o) 610 [] [] (r5o.tasks.getD 0 default) ∧ FinishedAttesterUncovered r5o ∧
       onMain (r5o.tasks.getD 1 default) = false ∧ (r5o.tasks.getD 1 default).state = TaskDone ∧
-      closeFact step r5o 700 [] = r5o :=
+      closeFact step r5o 700 [] [] = r5o :=
   ⟨⟨by inv_dec rank, by decide +kernel, acts5o_ok, by decide +kernel, by decide +kernel, by decide +kernel,
       fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
         (by decide +kernel)⟩,
@@ -458,9 +458,9 @@ theorem route_off_main_stalls :
 
 /-- The fixture with `b` passed instead of done (b66's case: after fact 2 it is finished by standing on main). -/
 def r0p : State := { r0 with tasks := [aTask, { bTask with state := TaskPassed }, cTask] }
-def r1p : State := factOf step r0p acts1 210 []
-def r2p : State := factOf step r1p (acts2 r1p) 300 []
-def r3p : State := factOf step r2p (acts3 r2p) 420 []
+def r1p : State := factOf step r0p acts1 210 [] []
+def r2p : State := factOf step r1p (acts2 r1p) 300 [] []
+def r3p : State := factOf step r2p (acts3 r2p) 420 [] []
 
 /-- **Why the route makes `b` done.** With `b` passed, fact 2 finishes it by standing on main, and fact 3's close
 rejoins it all the same: its join of `a` at `h0` is stale once `a` passed at `h1`, and #10082's settle rejoins such an
@@ -479,7 +479,7 @@ def flagA (s : State) : State :=
 theorem flagA_write : EngineWrite r2 (flagA r2) [] [] :=
   EngineWrite.ancestry r2 _ (by unfold AncestryWrite; decide +kernel)
 
-def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 []
+def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 [] []
 
 /-- **Restated from b66's `control_flag_outlives_head`** (a copy finding there: the flag outlived the head it was read
 for, so the copy finished `a` as standing on main and hid this stall). On this core `passAttested` drops the flag at a

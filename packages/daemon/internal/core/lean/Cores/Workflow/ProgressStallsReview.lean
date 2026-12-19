@@ -99,7 +99,7 @@ def rvStart : Owe :=
 /-- Fact 1: the handler's write and the hand-off of `a`'s start; then the close. -/
 def rvFact1 : List Act := [.write rvHandled, .event (NewAwaitAgent 200 rvStart)]
 
-def rvAfter1 : State := factOf step rvBefore rvFact1 210 []
+def rvAfter1 : State := factOf step rvBefore rvFact1 210 [] []
 
 /-- `a`'s implementer's run at place 1, entry 2 (the entry the hand-off's `enterReady` raised), in the generation. -/
 def rvRun : OpenRun :=
@@ -117,7 +117,7 @@ close. -/
 def rvFact2 (s : State) : List Act :=
   [.write { s with openRuns := s.openRuns ++ [rvRun] }, .event (NewDelivered 250 1), .event (NewReport 260 rvImplReport)]
 
-def rvAfter2 : State := factOf step rvAfter1 (rvFact2 rvAfter1) 300 []
+def rvAfter2 : State := factOf step rvAfter1 (rvFact2 rvAfter1) 300 [] []
 
 /-! ## The route -/
 
@@ -144,9 +144,9 @@ theorem rvBefore_progressing (reaches : Notice → Prop) : Progressing reaches r
 
 /-- Fact 1 meets the fact's contract: the handler's write is an engine write (`reviewWrite`) whose result meets the
 loader's contract, holds no hold and keeps the running steps; the hand-off is the start of `a`'s step. -/
-theorem rvFact1_ok : FactActs step 210 [] rvBefore [] rvFact1 := by
+theorem rvFact1_ok : FactActs step 210 [] [] rvBefore [] rvFact1 := by
   refine ⟨trivial, [], [], .reviewWrite _ _, by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Every open task of `rvAfter1` has a next move: `a` its owed start (M1); `m` waits on its need `a` (M6). -/
 theorem rvAfter1_progressing (reaches : Notice → Prop) : Progressing reaches rvAfter1 := by
@@ -156,10 +156,10 @@ theorem rvAfter1_progressing (reaches : Notice → Prop) : Progressing reaches r
   exact .waitsOn (u := rvAfter1.tasks.getD 0 default) (by decide +kernel)
     (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel)) ha
 
-theorem rvFact2_ok : FactActs step 300 [] rvAfter1 [] (rvFact2 rvAfter1) := by
+theorem rvFact2_ok : FactActs step 300 [] [] rvAfter1 [] (rvFact2 rvAfter1) := by
   refine ⟨trivial, [], [(rvRun.task, rvRun.place)], .startRun rvAfter1 rvRun (by decide +kernel) (by decide +kernel),
     by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **Stall: the review handler's write** (`EngineWrite.reviewWrite`; the classification's row "Review handler:
 HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"; after-cutover PR: the review handler as an engine
@@ -170,8 +170,8 @@ leaves `a` with no next move, the result keeping `Inv` and `Kept` and in `WorkNo
 whose row no report completed. -/
 theorem reviewWrite_stalls :
     Inv rvBefore ∧ Kept rvBefore ∧ (∀ reaches, Progressing reaches rvBefore) ∧ EngineWrite rvBefore rvHandled [] [] ∧
-      FactActs step 210 [] rvBefore [] rvFact1 ∧ Inv rvAfter1 ∧ (∀ reaches, Progressing reaches rvAfter1) ∧
-      Stalls rvAfter1 (rvFact2 rvAfter1) 300 [] (rvAfter2.tasks.getD 0 default) ∧ Inv rvAfter2 ∧ Kept rvAfter2 ∧
+      FactActs step 210 [] [] rvBefore [] rvFact1 ∧ Inv rvAfter1 ∧ (∀ reaches, Progressing reaches rvAfter1) ∧
+      Stalls rvAfter1 (rvFact2 rvAfter1) 300 [] [] (rvAfter2.tasks.getD 0 default) ∧ Inv rvAfter2 ∧ Kept rvAfter2 ∧
       Close.WorkNotStanding rvAfter2 := by
   refine ⟨by inv_dec rvRank, by decide +kernel, rvBefore_progressing, .reviewWrite _ _, rvFact1_ok,
     by inv_dec rvRank, rvAfter1_progressing, ⟨by inv_dec rvRank, by decide +kernel, rvFact2_ok, by decide +kernel,
