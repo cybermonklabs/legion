@@ -144,15 +144,19 @@ func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, 
 
 // fileTextBacklogPausePerMiB is how long the backlog waits after a batch for each MiB of text it
 // wrote, before any process's backlog lane runs its next one. A file's search item holds the
-// search items lock, which every search write's item waits for, for about 0.6 to 2.4 s per MiB of
-// its text (the size of one item in INFRA-9261's spec), and the backlog is thousands of files at
-// once. The pause keeps the backlog to a small share of that lock's time, so a person's write
-// rarely meets a backlog item in the worker's batch:
-// TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds the writes to 2 s at p95
-// while two extractors read 1 MiB logs. The pause is set on the turn every process's backlog lane
-// shares (store.EndFileTextBacklogTurn): with a pause of each process's own, production's two
-// app pods doubled the share, and the test's writes missed 2 s at p95 (2.22 to 2.81 s).
-const fileTextBacklogPausePerMiB = 10 * time.Second
+// search items lock, which every search write's item waits for, in proportion to its text: a
+// 1 MiB service log about 1.1 s on the loaded test box, half of it search_items' slash-words
+// trigger (migration 20261217015906) parsing its paths, and 1 MiB of prose, which holds no `/`
+// and so is not parsed, about 0.45 s. The backlog is thousands of files at once. The pause keeps
+// the backlog to a few percent of that lock's time, so a person's write rarely meets a backlog
+// item in the worker's batch: TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds
+// the writes to 2 s at p95 while two extractors read 1 MiB logs, and at 10 s a MiB they missed
+// it (2.26 and 2.55 s). The pause is set on the turn every process's backlog lane shares
+// (store.EndFileTextBacklogTurn): with a pause of each process's own, production's two app pods
+// doubled the share. Moving the trigger's parse out of the lock would need a per-row skip in
+// search_items_add_words, which today parses every text that holds a `/`; with one, the pause
+// could shrink toward the hold of the insert alone.
+const fileTextBacklogPausePerMiB = 30 * time.Second
 
 // runFileTextLane runs lane's batches every fileTextExtractorInterval until ctx ends, and waits
 // first for the pause a backlog batch answers (extractFileTexts).
@@ -187,8 +191,11 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 // (fileTextBacklogPausePerMiB, store.EndFileTextBacklogTurn). A backlog batch first queues the
 // item of one file whose text was written before migration 20261218181249
 // (store.QueueOwedFileSearchItem), and claims an owed row only when no such file is left, under
-// the same wait and turn. After a batch that wrote text or queued an item it answers the pause it
-// set, and the files whose items it queued; the fresh lane answers neither.
+// the same wait and turn. After a batch that wrote text, or queued the item of a file with text,
+// it answers the pause it set and those files, whose items its next batch waits for; a batch that
+// wrote only not_text rows queues their empty items, which the worker drops at once, so the lane
+// neither waits for them nor pauses, and runs its next batch at once. The fresh lane answers
+// neither.
 func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane, queued []string) (time.Duration, []string) {
 	full := store.FileTextBatch
 	if lane.Backlog {
@@ -246,10 +253,10 @@ func extractFileTexts(ctx context.Context, database *store.Store, open store.Fil
 			}
 			return 0, queued
 		}
-		if lane.Backlog && len(result.Wrote) > 0 {
-			return pause, result.Wrote
+		if lane.Backlog && len(result.Texts) > 0 {
+			return pause, result.Texts
 		}
-		if result.Claimed < full {
+		if result.Claimed < full && !(lane.Backlog && len(result.Wrote) > 0) {
 			return 0, queued
 		}
 	}

@@ -150,8 +150,12 @@ type FileTextBatchResult struct {
 	// while a batch comes back full.
 	Claimed int
 	// Wrote is the files whose row the batch wrote, text or not_text: each write queues the
-	// file's search item (migration 20261218181249), which the backlog lane waits for.
+	// file's search item (migration 20261218181249).
 	Wrote []string
+	// Texts is the files of Wrote whose row it wrote in state text. Only their items hold the
+	// search items lock for long, in proportion to their text, so the backlog lane waits for these
+	// alone; a not_text file's item is an empty one the worker drops at once.
+	Texts []string
 	// TextBytes is how many bytes of text the batch wrote, which the backlog lane's pause is
 	// measured by.
 	TextBytes int64
@@ -212,6 +216,7 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 		}
 		result.Wrote = append(result.Wrote, claim.artifactID)
 		if text != nil {
+			result.Texts = append(result.Texts, claim.artifactID)
 			result.TextBytes += int64(len(*text))
 		}
 	}
@@ -235,8 +240,8 @@ const queueOwedFileSearchItemQuery = `
 // QueueOwedFileSearchItem queues the search item of one file whose text a release without
 // migration 20261218181249's trigger wrote, as one batch of the backlog lane does for a file it
 // reads (api's extractFileTexts): what it answers is that batch's FileTextBatchResult, with the
-// file in Wrote and the bytes of its text in TextBytes, and Claimed 0. With no file owed it
-// answers an empty result.
+// file in Wrote, in Texts where it still has text, and the bytes of its text in TextBytes, and
+// Claimed 0. With no file owed it answers an empty result.
 func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
 	var id string
 	var size int64
@@ -246,7 +251,11 @@ func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResul
 	case err != nil:
 		return FileTextBatchResult{}, fmt.Errorf("queue the search item of a file whose text was written before its trigger: %w", err)
 	}
-	return FileTextBatchResult{Wrote: []string{id}, TextBytes: size}, nil
+	result := FileTextBatchResult{Wrote: []string{id}, TextBytes: size}
+	if size > 0 {
+		result.Texts = result.Wrote
+	}
+	return result, nil
 }
 
 // oweFileSearchItemsMissingQuery owes the item of each file in state text whose item the search

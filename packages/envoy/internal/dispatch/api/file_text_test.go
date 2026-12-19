@@ -285,8 +285,8 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	if queued[0] != second {
 		t.Errorf("the backlog lane wrote %s first, want the latest owed, %s", queued[0], second)
 	}
-	if in := turnIn(); in < 4*time.Second || in > fileTextBacklogPausePerMiB/2 {
-		t.Errorf("the shared turn comes back in %v, want the 5s pause of the text the lane wrote", in)
+	if in := turnIn(); in < fileTextBacklogPausePerMiB/2-time.Second || in > fileTextBacklogPausePerMiB/2 {
+		t.Errorf("the shared turn comes back in %v, want the %v pause of the text the lane wrote", in, fileTextBacklogPausePerMiB/2)
 	}
 	if pause, other := extractFileTexts(ctx, database, nil, backlog, nil); pause != 0 || other != nil || textRows() != 1 {
 		t.Fatalf("during the pause, another process's backlog lane paused %v, answered %v and wrote %d texts, want nothing", pause, other, textRows())
@@ -313,7 +313,7 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pause, owed := extractFileTexts(ctx, database, nil, backlog, next); pause != fileTextBacklogPausePerMiB/2 || !slices.Equal(owed, []string{second}) {
-		t.Fatalf("with an owed search item and no owed row, the backlog lane paused %v and answered %v, want 5s and %s", pause, owed, second)
+		t.Fatalf("with an owed search item and no owed row, the backlog lane paused %v and answered %v, want %v and %s", pause, owed, fileTextBacklogPausePerMiB/2, second)
 	}
 	turnNow()
 	if waiting, err := database.DocumentItemsQueued(ctx, []string{second}); err != nil || !waiting {
@@ -328,6 +328,49 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 		t.Errorf("the fresh lane paused %v and answered %v, want neither", pause, wrote)
 	}
 	requireFileTextState(t, database, "the version owed since the lanes started", fresh, 2, "text", "a version owed since the lanes started\n")
+}
+
+// TestTheBacklogLaneNeitherWaitsNorPausesAfterABinaryFile: two binary files owed before the
+// lanes' start, the latest owed, are read in one call of the backlog lane, each written not_text
+// with its empty search item queued, and the lane neither waits for those items nor pauses after
+// them: it goes on at once to the text file owed before them, after which it answers that file and
+// the pause its text gives.
+func TestTheBacklogLaneNeitherWaitsNorPausesAfterABinaryFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	owe := func(name string, body []byte, owedAgo time.Duration) string {
+		t.Helper()
+		id, _ := uploadFileVersion(t, handler, issue, name, "application/octet-stream", []byte("version one\n"))
+		insertFileVersionAsThePreviousBuild(t, database, nil, id, 2, body)
+		if _, err := database.Pool.Exec(ctx, `update file_text set owed_at = now() - $2::interval where artifact_id = $1`, id, owedAgo.String()); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	text := owe("notes.log", []byte(strings.Repeat("a line of a log stored before\n", 1<<15)[:1<<19]), 3*time.Hour)
+	older := owe("archive.gz", []byte("\x1f\x8b\x08\x00 a gzip stream"), 2*time.Hour)
+	newer := owe("blob.bin", []byte("PK\x03\x04\x00\x00 an archive"), time.Hour)
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue`); err != nil {
+		t.Fatal(err)
+	}
+	since, err := database.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pause, queued := extractFileTexts(ctx, database, nil, store.FileTextLane{Since: since, Backlog: true}, nil)
+	for _, binary := range []string{newer, older} {
+		requireFileTextState(t, database, "the binary file", binary, 2, "not_text", "")
+		if waiting, err := database.DocumentItemsQueued(ctx, []string{binary}); err != nil || !waiting {
+			t.Errorf("the binary file %s's empty item is queued: %v (%v), want it queued", binary, waiting, err)
+		}
+	}
+	if want := fileTextBacklogPausePerMiB / 2; pause != want || !slices.Equal(queued, []string{text}) {
+		t.Fatalf("after two binary files and a text of 512 KiB, the backlog lane paused %v and answered %v, want %v and the text file %s", pause, queued, want, text)
+	}
+	requireFileTextState(t, database, "the text file", text, 2, "text", strings.Repeat("a line of a log stored before\n", 1<<15)[:1<<19])
 }
 
 // TestTheBacklogLaneStartsOnceTheRollEnds: while a process of another build serves, the extractor
