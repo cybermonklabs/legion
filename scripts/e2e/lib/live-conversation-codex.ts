@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
@@ -1024,8 +1025,9 @@ export function oldHostWitness(
  * asked (`dispatchLogRefusals`). In the reference run (`referenceRun`) the merge base's web sends
  * the history support probe, which its own Dispatch answers 409 and logs with the request's path
  * and no query. Where the driver excuses the page's browser errors as those answers
- * (`historyProbeExcused`), as many lines of the page's session's history route answered 409 are
- * excused as the page saw the probe answered 409, and no more.
+ * (`historyProbeExcused`), as many request lines of the page's session's history route answered
+ * 409, read by their `path` and `status` in either form the server writes them
+ * (`dispatchRequestLine`), are excused as the page saw the probe answered 409, and no more.
  */
 export function oldPluginRefusals(
   log: string,
@@ -1036,11 +1038,13 @@ export function oldPluginRefusals(
   if (!referenceRun || !historyProbeExcused(page)) return refused;
   let excused = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   const session = encodeURIComponent(page.session);
+  const histories = [1, 2].map((version) => `/api/v${version}/agents/${session}/stream/history`);
   return refused.filter((line) => {
+    const request = dispatchRequestLine(line);
     const probe =
-      [1, 2].some((version) =>
-        line.includes(` path=/api/v${version}/agents/${session}/stream/history `)
-      ) && /\bstatus=409\b/.test(line);
+      typeof request?.path === "string" &&
+      histories.includes(request.path) &&
+      requestNumber(request.status) === 409;
     if (!probe || excused === 0) return true;
     excused--;
     return false;

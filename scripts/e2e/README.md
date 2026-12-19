@@ -443,6 +443,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/live-socket.ts](docs/lib/live-socket.md)
 
+## [lib/dispatch-request-line.ts](docs/lib/dispatch-request-line.md)
+
 ## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)

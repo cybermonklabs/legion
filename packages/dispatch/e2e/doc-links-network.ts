@@ -422,7 +422,7 @@ export function recordLedger(page: Page, context: string, prefix: string): Ledge
 }
 
 /** Sends every request of `page` that reads several links under a User-Agent of its own,
- *  `<agent>/multi-<n>`, so the server's access log line of each (`msg="dispatch: request"`, its
+ *  `<agent>/multi-<n>`, so the server's access log line of each (`dispatch: request`, its
  *  `user_agent`, `elapsed_ms`, `db_ms`, `db_wait_ms` and `bytes`) is found whatever order the
  *  server answers them in. Nothing else of the request changes. */
 export async function tagMultiReads(

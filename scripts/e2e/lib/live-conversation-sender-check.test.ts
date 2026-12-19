@@ -1404,21 +1404,39 @@ test("On main's web, a head event is drawn once under its id, heading first", ()
   expect(judge([runOn])).toContain(wrongShape);
 });
 
+/** The request line of `members` in the JSON form Dispatch's server writes: the twin of slog's text
+ *  line of the same members, which a build before that form wrote and a rollback writes again. */
+function requestJSON(members: Record<string, string | number>): string {
+  return JSON.stringify({
+    time: "2026-12-18T10:00:00.000123456Z",
+    severity: "INFO",
+    message: "dispatch: request",
+    ...members,
+  });
+}
+
 test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () => {
-  const request = (route: string, status: number) =>
-    `level=INFO msg="dispatch: request" method=POST route=${route} status=${status}`;
+  // Each request line in slog's text form and as its JSON twin.
+  const request = (route: string, status: number) => [
+    `level=INFO msg="dispatch: request" method=POST route=${route} status=${status}`,
+    requestJSON({ method: "POST", route, status }),
+  ];
+  // A value a request line quotes, such as a user agent, is none of its members.
+  const agent = "probe status=503 level=ERROR";
   const quiet = [
-    request("/api/v1/agents/{session_id}/answers", 200),
-    request("/stream", 101),
+    ...request("/api/v1/agents/{session_id}/answers", 200),
+    ...request("/stream", 101),
+    `level=INFO msg="dispatch: request" method=GET route=/api/v1/inbox user_agent="${agent}" status=200`,
+    requestJSON({ method: "GET", route: "/api/v1/inbox", user_agent: agent, status: 200 }),
     'level=WARN msg="dispatch: health probe failed" error="context canceled"',
     'level=WARN msg="dispatch: using test/local header identity" header=X-Dispatch-User',
     'level=INFO msg="dispatch: block index" documents=0 bytes=4040',
   ];
   expect(dispatchLogRefusals(quiet.join("\n"))).toEqual([]);
   for (const refusal of [
-    request("/api/v1/agents/{session_id}/frames", 409),
-    request("/api/v1/agents/{session_id}/register", 400),
-    request("/api/v1/agents/{session_id}/stream", 503),
+    ...request("/api/v1/agents/{session_id}/frames", 409),
+    ...request("/api/v1/agents/{session_id}/register", 400),
+    ...request("/api/v1/agents/{session_id}/stream", 503),
     'level=ERROR msg="dispatch: agent stream relay failed" error="closed"',
     'level=WARN msg="dispatch: refused a message frame" reason="no order"',
   ]) {
@@ -1428,20 +1446,8 @@ test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () 
 
 test("The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them", () => {
   const session = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
-  const request = (route: string, path: string, status: number) =>
-    `level=INFO msg="dispatch: request" method=GET route=${route} path=${path} status=${status}`;
   const history = "/api/v1/agents/{session_id}/stream/history";
-  const probeAnswer = request(history, `/api/v1/agents/${session}/stream/history`, 409);
-  const frames = request(
-    "/api/v1/agents/{session_id}/frames",
-    `/api/v1/agents/${session}/frames`,
-    409
-  );
-  const answered = request(
-    "/api/v1/agents/{session_id}/frames",
-    `/api/v1/agents/${session}/frames`,
-    200
-  );
+  const historyPath = `/api/v1/agents/${session}/stream/history`;
   const probe = `http://127.0.0.1:41000/api/v1/agents/${session}/stream/history?before=probe`;
   // The merge base's web logs the probe's 409 as a console error at the probe's address.
   const refused: HistoryProbeRecord = {
@@ -1458,32 +1464,55 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
     historyProbeResponses: [],
     historyProbeFailures: [],
   };
-  // Dispatch logs a refusal at INFO, which the head run refuses as dispatchLogRefusals does.
-  expect(oldPluginRefusals([answered, frames].join("\n"), false, quiet)).toEqual([frames]);
-  expect(oldPluginRefusals(probeAnswer, false, refused)).toEqual([probeAnswer]);
-  // A reference run excuses as many of its session's history 409s as the page saw probe 409s.
-  expect(oldPluginRefusals([answered, probeAnswer].join("\n"), true, refused)).toEqual([]);
-  expect(oldPluginRefusals([probeAnswer, probeAnswer].join("\n"), true, refused)).toEqual([
-    probeAnswer,
-  ]);
-  expect(oldPluginRefusals([probeAnswer, frames].join("\n"), true, refused)).toEqual([frames]);
-  const elsewhere = request(history, "/api/v1/agents/another-session/stream/history", 409);
-  expect(oldPluginRefusals(elsewhere, true, refused)).toEqual([elsewhere]);
-  // No answer is excused where the browser's errors are not all the probe's 409s.
-  for (const page of [
-    { ...refused, errors: [...refused.errors, "pageerror"] },
-    {
-      ...refused,
-      historyProbeResponses: [
-        ...refused.historyProbeResponses,
-        { url: probe, status: 500, probeHeader: false },
-      ],
-    },
-    { ...refused, historyProbeFailures: [probe] },
-    quiet,
-  ]) {
-    expect(oldPluginRefusals(probeAnswer, true, page)).toEqual([probeAnswer]);
+  // Each request line in slog's text form, then as its JSON twin: each form reads the same.
+  const forms = {
+    text: (route: string, path: string, status: number) =>
+      `level=INFO msg="dispatch: request" method=GET route=${route} path=${path} status=${status}`,
+    json: (route: string, path: string, status: number) =>
+      requestJSON({ method: "GET", route, path, status }),
+  };
+  for (const request of Object.values(forms)) {
+    const probeAnswer = request(history, historyPath, 409);
+    const frames = request(
+      "/api/v1/agents/{session_id}/frames",
+      `/api/v1/agents/${session}/frames`,
+      409
+    );
+    const answered = request(
+      "/api/v1/agents/{session_id}/frames",
+      `/api/v1/agents/${session}/frames`,
+      200
+    );
+    // Dispatch logs a refusal at INFO, which the head run refuses as dispatchLogRefusals does.
+    expect(oldPluginRefusals([answered, frames].join("\n"), false, quiet)).toEqual([frames]);
+    expect(oldPluginRefusals(probeAnswer, false, refused)).toEqual([probeAnswer]);
+    // A reference run excuses as many of its session's history 409s as the page saw probe 409s.
+    expect(oldPluginRefusals([answered, probeAnswer].join("\n"), true, refused)).toEqual([]);
+    expect(oldPluginRefusals([probeAnswer, probeAnswer].join("\n"), true, refused)).toEqual([
+      probeAnswer,
+    ]);
+    expect(oldPluginRefusals([probeAnswer, frames].join("\n"), true, refused)).toEqual([frames]);
+    const elsewhere = request(history, "/api/v1/agents/another-session/stream/history", 409);
+    expect(oldPluginRefusals(elsewhere, true, refused)).toEqual([elsewhere]);
+    // No answer is excused where the browser's errors are not all the probe's 409s.
+    for (const page of [
+      { ...refused, errors: [...refused.errors, "pageerror"] },
+      {
+        ...refused,
+        historyProbeResponses: [
+          ...refused.historyProbeResponses,
+          { url: probe, status: 500, probeHeader: false },
+        ],
+      },
+      { ...refused, historyProbeFailures: [probe] },
+      quiet,
+    ]) {
+      expect(oldPluginRefusals(probeAnswer, true, page)).toEqual([probeAnswer]);
+    }
   }
+  // A log across a rollback holds both forms, and one probe 409 excuses one line of either.
+  const both = [forms.text(history, historyPath, 409), forms.json(history, historyPath, 409)];
+  expect(oldPluginRefusals(both.join("\n"), true, refused)).toEqual([both[1]]);
 });
 
 test("The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound", async () => {
@@ -1811,23 +1840,39 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     `${line(paneSend.id, "starts a turn")}\n${line("019b2c4e-0000-7000-8000-000000000001", "starts a turn")}\n`,
     `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
   ];
+  const other = "019b2c4e-0000-7000-8000-000000000001";
   const accept = (id: string, attempt: number, status: number) =>
     `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
-  const dispatch = [
-    accept(paneSend.id, 1, 200),
-    accept("019b2c4e-0000-7000-8000-000000000001", 1, 200),
-    accept(paneSend.id, 2, 409),
-  ].join("\n");
+  const acceptJSON = (id: string, attempt: number, status: number) =>
+    requestJSON({
+      method: "POST",
+      route: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
+      path: `/api/v1/messages/${id}/deliveries/${attempt}/accept`,
+      caller_kind: "shared-token",
+      status,
+      elapsed_ms: 3,
+    });
+  // Dispatch's log in slog's text form, as its JSON twin, and across a rollback in both.
+  const logs = [accept, acceptJSON].map((form) =>
+    [form(paneSend.id, 1, 200), form(other, 1, 200), form(paneSend.id, 2, 409)].join("\n")
+  );
+  logs.push(
+    [accept(paneSend.id, 1, 200), acceptJSON(other, 1, 200), acceptJSON(paneSend.id, 2, 409)].join(
+      "\n"
+    )
+  );
   expect(paneCarriers.map(({ uuid }) => uuid)).toEqual(["first-delivery", "second-delivery"]);
-  expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
-    deliveryId: paneSend.id,
-    bridgeDeliveries: 2,
-    accepts: [
-      [1, 200],
-      [2, 409],
-    ],
-    transcriptRows: 2,
-  });
+  for (const dispatch of logs) {
+    expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
+      deliveryId: paneSend.id,
+      bridgeDeliveries: 2,
+      accepts: [
+        [1, 200],
+        [2, 409],
+      ],
+      transcriptRows: 2,
+    });
+  }
   // A card records no accepts.
   expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
     deliveryId: "evt-card",
