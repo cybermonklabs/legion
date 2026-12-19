@@ -1,9 +1,9 @@
-// private_project_ask_writes_test.go holds the writes to one ask to the rule INFRA-6168 states for
-// a private project's records: a person who does not read the project gets, for a write to one of
-// its asks, exactly the answer of the same write to an ask that does not exist, and the write
-// changes nothing. Each route of the table whose path names an ask by its id is in the walk without
-// any list naming it, and so are Define of an ask's words, a reply in an ask's thread, and the
-// caller's own marks on an ask.
+// private_project_ask_writes_test.go holds the requests for one ask to the rule INFRA-6168 states
+// for a private project's records: a person who does not read the project gets, for a read of one
+// of its asks or a write to it, exactly the answer of the same request for an ask that does not
+// exist, and the write changes nothing. Each route of the table whose path names an ask by its id
+// is in the walk without any list naming it, and so are Define of an ask's words and the caller's
+// own marks on an ask and its thread.
 package api
 
 import (
@@ -27,22 +27,28 @@ const (
 	askFollowerSession = "abcdef0123456789"
 )
 
-// askWrite is one write that names an ask: the route ("<method> <pattern>"), its path with {id}
-// standing for the ask and {key} for the ask's issue, and the body it takes, {ask} standing for the
-// ask and {event} for its answer's event. What the ask holds before its project turns private is
-// what the write needs to change something: a person's answer (answered), the follower session
-// (followed), the writer's snooze (snoozed), or the writer's reply in its thread (replied).
+// askWrite is one request that names an ask: the route ("<method> <pattern>"), its path with {id}
+// standing for the ask, and the body it takes, {ask} standing for the ask and {event} for its
+// answer's event. What the ask holds before its project turns private is what the request needs
+// to change or read something: a person's answer (answered), the follower session (followed), the
+// caller's snooze (snoozed), or the caller's reply in its thread (replied).
 type askWrite struct {
 	route, path, body                    string
 	answered, followed, snoozed, replied bool
 }
 
-// askWrites are the writes the walk sends, each with a body its route takes.
+// askWrites are the requests the walk sends, each with a body its route takes.
 func askWrites() []askWrite {
 	snooze := fmt.Sprintf(`{"snoozed_until":%q}`, time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339))
+	readThrough := fmt.Sprintf(`{"read_through":%q}`, time.Now().UTC().Format(time.RFC3339))
 	follower := "/followers/" + askFollowerSession
 	reword := `{"question":"Reworded by a person who does not read its project?"}`
 	return []askWrite{
+		{route: "GET /api/v1/asks/{id}", path: "/api/v1/asks/{id}", answered: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", followed: true},
+		{route: "GET /api/v2/asks/{id}", path: "/api/v2/asks/{id}?include=thread", answered: true},
+		{route: "GET /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/ask/{id}", snoozed: true},
+		{route: "GET /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/thread/{id}", replied: true},
 		{route: "PATCH /api/v1/asks/{id}", path: "/api/v1/asks/{id}", body: reword},
 		{route: "PUT /api/v1/asks/{id}/agreement", path: "/api/v1/asks/{id}/agreement", body: `{"answer_event_id":{event},"agreed":true}`, answered: true},
 		{route: "POST /api/v1/asks/{id}/answer", path: "/api/v1/asks/{id}/answer", body: `{"text":"Ship it.","expected_edited_at":null}`},
@@ -60,11 +66,9 @@ func askWrites() []askWrite {
 		{route: "POST /api/v2/asks/{id}/rewrites", path: "/api/v2/asks/{id}/rewrites", body: ``},
 		{route: "PUT /api/v2/asks/{id}/state", path: "/api/v2/asks/{id}/state", body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{route: "PATCH /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/ask/{id}", body: snooze},
-		{route: "PATCH /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/thread/{id}", body: `{"dismissed":true}`, replied: true},
+		{route: "PATCH /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/thread/{id}", body: readThrough, replied: true},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
-		{route: "POST /api/v1/issues/{key}/comments", path: "/api/v1/issues/{key}/comments", body: `{"body":"A reply in the thread.","ask_id":"{ask}"}`},
-		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: `{"body":"A reply in the thread.","ask_id":"{ask}"}`},
 	}
 }
 
@@ -154,10 +158,10 @@ func (rig *privateAskRig) askWritten(t *testing.T, issue, ask string) string {
 	return held
 }
 
-// send is write's request from login to ask on issue, its answer's event event.
-func (rig *privateAskRig) sendWrite(write askWrite, issue, ask string, event int64, login string) *httptest.ResponseRecorder {
+// sendWrite is write's request from login to ask, its answer's event event.
+func (rig *privateAskRig) sendWrite(write askWrite, ask string, event int64, login string) *httptest.ResponseRecorder {
 	method, _, _ := strings.Cut(write.route, " ")
-	fill := strings.NewReplacer("{id}", ask, "{key}", issue, "{ask}", ask, "{event}", fmt.Sprint(event))
+	fill := strings.NewReplacer("{id}", ask, "{ask}", ask, "{event}", fmt.Sprint(event))
 	request := rawDispatchRequest(method, fill.Replace(write.path), fill.Replace(write.body), login)
 	response := httptest.NewRecorder()
 	rig.handler.ServeHTTP(response, request)
@@ -176,25 +180,25 @@ func (rig *privateAskRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-// TestAWriteToAPrivateProjectsAskAnswersAsAMissingOne: each write that names an ask (askWrites)
-// answers the unlisted person, at a browser, a write to an ask of the private project exactly as
-// the same write to an ask that does not exist, in status, body and every header, once the missing
-// ask, and the missing issue on a path that names the ask's issue, are read as the private ones
-// (answerDifferences); and the write to the private project's ask changes nothing (askWritten).
-// Each write is sent with a body its route takes, so the control, the same write by the person the
-// access list names to an ask of its own, is taken. Every route of the table whose path names an
-// ask by its id, other than a read, has a write in askWrites, so a route added later is walked.
-func TestAWriteToAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
+// TestARequestForAPrivateProjectsAskAnswersAsAMissingOne: each request that names an ask
+// (askWrites) answers the unlisted person, at a browser, a read of an ask of the private project
+// or a write to it exactly as the same request for an ask that does not exist, in status, body and
+// every header, once the missing ask is read as the private one (answerDifferences); and the
+// request changes nothing of the private project's ask (askWritten). Each request is sent with a
+// body its route takes, so the control, the same request by the person the access list names for
+// an ask of its own, is taken. Every route of the table whose path names an ask by its id has a
+// request in askWrites, so a route added later is walked.
+func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
 	writes := askWrites()
 	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodGet || route.IDs == nil || route.IDs.Kind != "ask" {
+		if route.IDs == nil || route.IDs.Kind != "ask" {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
 		if !slices.ContainsFunc(writes, func(write askWrite) bool { return write.route == name }) {
-			t.Errorf("%s names an ask by its id and askWrites holds no write of it", name)
+			t.Errorf("%s names an ask by its id and askWrites holds no request of it", name)
 		}
 	}
 	type sent struct {
@@ -213,10 +217,10 @@ func TestAWriteToAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	for _, c := range cases {
 		name := c.write.route + " at " + c.write.path
 		before := rig.askWritten(t, c.issue, c.hidden)
-		hidden := rig.sendWrite(c.write, c.issue, c.hidden, c.hiddenEvent, unlistedPerson)
+		hidden := rig.sendWrite(c.write, c.hidden, c.hiddenEvent, unlistedPerson)
 		after := rig.askWritten(t, c.issue, c.hidden)
-		missing := rig.sendWrite(c.write, missingIssue, missingAsk, c.hiddenEvent, unlistedPerson)
-		differences := answerDifferences(hidden, missing, strings.NewReplacer(missingAsk, c.hidden, missingIssue, c.issue))
+		missing := rig.sendWrite(c.write, missingAsk, c.hiddenEvent, unlistedPerson)
+		differences := answerDifferences(hidden, missing, strings.NewReplacer(missingAsk, c.hidden))
 		written := "nothing"
 		if after != before {
 			written = fmt.Sprintf("%s -> %s", before, after)
@@ -229,7 +233,7 @@ func TestAWriteToAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if after != before {
 			t.Errorf("%s by the unlisted person: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
-		taken := rig.sendWrite(c.write, c.issue, c.control, c.controlEvent, listedPerson)
+		taken := rig.sendWrite(c.write, c.control, c.controlEvent, listedPerson)
 		if taken.Code < 200 || taken.Code > 299 {
 			t.Errorf("%s by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		}
