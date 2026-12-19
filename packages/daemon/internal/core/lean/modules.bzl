@@ -420,6 +420,243 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.Notice": [
+        "Cores.Notice.AwaitProofs",
+        "Cores.Notice.Cases",
+        "Cores.Notice.ConflictRows",
+        "Cores.Notice.Escalate",
+        "Cores.Notice.ExactlyOne",
+        "Cores.Notice.ExpiryProofs",
+        "Cores.Notice.ExpiryRows",
+        "Cores.Notice.Faults.A1MoveWhileAwaiting",
+        "Cores.Notice.Faults.C1NoControllerWaits",
+        "Cores.Notice.Faults.C2ControllerWaits",
+        "Cores.Notice.Faults.C3NoControllerDropped",
+        "Cores.Notice.Faults.C4ControllerCarries",
+        "Cores.Notice.Faults.D1DoubleAlert",
+        "Cores.Notice.Faults.E1KeepClock",
+        "Cores.Notice.Faults.E2ShortBound",
+        "Cores.Notice.Faults.E3ExpiredTwice",
+        "Cores.Notice.Faults.E4ControllerKeepClock",
+        "Cores.Notice.Faults.F10CopiesSpent",
+        "Cores.Notice.Faults.F11ListenerTook",
+        "Cores.Notice.Faults.F12TableTellsLater",
+        "Cores.Notice.Faults.F1UnheldWaits",
+        "Cores.Notice.Faults.F2Fence",
+        "Cores.Notice.Faults.F3ComingWaits",
+        "Cores.Notice.Faults.F4EndedDropped",
+        "Cores.Notice.Faults.F5LingerDropped",
+        "Cores.Notice.Faults.F6UnroutableDropped",
+        "Cores.Notice.Faults.F7ModeDropped",
+        "Cores.Notice.Faults.F8DeniedDropped",
+        "Cores.Notice.Faults.F9RefusedDropped",
+        "Cores.Notice.Faults.G1SubGrainKeep",
+        "Cores.Notice.Faults.H1HolderReached",
+        "Cores.Notice.Faults.K1FullKeepRepublish",
+        "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+        "Cores.Notice.Faults.ObligationControllerPoint",
+        "Cores.Notice.Faults.R1ReleasedDropped",
+        "Cores.Notice.Faults.R2KeptOnIssue",
+        "Cores.Notice.Faults.R3ConflictDropped",
+        "Cores.Notice.Faults.RaiseTwice",
+        "Cores.Notice.Faults.StartIneligible",
+        "Cores.Notice.Faults.T1TakeIgnored",
+        "Cores.Notice.Faults.U1UpgradeToController",
+        "Cores.Notice.Frame",
+        "Cores.Notice.KeptProofs",
+        "Cores.Notice.Lemmas",
+        "Cores.Notice.Link",
+        "Cores.Notice.OnceProofs",
+        "Cores.Notice.PerNotice",
+        "Cores.Notice.Proofs",
+        "Cores.Notice.RunProofs",
+        "Cores.Notice.Spec",
+        "Cores.Notice.State",
+        "Cores.Notice.Step",
+        "Cores.Notice.StepFacts",
+        "Cores.Notice.StepProofs",
+        "Cores.Notice.StepTrack",
+        "Cores.Notice.Track",
+        "Cores.Notice.UpgradeProofs",
+        "Cores.Notice.Wire",
+    ],
+    "Cores.Notice.AwaitProofs": [
+        "Cores.Notice.StepTrack",
+    ],
+    "Cores.Notice.Cases": [
+        "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.ConflictRows": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Escalate": [
+        "Cores.Notice.StepTrack",
+    ],
+    "Cores.Notice.ExactlyOne": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.ExpiryProofs": [
+        "Cores.Notice.KeptProofs",
+    ],
+    "Cores.Notice.ExpiryRows": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.A1MoveWhileAwaiting": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C1NoControllerWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C2ControllerWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C3NoControllerDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C4ControllerCarries": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.D1DoubleAlert": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E1KeepClock": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E2ShortBound": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E3ExpiredTwice": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E4ControllerKeepClock": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F10CopiesSpent": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F11ListenerTook": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F12TableTellsLater": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F1UnheldWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F2Fence": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F3ComingWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F4EndedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F5LingerDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F6UnroutableDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F7ModeDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F8DeniedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F9RefusedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.G1SubGrainKeep": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.H1HolderReached": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.K1FullKeepRepublish": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.K2RunnerKeepAsGiven": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.ObligationControllerPoint": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R1ReleasedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R2KeptOnIssue": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R3ConflictDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.RaiseTwice": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.StartIneligible": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.T1TakeIgnored": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.U1UpgradeToController": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Frame": [
+        "Cores.Notice.Lemmas",
+    ],
+    "Cores.Notice.KeptProofs": [
+        "Cores.Notice.RunProofs",
+    ],
+    "Cores.Notice.Lemmas": [
+        "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.Link": [
+        "Cores.Notice.Step",
+        "Cores.Notice.Wire",
+    ],
+    "Cores.Notice.OnceProofs": [
+        "Cores.Notice.RunProofs",
+    ],
+    "Cores.Notice.PerNotice": [
+        "Cores.Notice.Track",
+    ],
+    "Cores.Notice.Proofs": [
+        "Cores.Notice.AwaitProofs",
+        "Cores.Notice.ExpiryProofs",
+        "Cores.Notice.KeptProofs",
+        "Cores.Notice.OnceProofs",
+    ],
+    "Cores.Notice.RunProofs": [
+        "Cores.Notice.Escalate",
+    ],
+    "Cores.Notice.Spec": [
+        "Cores.Notice.Step",
+    ],
+    "Cores.Notice.State": [],
+    "Cores.Notice.Step": [
+        "Cores.Notice.State",
+    ],
+    "Cores.Notice.StepFacts": [
+        "Cores.Notice.PerNotice",
+    ],
+    "Cores.Notice.StepProofs": [
+        "Cores.Notice.StepFacts",
+    ],
+    "Cores.Notice.StepTrack": [
+        "Cores.Notice.UpgradeProofs",
+    ],
+    "Cores.Notice.Track": [
+        "Cores.Notice.Frame",
+    ],
+    "Cores.Notice.UpgradeProofs": [
+        "Cores.Notice.StepProofs",
+    ],
+    "Cores.Notice.Wire": [
+        "Cores.Codec",
+        "Cores.Notice.State",
+    ],
     "Cores.Tree": [
         "Cores.Tree.Cases",
         "Cores.Tree.Faults.AnyUnlabelledStops",
@@ -1462,6 +1699,13 @@ ENTRIES = {
             "Cores.Daemon.WorkflowProofs",
             "Cores.Daemon.WorkflowRun",
             "Cores.Daemon.WorkflowWitnesses",
+        ],
+    },
+    "step-notice": {
+        "archive": "Cores.Notice.Link",
+        "fuzz_package": "packages/daemon/internal/core/notice",
+        "modules": [
+            "Cores.Notice",
         ],
     },
     "step-workflow": {
