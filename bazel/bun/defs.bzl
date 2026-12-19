@@ -21,19 +21,21 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, and
-their package's own package.json, not every workspace's manifest: an edit to a field no install
-reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
-those of its package and those that read it by path, which name it. A deadline bounds
-the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
-bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
-their build copy.
+also hold the install's files and links (@bun_deps//:install, bazel/bun/install.bzl),
+//:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no install reads),
+the install's workspace list, beside which the runner finds node_modules, and their package's own
+package.json, not every workspace's manifest: an edit to a field no install reads (a script, a
+version, a note) reruns only the targets that hold that manifest themselves, those of its package
+and those that read it by path, which name it. A deadline bounds the whole run through
+//bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and bazel/bun/output.sh
+and the declared @bun_checkout//:install archive to publish the install into their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
 absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
-the inner. A test with `services` (bazel/go/services.bzl) is built by
+the inner. A test whose copy leaves a path out (a BUN_RUNNER_RUNFILE_ONLY_ file, git_index, an
+overlay) holds the tar tool too, since the runner makes that copy with tar.
+A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
@@ -42,9 +44,12 @@ runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
-files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
-among the target's data, is a declared input of the test, so a change to which files the target
-declares changes its key, and the run reads no checkout's own index.
+files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
+repository's source files among the target's data, is a declared input of the test, so a change to
+which files the target declares changes its key, and the run reads no checkout's own index. With
+`git_index = "objects"` the index is git add's, which writes each file's object, so a `before` can
+commit the copy; with `git_index = "ids"` it holds object ids alone and no object is written
+(runner.sh --git-index-ids), for a target that only lists or greps a large tree.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -58,11 +63,14 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
-# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
-# it), and the install's workspace list, which the runner finds node_modules beside and whose
-# bytes change only when the workspaces do.
+# The install a target runs on: its files and links (@bun_deps//:install, bazel/bun/install.bzl),
+# which the hermetic sandbox shows the test as the install's own layout, its key
+# (//:bun_install_key, whose srcs are the install's inputs, so bazel-diff selects the target when
+# one changes and bazel/test-inventory.sh finds them reaching it), and the install's workspace
+# list, which the runner finds node_modules beside and whose bytes change only when the workspaces
+# do.
 _INSTALL = [
+    "@bun_deps//:install",
     "@bun_deps//:workspaces.txt",
     "//:bun_install_key",
 ]
@@ -127,7 +135,7 @@ def _tracked_paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What a git_index test's copy commits (bazel/bun/runner.sh --git-index): the declared source files,
+# What a git_index test's copy indexes (bazel/bun/runner.sh --git-index): the declared source files,
 # which are what CI's clean checkout tracks of them. A generated file is no checkout's.
 _tracked_paths = rule(
     implementation = _tracked_paths_impl,
@@ -175,7 +183,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -189,7 +197,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
-    if git_index and checkout:
+    if git_index not in [None, "objects", "ids"]:
+        fail("%s: git_index is %r: take \"objects\" (git add, so a before can commit) or \"ids\" (object ids alone)" % (name, git_index))
+    if git_index != None and checkout:
         fail("%s: a run in the checkout runs in a git repository already, so it takes no git_index" % name)
     if store_in_copy:
         if not install:
@@ -204,6 +214,11 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # These paths are literal: escape $ against Make-variable expansion too.
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+
+    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
+    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
+    if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+        tools = tools + ["tar"]
     if before:
         # A native test's env takes Make variables, so each $ of the script is written $$ for it; a
         # service_test's env takes only $(location)-style expansion (rules_itest's _compute_env), so
@@ -237,7 +252,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for service in ["postgres", "postgres_pg_stat"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
-    if git_index:
+    if git_index != None:
         # The source files the copy holds: those of the data, the runner, with-tools.sh where it
         # wraps the runner, deadline.sh where it is the test's program (a deadline and no
         # services: a service owner's timed test runs it only as its executable, under the test's
@@ -255,6 +270,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             visibility = ["//visibility:private"],
         )
         options += ["--git-index", "$(rlocationpath :%s)" % tracked]
+        if git_index == "ids":
+            options.append("--git-index-ids")
         data = data + [":" + tracked]
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
@@ -345,7 +362,7 @@ def bun_test(
         before = None,
         tmpdir_left_empty = False,
         checkout = False,
-        git_index = False,
+        git_index = None,
         store_in_copy = False,
         env = None,
         tags = None,
@@ -375,7 +392,11 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
+        writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
+        object ids alone, writing no object, for a target that only lists or greps a large tree. A
+        clean checkout tracks each of them; on a developer's machine, a file a target's glob takes
+        that git does not track (untracked, ignored) is tracked in the copy.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.

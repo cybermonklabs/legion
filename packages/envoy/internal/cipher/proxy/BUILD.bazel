@@ -56,7 +56,7 @@ go_library(
 
 go_test(
     name = "proxy_test",
-    timeout = "long",  # keep
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "account_test.go",
         "anthropic_kind_test.go",

@@ -13,7 +13,7 @@ Its test result there gives each attempt's start and duration, one for each shar
 Beside that file, `ordinary/testlogs/<package>/<target>/test.log` holds the harness's output, its `PASS:` and `FAIL:` lines among it, with no time on any line, and `test.xml` holds the target's verdict and duration.
 [Which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says how a leg keeps that evidence.
 
-The `pr-title` job runs its quality report through a separate pool, in `$RUNNER_TEMP/harness-pool/quality`, and no step uploads that pool's record.
+The `quality` job runs its quality report through a separate pool, in `$RUNNER_TEMP/harness-pool/quality`, and no step uploads that pool's record.
 
 ## The record of a run before the cut
 
