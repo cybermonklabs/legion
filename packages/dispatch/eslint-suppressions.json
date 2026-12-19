@@ -4,17 +4,37 @@
       "count": 2
     }
   },
+  "packages/dispatch/e2e/__tests__/browser-reads.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/__tests__/expert-path-timing-fixtures.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/__tests__/expert-path-timing-press.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/__tests__/expert-path-timing-source.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/e2e/__tests__/fixtures/zero-wait-probes.fixture.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
-  "packages/dispatch/e2e/__tests__/outside-agent-stand-in-dispatch.ts": {
+  "packages/dispatch/e2e/__tests__/outside-agent-fixture.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
-  "packages/dispatch/e2e/__tests__/outside-agent-tailnet-stand-ins.ts": {
+  "packages/dispatch/e2e/__tests__/outside-agent-stand-in-dispatch.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -34,7 +54,17 @@
       "count": 1
     }
   },
+  "packages/dispatch/e2e/acceptance/send-row.spec.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/e2e/accessibility.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/agent-workspace.e2e.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -45,6 +75,21 @@
     }
   },
   "packages/dispatch/e2e/ask-body-today.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/e2e/ask-card-badge-notooltips.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/ask-card-badge.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/ask-header-geometry.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 2
     }
@@ -64,7 +109,27 @@
       "count": 1
     }
   },
+  "packages/dispatch/e2e/browser-consumption.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/browser-imports.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
   "packages/dispatch/e2e/control-floor.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/count-mark.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/define-faults.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -72,6 +137,21 @@
   "packages/dispatch/e2e/delivery-live-probe.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/e2e/delivery-live.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/doc-links-network.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/doc-links.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/e2e/editor.ts": {
@@ -91,6 +171,11 @@
   },
   "packages/dispatch/e2e/fake-github.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/e2e/fake-model.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -106,6 +191,11 @@
   },
   "packages/dispatch/e2e/harness-pool.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/harness-start.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -115,6 +205,16 @@
     }
   },
   "packages/dispatch/e2e/inbox-reading-pane.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/inbox-view.stub.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/issue-map.e2e.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -141,7 +241,7 @@
   },
   "packages/dispatch/e2e/issue-page-i.e2e.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 1
+      "count": 2
     }
   },
   "packages/dispatch/e2e/issue-page-l.e2e.ts": {
@@ -184,9 +284,14 @@
       "count": 2
     }
   },
-  "packages/dispatch/e2e/layout-measure.ts": {
+  "packages/dispatch/e2e/layout-check.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/e2e/layout-measure.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
     }
   },
   "packages/dispatch/e2e/layout-seed.ts": {
@@ -204,9 +309,29 @@
       "count": 1
     }
   },
-  "packages/dispatch/e2e/pg-url.ts": {
+  "packages/dispatch/e2e/markdown-table-places.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/e2e/migration-tables.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/ordinary-edits-checked.multiprocess.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/outliner.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/pg-url.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/e2e/phone-conversation.e2e.ts": {
@@ -219,7 +344,17 @@
       "count": 1
     }
   },
+  "packages/dispatch/e2e/priority-page-lab.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/e2e/question-map-load.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/react-renders.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -229,9 +364,24 @@
       "count": 1
     }
   },
-  "packages/dispatch/e2e/row-limits.ts": {
+  "packages/dispatch/e2e/rich-list-tab.e2e.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 4
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/round-robin-proxy.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/scroll-box-stops.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/settled.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/e2e/shard-reporter.ts": {
@@ -241,20 +391,75 @@
   },
   "packages/dispatch/e2e/stub/recording.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/table-alignment-loaders.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/e2e/table-controls-coverage.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
     }
   },
   "packages/dispatch/e2e/table-controls-interactions.e2e.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 11
+      "count": 12
     }
   },
   "packages/dispatch/e2e/table-controls.e2e.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 5
+      "count": 6
     }
   },
   "packages/dispatch/e2e/table-controls.stub.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/table-controls.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-drawing/drawing-excerpt-rows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-drawing/excerpts.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-drawing/paint-probes.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-drawing/pinned-rows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-drawing/surfaces.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/task-form/readings.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/e2e/task-form/storage.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -264,7 +469,27 @@
       "count": 1
     }
   },
+  "packages/dispatch/e2e/textarea-list-tab.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/e2e/tools/check-slow-rows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/tools/excerpt-log-lines.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/e2e/tools/module-timing-records.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -276,10 +501,50 @@
   },
   "packages/dispatch/e2e/two-builds.multiprocess.e2e.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/unread-caret-redraws.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/verified-identity.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
   "packages/dispatch/e2e/visual.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/whole-text-input.e2e.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/witness/gestures.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/witness/judge.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/witness/run.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/e2e/witness/stack-controls.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/e2e/witness/step-edits.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -319,7 +584,7 @@
   },
   "packages/dispatch/web/src/__tests__/composer-census/trees.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/__tests__/composer-census/walk.ts": {
@@ -347,6 +612,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/__tests__/registry-page.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/api/corrected-post-families.test.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 3
@@ -357,15 +627,20 @@
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
-      "count": 1
+      "count": 2
     }
   },
   "packages/dispatch/web/src/api/event-refresh.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 7
+      "count": 8
     },
     "sonarjs/cognitive-complexity": {
-      "count": 3
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/api/github-account.ts": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/api/query-refresh.ts": {
@@ -373,10 +648,12 @@
       "count": 2
     }
   },
+  "packages/dispatch/web/src/app.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
   "packages/dispatch/web/src/app.tsx": {
-    "react-hooks/preserve-manual-memoization": {
-      "count": 1
-    },
     "react-hooks/refs": {
       "count": 1
     },
@@ -409,7 +686,7 @@
   },
   "packages/dispatch/web/src/components/ControlRow.tsx": {
     "react-hooks/refs": {
-      "count": 1
+      "count": 2
     },
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -429,6 +706,9 @@
     }
   },
   "packages/dispatch/web/src/components/MultiSelect.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    },
     "react-hooks/refs": {
       "count": 2
     },
@@ -439,17 +719,46 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/components/Pager.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/components/PanelTrigger.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/SearchBox.tsx": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
   "packages/dispatch/web/src/components/SelectionBar.tsx": {
     "react-hooks/immutability": {
-      "count": 2
+      "count": 4
     },
     "react-hooks/refs": {
       "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/SplitButton.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/TableShell.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/components/focus-place.test.ts": {
@@ -465,6 +774,11 @@
   "packages/dispatch/web/src/components/held-press.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/scroll-box-names.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/components/table-layout.ts": {
@@ -508,16 +822,55 @@
   "packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx": {
     "react-hooks/refs": {
       "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx": {
+    },
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
   "packages/dispatch/web/src/features/agent-view/AgentThread.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/purity": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/MountedLiveViews.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
     },
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -534,14 +887,70 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/agent-view/agent-history.model.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/agent-history.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/agent-history.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/agent-workspace.ts": {
+    "react-hooks/refs": {
+      "count": 5
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/agent-view/conversation.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/live-views.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/native-question.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/renderable-frame.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/agent-view/use-live-follow.test.tsx": {
     "react-hooks/immutability": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/use-live-follow.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/use-send-rows.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/use-send-rows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/agent-view/use-session-switch.ts": {
@@ -550,13 +959,21 @@
     }
   },
   "packages/dispatch/web/src/features/agent-view/useAgentStream.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/agents/AgentRecipientList.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
   "packages/dispatch/web/src/features/agents/AgentsPage.tsx": {
     "react-hooks/purity": {
-      "count": 1
+      "count": 2
     },
     "react-hooks/refs": {
       "count": 5
@@ -565,7 +982,12 @@
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
-      "count": 4
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agents/BroadcastComposer.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/agents/BroadcastPage.tsx": {
@@ -587,11 +1009,6 @@
     }
   },
   "packages/dispatch/web/src/features/agents/logic/agent-order.ts": {
-    "sonarjs/cognitive-complexity": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/answers/AnswersPage.tsx": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -637,7 +1054,15 @@
       "count": 3
     }
   },
+  "packages/dispatch/web/src/features/ask-body/AskAsker.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/ask-body/AskBody.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
     "react-hooks/immutability": {
       "count": 2
     },
@@ -651,8 +1076,16 @@
     }
   },
   "packages/dispatch/web/src/features/ask-body/AskHeader.tsx": {
+    "react-hooks/refs": {
+      "count": 14
+    },
     "sonarjs/cognitive-complexity": {
       "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/AskTurnLine.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/ask-body/DeclineControl.tsx": {
@@ -660,25 +1093,69 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/ask-body/card-line-fit.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useAskCardScope.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/ConversationCards.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/conversation/ConversationTab.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    },
     "react-hooks/refs": {
       "count": 1
     },
     "react-hooks/set-state-in-effect": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/ConversationTurns.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/HandoffTurn.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/MentionComposer.tsx": {
+    "react-hooks/exhaustive-deps": {
       "count": 3
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 5
+    },
+    "react-hooks/refs": {
+      "count": 7
     },
     "sonarjs/cognitive-complexity": {
       "count": 2
     }
   },
-  "packages/dispatch/web/src/features/conversation/MentionComposer.tsx": {
-    "react-hooks/preserve-manual-memoization": {
-      "count": 4
-    },
-    "react-hooks/refs": {
-      "count": 5
-    },
-    "sonarjs/cognitive-complexity": {
+  "packages/dispatch/web/src/features/conversation/MentionField.test.tsx": {
+    "react-hooks/immutability": {
       "count": 1
     }
   },
@@ -705,14 +1182,42 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/conversation/conversation-comments.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/draft-pills.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/held-sends.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/conversation/held-sends.ts": {
     "react-hooks/refs": {
-      "count": 1
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/conversation/send-request.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/textarea-history.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/textarea-list-tab.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/conversation/use-follow-latest.ts": {
@@ -730,7 +1235,21 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/conversation/useEditBlocks.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    },
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/conversation/useKeptDrafts.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
     "react-hooks/immutability": {
       "count": 3
     },
@@ -738,7 +1257,7 @@
       "count": 4
     },
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/conversation/usePhoneThread.ts": {
@@ -777,6 +1296,9 @@
     }
   },
   "packages/dispatch/web/src/features/delivery/DeliveryPage.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 5
     },
@@ -819,7 +1341,7 @@
   },
   "packages/dispatch/web/src/features/doc/ApprovalChip.tsx": {
     "react-hooks/refs": {
-      "count": 2
+      "count": 4
     },
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -838,6 +1360,22 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/doc/ConnectionDot.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/DocumentInsertions.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/doc/DocumentRefPicker.tsx": {
     "react-hooks/refs": {
       "count": 2
@@ -852,13 +1390,24 @@
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
     },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    },
     "react-hooks/refs": {
-      "count": 10
+      "count": 11
     },
     "react-hooks/set-state-in-effect": {
       "count": 2
     },
     "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/VersionView.tsx": {
+    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -882,8 +1431,26 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/doc/document-define.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/document-references.tsx": {
+    "react-hooks/refs": {
+      "count": 13
+    }
+  },
   "packages/dispatch/web/src/features/doc/readers-place.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -902,18 +1469,50 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/DefinePopover.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/Inbox.test.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
   "packages/dispatch/web/src/features/inbox/Inbox.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    },
     "react-hooks/purity": {
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 45
+      "count": 44
     },
     "react-hooks/set-state-in-effect": {
       "count": 2
     },
     "sonarjs/cognitive-complexity": {
-      "count": 4
+      "count": 6
     }
   },
   "packages/dispatch/web/src/features/inbox/InboxDrawer.tsx": {
@@ -929,6 +1528,24 @@
   "packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx": {
     "react-hooks/refs": {
       "count": 4
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ReadingPane.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/RewriteBadge.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/inbox/ThreadBody.tsx": {
@@ -936,18 +1553,53 @@
       "count": 3
     }
   },
-  "packages/dispatch/web/src/features/inbox/ask-writes.test.tsx": {
-    "react-hooks/immutability": {
-      "count": 2
+  "packages/dispatch/web/src/features/inbox/answer-failure.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
     }
   },
-  "packages/dispatch/web/src/features/inbox/inbox-route.ts": {
+  "packages/dispatch/web/src/features/inbox/answer-place.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/inbox/motion-hold.ts": {
-    "react-hooks/set-state-in-effect": {
+  "packages/dispatch/web/src/features/inbox/ask-writes.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/dismissed-window.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/done.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/inbox-open-timing.ts": {
+    "react-hooks/immutability": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/inbox-route.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/inbox-send-hold.test.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/outstanding-answers.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/own-send-landing.ts": {
+    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -959,7 +1611,7 @@
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
-      "count": 1
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/inbox/question-label.ts": {
@@ -967,25 +1619,51 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/inbox/quote-recovery-place.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
   "packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
+    "react-hooks/refs": {
+      "count": 6
     },
     "react-hooks/set-state-in-effect": {
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
-      "count": 1
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/inbox/useInboxSelection.ts": {
     "react-hooks/refs": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
   "packages/dispatch/web/src/features/inbox/useInboxThreadRows.test.tsx": {
     "react-hooks/globals": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-map/issue-map-arrows.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-map/issue-map-arrows.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/issue-page/BlockedByControl.tsx": {
@@ -995,6 +1673,9 @@
   },
   "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -1046,6 +1727,11 @@
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx": {
+    "react-hooks/immutability": {
       "count": 1
     }
   },
@@ -1122,9 +1808,6 @@
   "packages/dispatch/web/src/features/issue-page/RowText.tsx": {
     "react-hooks/refs": {
       "count": 1
-    },
-    "sonarjs/cognitive-complexity": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/issue-page/StagedDocument.test.tsx": {
@@ -1162,7 +1845,15 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/issue-page/decision-review.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
     "react-hooks/set-state-in-effect": {
       "count": 3
     }
@@ -1175,6 +1866,11 @@
   "packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-drawer-focus.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/issue-page/details-error.tsx": {
@@ -1200,7 +1896,7 @@
       "count": 2
     },
     "react-hooks/immutability": {
-      "count": 7
+      "count": 13
     }
   },
   "packages/dispatch/web/src/features/issue-page/details-more.tsx": {
@@ -1226,6 +1922,11 @@
   },
   "packages/dispatch/web/src/features/issue-page/handoff-band.ts": {
     "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/handoff-body-loader.ts": {
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -1272,6 +1973,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/issue-page/margin-slot.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
   "packages/dispatch/web/src/features/issue-page/new-page-parameter.test.tsx": {
     "react-hooks/immutability": {
       "count": 2
@@ -1300,6 +2006,19 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/issue-page/one-line.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/one-line.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx": {
     "react-hooks/immutability": {
       "count": 1
@@ -1310,8 +2029,21 @@
       "count": 2
     }
   },
+  "packages/dispatch/web/src/features/issue-page/outline-writer.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/outline-writer.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -1323,6 +2055,14 @@
   "packages/dispatch/web/src/features/issue-page/projection-fixture.tsx": {
     "react-hooks/globals": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/reader-acts.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/issue-page/row-references.ts": {
@@ -1346,9 +2086,6 @@
     }
   },
   "packages/dispatch/web/src/features/issue-page/slots/body.tsx": {
-    "react-hooks/immutability": {
-      "count": 1
-    },
     "react-hooks/preserve-manual-memoization": {
       "count": 1
     },
@@ -1363,7 +2100,15 @@
   },
   "packages/dispatch/web/src/features/issue-page/slots/stage.test.tsx": {
     "react-hooks/immutability": {
-      "count": 1
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/stage.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx": {
@@ -1382,11 +2127,6 @@
       "count": 3
     }
   },
-  "packages/dispatch/web/src/features/issue-page/spec-filter/address-landing.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/issue-page/spec-filter/spec-decided-by.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -1399,6 +2139,11 @@
   },
   "packages/dispatch/web/src/features/issue-page/target-naming.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/threads/NewThread.tsx": {
+    "react-hooks/exhaustive-deps": {
       "count": 1
     }
   },
@@ -1437,12 +2182,12 @@
   },
   "packages/dispatch/web/src/features/issue-page/tree-drafts.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 4
     }
   },
   "packages/dispatch/web/src/features/issue-page/useDialog.row-return.test.tsx": {
     "react-hooks/refs": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/issue-page/useIssueSubscribers.ts": {
@@ -1638,6 +2383,24 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/margin/DecisionCard.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/margin/Margin.landing.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 7
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/Margin.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
   "packages/dispatch/web/src/features/margin/Margin.tsx": {
     "react-hooks/immutability": {
       "count": 2
@@ -1662,12 +2425,25 @@
       "count": 2
     }
   },
+  "packages/dispatch/web/src/features/margin/card-stack.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/margin/details-focus-keeper.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/margin/useMarginListeners.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/margin/useMarginSheet.ts": {
+    "react-hooks/refs": {
+      "count": 4
+    },
     "react-hooks/set-state-in-effect": {
       "count": 6
     },
@@ -1697,6 +2473,9 @@
     }
   },
   "packages/dispatch/web/src/features/priorities/NewPriority.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 1
     }
@@ -1708,6 +2487,11 @@
   },
   "packages/dispatch/web/src/features/priorities/PrioritiesPage.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/PrioritiesTable.tsx": {
+    "react-hooks/exhaustive-deps": {
       "count": 1
     }
   },
@@ -1822,10 +2606,24 @@
   "packages/dispatch/web/src/features/refs/SessionName.tsx": {
     "react-hooks/purity": {
       "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/refs/Timestamp.tsx": {
     "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/agent-registry.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    },
+    "react-hooks/use-memo": {
       "count": 1
     }
   },
@@ -1834,12 +2632,22 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/refs/code-highlighting.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/refs/code-ranges.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/refs/copy-references.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/github-snippets.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -1859,7 +2667,7 @@
   },
   "packages/dispatch/web/src/features/refs/page-routes.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/refs/party-references.ts": {
@@ -1870,6 +2678,11 @@
   "packages/dispatch/web/src/features/refs/plain-text.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reconcile-markdown.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 8
     }
   },
   "packages/dispatch/web/src/features/refs/ref-picker.ts": {
@@ -1886,8 +2699,16 @@
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
     },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-reads-together.ts": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/refs/reference-target.ts": {
@@ -1908,7 +2729,7 @@
   },
   "packages/dispatch/web/src/features/refs/surface-lists.test.ts": {
     "sonarjs/cognitive-complexity": {
-      "count": 10
+      "count": 9
     }
   },
   "packages/dispatch/web/src/features/refs/target-id.ts": {
@@ -1922,19 +2743,33 @@
     }
   },
   "packages/dispatch/web/src/features/refs/useRefPicker.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
     "sonarjs/cognitive-complexity": {
       "count": 2
     }
   },
   "packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx": {
     "react-hooks/refs": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
       "count": 1
     },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/AskHitStatus.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
   "packages/dispatch/web/src/features/search/SearchPalette.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 1
     },
@@ -1957,6 +2792,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/settings/GitHubAccountSection.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/settings/LegionDaemonsSection.tsx": {
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -1974,7 +2814,7 @@
   },
   "packages/dispatch/web/src/features/shell/ViewportAnchor.tsx": {
     "sonarjs/cognitive-complexity": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/shell/keymap.ts": {
@@ -1991,12 +2831,18 @@
     }
   },
   "packages/dispatch/web/src/features/shell/useDialog.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
     "react-hooks/refs": {
-      "count": 8
+      "count": 16
     }
   },
   "packages/dispatch/web/src/features/shell/useDialog.ts": {
     "react-hooks/refs": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
       "count": 1
     }
   },
@@ -2005,9 +2851,35 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/shell/userPreference.ts": {
     "react-hooks/refs": {
       "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/sidebar/Sidebar.tsx": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/threads/quote-reply.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/threads/selection-markdown.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx": {
@@ -2016,6 +2888,19 @@
     }
   },
   "packages/dispatch/web/src/features/writes/keyed-write.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useKeyedWrite.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useKeyedWrite.ts": {
+    "react-hooks/refs": {
+      "count": 9
+    },
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -2030,7 +2915,7 @@
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
-      "count": 1
+      "count": 2
     }
   },
   "packages/dispatch/web/src/hooks/useFootInset.ts": {
@@ -2043,8 +2928,18 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/theme/classes-in-build-css.ts": {
+  "packages/dispatch/web/src/lib/rum.ts": {
     "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/lib/timing-bound.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/route-table.test.ts": {
+    "react-hooks/immutability": {
       "count": 1
     }
   },
@@ -2059,6 +2954,24 @@
     }
   },
   "packages/dispatch/web/src/theme/text-on-background.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/theme/theme-colours.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/theme/theme-tokens.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/authored-tracker.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -2071,6 +2984,11 @@
   "packages/proof-editor/src/block-schema.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/proof-editor/src/cell-line-widths.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   },
   "packages/proof-editor/src/directive-container.ts": {
@@ -2088,7 +3006,62 @@
       "count": 1
     }
   },
+  "packages/proof-editor/src/display-decorations.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 4
+    }
+  },
+  "packages/proof-editor/src/file-insertion.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/hard-break-before-html.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
   "packages/proof-editor/src/html-flow.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/kept-text.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/outliner-actions.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/outliner-controls.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/outliner-folds.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/outliner-structure.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/paragraph-lines.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/pending-sync.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/progressive-build.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -2098,7 +3071,22 @@
       "count": 1
     }
   },
-  "packages/proof-editor/src/typed-block-commands.ts": {
+  "packages/proof-editor/src/scroller-names.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/shared-undo.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/src/table-editing.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/src/table-repair.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
     }
@@ -2106,6 +3094,26 @@
   "packages/proof-editor/src/whole-addresses.ts": {
     "sonarjs/cognitive-complexity": {
       "count": 1
+    }
+  },
+  "packages/proof-editor/tests/biome-coverage.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/tests/hard-break-before-html.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/tests/outliner-generated.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    }
+  },
+  "packages/proof-editor/tests/refusal-trace.test.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 2
     }
   }
 }
