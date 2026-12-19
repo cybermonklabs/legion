@@ -43,16 +43,18 @@ interface HeldWrites {
 
 function Host({
   held,
+  initialBody = "",
   inline,
   keys,
   writing,
 }: {
   held?: HeldWrites;
+  initialBody?: string;
   inline: boolean;
   keys: HostKeys;
   writing: DispatchWritingBoxRow;
 }): ReactNode {
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(initialBody);
   return (
     <>
       <MentionField
@@ -78,7 +80,8 @@ function Host({
 function renderField(
   writing = dispatchWritingBox("conversation-composer", "comment"),
   inline = false,
-  held?: HeldWrites
+  held?: HeldWrites,
+  initialBody = ""
 ) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -102,7 +105,7 @@ function renderField(
           })
         }
       >
-        <Host held={held} inline={inline} keys={keys} writing={writing} />
+        <Host held={held} initialBody={initialBody} inline={inline} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -488,6 +491,58 @@ test("an inline field that still fits its one line is not reset while typing, an
     expect(field.style.height).toBe("26px");
   } finally {
     host.restore();
+  }
+});
+
+// A draft the box is drawn with - one kept from before a reload, which the host hands it as it
+// mounts - is fitted as the box mounts, so its second line is not cut off until the next key. The
+// geometry is on the prototype, as a browser's is, so it holds from the box's first layout.
+test("an inline field is fitted to a draft it mounts with, and grows and shrinks from there as typed", async () => {
+  const user = userEvent.setup();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26 * Math.max(1, Math.ceil(this.value.length / 30)), this.clientHeight);
+      },
+    },
+  });
+  const draft = "x".repeat(45);
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    draft
+  );
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(field.value).toBe(draft);
+    expect(field.style.height).toBe("52px");
+    await user.click(field);
+    field.setSelectionRange(draft.length, draft.length);
+    await user.keyboard("{Backspace}".repeat(20));
+    expect(field.value).toBe("x".repeat(25));
+    expect(field.style.height).toBe("26px");
+    await user.keyboard("y".repeat(40));
+    expect(field.style.height).toBe("78px");
+  } finally {
+    host.restore();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
   }
 });
 

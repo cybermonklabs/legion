@@ -286,6 +286,14 @@ export function MentionField({
   const [inlineHeight, setInlineHeight] = useState(0);
   /** The inline box's natural minimum height, from its last fit (`fitToText`). */
   const inlineMinimum = useRef(0);
+  /** The text the inline box held at its last fit. */
+  const inlineFitted = useRef("");
+  /** Fits an inline box, which grows with its text without a cap. */
+  const fitInline = useCallback((node: HTMLTextAreaElement) => {
+    inlineMinimum.current = fitToText(node, inlineMinimum.current, Number.POSITIVE_INFINITY);
+    inlineFitted.current = node.value;
+    setInlineHeight(Number.parseFloat(node.style.height));
+  }, []);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -461,6 +469,15 @@ export function MentionField({
     lookLineMinimum.current = fitToText(node, lookLineMinimum.current);
   }, [body, look]);
 
+  // An inline box is fitted on input. Text it is handed otherwise - a draft restored as it
+  // mounts, a host's write - is fitted here as it lands, so a restored draft's second line is not
+  // cut off until the next key; typed text, which the input fitted, is not fitted again.
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (!inline || look !== undefined || node === null) return;
+    if (node.value !== inlineFitted.current) fitInline(node);
+  }, [body, fitInline, inline, look]);
+
   return (
     <>
       <label
@@ -491,16 +508,7 @@ export function MentionField({
           onDrop={onDrop}
           onInput={
             inline && look === undefined
-              ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
-                  // An inline box grows with its text without a cap.
-                  const node = event.currentTarget;
-                  inlineMinimum.current = fitToText(
-                    node,
-                    inlineMinimum.current,
-                    Number.POSITIVE_INFINITY
-                  );
-                  setInlineHeight(Number.parseFloat(node.style.height));
-                }
+              ? (event: SyntheticEvent<HTMLTextAreaElement>) => fitInline(event.currentTarget)
               : undefined
           }
           // The list closes with the box the reader leaves. A row of it keeps the focus here
