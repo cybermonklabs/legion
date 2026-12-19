@@ -30,6 +30,7 @@ import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   type INBOX_OPEN_MISSING,
   INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+  type InboxOpenCredit,
   type InboxOpenElementMissing,
   type InboxOpenHolderKind,
   inboxOpenDemanded,
@@ -1340,14 +1341,15 @@ function installLayoutMoveRecord(
  *  init script of every run. */
 export const LAYOUT_MOVE_SCRIPT = `(${installLayoutMoveRecord.toString()})(window, ${inboxOpenInView.toString()}, ${watchMoves.toString()});`;
 
-/** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
- *  or why there is none: the elements in view at the decision with no valid entry and why, the
- *  shared rule's `nothing_in_view` where no demanded element in view carried an identifier (the
- *  probe's in-view set holds only tagged elements, so words the shared list misses give this
- *  too), or `noFreshElement` where each element in view carried another press's or selection's
- *  identifier, or was put in before the press, as when a repeated press finds its result kept. */
+/** A press's end by its insertion probe's record: the end the shared end rule gives (page clock)
+ *  with the elements it credited, by their probe numbers, or why there is none: the elements in
+ *  view at the decision with no valid entry and why, the shared rule's `nothing_in_view` where no
+ *  demanded element in view carried an identifier (the probe's in-view set holds only tagged
+ *  elements, so words the shared list misses give this too), or `noFreshElement` where each
+ *  element in view carried another press's or selection's identifier, or was put in before the
+ *  press, as when a repeated press finds its result kept. */
 export type InsertionProbeEnd =
-  | { readonly end: number }
+  | { readonly end: number; readonly credited: readonly InboxOpenCredit<number>[] }
   | {
       readonly missing: readonly {
         readonly name: string;
