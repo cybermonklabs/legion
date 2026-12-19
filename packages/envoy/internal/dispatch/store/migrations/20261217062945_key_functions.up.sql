@@ -282,14 +282,8 @@ grant execute on function public.dispatch_share_item_session_keys(text[], text[]
 create function public.dispatch_item_name(item_kind text, item_id text) returns text
 language sql immutable security definer set search_path = pg_catalog, public, pg_temp
 as $$
-  select case
-    when $1 = 'issue' then 'issue:' || $2
-    when $1 in ('document', 'artifact') then 'document:' ||
-      case when $2 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then $2::uuid::text else $2 end
-    when $1 in ('block', 'document_block') then 'document:' || split_part($2, '#', 1)
-    when $1 = 'component' then 'project:' || split_part($2, '/', 1)
-    when $1 = 'project' then 'project:' || $2
-  end
+  -- CONTROL: the name lock keyed by the raw kind and id, not one name per kind.
+  select $1 || ':' || $2
 $$;
 revoke execute on function public.dispatch_item_name(text, text) from public;
 grant execute on function public.dispatch_item_name(text, text) to dispatch_app;

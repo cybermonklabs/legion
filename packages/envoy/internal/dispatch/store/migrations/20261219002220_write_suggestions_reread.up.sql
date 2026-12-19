@@ -75,7 +75,7 @@ begin
     from batch b
     where t.id = b.id
       and (b.project_key, b.target_project_key) is distinct from (b.stored_project, b.stored_target)
-      and (t.project_key, t.target_project_key) is not distinct from (b.stored_project, b.stored_target)
+      -- CONTROL: the compare-and-set removed: the pass writes what it read, whatever the row holds now.
     returning 1
   )
   select count(*) into written from reread;
