@@ -105,10 +105,11 @@ func declareSettingGroup(group settingGroup) settingGroup {
 // start with "<NAME> is set but empty" (refuseBlankFileSettings), checked once before the start
 // branches on a mode and before any file is opened. A credential or a path written as NAME=""
 // is a broken secret or template, not a setting turned off, and reading it as unset would hide
-// that fault behind another mode, another credential or none. A path row still reads its file on
-// each use, so a rotated token needs no restart; a File row reads its file once, where its mode
-// reads it, ahead of the bare form, and refuses a file it cannot read or one that holds nothing
-// but whitespace naming both variables and why (fileerr.Class), never the path or the content.
+// that fault behind another mode, another credential or none. A path row of a credential still
+// reads its file on each use, so a rotated credential needs no restart; DISPATCH_BROKER_CA_FILE,
+// a certificate, is read once at the start. A File row reads its file once, where its mode reads
+// it, ahead of the bare form, and refuses a file it cannot read or one that holds nothing but
+// whitespace naming both variables and why (fileerr.Class), never the path or the content.
 //
 // One integer rule holds for every Integer row: integerSetting alone reads it, trimmed, as
 // decimal digits within the row's bounds (text.Digits), empty as unset, so a sign, a point or

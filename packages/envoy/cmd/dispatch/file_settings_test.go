@@ -114,6 +114,16 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure",
 		},
+		"DISPATCH_BROKER_CA_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{
+					"DISPATCH_BROKER_URL":       "https://secrets.internal.example",
+					"DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128",
+				}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset",
+		},
 		"DISPATCH_CHAT_TOKEN_FILE": {
 			inMode: func(o map[string]string) map[string]string {
 				base := mapWithout(endpointChatEnvironment(nil), "DISPATCH_CHAT_TOKEN_FILE")
