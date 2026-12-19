@@ -1071,7 +1071,8 @@ harness_test(
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
+# the root .dockerignore, and each COPY source, a directory by its tree.
 # keep
 step_test(
     name = "smoke_image",
@@ -1090,10 +1091,10 @@ step_test(
     ],
     data = [
         "docker/Dockerfile",
+        "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
-        "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
