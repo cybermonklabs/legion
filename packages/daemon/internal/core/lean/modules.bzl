@@ -555,6 +555,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SignOffBeforeJoin",
         "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
@@ -985,6 +986,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.Faults.SignOffBeforeJoin": [
+        "Cores.Workflow.Faults.SignOffRefused",
     ],
     "Cores.Workflow.Faults.SignOffRefused": [
         "Cores.Workflow.SignOffRules",
