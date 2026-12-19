@@ -91,6 +91,8 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:web",
     tags = ["cpu:8"],
+    # clone-gate.test.ts runs jscpd, a node script.
+    tools = ["node"],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -178,6 +180,12 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:harness",
     tags = ["cpu:8"],
+    # The Playwright command module-timing-collector.test.ts runs is a node script, and
+    # pg-url.test.ts connects through its relay with psql.
+    tools = [
+        "node",
+        "postgresql",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -429,7 +437,8 @@ bun_script_test(
 # @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
 # holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
 # is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
-# test reads no history or index of the checkout's.
+# test reads no history or index of the checkout's. The scan itself is jscpd, a node script: node
+# is the declared tool, first on PATH.
 bun_script_test(
     name = "check_clones",
     command = [
@@ -438,6 +447,7 @@ bun_script_test(
     ],
     data = _LANE_DATA + ["@dispatch_clone_base//:base"],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
+    tools = ["node"],
 )
 
 # What the web app's build reads: what every target reads but e2e/, every test file of web/, and
@@ -465,6 +475,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tools = ["node"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
