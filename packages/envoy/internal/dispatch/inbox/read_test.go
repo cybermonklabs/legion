@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -616,7 +617,15 @@ func TestReadAtACut(t *testing.T) {
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	// The answer and the new ask must come after the cut: wait for the database's clock, which
+	// stamps them, to read past it.
+	testwait.Until(t, "the database clock to read past the cut", func() (time.Time, bool) {
+		var now time.Time
+		if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now, now.After(at)
+	})
 	if response := send(t, s.handler, http.MethodPost, "/api/v1/asks/"+s.mine[0]+"/answer", map[string]any{"text": "Later.", "expected_edited_at": nil}, alice); response.Code != http.StatusOK {
 		t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
 	}
