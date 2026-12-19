@@ -671,7 +671,7 @@ func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
 	run := armsRunOf(w.trace.since(mark))
 	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
-	if len(run.whole) != 0 || len(run.page) != 0 || !(timedOut || fellBack) {
+	if len(run.whole) != 0 || len(run.page) != 0 || (!timedOut && !fellBack) {
 		t.Errorf("with its arms ended at the bound the search answered %d %.200s and ran %s, want the keyword fallback or 503 SEARCH_TIMEOUT, and no meaning statement after the arms",
 			response.Code, response.Body.String(), run)
 	}
