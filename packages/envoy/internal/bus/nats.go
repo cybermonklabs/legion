@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -4075,21 +4076,14 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 }
 
 // envelopeMsgID names an envelope on its own topic for publishJetStream and a window's
-// PublishAsync. A key naming its upstream event deduplicates every envelope of that event.
-// Any other key can name distinct events, so only this envelope's event id and topic deduplicate
-// its repeated sends. An envelope with no such id, and every delivery exception, gets none and is
-// sent once (sendStored): exceptions are distinct reports, not deduplicated copies.
+// PublishAsync: laneaccept.MsgID, the id every reader of a lane laneaccept covers holds a stored
+// copy to. Every delivery exception gets none and is sent once (sendStored): exceptions are
+// distinct reports, not deduplicated copies.
 func envelopeMsgID(item contracts.Envelope) string {
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
 		return ""
 	}
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return ForwardMsgID(item.DedupeKey, item.Topic)
-	}
-	if strings.TrimSpace(item.EventID) == "" {
-		return ""
-	}
-	return ForwardMsgID(item.EventID, item.Topic)
+	return laneaccept.MsgID(item)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put

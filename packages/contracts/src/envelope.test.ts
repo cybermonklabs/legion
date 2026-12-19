@@ -597,7 +597,7 @@ describe("githubJobSubject", () => {
   });
 });
 
-// `TestDedupeKeyNamesTheUpstreamEvent` in packages/envoy/internal/contracts reads the same rows:
+// `TestDedupeKeyNamesTheUpstreamEvent` in packages/envoy/laneaccept reads the same rows:
 // the stream's MsgId and every host's dedupe answer one question, so a key either side misjudges is
 // a repeat one of them drops and the other does not, or a distinct event both lose.
 describe("dedupeKeyNamesItsEvent", () => {

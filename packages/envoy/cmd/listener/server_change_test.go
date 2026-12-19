@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -818,7 +819,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			for _, repeat := range got[min(1, len(got)):] {
 				first := got[0].envelope
 				if repeat.envelope.EventID == first.EventID ||
-					(repeat.envelope.DedupeKey == first.DedupeKey && contracts.DedupeKeyNamesTheUpstreamEvent(repeat.envelope)) {
+					(repeat.envelope.DedupeKey == first.DedupeKey && laneaccept.DedupeKeyNamesTheUpstreamEvent(repeat.envelope)) {
 					continue
 				}
 				badRepeats = append(badRepeats, fmt.Sprintf("%d (first %s %s, repeat %s %s on %s)",

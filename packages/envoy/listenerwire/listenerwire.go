@@ -351,7 +351,7 @@ type DispatchPost struct {
 // What recognises that repeat, and for how long, is stated on DELIVERY_DUPLICATE_WINDOW_MS in
 // @legion/contracts (contracts.DeliveryDuplicateWindow in the listener's module). It can only be
 // true for a send whose dedupe key names the upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent): one of Dispatch's, and an agent's send under a key
+// (laneaccept.DedupeKeyNamesTheUpstreamEvent): one of Dispatch's, and an agent's send under a key
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
@@ -512,7 +512,7 @@ type PublishResponse struct {
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
 	// holds (the listener's publishHeld) as a send's does (SendResponse). Only a
 	// publish whose dedupe key names its event gets a message id
-	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so only such a repeat
+	// (laneaccept.DedupeKeyNamesTheUpstreamEvent in the listener's module), so only such a repeat
 	// gets it: the shared transport's, under the idempotency_key it mints once per message, among
 	// them. A role send's 200 carries it for a forward the stream already held for its holder (the
 	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a

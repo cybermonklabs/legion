@@ -5236,7 +5236,7 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 	// source dispatch makes the key name an upstream event, which is what earns the publish a
 	// Nats-Msg-Id and so lets the stream recognise the repeat below as the duplicate it is
-	// (contracts.DedupeKeyNamesTheUpstreamEvent). Each send is Dispatch's, from its own verified
+	// (laneaccept.DedupeKeyNamesTheUpstreamEvent). Each send is Dispatch's, from its own verified
 	// principal, the one caller whose send may carry that source, the last one too, through a
 	// listener whose client is stopped, so that its refusal is the bus's and not the source's.
 	useDispatchPrincipal(d, rigDispatchPrincipal)

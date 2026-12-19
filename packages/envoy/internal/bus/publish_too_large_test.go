@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
@@ -184,12 +185,12 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			item := envelope(payload)
 			item.DedupeKey = "publish." + strings.Repeat("0123456789abcdef", 2)
 			return item
-		}, contracts.DedupeKeyNamesTheUpstreamEvent, func(item contracts.Envelope) string { return ForwardMsgID(item.DedupeKey, item.Topic) }},
+		}, laneaccept.DedupeKeyNamesTheUpstreamEvent, func(item contracts.Envelope) string { return ForwardMsgID(item.DedupeKey, item.Topic) }},
 		{"an envelope with an event id under a key its caller chose", func(payload string) contracts.Envelope {
 			item := envelope(payload)
 			item.EventID = "event"
 			return item
-		}, func(item contracts.Envelope) bool { return !contracts.DedupeKeyNamesTheUpstreamEvent(item) }, func(item contracts.Envelope) string { return ForwardMsgID(item.EventID, item.Topic) }},
+		}, func(item contracts.Envelope) bool { return !laneaccept.DedupeKeyNamesTheUpstreamEvent(item) }, func(item contracts.Envelope) string { return ForwardMsgID(item.EventID, item.Topic) }},
 	} {
 		t.Run(stored.name+", stored under a Nats-Msg-Id", func(t *testing.T) {
 			minted := stored.mint

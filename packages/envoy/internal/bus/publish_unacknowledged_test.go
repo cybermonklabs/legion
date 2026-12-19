@@ -18,7 +18,7 @@ import (
 )
 
 // unacknowledgedEnvelope is a Dispatch envelope on topic under a key of its own, so it is published
-// under a Nats-Msg-Id (contracts.DedupeKeyNamesTheUpstreamEvent) and a send of it twice is stored
+// under a Nats-Msg-Id (laneaccept.DedupeKeyNamesTheUpstreamEvent) and a send of it twice is stored
 // once.
 func unacknowledgedEnvelope(topic string) contracts.Envelope {
 	key := "dispatch-" + id.New()

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -434,7 +435,7 @@ func loadedSettingsCache(t *testing.T, ctx context.Context, pool *store.Pool) *S
 // publishWorkflowEnvelope publishes one workflow-run envelope built as Envoy's own GitHub
 // normalizer builds it -- source "github", the delivery GUID as SourceEventID, and the dedupe
 // key that pairs with it ("github.<guid>"), which is what earns the publish a JetStream MsgId
-// (contracts.DedupeKeyNamesTheUpstreamEvent). Publishing through production's own path rather
+// (laneaccept.DedupeKeyNamesTheUpstreamEvent). Publishing through production's own path rather
 // than an ad-hoc envelope is what makes a burst test say anything about production: an envelope
 // carrying another dedupe key is stored under different rules. Reports JetStream's own duplicate
 // verdict, so a caller can tell a message the stream already held from a new one.
@@ -458,7 +459,7 @@ func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, 
 		TraceID:       deliveryID,
 		IssuedAt:      time.Now().Unix(),
 	}
-	if !contracts.DedupeKeyNamesTheUpstreamEvent(envelope) {
+	if !laneaccept.DedupeKeyNamesTheUpstreamEvent(envelope) {
 		t.Fatalf("the test envelope's dedupe key does not name its event, so it is not published the way production publishes")
 	}
 	duplicate, err := natsClient.PublishReportingDuplicate(envelope)

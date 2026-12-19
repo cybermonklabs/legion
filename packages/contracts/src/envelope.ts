@@ -118,7 +118,7 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
  * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
  * publish of an envelope on its own topic is stored under
- * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for
+ * (`laneaccept.MsgID`, `bus.envelopeMsgID`): the dedupe key and topic for
  * a key that names its event; otherwise the envelope's own `event_id` and topic, and no MsgId for
  * an envelope with no `event_id` or for a delivery exception.
  */

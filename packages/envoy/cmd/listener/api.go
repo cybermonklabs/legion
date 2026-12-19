@@ -1661,7 +1661,7 @@ func publisherSourceRefusal(source string) string {
 // An explicit dedupe_key is used verbatim (a re-send a receiver's own dedupe recognises); it is
 // mutually exclusive with idempotency_key, may not begin with roleForwardDedupePrefix, the mark
 // the role arbiter drops on sight, and may not ride a dispatch envelope. Every host drops a repeat
-// of any dispatch key (contracts.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
+// of any dispatch key (laneaccept.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
 // sequential (dispatch-<event id>), so a caller that chose one could make a host drop the real
 // event it names. The dispatch envelopes this route takes are Dispatch's delivery of a post and a
 // role publish that asks for a keep time, each from Dispatch's own principal (refuseDispatchPost,
@@ -1671,7 +1671,7 @@ func publisherSourceRefusal(source string) string {
 // line per request with the answer; a confirmed send answers through it too.
 //
 // A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
-// dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
+// dedupe key names its event (laneaccept.DedupeKeyNamesTheUpstreamEvent), such as one under the
 // same idempotency_key the shared transport mints, which the route makes the minted dedupe key
 // publish.<key>, and so the same message id - stored nothing new, and is answered 200 with
 // duplicate and the copy the stream holds, read back at the sequence the verdict named

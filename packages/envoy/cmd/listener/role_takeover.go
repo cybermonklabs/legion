@@ -196,7 +196,7 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 // is bus.PublishDedupePrefix for a frame whose key has it - the listener's own publish route forwarded
 // it - and takenFrameKeyPrefix for any other, so the listener's own messages are told from
 // Dispatch's outbox copies by the copy's key (bus.ClassifyKeptCopy) however many takeovers it went through.
-// A minted key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), so every walk - this
+// A minted key names its event (laneaccept.DedupeKeyNamesTheUpstreamEvent), so every walk - this
 // release's, and the release before's, which reads a copy as any kept copy - forwards the copy
 // under that key (roleForward.msgID), an id no earlier forward of the same message took, and
 // records what a holder took by it. A role taken from A by B and back by A so gives A the copy of
