@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // decisionEntry is one entry of the Decisions read's `entries`: the
@@ -95,12 +96,12 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                `json:"replaced"`
-	Kept           *model.DecisionKeep `json:"kept"`
-	WaitingReview  bool                `json:"waiting_review"`
-	ChangedVersion int                 `json:"changed_version"`
-	ChangedAt      *time.Time          `json:"changed_at"`
-	Shaped         []decisionLinkRead  `json:"shaped"`
+	Replaced       bool                 `json:"replaced"`
+	Kept           *model.DecisionKeep  `json:"kept"`
+	WaitingReview  bool                 `json:"waiting_review"`
+	ChangedVersion int                  `json:"changed_version"`
+	ChangedAt      *time.Time           `json:"changed_at"`
+	Shaped         []model.DecisionLink `json:"shaped"`
 	// FromAsk is, for a decision node, the id of each ask its from_ask tuples reach (the questions
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
@@ -418,7 +419,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
-		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decisionLinkReads(decision.Links)
+		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -440,22 +441,13 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
 	// question, read as every read of the question reads it, and a decision's is its block rendered
-	// alone (decisionread's ownWords), which opens with the block's own line.
+	// alone (decisionread's ownWords), which opens with the block's own line. Its ask's other texts
+	// go through the one walk of an ask's texts (registerAskTexts), as every ask read's do.
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
 		entry := &entries[index]
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
-		reader.textOf(&entry.AnswerTree, entry.Answer)
-		for at := range entry.Options {
-			reader.text(&entry.Options[at].LabelTree, entry.Options[at].Label)
-			reader.text(&entry.Options[at].DescriptionTree, entry.Options[at].Description)
-		}
-		if entry.Resolution != nil {
-			reader.text(&entry.Resolution.ReasonTree, entry.Resolution.Reason)
-		}
-		for at := range entry.Shaped {
-			shapeNodeRead(&entry.Shaped[at].To, entry.Shaped[at].To.GraphNode, reader)
-		}
+		registerAskTexts(reader, entry.askContent(), entry.treeField)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
@@ -600,9 +592,7 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 	}
 	entry.Answer, entry.Selected = answer.Answer, answer.Selected
 	entry.AnsweredAt = answer.AnsweredAt
-	if answer.Resolution != nil {
-		entry.Resolution = &displaymodel.AskResolutionWithTree{AskResolution: *answer.Resolution}
-	}
+	entry.Resolution = askResolutionWithTree(answer.Resolution)
 	if entry.Resolution != nil && entry.Resolution.Kind == model.AskResolutionDeclined {
 		// D9: a declined ask is an entry of its own, with the person's note, and never an answer.
 		entry.Declined, entry.Kind = true, "declined"
@@ -671,4 +661,39 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 		entry.Readings = append(entry.Readings, reading)
 	}
 	return nil
+}
+
+// askContent is the texts of the entry's ask as the one walk of an ask's texts names them
+// (texttrees.VisitAskTexts): its options, its answer's text and its resolution's reason. Its
+// question is the entry's own text, which the read registers with the footnotes its block calls.
+func (entry *decisionEntry) askContent() texttrees.AskContent {
+	content := texttrees.AskContent{Options: make([]model.AskOption, len(entry.Options))}
+	for index := range entry.Options {
+		content.Options[index] = entry.Options[index].AskOption
+	}
+	if entry.Answer != nil {
+		content.Answer = &model.AskAnswer{Text: entry.Answer}
+	}
+	if entry.Resolution != nil {
+		content.Resolution = &entry.Resolution.AskResolution
+	}
+	return content
+}
+
+// treeField is the field of the entry that carries the tree of text, and nil for its question,
+// whose tree is the entry's own (TextTree).
+func (entry *decisionEntry) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
+	switch text.Field {
+	case texttrees.AskQuestionText:
+		return nil
+	case texttrees.AskAnswerText:
+		return &entry.AnswerTree
+	case texttrees.AskResolutionReasonText:
+		if entry.Resolution == nil {
+			return nil
+		}
+		return &entry.Resolution.ReasonTree
+	default:
+		return askOptionTreeField(entry.Options, text)
+	}
 }

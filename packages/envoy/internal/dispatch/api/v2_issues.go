@@ -407,7 +407,7 @@ type issueDecisionsV2Query struct {
 // address of the issue's decisions document beside it while one an earlier release stored still
 // stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[decisionRead]
+	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -435,11 +435,8 @@ type issueReferencesV2Query struct {
 // dispatch://INFRA-4071/spec R3), on a row of members and on a row of links whose node is a
 // document, and null on every other row. NameTree is the tree of the row's name for a caller that
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
-// Node shadows the row's own node with the read shape that carries the trees of its text and of
-// the text its pin recorded (graphNodeRead), as /api/v1's row does.
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Node     graphNodeRead            `json:"node"`
 	Artifact *artifactV2              `json:"artifact"`
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
@@ -526,8 +523,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			shapeNodeRead(&rows[index].Node, links[index].Node, reader)
-			reader.textIn(graphTextMode(links[index].Node), &rows[index].NameTree, rows[index].Name)
+			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
@@ -1017,8 +1013,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
-	shaped := decisionReads(decisions, wantsDisplayTrees(r))
-	answer := issueDecisionsV2{page: pageOf(shaped, query.pageQuery), Document: document}
+	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {

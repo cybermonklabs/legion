@@ -8,13 +8,13 @@
       "type": "integer"
     },
     "from": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     },
     "kind": {
       "type": "string"
     },
     "to": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     }
   },
   "required": [

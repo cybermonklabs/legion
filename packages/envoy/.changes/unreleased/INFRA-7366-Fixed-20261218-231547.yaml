@@ -15,15 +15,9 @@ body: |-
     post; a post's history (`/api/v1`) and corrections (`/api/v2`).
   - Issues: the components reason on every row of `GET /api/v1/issues`, `GET /api/v2/issues`,
     `GET /api/v2/projects/{key}/issues` and a priority's page; the review reason of each approval
-    gate on the issue, Inbox and replies reads; the decisions reads' options and resolutions; the
-    proposed nodes.
+    gate on the issue, Inbox and replies reads; the decisions reads' options and resolutions.
   - Lists and search: a priority's history and acts; the caller's replies (`first_line`) and
     reviews (`reason`); the related reads' snippets.
-
-  The OpenAPI documents also declare a tree beside the approval reason of a document the
-  references reads cite, the text of each node of the block-links and issue references reads, and
-  the blocks a decision's links reach. None of these reads fills those texts today; a read that
-  starts to fill one answers its tree with it.
 time: 2026-12-18T23:15:47Z
 custom:
     Issue: INFRA-7366

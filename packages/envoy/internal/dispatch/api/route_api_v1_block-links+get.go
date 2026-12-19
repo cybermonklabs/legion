@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
@@ -20,5 +24,5 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).getBlockLinks,
 	Successor: successorIs(http.MethodGet, "/block-links"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: blockLinksRead{}, Params: blockLinksQuery{}},
+	Shape:     routeShape{Status: http.StatusOK, Response: model.BlockLinks{}, Params: blockLinksQuery{}},
 })

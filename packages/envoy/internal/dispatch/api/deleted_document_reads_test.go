@@ -1195,7 +1195,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.refKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link decisionLinkRead) bool {
+	into := func(link model.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string
@@ -1230,7 +1230,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 		t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
 	for _, item := range decodeBody[struct {
-		Items []decisionRead `json:"items"`
+		Items []displaymodel.Decision `json:"items"`
 	}](t, response).Items {
 		if ofAddress(item.Ref) {
 			rows = append(rows, "v2 item "+item.Ref)

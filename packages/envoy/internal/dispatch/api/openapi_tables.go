@@ -115,10 +115,6 @@ var schemaNames = map[reflect.Type]string{
 	// contracts package holds to (packages/contracts/src/export-surface.test.ts) and which
 	// packages/envoy-client and the dashboard import.
 	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
-	reflect.TypeOf(blockLinkRead{}):          "BlockLink",
-	reflect.TypeOf(blockLinksRead{}):         "BlockLinks",
-	reflect.TypeOf(decisionRead{}):           "Decision",
-	reflect.TypeOf(itemBlocksRead{}):         "ItemBlocks",
 	reflect.TypeOf(myReviewRead{}):           "MyReviewRow",
 	reflect.TypeOf(myReviewsRead{}):          "MyReviewsResponse",
 	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",

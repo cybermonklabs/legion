@@ -14,14 +14,11 @@ body: |-
   `ApprovalGateLine.approval` is `ArtifactApprovalWithTrees`; `SearchAsk.resolution` and
   `DecisionEntry.resolution` are `AskResolutionWithTrees`; `DecisionEntry.options` are
   `AskOptionWithTrees`; the `artifact` of `OutgoingReference` and of `ReferenceMember` is
-  `ArtifactWithTrees`; the nodes of `BlockLink`, `BlockLinks`, `BlockLinksV2`, `ItemBlocks`,
-  `ProposedNode`, `ReferenceLink`, `ReferenceRowV2` and `GraphEdgeWithTrees` are `GraphNodeRead`;
-  `Decision.links` and `DecisionEntry.shaped` are the new `DecisionLinkRead`, a decision's link with
-  the tree of the block it reaches. An ask read's `rewrite` and the answer of
-  `POST /api/v1/asks/{id}/rewrites` (`AskRewriteAnswer`) are the new `TextRewriteWithTrees`, whose
-  `original` is the new `TextWordingWithTrees`: the original question has `body_tree`, and its
-  options have `label_tree` and `description_tree`. The tree-free `Ask` keeps the raw
-  `TextRewrite`. Event payloads keep their shapes.
+  `ArtifactWithTrees`. An ask read's `rewrite` and the answer of `POST /api/v1/asks/{id}/rewrites`
+  (`AskRewriteAnswer`) are the new `TextRewriteWithTrees`, whose `original` is the new
+  `TextWordingWithTrees`: the original question has `body_tree`, and its options have
+  `label_tree` and `description_tree`. The tree-free `Ask` keeps the raw `TextRewrite`. Event
+  payloads keep their shapes.
 time: 2026-12-18T23:15:47Z
 custom:
     Issue: INFRA-7366

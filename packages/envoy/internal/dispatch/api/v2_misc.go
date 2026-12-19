@@ -171,16 +171,13 @@ type blockLinksV2Query struct {
 // blockLinksV2 is GET /api/v2/block-links's answer: the links in the envelope, the document
 // nodes beside it.
 type blockLinksV2 struct {
-	From graphNodeRead `json:"from"`
-	To   graphNodeRead `json:"to"`
-	page[blockLinkRead]
+	From model.GraphNode `json:"from"`
+	To   model.GraphNode `json:"to"`
+	page[model.BlockLink]
 }
 
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
-// answers whole, a document that does not exist answered with its own 404. The page is cut from
-// the links before they are shaped, so a link the page leaves out costs no reading of its
-// blocks' texts; the envelope is the one pageOf writes of the links themselves, and an empty
-// page of them answers `[]` as it does (newPage).
+// answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -198,15 +195,7 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	cut := pageOf(links, query.pageQuery)
-	answer := blockLinksV2{
-		page: newPage(blockLinkReads(cut.Items, reader), cut.Total, pageQuery{Limit: cut.Limit, Offset: cut.Offset}),
-	}
-	shapeNodeRead(&answer.From, documents[0], reader)
-	shapeNodeRead(&answer.To, documents[1], reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], page: pageOf(links, query.pageQuery)})
 }
 
 // referenceTargetsV2Query is GET /api/v2/reference-targets's query: the references to resolve,

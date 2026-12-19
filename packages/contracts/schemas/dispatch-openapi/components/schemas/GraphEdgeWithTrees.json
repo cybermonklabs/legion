@@ -1,7 +1,7 @@
 {
   "properties": {
     "block": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     },
     "created_at": {
       "format": "date-time",
@@ -17,7 +17,7 @@
       "type": "string"
     },
     "node": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     },
     "source_seq": {
       "type": [

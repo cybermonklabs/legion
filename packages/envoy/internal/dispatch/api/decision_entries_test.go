@@ -72,7 +72,7 @@ func shapedTargets(entry decisionEntry) []string {
 }
 
 // shapedLink is entry's link to the spec node target.
-func shapedLink(t *testing.T, entry decisionEntry, target string) decisionLinkRead {
+func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -80,12 +80,12 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) decisionLinkRe
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return decisionLinkRead{}
+	return model.DecisionLink{}
 }
 
 // decisionMemberLink is the link to the spec node target of the decision at ref in the read's old
 // decisions member.
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) decisionLinkRead {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -99,7 +99,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) d
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return decisionLinkRead{}
+	return model.DecisionLink{}
 }
 
 // agentUploadAs uploads content as the issue's document name through the agent's session,

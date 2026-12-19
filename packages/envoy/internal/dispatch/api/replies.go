@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -860,15 +861,14 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			line := "comment"
-			switch {
-			case row.Reply.Kind == "answer":
-				line = "answer"
-			case kind == "message":
-				line = "message"
+			// A post's line is read in the body mode, a message's and a comment's alike, and the
+			// ask's own answer in the latest mode, as every ask's text is.
+			mode := pmdoc.DisplayBody
+			if row.Reply.Kind == "answer" {
+				mode = pmdoc.DisplayLatest
 			}
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
-			reader.textIn(texttrees.ModeOfKind(line), &row.Reply.FirstLineTree, row.Reply.FirstLine)
+			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	for index := range response.Rows {

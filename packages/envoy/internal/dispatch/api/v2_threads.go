@@ -143,7 +143,7 @@ type commentReadV2 struct {
 	shapedComment
 	Replies []shapedComment `json:"replies"`
 	// Blocks are the comment's current blocks, with include=blocks.
-	Blocks *itemBlocksRead `json:"blocks,omitempty"`
+	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
@@ -193,7 +193,7 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 type messageReadV2 struct {
 	messageThreadV2
 	// Blocks are the current blocks of the message the path names, with include=blocks.
-	Blocks *itemBlocksRead `json:"blocks,omitempty"`
+	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 // postCorrectionsV2Query is the query of a post's corrections, GET /api/v2/comments/{id}/corrections
@@ -378,17 +378,12 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
 	if blocks != nil {
 		// The blocks are shaped after the thread, whose own reader has resolved, so they are
 		// shaped over a reader of their own.
-		reader := s.readDisplayTrees(r.Context(), trees)
-		shaped := &itemBlocksRead{}
-		shapeItemBlocks(shaped, *blocks, reader)
-		reader.resolve()
-		answer.Blocks = shaped
+		s.withItemBlockTrees(r, blocks)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -759,11 +754,8 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		read := &itemBlocksRead{}
-		shapeItemBlocks(read, blocks, reader)
-		reader.resolve()
-		answer.Blocks = read
+		s.withItemBlockTrees(r, &blocks)
+		answer.Blocks = &blocks
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

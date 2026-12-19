@@ -1,7 +1,7 @@
 {
   "properties": {
     "from": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     },
     "links": {
       "items": {
@@ -13,7 +13,7 @@
       ]
     },
     "to": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     }
   },
   "required": [
