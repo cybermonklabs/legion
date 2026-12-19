@@ -3,8 +3,9 @@
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
 ordered target patterns as one query, path_of reads a source label as a file's path, flag_value
 reads a scalar flag of a test's args, Graph reads target patterns against labels already queried,
-values reads a rule's attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
-what in the main repository from one query of every rule.
+values reads a rule's attribute as RuleGraph's query prints it, entries a string dictionary
+attribute's pairs, and RuleGraph reads what reaches what in the main repository from one query of
+every rule.
 """
 
 import json
@@ -167,6 +168,15 @@ def values(attribute):
     return tuple(attribute.get("stringListValue", ()))
 
 
+def entries(attribute):
+    """Each (key, value) pair of a string dictionary attribute, such as a test's env, as RuleGraph's
+    query prints it, in its order; () for None. The query leaves out an empty value, which reads
+    as ""."""
+    if attribute is None:
+        return ()
+    return tuple((entry["key"], entry.get("value", "")) for entry in attribute.get("stringDictValue", ()))
+
+
 Rule = namedtuple("Rule", "kind attrs line")
 
 
@@ -249,6 +259,9 @@ class RuleGraph:
 
     def values(self, name, attribute):
         return values(self._attribute(name, attribute))
+
+    def entries(self, name, attribute):
+        return entries(self._attribute(name, attribute))
 
     def listed(self, name, attribute, pattern):
         """Whether pattern matches the attribute as a query's attr() matches a list, "[a, b]"; False

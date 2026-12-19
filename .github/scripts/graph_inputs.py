@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The retained graph-input checker: what the Bazel graph must hold so that a change to a file the
-surviving CI reads reaches a test, and that some CI unit runs each test target, read from the graph
-and from ExecutedByCI, never from a catalog.
+surviving CI reads reaches a test, that some CI unit runs each test target, and that no cached test
+takes a value of one CI run, read from the graph, ExecutedByCI and .bazelrc, never from a catalog.
 
 Usage: graph_inputs.py --execution FILE
 FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed -- --workspace <root>` prints:
@@ -34,6 +34,13 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
+  no-per-run-values              no test target without external takes a per-run value (a GITHUB_
+                                 or RUNNER_ variable but GITHUB_ACTIONS, or LEGION_BASE_SHA,
+                                 REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA or REGISTRY_MODE) through its
+                                 env_inherit, an env key or a $(NAME) or ${NAME} in an env value;
+                                 a ci-service-inner test is judged by the tags of the public tests
+                                 that run it. Nor does a --test_env line of .bazelrc, or of a file
+                                 it imports, pass one.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
@@ -44,6 +51,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -91,6 +99,16 @@ CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
 HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
 INTERPRETERS = ("bash", "sh", "python3")
 HOLDING = ("data", "test", "service")
+# Each GITHUB_ and RUNNER_ variable but GITHUB_ACTIONS, which is always true, and those ci-leg.sh
+# sets from the head, the base and the event: a test that takes one is keyed to one CI run.
+PER_RUN_PREFIXES = ("GITHUB_", "RUNNER_")
+PER_RUN_NAMES = ("LEGION_BASE_SHA", "REGISTRY_HEAD_SHA", "REGISTRY_BASE_SHA", "REGISTRY_MODE")
+PER_RUN = "a per-run value, which gives a cached test a new key on every run"
+# An env value reads a variable as a make variable Bazel expands, $(NAME), or as the shell that
+# runs it reads one, ${NAME}.
+REFERENCE = re.compile(r"\$\((\w+)\)|\$\{(\w+)\}")
+SERVICE_INNER = "ci-service-inner"
+RC = Path(".bazelrc")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -416,6 +434,86 @@ def tree_aggregates_complete():
                         "which writes what they lack")
 
 
+def per_run(name):
+    return name in PER_RUN_NAMES or (name.startswith(PER_RUN_PREFIXES) and name != "GITHUB_ACTIONS")
+
+
+def rc_lines(path, seen):
+    """(path, number, words) for each line of the rc file at path, with the lines of each file it
+    imports in the import's place, as Bazel reads them: a backslash at the end of a line goes on into
+    the next, # starts a comment, and %workspace% is the repository's root. A file that is not
+    there has no lines: try-import skips it, and Bazel refuses every command, the graph's query
+    too, where an import names it."""
+    if path.resolve() in seen or not path.is_file():
+        return
+    seen.add(path.resolve())
+    joined, start = "", None
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        start = start or number
+        if line.endswith("\\"):
+            joined += line[:-1]
+            continue
+        words, first, joined, start = shlex.split(joined + line, comments=True), start, "", None
+        if len(words) == 2 and words[0] in ("import", "try-import"):
+            yield from rc_lines(Path(words[1].replace("%workspace%", ".", 1)), seen)
+        elif words:
+            yield path, first, words
+
+
+def public_tests(rules, runners, name):
+    """The tests that run the ci-service-inner test name: each that names it in its service or
+    test, or names a ci-service-inner test that does."""
+    found, walk, seen = set(), [name], {name}
+    while walk:
+        for runner in runners.get(walk.pop(), ()):
+            if runner in seen:
+                continue
+            seen.add(runner)
+            if SERVICE_INNER in rules.values(runner, "tags"):
+                walk.append(runner)
+            else:
+                found.add(runner)
+    return found
+
+
+def no_per_run_values():
+    for path, number, words in rc_lines(RC, set()):
+        for index, word in enumerate(words):
+            if word.startswith("--test_env="):
+                value = word.split("=", 1)[1]
+            elif word == "--test_env" and index + 1 < len(words):
+                value = words[index + 1]
+            else:
+                continue
+            variable = value.split("=", 1)[0]
+            if per_run(variable):
+                problems.append(f"{path}:{number}: --test_env={value} passes {variable}, {PER_RUN}")
+    rules = graph()
+    if rules is None:
+        return
+    runners = defaultdict(set)
+    for name in rules.rules:
+        for attribute in ("service", "test"):
+            for label in rules.values(name, attribute):
+                runners[label].add(name)
+    for name in sorted(rules.tests()):
+        taken = [(f"its env_inherit takes {variable}", variable) for variable in rules.values(name, "env_inherit")]
+        for key, value in rules.entries(name, "env"):
+            taken.append((f"its env sets {key}", key))
+            taken += [(f"its env's {key} reads {variable}", variable)
+                      for reference in REFERENCE.finditer(value) for variable in reference.groups() if variable]
+        taken = [how for how, variable in taken if per_run(variable)]
+        if not taken:
+            continue
+        judges = public_tests(rules, runners, name) if SERVICE_INNER in rules.values(name, "tags") else set()
+        for judge in sorted(judges) or [name]:
+            if targets.EXTERNAL_TAG in rules.values(judge, "tags"):
+                continue
+            whose = "it is" if judge == name else f"its public test {judge} is"
+            for how in taken:
+                problems.append(f"{name}: {how}, {PER_RUN}, and {whose} not tagged external")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--execution", required=True, help="the JSON bazel run //tools/bazelci/cmd/ci-executed printed")
@@ -436,6 +534,7 @@ def main(argv):
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
         ("tree-aggregates-complete", tree_aggregates_complete),
+        ("no-per-run-values", no_per_run_values),
     ]
     failed = False
     for name, case in cases:
