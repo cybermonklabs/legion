@@ -92,6 +92,8 @@ function probedPage(html: string, side: BuildSide) {
     if (found === null) throw new Error(`the page holds no ${selector}`);
     return found;
   };
+  // Taken before a row counts the probe's own frame requests by replacing the page's.
+  const frame = page.requestAnimationFrame.bind(page);
   return {
     asked,
     get,
@@ -114,8 +116,13 @@ function probedPage(html: string, side: BuildSide) {
       });
     },
     probe,
-    /** Lets the page's mutation observers, which happy-dom calls from its microtask queue, run. */
-    settle: () => page.happyDOM.waitUntilComplete(),
+    /** Lets the page's mutation observers, which happy-dom calls from its microtask queue, and the
+     *  probe's next frame run: two frames, since happy-dom's `waitUntilComplete` waits for every
+     *  frame callback, and the move watch asks for one in each frame while it observes. */
+    settle: () =>
+      new Promise<void>((resolve) => {
+        frame(() => frame(() => resolve()));
+      }),
   };
 }
 
@@ -251,7 +258,7 @@ test("the probe records each insertion, the demanded elements in view at the mar
       new Set(record.entries.map(({ element }) => element))
     );
     for (const { at } of record.insertions) expect(at).toBeLessThanOrEqual(inserted);
-    expect(insertionProbeEnd(record)).toEqual({ end: inserted + 45 });
+    expect(insertionProbeEnd(record)).toEqual({ credited: [], end: inserted + 45 });
   } finally {
     await page.happyDOM.abort();
   }
@@ -313,7 +320,7 @@ test("an estimate the candidate's application marked after its native wait is re
       render_source: "frame_bound",
     },
   };
-  expect(insertionProbeEnd(placedAgain, estimate)).toEqual({ end: 1_083 });
+  expect(insertionProbeEnd(placedAgain, estimate)).toEqual({ credited: [], end: 1_083 });
 });
 
 test("a mark of `main`, which writes no element_timing and sends its estimate at completion, and a native mark, are read where they arrived", () => {
@@ -321,7 +328,7 @@ test("a mark of `main`, which writes no element_timing and sends its estimate at
     at: 2_080,
     context: { duration_ms: 78.4, press_to_mark_ms: 1_080, render_source: "frame_bound" },
   };
-  expect(insertionProbeEnd(placedAgain, base)).toEqual({ end: 1_395 });
+  expect(insertionProbeEnd(placedAgain, base)).toEqual({ credited: [], end: 1_395 });
   const native = {
     at: 2_080,
     context: {
@@ -331,14 +338,14 @@ test("a mark of `main`, which writes no element_timing and sends its estimate at
       render_source: "element",
     },
   };
-  expect(insertionProbeEnd(placedAgain, native)).toEqual({ end: 1_395 });
+  expect(insertionProbeEnd(placedAgain, native)).toEqual({ credited: [], end: 1_395 });
 });
 
 test("an entry painted after the element was put in again past the decision belongs to that later draw, never to the end", () => {
   const decision = placedAgain.decision;
   if (decision === null) throw new Error("the record put in again holds no decision");
   const record = { ...placedAgain, decision: { ...decision, moment: 1_200 } };
-  expect(insertionProbeEnd(record, null)).toEqual({ end: 1_083 });
+  expect(insertionProbeEnd(record, null)).toEqual({ credited: [], end: 1_083 });
 });
 
 /** A candidate page's estimate of an open pressed at `pressed` that completed at `completed`, sent
@@ -427,6 +434,7 @@ test("on the candidate an element that comes into view only after the decision m
       "p: Below the fold at completion",
     ]);
     expect(insertionProbeEnd(record, estimateAt(pressed, completed, arrived))).toEqual({
+      credited: [],
       end: drawn,
     });
   } finally {

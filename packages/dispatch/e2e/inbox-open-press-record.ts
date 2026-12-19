@@ -888,7 +888,7 @@ export interface MoveWatch {
  * intersects with some area) after one of it that did not, its first record never counting, since
  * it may have come into view before it was observed. A record counts only where the element showed
  * in the frame the record was made in: read as the record arrives, its box stands where the record
- * found it and it is in view by `inView`, the shared rule; its box can reach into the view while
+ * found it and it is in view by `liesInView`, the shared rule; its box can reach into the view while
  * its words lie outside it. Where something that could move the layout came since the record (a
  * mutation anywhere in the page, a scroll of a scroller around it, the page's own included, or a
  * resize of the window), the reading says nothing of that frame, and the record is set aside as
@@ -900,7 +900,7 @@ export interface MoveWatch {
  */
 export function watchMoves(
   page: Window & typeof globalThis,
-  inView: (element: Element) => boolean
+  liesInView: (element: Element) => boolean
 ): MoveWatch {
   const numbers = new Map<Element, number>();
   const shown = new Map<Element, boolean>();
@@ -940,7 +940,7 @@ export function watchMoves(
           box.top === was.top &&
           box.width === was.width &&
           box.height === was.height &&
-          inView(target)
+          liesInView(target)
         ) {
           entered.push({ at: record.time, element: number });
         }
