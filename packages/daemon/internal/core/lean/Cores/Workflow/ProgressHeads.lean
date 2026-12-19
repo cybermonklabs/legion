@@ -6378,8 +6378,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1 h2} :
       HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2)
-  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9} :
-      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9)
+  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
+      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | runEnd {s r h1 h2} : HeadsNarrowed (EngineWrite.runEnd s r h1 h2)
   | gitHub {s s' h0 h1 h2} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1 h2)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)

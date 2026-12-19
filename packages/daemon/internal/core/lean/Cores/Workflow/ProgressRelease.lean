@@ -167,21 +167,22 @@ role's entry raised, and the owner's sign-off at its place deleted (`StartRows`'
 def started (s : State) (r : OpenRun) : State := startWrite s r (runOf r) (withoutSignOffAt s r.task r.place)
 
 /-- The engine's start of the open run `r` of a task of the plan at its place, where the task of its id at its place
-runs there waiting for nothing and its entry is at most one above the role's, is a write the contract admits
-(`EngineWrite.startRun`) and a close act (`CloseAct.startRun`). -/
+runs there waiting for nothing, `r` is of its step's role (`StartsStep`, `record.StartRun`) and its entry is at most one
+above the role's, is a write the contract admits (`EngineWrite.startRun`) and a close act (`CloseAct.startRun`). -/
 theorem started_write (s : State) (r : OpenRun) (hg : r.generation = s.generation)
     (hex : ∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place)
     (hS : ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
       t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
         (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
           s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true))
+    (hR : StartsStep s r)
     (hE : 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) :
     EngineWrite s (started s r) [] [(r.task, r.place)] ∧ CloseAct s (.write (started s r)) := by
   obtain ⟨t, ht, h1, h2⟩ := hex
   exact ⟨EngineWrite.startRun s r (runOf r) (withoutSignOffAt s r.task r.place) hg hS rfl rfl rfl rfl rfl hE
-      (Or.inl rfl),
+      (Or.inl rfl) hR,
     CloseAct.startRun s r (runOf r) (withoutSignOffAt s r.task r.place) hg
-      ⟨t, ht, h1, h2, (hS t ht h1 h2).1, (hS t ht h1 h2).2.1⟩ hS rfl rfl rfl rfl rfl hE (Or.inl rfl)⟩
+      ⟨t, ht, h1, h2, (hS t ht h1 h2).1, (hS t ht h1 h2).2.1⟩ hS rfl rfl rfl rfl rfl hE (Or.inl rfl) hR⟩
 
 /-! ## M1 -/
 
@@ -212,13 +213,14 @@ theorem owed_releases (s : State) (o : Owed) (t : Task) («at» : Core.Time) (ht
       u.state = TaskRunning ∧ u.wait = "" ∧ (stepAt u u.«at»).2 = true ∧
         (phaseAt u = Merging → s.pullRequest.state = PullRequestMerged →
           s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true))
+    (hR : StartsStep s (startedRun s o))
     (hE : 0 < o.entry → o.entry ≤ max (highestEntry s.runs o.role) (roleEntry s.entries o.role) + 1) :
     EngineWrite s (started s (startedRun s o)) [] [(o.task, o.place)] ∧
       CloseAct s (.write (started s (startedRun s o))) ∧
       t ∈ (step (started s (startedRun s o)) (NewDelivered «at» o.effect)).1.tasks ∧
       OpenRunAt (step (started s (startedRun s o)) (NewDelivered «at» o.effect)).1 t ∧
       o ∉ (step (started s (startedRun s o)) (NewDelivered «at» o.effect)).1.owed := by
-  obtain ⟨hW, hC⟩ := started_write s (startedRun s o) rfl ⟨t, ht, hot.symm, hop.symm⟩ hS hE
+  obtain ⟨hW, hC⟩ := started_write s (startedRun s o) rfl ⟨t, ht, hot.symm, hop.symm⟩ hS hR hE
   rw [step_delivered, closeOwed_eq]
   refine ⟨hW, hC, ht, ?_, ?_⟩
   · exact ⟨startedRun s o, by simp [started, startWrite], hot, hop, rfl⟩
@@ -475,6 +477,7 @@ theorem join_run (s : State) (i : Nat) (T : Task) (head : String) (inputs : List
     (hrg : r.generation = s.generation) (hrt : r.task = T.id) (hrp : r.place = T.«at»)
     (hM : phaseAt T = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
+    (hR : (stepAt T T.«at»).1.role = r.role)
     (hE : 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) :
     let t1 := { T with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked }
     let s1 := withTask s i t1
@@ -492,7 +495,10 @@ theorem join_run (s : State) (i : Nat) (T : Task) (head : String) (inputs : List
     ⟨t1, by rw [← hget]; exact getD_mem_of_lt hlt1, hrt.symm, hrp.symm⟩ (fun u hu hid _ => by
     have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget])).trans hget
     subst hu'
-    exact ⟨hrun, rfl, hstep, hM⟩) hE
+    exact ⟨hrun, rfl, hstep, hM⟩) (fun u hu hid _ => by
+    have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget])).trans hget
+    subst hu'
+    exact hR) hE
   rw [hrt, hrp] at hW2
   exact ⟨EngineWrite.joinAnswer s i head inputs blocked hw (fun h0 => by
       have h0' : (s.tasks.getD i default).«at» = 0 := h0
@@ -512,6 +518,7 @@ theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input
     (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = (s.tasks.getD i default).«at»)
     (hM : phaseAt (s.tasks.getD i default) = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
+    (hR : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role = r.role)
     (hE : 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) :
     let t := s.tasks.getD i default
     let t1 := { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked }
@@ -526,7 +533,7 @@ theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input
     rcases h3 hrun with h | ⟨-, h⟩
     · exact h
     · exact absurd (hw.symm.trans h) (by decide)
-  exact join_run s i _ head inputs blocked r hN hi rfl hrun hw hstep hrg hrt hrp hM hE
+  exact join_run s i _ head inputs blocked r hN hi rfl hrun hw hstep hrg hrt hrp hM hR hE
 
 /-! ## M6 -/
 
@@ -945,6 +952,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
+    (hrr : (stepAt (s.tasks.getD i default) 1).1.role = r.role)
     (hE : 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) :
     let t := s.tasks.getD i default
     let t1 := { t with «at» := 1, joinUnqueued := false }
@@ -988,6 +996,11 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
       rw [hpr1] at hm
       rw [hpr1, hch1]
       exact hM hph' hm)
+    (fun u hu' hid _ => by
+      have he : u = t1 := (task_at_index hN1 hlt1 hu' (by rw [hid, hrt, hget])).trans hget
+      subst he
+      show (stepAt t1 1).1.role = r.role
+      rw [Rows.stepAt_congr (a := t1) (b := t) rfl]; exact hrr)
     (by rw [hru1, hen1]; exact hE)
   rw [hrt, hrp] at hW2
   exact ⟨CloseAct.readyMove s i hR, hW1, hC2, hW2, hget, ⟨hu.1, hu.2.1⟩,
@@ -1004,6 +1017,7 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
+    (hrr : (stepAt (s.tasks.getD i default) 1).1.role = r.role)
     (hE : 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) :
     let t := s.tasks.getD i default
     let tj := { t with «at» := 1, wait := WaitJoin, joinAttempt := t.joinAttempt + 1, joinUnqueued := false }
@@ -1040,6 +1054,7 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
       rw [hpr1] at hm
       rw [hpr1, hch1]
       exact hM hph' hm)
+    (by show (stepAt tj 1).1.role = r.role; rw [Rows.stepAt_congr (a := tj) (b := t) rfl]; exact hrr)
     (by rw [hru1, hen1]; exact hE)
   exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR, hget, fun _ => NextMove.join hu.1 rfl, hW2, hW3,
     hC3, hget3, hidle, fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide), hopen⟩

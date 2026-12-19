@@ -415,6 +415,15 @@ def StartRows (s : State) (r : OpenRun) (rows : List Row) : Prop :=
         rows = putFresh (withoutSignOffAt s r.task r.place)
           { (default : Row) with task := r.task, place := r.place, role := r.role, claim, reviewedHead, reviews })
 
+/-- G16. A run's start is of its step's role: `record.StartRun` writes the role the run's step runs as, read from the
+plan rows in force at the start by the store's function of the rule `PlaceRole` states (`step_run_role`,
+`record/step_starts.go:547-555`), which no write changes after; the core reads it as the open run's role
+(`openRunOf`, `corerun/workflowcore/settle_inputs.go:69-70`). -/
+def StartsStep (s : State) (r : OpenRun) : Prop :=
+  ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → (stepAt t t.«at»).1.role = r.role
+
+instance (s : State) (r : OpenRun) : Decidable (StartsStep s r) := by unfold StartsStep; infer_instance
+
 /-- G21, R11. `MovePhaseToStep` (`record/store_phases.go:262-271`, from `stepRunRow`,
 `workflow/effects_handoffs.go:363-367`): one role's row of no step becomes the row of one step, so it stops standing
 for the role's other places (`load.go:462-473`). [INFERENCE: only legacy rows hold no step.] -/
@@ -447,8 +456,8 @@ def noPlanTask (state : TaskState) («at» : Int64) (line : List LineStep) : Tas
 /-- G23, G25. The rows of a cleared generation: every handoff, decision, reviewed commit and history emptied
 (`runStatements`, `record/store_generation.go:333-404`; the sign-offs of the generation left are no rows,
 `load.go:504`), and the completion reset to the zero time with them (LEGION 2026-12-19 09:35:20Z, (2'), in
-MergeClosedPull's after-cutover pull request: the generation clear resets the step rows' completion, the phases update
-at `:400` at 1b239bf6). -/
+MergeClosedPull's after-cutover pull request: the phases update sets `completed_at = default` beside
+`decision = null`, `record/store_generation.go:424` at `infra-6532/merge-closed-pull-go` 88ffa61d). -/
 def ClearedRows (rows : List Row) : Prop :=
   ∀ w ∈ rows, w.commit = "" ∧ w.verdict = "" ∧ w.summary = "" ∧ w.record = "" ∧ w.version = 0 ∧ w.report = "" ∧
     w.session = "" ∧ w.decision = default ∧ w.reviewedHead = "" ∧ w.reviews = [] ∧ w.completed = 0
@@ -466,14 +475,20 @@ instance (t : Task) : Decidable (StandsAtMerge t) := by unfold StandsAtMerge; in
 
 /-- G23, G25. The issue's pull requests across a clear. The own pull request's row of a task standing at its merge is
 kept as an open one is (LEGION 2026-12-19 09:35:20Z, (A), in MergeClosedPull's after-cutover pull request: the
-generation clear keeps the own-pull-request row of a task standing at its merge); any other is `PullCleared`. -/
+clear keeps the own pull request of each member standing in merging, whatever its state, `keptAtMerge` and `keptSQL`,
+`record/store_generation.go:259-263, 467-483` at `infra-6532/merge-closed-pull-go` 88ffa61d); any other is
+`PullCleared`. A close
+held stays held: the links that hold it are the open rows, which the clear keeps, the links refused as unserved or
+unreadable, and the links whose read is owed (`setHolds`, `workflow/links.go:676-716`); the rows the clear deletes are
+merged or closed, which hold nothing (`:682-687`). -/
 def ClearedPulls (s s' : State) : Prop :=
   ((∃ t ∈ s.tasks, StandsAtMerge t) ∧
       s'.pullRequest = { s.pullRequest with mergeForward := default, decision := default,
                                             checks := s'.pullRequest.checks, headChecks := s'.pullRequest.headChecks } ∨
     ¬ (∃ t ∈ s.tasks, StandsAtMerge t) ∧ PullCleared s.pullRequest s'.pullRequest) ∧
-    ∀ p' ∈ s'.linked, ∃ p ∈ s.linked, p' = { p with decision := p'.decision, mergeForward := p'.mergeForward,
-                                                    checks := p'.checks, headChecks := p'.headChecks }
+    (∀ p' ∈ s'.linked, ∃ p ∈ s.linked, p' = { p with decision := p'.decision, mergeForward := p'.mergeForward,
+                                                     checks := p'.checks, headChecks := p'.headChecks }) ∧
+    (s.closeHeld = true → s'.closeHeld = true)
 
 /-- G25. A task's own pull request across a clear: emptied, or open (or the own pull request of a task standing at its
 merge, LEGION 2026-12-19 09:35:20Z (A)) with its merge forward emptied. -/
@@ -646,7 +661,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   that task and place, where the task stands there running at a step waiting for nothing. Beside the open run: the run
   among the generation's runs, the role's entry raised to the run's (a worker's start raises it one above every entry
   the record holds, `enter`, `workflow/effects_handoffs.go:275-280`; the boot keeps the run's own,
-  `step_starts.go:1127-1135`), the owner's sign-off at the place deleted and a worker's first row (`StartRows`). -/
+  `step_starts.go:1127-1135`), the owner's sign-off at the place deleted and a worker's first row (`StartRows`); the
+  run is of its step's role (`StartsStep`). -/
   | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
@@ -654,7 +670,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
             s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
-      StartRows s r rows →
+      StartRows s r rows → StartsStep s r →
       EngineWrite s (startWrite s r run rows) [] [(r.task, r.place)]
   /-- G17. The end of a run that is over (`RunOver`; `record.EndRun`, `workflow/steps.go:443`, from the core's
   `end_step`, `workflow/run_end.go:580-596`; a stopped task's run end, `run_end.go:636-640`, is of a held task, which
@@ -994,8 +1010,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s s' (handOffs s') []
   /-- G25. A member's clear at its own generation when its root opens a new one (`ClearTreeGeneration`,
   `record/store_generation.go:56-81`, from `admit/admit.go:2500`): rows and pull requests cleared
-  (`clearGeneration`, `:245-280`; LEGION 2026-12-19 09:35:20Z: the own pull request's row of a task standing at its
-  merge kept, the rows' completion reset, `ClearedPulls`, `ClearedRows`), each run's entry task emptied (`:391-392`,
+  (`clearGeneration`, `:245-280`; LEGION 2026-12-19 09:35:20Z: the own pull request of a task standing at its merge
+  kept, `keptAtMerge`, and the rows' completion reset, `:424`, at `infra-6532/merge-closed-pull-go` 88ffa61d;
+  `ClearedPulls`, `ClearedRows`), each run's entry task emptied (`:391-392`,
   so no run reads given, `load.go:614`). The
   re-admission's core event reaches the member (PR-9, the routing's PR-9 row, member scope agreed by LEGION 2026-12-18
   23:37Z: exactly the members `startMidPhaseMembers` walks, `admit/admit.go:4645-4724`): in the same event a carried
@@ -1083,7 +1100,7 @@ inductive CloseAct : State → Act → Prop
             s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
-      StartRows s r rows → CloseAct s (.write (startWrite s r run rows))
+      StartRows s r rows → StartsStep s r → CloseAct s (.write (startWrite s r run rows))
   /-- The record's running steps the next load reads. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
   /-- W4, G13. The move of a ready task (`ReadyAt`) to its first step (place 1), running and waiting for nothing, its
