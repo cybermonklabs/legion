@@ -388,7 +388,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
+	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -681,8 +681,11 @@ type checkStateBasis struct {
 // checkStatesPlacement places an issue's results by stored data alone, in two steps, as the
 // results route places them where its own reads stored what it read (results_comparison.go,
 // commitStands and resultBasisAt). ownRepo is the repository the issue resolves to, lower-cased,
-// "" where it resolves to none; bases is each open and merged head of the issue. A result's
-// repository is the one its row names (CommitRepo), lower-cased, or ownRepo where it names none.
+// "" where it resolves to none; bases is each open and merged head of the issue, and heads the
+// issue's heads as HeadsAttributedTo answers them. A result's repository is the one its row names
+// (CommitRepo), lower-cased, or ownRepo where it names none or names a fork's parent whose pull
+// request the issue holds read through ownRepo, as the results read takes it (rowRepository,
+// parentReadThroughOwn).
 //
 // For the subjects an open pull request is at now, a result stands at a basis where an open or a
 // merged head is at its commit, in its repository where ownRepo is known: a merged head is a basis
@@ -693,11 +696,15 @@ type checkStateBasis struct {
 type checkStatesPlacement struct {
 	ownRepo string
 	bases   []checkStateBasis
+	heads   []delivery.AttributedHead
 }
 
 // resultRepo is the repository result's commit is taken to be of.
 func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {
 	if result.CommitRepo == nil {
+		return p.ownRepo
+	}
+	if p.ownRepo != "" && parentReadThroughOwn(p.heads, p.ownRepo, *result.CommitRepo) {
 		return p.ownRepo
 	}
 	return strings.ToLower(*result.CommitRepo)
