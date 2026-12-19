@@ -13,8 +13,8 @@ test took. --targets are the modelled seconds the first two groups take;
 the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
-GROUPS. A test in NO_DATABASE, or in the BUILD file's REPOSITORY_WALKS or MODULE_SOURCE_GUARDS, is
-in no group. It prints each group's modelled time and size.
+GROUPS. A test in NO_DATABASE, or in the BUILD file's REPOSITORY_WALKS, MODULE_SOURCE_GUARDS or
+DISPATCH_CLI, is in no group. It prints each group's modelled time and size.
 """
 import argparse
 import re
@@ -130,8 +130,9 @@ def main():
     groups_file = HERE / "test_groups.bzl"
     build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
-    apart = set(no_database) | set(bzl_names(build, "REPOSITORY_WALKS", r"\]")) | set(
-        bzl_names(build, "MODULE_SOURCE_GUARDS", r"\]"))
+    apart = set(no_database)
+    for name in ("REPOSITORY_WALKS", "MODULE_SOURCE_GUARDS", "DISPATCH_CLI"):
+        apart |= set(bzl_names(build, name, r"\]"))
     every = listed(args.list)
     if missing := [name for name in no_database if name not in every]:
         raise SystemExit(f"NO_DATABASE names no test of the list: {missing}")

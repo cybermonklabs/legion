@@ -1,0 +1,11 @@
+Package: fixture-row
+Version: 1.0-1
+Architecture: all
+Maintainer: Legion <fixture-row@example.invalid>
+Installed-Size: 1
+Multi-Arch: foreign
+Section: misc
+Priority: optional
+Description: a deb row the tests of bazel/image index, layer and record
+ Its data holds a file under ./bin/, which the layer moves to ./usr/bin/, files
+ the slim path filters drop, and a conffile.

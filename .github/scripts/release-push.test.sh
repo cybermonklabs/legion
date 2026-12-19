@@ -33,7 +33,10 @@
 # legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# `fold-check` and `fold-orphans`, the changelog fragments; for `release-push.sh
+# relock-tree`, which builds the relock pull request's tree from a relock run's
+# upload over relock-verify's shared fixture, giving the bytes relock-verify
+# writes, and refuses every path, value and record no relock entry admits; and for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
 # attestation verifies.
@@ -84,7 +87,7 @@
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the seven guarded writes twice, with a stand-in that finds the
+# drives each of the eight guarded writes twice, with a stand-in that finds the
 # invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -272,10 +275,15 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
+# PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
+# refuses ssh -i on a missing key; a push to this local path reads no key otherwise. With
+# PUSH_REJECT it refuses every push.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
+[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -293,7 +301,7 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
     GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
@@ -1721,12 +1729,186 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
-# Each of the seven writes runs this repository's own private-name rules over what it is about to
+echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
+# The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
+# PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
+# stay as they were. The push goes with the deploy key, as the tag push does: the origin's
+# pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
+# there owner-only and is gone after.
+pp="$work/pp"
+mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
+git init -q --bare "$pp/origin.git"
+git init -q -b main "$pp/a"
+# Not identity's "release test": a user named like the branch reads as a person's branch to a
+# git wrapper that guards branch names.
+git -C "$pp/a" config user.name "pin fixture"
+git -C "$pp/a" config user.email "pin-fixture@example.com"
+old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+  > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m "the release"
+release=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.9
+record_hook "$pp/origin.git"
+push_pin() {
+  local tag=$1
+  shift
+  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
+}
+# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
+# and takes one with the key there.
+hook_push() {
+  rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
+  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  set +e
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+    git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
+  rc=$?
+  set -e
+  probe=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/hook-probe || echo none)
+  git -C "$pp/origin.git" update-ref -d refs/heads/hook-probe 2> /dev/null || true
+}
+hook_push keyless
+check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push key
+check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
+push_pin legion-envoy-v9.9.9
+pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
+[ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
+check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: the branch's commit is on the release commit" \
+  "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
+check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: github-actions[bot] wrote it, and its message names the release" \
+  "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
+check "pushes: the clone's HEAD, index and work tree are as they were" \
+  "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
+check "pushes: the key and the pinned host keys were owner-only while the push ran" \
+  "$(contains "$seen" '^600 key$')"
+check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
+push_pin legion-envoy-v9.9.9
+check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
+pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
+# reader can compare the branch's head with it.
+pin_commit() {
+  rm -rf "$pp/tmp" && mkdir "$pp/tmp"
+  set +e
+  out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA TMPDIR="$pp/tmp" "$release_push" pin-commit "$@" 2>&1)
+  rc=$?
+  set -e
+  left=$(find "$pp/tmp" -mindepth 1 | wc -l)
+}
+pin_commit legion-envoy-v9.9.9
+check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
+  "$(is "$rc|$out|$left" "0|$pinned|0")"
+pin_commit legion-envoy-v0.0.0
+check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
+pin_commit legion-envoy-v9.9.9 extra
+check "pin-commit: a second argument: exits non-zero with its usage" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
+push_pin legion-envoy-v0.0.0
+check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+git -C "$pp/a" commit -q --allow-empty -m "after the release"
+git -C "$pp/a" tag legion-envoy-v9.9.10
+push_pin legion-envoy-v9.9.10
+check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" commit -q -am "two pins"
+twice=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.11
+deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
+check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+pin_commit legion-envoy-v9.9.11
+check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
+push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
+check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+# A refusal reaches the push only where the branch holds another commit: git sends nothing for a
+# branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
+# case above).
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
+PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
+check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
+# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
+# later one put it, pushing nothing.
+after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
+pin_commit legion-envoy-v9.9.10
+after_pin=$out
+deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
+check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
+push_pin legion-envoy-v9.9.9
+check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
+  "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
+# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
+forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
+  GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
+push_pin legion-envoy-v9.9.9
+check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
+  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
+# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
+# of the earlier release's job recreates no branch.
+git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
+git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
+push_pin legion-envoy-v9.9.9
+check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
+  "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+git -C "$pp/origin.git" update-ref -d refs/heads/main
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
+# prints the commit push-pin pushed.
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
+  GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 2>&1)
+rc=$?
+set -e
+check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+# A config that shows signatures (log.showSignature) puts a signed release's verification lines in
+# git log's output; pin-commit still prints the commit it prints without it. The release commit
+# here carries a signature header, and a stand-in gpg reports it good.
+signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\na signed release\n' \
+  "$(git -C "$pp/a" rev-parse "$release^{tree}")" "$release" | git -C "$pp/a" hash-object -t commit -w --stdin)
+git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
+printf '#!/bin/sh\necho "gpg: Good signature from a stand-in" >&2\necho "[GNUPG:] GOODSIG 0 stand-in"\n' > "$work/gpg-stand-in"
+chmod +x "$work/gpg-stand-in"
+pin_commit legion-envoy-v9.9.12
+plain_rc=$rc plain=$out
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true \
+  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 2>&1)
+rc=$?
+set -e
+check "pin-commit with log.showSignature on a signed release: prints the commit it prints without" \
+  "$(is "$plain_rc|$rc|$out" "0|0|$plain")"
+git -C "$pp/a" tag other-v1.0.0 "$release"
+push_pin other-v1.0.0
+check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+
+echo
+echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"
+# Each of the eight writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # host rule finds it, and once with the same stand-in finding nothing. Refused, the write
-# never reaches gh (or, for the tag push, origin), and nothing of the material is published.
+# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
 # the SHA256SUMS a legion or envoy-infra release ships.
@@ -1866,6 +2048,16 @@ check "the tag push, refused: nothing is left in TMPDIR, so no deploy key was ev
 push_tag "$leak_tag"
 check "the tag push, a passing engine: exits 0 and origin holds the tag" \
   "$(is "$rc|$(git -C "$pt/origin.git" rev-parse -q --verify "refs/tags/$leak_tag")" "0|$(git -C "$pt/a" rev-parse "$leak_tag")")"
+# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
+leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
+git -C "$pp/a" tag "$leak_pin_tag" "$release"
+pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
+push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
+check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
+  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
+push_pin "$leak_pin_tag"
+check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 
 echo
 echo "Case: a refusal names the write it refused and carries neither what matched nor the class"
@@ -3445,6 +3637,218 @@ check "fold-orphans: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"
 
 echo
+echo "Case: relock-tree commits the relock pull request's change from a relock run's upload"
+# Each case runs over a repository whose HEAD holds the shared fixture of
+# tools/bazelci/cmd/relock-verify (its MODULE.bazel, its rows file at image/rows.MODULE.bazel and
+# its entry at bazel/image/relock/fixture.json), a committed lock, and a refresh output holding a
+# file the run's output lacks, and over a copy of the fixture's upload, laid out as the relock
+# workflow's relock-upload is: the lock and the refresh output at their paths, with snapshot.txt
+# and fixture.rows.json beside the lock. relock-verify's own test holds the fixture's date and
+# record to the bytes its writer gives, so the two writers give the same bytes.
+relock_shared="$script_dir/../../tools/bazelci/cmd/relock-verify/testdata/shared"
+relock_count=0
+# relock_repo: a new repository and upload as above, in rr.
+relock_repo() {
+  relock_count=$((relock_count + 1))
+  rr=$work/relock/$relock_count
+  mkdir -p "$rr/repo/bazel/image/relock" "$rr/repo/image/postinst" "$rr/tmp"
+  git -C "$rr/repo" init -q -b main
+  identity "$rr/repo"
+  cp "$relock_shared/MODULE.bazel.txt" "$rr/repo/MODULE.bazel"
+  cp "$relock_shared/rows.MODULE.bazel.txt" "$rr/repo/image/rows.MODULE.bazel"
+  cp "$relock_shared/fixture.json" "$rr/repo/bazel/image/relock/fixture.json"
+  printf '{"lockFileVersion": 28, "committed": true}\n' > "$rr/repo/MODULE.bazel.lock"
+  printf 'the committed effects\n' > "$rr/repo/image/postinst/effects.txt"
+  printf 'a file the regenerated tree lacks\n' > "$rr/repo/image/postinst/stale.txt"
+  printf 'not the relock'"'"'s\n' > "$rr/repo/README"
+  git -C "$rr/repo" add -A
+  GIT_COMMITTER_DATE='2026-12-14T21:40:00Z' git -C "$rr/repo" commit -q -m seed
+  cp -R "$relock_shared/artifact" "$rr/artifact"
+}
+# relock_run [<argument>...]: relock-tree over the upload (or the arguments given) from the
+# repository's root, with rc, its stdout in out, its stderr in err, and commit the commit printed.
+relock_run() {
+  [ $# -gt 0 ] || set -- "$rr/artifact"
+  set +e
+  (cd "$rr/repo" && TMPDIR="$rr/tmp" "$release_push" relock-tree "$@") > "$rr/stdout" 2> "$rr/stderr"
+  rc=$?
+  set -e
+  out=$(cat "$rr/stdout")
+  err=$(cat "$rr/stderr")
+  commit=${out#commit=}
+}
+# relock_blob <path>: the bytes the printed commit holds at <path>, in $rr/blob.
+relock_blob() {
+  git -C "$rr/repo" cat-file blob "$commit:$1" > "$rr/blob"
+}
+# relock_untouched: the clone's HEAD, index, work tree and refs are as the seed left them, and its
+# scratch directory is empty.
+relock_untouched() {
+  is "$(git -C "$rr/repo" rev-parse HEAD)|$(git -C "$rr/repo" status --porcelain)|$(git -C "$rr/repo" for-each-ref | wc -l)|$(find "$rr/tmp" -mindepth 1 | wc -l)" \
+    "$(git -C "$rr/repo" rev-parse HEAD)||1|0"
+}
+# relock_refused <pattern>: the run exited non-zero with an ::error:: matching <pattern>, printed
+# nothing on stdout and left the clone as it was.
+relock_refused() {
+  is "$([ "$rc" != 0 ] && echo refused)|$out|$(contains "$err" "^::error::release-push.sh relock-tree: $1")|$(relock_untouched)" "refused||true|true"
+}
+
+relock_repo
+head=$(git -C "$rr/repo" rev-parse HEAD)
+relock_run
+check "relock-tree: an upload laid out as relock-upload is prints one commit and nothing else" \
+  "$(is "$rc|$(contains "$out" '^commit=[0-9a-f]\{40\}$')|$err" "0|true|")"
+check "relock-tree: the commit's one parent is the checkout's HEAD" \
+  "$(is "$(git -C "$rr/repo" rev-list --parents -n 1 "$commit")" "$commit $head")"
+check "relock-tree: the commit is github-actions[bot]'s, both its dates HEAD's committer date" \
+  "$(is "$(git -C "$rr/repo" log -1 --format='%an <%ae>|%cn <%ce>|%aI|%cI|%s' "$commit")" \
+    "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>|github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>|2026-12-14T21:40:00Z|2026-12-14T21:40:00Z|ci(relock): the package locks at snapshot $(cat "$relock_shared/artifact/snapshot.txt")")"
+check "relock-tree: the diff touches the marked lines, the moved row, the lock and the refresh output alone" \
+  "$(is "$(git -C "$rr/repo" diff-tree -r --name-only "$head" "$commit" | tr '\n' ' ')" "MODULE.bazel MODULE.bazel.lock image/postinst/effects.txt image/postinst/stale.txt image/rows.MODULE.bazel ")"
+relock_blob MODULE.bazel
+check "relock-tree: MODULE.bazel is, byte for byte, what relock-verify writes from the shared fixture's date" \
+  "$(cmp -s "$rr/blob" "$relock_shared/want.MODULE.bazel.txt" && echo true || echo false)"
+relock_blob image/rows.MODULE.bazel
+check "relock-tree: the rows file is, byte for byte, what relock-verify writes from the shared fixture's record" \
+  "$(cmp -s "$rr/blob" "$relock_shared/want.rows.MODULE.bazel.txt" && echo true || echo false)"
+relock_blob MODULE.bazel.lock
+check "relock-tree: the lock is the run's" "$(cmp -s "$rr/blob" "$relock_shared/artifact/MODULE.bazel.lock" && echo true || echo false)"
+check "relock-tree: the refresh output is the run's whole tree, a file it lacks gone, and snapshot.txt and the record are no tree path" \
+  "$(is "$(git -C "$rr/repo" ls-tree -r --name-only "$commit" -- image/postinst snapshot.txt fixture.rows.json | tr '\n' ' ')|$(git -C "$rr/repo" cat-file blob "$commit:image/postinst/effects.txt")" \
+    "image/postinst/effects.txt |$(cat "$relock_shared/artifact/image/postinst/effects.txt")")"
+check "relock-tree: the clone's HEAD, index, work tree and refs are untouched, and no scratch is left" "$(relock_untouched)"
+first=$commit
+relock_run
+check "relock-tree: the same upload twice gives the same commit" "$(is "$rc|$commit" "0|$first")"
+amended=$(git -C "$rr/repo" commit-tree "$first^{tree}" -p "$head" -m "ci(relock): the package locks at snapshot $(cat "$relock_shared/artifact/snapshot.txt")")
+check "relock-tree: an amended commit of the same tree is not the commit it gives" "$(is "$([ "$amended" != "$first" ] && echo differs)" differs)"
+
+# A commit on the relock run's own main commit: a later main change to a path the relock writes is
+# a merge conflict of the relock commit, never a silent revert of that change.
+printf '{"lockFileVersion": 28, "a later main": true}\n' > "$rr/repo/MODULE.bazel.lock"
+git -C "$rr/repo" commit -q -am "a later main change to the lock"
+set +e
+git -C "$rr/repo" merge-tree --write-tree HEAD "$first" > /dev/null 2>&1
+merged=$?
+set -e
+check "relock-tree: its commit conflicts with a later main change to the lock" "$(is "$merged" 1)"
+
+relock_repo
+rm -r "$rr/artifact"
+mkdir "$rr/artifact"
+relock_run
+check "relock-tree: an empty upload commits nothing and prints nothing" "$(is "$rc|$out|$(relock_untouched)" "0||true")"
+
+relock_repo
+printf '[]\n' > "$rr/artifact/fixture.rows.json"
+rm -r "$rr/artifact/image"
+relock_run
+relock_blob image/rows.MODULE.bazel
+check "relock-tree: the usual week, a moved date and an empty record, moves the date lines and the lock alone" \
+  "$(is "$rc|$(git -C "$rr/repo" diff-tree -r --name-only HEAD "$commit" | tr '\n' ' ')|$(cmp -s "$rr/blob" "$relock_shared/rows.MODULE.bazel.txt" && echo same)" \
+    "0|MODULE.bazel MODULE.bazel.lock |same")"
+
+relock_repo
+mkdir -p "$rr/artifact/packages"
+printf 'x\n' > "$rr/artifact/packages/other.lock"
+relock_run
+check "relock-tree: an uploaded file outside the entries' paths is refused by name" \
+  "$(relock_refused "the hand-over holds what no relock entry lists as a lock file or under a refresh output: packages packages/other.lock")"
+
+for planted in MODULE.bazel image/rows.MODULE.bazel; do
+  relock_repo
+  printf 'planted\n' > "$rr/artifact/$planted"
+  relock_run
+  check "relock-tree: an uploaded $planted, a change beyond the marked lines and the named rows, is refused" \
+    "$(relock_refused "the hand-over holds what no relock entry lists.*$planted")"
+done
+
+relock_repo
+sed -i 's#"lock_files": \["MODULE.bazel.lock"\]#"lock_files": ["MODULE.bazel.lock", "image/rows.MODULE.bazel"]#' "$rr/repo/bazel/image/relock/fixture.json"
+git -C "$rr/repo" commit -q -am "an entry that hands over a file MODULE.bazel includes"
+relock_run
+check "relock-tree: an entry whose lock files name a file MODULE.bazel includes is refused" \
+  "$(relock_refused "a relock entry names image/rows.MODULE.bazel, which MODULE.bazel is or includes")"
+
+for date in 2026-12-14 20261214T212906 "20261214T212906Z
+x"; do
+  relock_repo
+  printf '%s\n' "$date" > "$rr/artifact/snapshot.txt"
+  relock_run
+  check "relock-tree: the snapshot $(printf '%q' "$date"), of another form, is refused" "$(relock_refused "the snapshot .* of snapshot.txt is not a date YYYYMMDDTHHMMSSZ")"
+done
+relock_repo
+rm "$rr/artifact/snapshot.txt"
+relock_run
+check "relock-tree: an upload with no snapshot.txt is refused" "$(relock_refused "the upload holds no regular file snapshot.txt")"
+
+# relock_record <name> <url> <sha256>: a record of one row.
+relock_record() {
+  printf '[{"name": "%s", "url": "%s", "sha256": "%s"}]\n' "$1" "$2" "$3" > "$rr/artifact/fixture.rows.json"
+}
+relock_sha=62581f79929333b9dbd4b9b93d099e5a345a2d07e4cf9e336f3982eff29860dd
+relock_archive=https://apt-archive.postgresql.org/pub/repos/apt
+relock_repo
+relock_record pgdg_postgresql_common "$relock_archive/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" "${relock_sha^^}"
+relock_run
+check "relock-tree: a sha256 of another form is refused" "$(relock_refused "the rows record gives pgdg_postgresql_common the sha256 .* which is not 64 lower-case hex digits")"
+for url in \
+  "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" \
+  "https://apt-archive.postgresql.org.example/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/pool/main/p/postgresql-common/postgresql-client-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_amd64.deb" \
+  "$relock_archive/pool/main/../postgresql-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/dists/postgresql-common_298.pgdg13+1_all.deb"; do
+  relock_repo
+  relock_record pgdg_postgresql_common "$url" "$relock_sha"
+  relock_run
+  check "relock-tree: the row URL $url is refused" "$(relock_refused "the rows record gives pgdg_postgresql_common the URL .* which is no pool file of postgresql-common for all under the archive suite's address $relock_archive/")"
+done
+
+relock_repo
+relock_record pgdg_postgresql_18 "$relock_archive/pool/main/p/postgresql-18/postgresql-18_18.8-1.pgdg13+1_amd64.deb" "$relock_sha"
+relock_run
+check "relock-tree: a record row the entry does not name is refused by name" \
+  "$(relock_refused "the rows record of fixture moves the row pgdg_postgresql_18, which the entry does not name")"
+
+relock_repo
+rm "$rr/artifact/fixture.rows.json"
+relock_run
+check "relock-tree: an entry that names rows, with no record in the upload, is refused by name" \
+  "$(relock_refused "the relock entry fixture names rows, and the upload holds no record fixture.rows.json")"
+
+relock_repo
+cp "$rr/artifact/fixture.rows.json" "$rr/artifact/listener.rows.json"
+relock_run
+check "relock-tree: a record of an entry HEAD lacks is refused by name" \
+  "$(relock_refused "the rows record listener.rows.json is of listener, an entry HEAD does not hold")"
+
+relock_repo
+ln -s ../MODULE.bazel "$rr/artifact/image/postinst/link"
+relock_run
+check "relock-tree: a symlink in the upload is refused by name" \
+  "$(relock_refused "image/postinst/link in the hand-over is not a regular file or a directory")"
+
+relock_repo
+git -C "$rr/repo" rm -q MODULE.bazel.lock
+ln -s README "$rr/repo/MODULE.bazel.lock"
+git -C "$rr/repo" add MODULE.bazel.lock
+git -C "$rr/repo" commit -q -m "a lock HEAD holds as a symlink"
+relock_run
+check "relock-tree: an uploaded path HEAD holds as a symlink is refused" \
+  "$(relock_refused "HEAD holds the handed MODULE.bazel.lock as no regular file")"
+
+relock_repo
+sed -i 's/"marker": "fixture"/"marker": "listener"/' "$rr/repo/bazel/image/relock/fixture.json"
+git -C "$rr/repo" commit -q -am "a marker no line names"
+relock_run
+check "relock-tree: a marker no line of MODULE.bazel ends with is refused" "$(relock_refused "no line of MODULE.bazel is marked # relock:listener")"
+
+relock_repo
+relock_run "$rr/artifact" "$rr/artifact"
+check "relock-tree: a second argument is a usage error" "$(relock_refused "usage: release-push.sh relock-tree <upload-dir>$")"
+
+echo
 echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's own missing-tag line as no image"
 # The step's image_digest asks `docker buildx imagetools inspect` for <image>:<tag> and reads a
 # refusal as "no such image" only when buildx's last line is the one it prints for a tag the
@@ -3494,4 +3898,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check, fold-orphans and relock-tree, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

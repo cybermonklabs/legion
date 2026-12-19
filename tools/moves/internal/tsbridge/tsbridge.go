@@ -337,12 +337,10 @@ func install(ctx context.Context, bun string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cache, err := os.UserCacheDir()
+	dir, err := cacheDir(lock)
 	if err != nil {
-		return "", fmt.Errorf("tsbridge: the cache directory for the bridge's TypeScript: %w", err)
+		return "", err
 	}
-	sum := sha256.Sum256(lock)
-	dir := filepath.Join(cache, "legion-carry", "typescript-"+hex.EncodeToString(sum[:8]))
 	if installed(dir) {
 		return dir, nil
 	}
@@ -404,6 +402,75 @@ func typescriptJS(dir string) string {
 func installed(dir string) bool {
 	_, err := os.Stat(typescriptJS(dir))
 	return err == nil
+}
+
+// cacheDir is the directory that holds the install of the bridge's TypeScript for the lockfile
+// lock: the user's cache directory's legion-carry/typescript-<hash of lock>.
+func cacheDir(lock []byte) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("tsbridge: the cache directory for the bridge's TypeScript: %w", err)
+	}
+	sum := sha256.Sum256(lock)
+	return filepath.Join(cache, "legion-carry", "typescript-"+hex.EncodeToString(sum[:8])), nil
+}
+
+// Provide gives the bridge the TypeScript of an install that already exists: modules is a
+// node_modules directory whose typescript is the version this directory's package.json pins. It
+// links that typescript into the cache directory the bridge loads its TypeScript from, so no
+// bridge started afterwards runs `bun install` from npm's registry. A cache that already holds an
+// install keeps it. A test that runs without the network gives it the workspace's declared install
+// (testrepo.RequireBun).
+func Provide(modules string) error {
+	manifest, err := embedded.ReadFile("package.json")
+	if err != nil {
+		return err
+	}
+	var pin struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(manifest, &pin); err != nil {
+		return fmt.Errorf("tsbridge: read the bridge's package.json: %w", err)
+	}
+	want := pin.Dependencies["typescript"]
+	typescript, err := filepath.Abs(filepath.Join(modules, "typescript"))
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(filepath.Join(typescript, "package.json"))
+	if err != nil {
+		return fmt.Errorf("tsbridge: the TypeScript of the install %s: %w", modules, err)
+	}
+	var got struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return fmt.Errorf("tsbridge: read the package.json of %s: %w", typescript, err)
+	}
+	if want == "" || got.Version != want {
+		return fmt.Errorf("tsbridge: the install %s holds typescript %q, and the bridge's package.json pins %q", modules, got.Version, want)
+	}
+	lock, err := embedded.ReadFile("bun.lock")
+	if err != nil {
+		return err
+	}
+	dir, err := cacheDir(lock)
+	if err != nil {
+		return err
+	}
+	if installed(dir) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules"), 0o755); err != nil {
+		return err
+	}
+	if err := os.Symlink(typescript, filepath.Join(dir, "node_modules", "typescript")); err != nil && !installed(dir) {
+		return fmt.Errorf("tsbridge: link the install's TypeScript into the cache: %w", err)
+	}
+	if !installed(dir) {
+		return fmt.Errorf("tsbridge: the install %s holds no %s", modules, filepath.Join(typescript, "lib", "typescript.js"))
+	}
+	return nil
 }
 
 // exitText says how a command that failed with err ended: "exited N", or err itself where it
