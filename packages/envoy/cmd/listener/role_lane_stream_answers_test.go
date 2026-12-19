@@ -121,14 +121,15 @@ func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
 	}
 }
 
-// On a three-copy stream whose leader keeps changing, a forward to a subject the stream captures is
-// sometimes answered no responders (nats.go's own JetStream publish retries that answer for this
-// reason). The role lane holds such a forward and sends it again under the same Nats-Msg-Id, so
-// every message the lane takes is stored once on the holder's agent subject and none is reported
-// delivery_failed. The run goes on until at least 300 forwards were sent and three of them were
-// answered no responders - counted off the held lines and the failed lines alike, so a lane that
-// ends them is seen too; a run that never draws three cannot show the case, and the shared wait
-// fails it at its give-up, naming what it drew.
+// On a three-copy stream whose leader is lost, a forward to a subject the stream captures is
+// answered no responders while no member holds the stream's interest (nats.go's own JetStream
+// publish retries that answer for this reason). The row stops two members, so the survivor loses
+// that interest for a controlled election gap, and takes five messages into the role lane during
+// it. The lane holds each forward that is answered no responders and sends it again under the same
+// Nats-Msg-Id, so once the stopped members are back, every message is stored once on the holder's
+// agent subject and none is reported delivery_failed. The row waits for three such answers before
+// it ends the gap, counted off the held lines and the failed lines alike, so a lane that ends them
+// is seen too.
 func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
