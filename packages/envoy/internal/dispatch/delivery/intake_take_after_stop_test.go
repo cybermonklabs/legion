@@ -75,9 +75,35 @@ func (l *lateTake) Begin(ctx context.Context) (pgx.Tx, error) {
 // before the test lets the take go (letGo).
 func (l *lateTake) takeEnded() bool { return l.take.Err() != nil }
 
-// Exec sends every statement but the take, which duty sends in a transaction (lateTx).
+// Exec sends every statement as it comes. duty sends the take in a transaction (lateTx); a take
+// sent as one statement on the pool, as a pool that opens no transaction takes, is held here the
+// same way: let go while its context lasts, it lands and answers as the row asks (loseAnswer);
+// where its context ends first, the caller is answered with that end, and the statement lands
+// afterwards on a context of its own, as one the database ran after the caller gave it up.
 func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	return l.DurableLeases.Exec(ctx, sql, arguments...)
+	if !strings.HasPrefix(sql, "insert into duty_holds") {
+		return l.DurableLeases.Exec(ctx, sql, arguments...)
+	}
+	l.once.Do(func() {
+		l.take = ctx
+		close(l.reached)
+	})
+	select {
+	case <-l.release:
+		tag, err := l.DurableLeases.Exec(context.WithoutCancel(ctx), sql, arguments...)
+		l.landed <- err
+		if err == nil && l.loseAnswer {
+			return tag, lostAnswer
+		}
+		return tag, err
+	case <-ctx.Done():
+		go func() {
+			<-l.release
+			_, err := l.DurableLeases.Exec(context.Background(), sql, arguments...)
+			l.landed <- err
+		}()
+		return pgconn.CommandTag{}, ctx.Err()
+	}
 }
 
 // lostAnswer is what a commit answers where the row asked for an answer that never arrives: the
