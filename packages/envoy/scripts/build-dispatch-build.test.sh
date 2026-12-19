@@ -413,7 +413,8 @@ shallow_refused() {
   [[ "$status" -eq 1 && ! -s "$work/$1.out" ]] || fail "the run in a shallow clone exited $status, or printed a sha" "$1"
   grep -qF "this repository is shallow (git rev-parse --is-shallow-repository printed 'true')" "$work/$1.err" ||
     fail "the run in a shallow clone does not name the shallow clone" "$1"
-  grep -qF -- "$fetch_whole" "$work/$1.err" || fail "the run in a shallow clone does not name the fetch: $fetch_whole" "$1"
+  grep -qF -- ": $fetch_whole. Then run this script again." "$work/$1.err" ||
+    fail "the run in a shallow clone does not name exactly the fetch: $fetch_whole" "$1"
   ! grep -qF 'is older than the release' "$work/$1.err" ||
     fail "the run in a shallow clone called a commit older than the floor release" "$1"
 }
