@@ -11,7 +11,8 @@ import (
 // a deleted document left out unless it asks include_deleted=true, which lists it with its mark.
 // The two flags may be given together. A value of include_deleted other than true or false is
 // 400 INVALID_QUERY (includeDeletedQuery); unlinked is read as it always was, any value but true
-// leaving the issues' artifacts in.
+// leaving the issues' artifacts in. Its access line names include_deleted=true and unlinked=set
+// where the request asks them (readShape).
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -20,12 +21,16 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	unlinked := r.URL.Query().Get("unlinked") == "true"
+	var shape readShape
+	shape.flag("include_deleted", includeDeleted)
+	shape.given("unlinked", unlinked)
+	noteReadShape(r.Context(), shape)
 	project := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	unlinked := r.URL.Query().Get("unlinked") == "true"
 	// A retired document is in no list of its project's documents (docs.RetireDocument).
 	query := `
 		select ` + docs.ArtifactColumns + `

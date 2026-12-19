@@ -1,6 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -148,6 +147,8 @@ import {
   MINUTES_ATTRIBUTE_MAX,
 } from "../src/dispatch-api-limits";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -194,13 +195,16 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_BUSY,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   GOING_HIT_RUNE_MAX,
   GOING_MODEL_CALL_MAX,
   GOING_REQUEST_RUNE_MAX,
@@ -235,11 +239,21 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  renderEnvelopeDecoderGo,
+  renderEnvelopeTypescript,
+  renderStatedEnvelopeGo,
+} from "./gen-envelope";
+import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -251,6 +265,7 @@ type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
   minLength?: number;
+  minimum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -267,6 +282,7 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
+const githubPayloadFile = resolve(import.meta.dir, "../schemas/github-payload.schema.json");
 // The dashboard's pages file: packages/dispatch's web/src/features/refs/dashboard-pages-file.ts
 // writes it from the dashboard's route table, and src/dispatch-href.ts imports it.
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
@@ -276,43 +292,6 @@ const map = {
   integer: "int64",
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
-
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
-// by the value in Go's spelling (name), set to the value itself.
-function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
-}
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
 // this sentinel is, so both builders below accept it.
@@ -638,34 +617,43 @@ const (
 // The names of the frames one answer's stream carries: text as the answer arrives, item for each
 // thing the answer cites, cut when the answer reached its word cap, changed when the server did
 // not pass the answer on as the model wrote it, none when the model produced no answer text at
-// all, and end and error, the two that end a stream. A text frame carries plain text, every
-// ASCII punctuation byte of it backslash-escaped, which closes markdown's own constructs, so a
-// renderer makes no link, image, tag or code span of any of it; an escape closes none of GFM's
-// literal autolinks, so a word a renderer would link on its own is dropped from the answer
-// rather than sent; and an item frame is where the links of an answer live, each carrying a
-// cited item's own href.
+// all, replace when the server's check refused an answer that had begun to stream or the model
+// began its answer again, which voids every text, item, cut, changed and none frame before it,
+// wait while a model call of the run waits out a 429 the model service answered, with the moment
+// the wait ends, and with none once it ended, and end and error, the two that end a stream. A text
+// frame carries plain text, every ASCII punctuation byte of it backslash-escaped, which closes
+// markdown's own constructs, so a renderer makes no link, image, tag or code span of any of it; an
+// escape closes none of GFM's literal autolinks, so a word a renderer would link on its own is
+// dropped from the answer rather than sent; and an item frame is where the links of an answer
+// live, each carrying a cited item's own href.
 // Generated from GOING_EVENT_TEXT, GOING_EVENT_ITEM, GOING_EVENT_CUT,
-// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_END and GOING_EVENT_ERROR in
-// packages/contracts so the frames the server writes and the frames the page reads cannot drift
-// apart.
+// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_REPLACE, GOING_EVENT_WAIT, GOING_EVENT_END
+// and GOING_EVENT_ERROR in packages/contracts so the frames the server writes and the frames the
+// page reads cannot drift apart.
 const GoingEventText = ${JSON.stringify(GOING_EVENT_TEXT)}
 const GoingEventItem = ${JSON.stringify(GOING_EVENT_ITEM)}
 const GoingEventCut = ${JSON.stringify(GOING_EVENT_CUT)}
 const GoingEventChanged = ${JSON.stringify(GOING_EVENT_CHANGED)}
 const GoingEventNone = ${JSON.stringify(GOING_EVENT_NONE)}
+const GoingEventReplace = ${JSON.stringify(GOING_EVENT_REPLACE)}
+const GoingEventWait = ${JSON.stringify(GOING_EVENT_WAIT)}
 const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
-// The codes an error frame carries: the run reached its window without an answer, the deployment
-// has no text model configured, the model service refused or failed, and a post the run was
-// given was deleted after it. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
-// GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED and GOING_ERROR_ANSWER_WITHDRAWN in
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
+const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
@@ -698,9 +686,11 @@ const GoingModelCallMax = ${GOING_MODEL_CALL_MAX}
 // apart.
 const GoingWordsMax = ${GOING_WORDS_MAX}
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it. Generated
-// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
-// cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
 const GoingRunWindow = ${GOING_RUN_MS} * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
@@ -965,6 +955,14 @@ const StepAnswersMax = ${STEP_ANSWERS_MAX}
 const StepTaskPattern = ${JSON.stringify(STEP_TASK_PATTERN.source)}
 const StepTaskMax = ${STEP_TASK_MAX}
 const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
+const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -1655,7 +1653,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1790,11 +1793,17 @@ function renderListenerwireEnvelope(envelope: Schema) {
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 ${renderEnvelope(envelope)}
+
+${renderEnvelopeDecoderGo(envelope)}
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
@@ -1813,7 +1822,12 @@ func UncapturedTopicWarning(topic, sessionID string) string {
 // internal/contracts names each envelope type listenerwire declares, so the code of the envoy
 // module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
-  const aliases = ["Envelope", ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`)]
+  const aliases = [
+    "Envelope",
+    "EnvelopeFormat",
+    "UnsupportedEnvelopeFormatError",
+    ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`),
+  ]
     .map((type) => `type ${type} = listenerwire.${type}`)
     .join("\n");
   return `// Code generated by packages/contracts/scripts/gen-go.ts from
@@ -2060,12 +2074,62 @@ ${definitions.join("\n\n")}
 `;
 }
 
+// Author members use the schema's names in both languages. The Go writer adds them directly to
+// the payload's string members, without reflection or a JSON encode/decode pass.
+function renderGithubPayloadGo(document: BlockSchemaDocument) {
+  const shapes = [[document.title, document], ...Object.entries(document.$defs)] as const;
+  return `// Code generated by packages/contracts/scripts/gen-go.ts from
+// packages/contracts/schemas/github-payload.schema.json. DO NOT EDIT.
+
+package contracts
+
+${shapes
+  .map(([typeName, shape]) => {
+    const fields = blockFields(typeName, shape);
+    for (const { field } of fields) {
+      if (field.type !== "string") throw new Error("a GitHub author member must be a string");
+    }
+    return `${renderBlockGoStruct(typeName, shape)}
+
+// addTo adds the schema's author members to a normalized payload.
+func (author ${typeName}) addTo(payload map[string]string) {
+${fields.map(({ key }) => `\tpayload[${JSON.stringify(key)}] = author.${name(key)}`).join("\n")}
+}`;
+  })
+  .join("\n\n")}
+`;
+}
+
+function renderGithubPayloadTypes(document: BlockSchemaDocument) {
+  return (
+    `// Code generated by scripts/gen-go.ts from schemas/github-payload.schema.json. DO NOT EDIT.
+
+${renderBlockInterface(document.title, document)}
+
+${Object.entries(document.$defs)
+  .map(([typeName, shape]) => renderBlockInterface(typeName, shape))
+  .join("\n\n")}
+`.trimEnd() + "\n"
+  );
+}
+
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
+const githubPayload = (await Bun.file(githubPayloadFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 
 const outputs = [
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/payload_author_generated.go"),
+    rendered: renderGithubPayloadGo(githubPayload),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/github-payload.generated.ts"),
+    rendered: renderGithubPayloadTypes(githubPayload),
+    language: "ts",
+  },
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2075,6 +2139,16 @@ const outputs = [
     path: resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go"),
     rendered: renderListenerwireEnvelope(envelope),
     language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
+    rendered: renderStatedEnvelopeGo(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/envelope.generated.ts"),
+    rendered: renderEnvelopeTypescript(envelope),
+    language: "ts",
   },
   {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema_generated.go"),
@@ -2125,6 +2199,26 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+    rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+    rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+    rendered: renderEnvoyNativeFramesGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

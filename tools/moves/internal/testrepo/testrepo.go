@@ -54,10 +54,23 @@ func RequireJJ(t testing.TB) {
 
 // RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
 // Actions, whose job installs Bun for these tests: a skip there would be a green job with
-// TypeScript's half of the proof gone.
+// TypeScript's half of the proof gone. Under a Bazel target that declares the workspace's Bun
+// install (the bun_checkout and source_tree tools publish it into LEGION_TEST_CHECKOUT), it gives
+// the bridge that install's TypeScript (tsbridge.Provide), so the test reaches no npm registry.
 func RequireBun(t testing.TB) {
 	t.Helper()
 	require(t, "bun", "bun is not on PATH, and on GitHub Actions the job installs Bun for this test", "bun is not on PATH: this test runs TypeScript in Bun")
+	checkout := os.Getenv("LEGION_TEST_CHECKOUT")
+	if checkout == "" {
+		return
+	}
+	modules := filepath.Join(checkout, "node_modules")
+	if _, err := os.Stat(modules); err != nil {
+		return
+	}
+	if err := tsbridge.Provide(modules); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // require skips the test with the message skip when program is not on PATH, and fails it with

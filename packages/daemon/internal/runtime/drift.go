@@ -42,6 +42,7 @@ const (
 	DriftGhOwner                DriftKind = "gh_owner"
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
+	DriftGhProxy                DriftKind = "gh_proxy"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
@@ -125,6 +126,10 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
+	{Kind: DriftGhProxy, Drains: true, Reason: "A gh volume that still projects a role's App tokens where the deployment now puts that " +
+		"role's GitHub behind the secrets broker's proxy (runtime.kubernetes.agent_secrets.github) leaves the " +
+		"role working as its pod was built: its tokens are refreshed in place until the pod is replaced, and " +
+		"the next pod is built with the role behind its forwarder."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

@@ -69,6 +69,7 @@ const MOVES_EDGES = ["backlink change", "truncated reference list"] as const;
 export const EVENT_TYPE_CLASSES: Readonly<
   Record<EventType, readonly [EventClass, ...EventClass[]]>
 > = {
+  "access_group.changed": ["access change"],
   "architecture.sync_failed": ["access change"],
   "architecture.synced": ["access change"],
   "artifact.approved": ["ask answer"],
