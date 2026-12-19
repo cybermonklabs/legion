@@ -143,11 +143,12 @@ export class AgentWork<T> {
 
   /**
    * The child `id`, which the call `toolCallId` started: the facts kept of it, else `make()`'s,
-   * kept as the newest child. A new child runs, or waits as `pending` where `start` says so, from
-   * `start.at`; one whose start is dated at or before the newest dated end of the process is a
-   * record of that process read after its end, so it ends at once as that end ended its work
-   * (`processGone`). Undefined for a child the module forgot, now or before, and for the id of a
-   * job.
+   * kept as the newest child. A new child runs from `start.at`, or waits as `pending` where
+   * `start` says so, a state no record of it running is older news than, since a runtime can write
+   * a child's first own record before the one of the call that started it. One whose start is
+   * dated at or before the newest dated end of the process is a record of that process read after
+   * its end, so it ends at once as that end ended its work (`processGone`). Undefined for a child
+   * the module forgot, now or before, and for the id of a job.
    */
   child(
     id: string,
@@ -167,7 +168,7 @@ export class AgentWork<T> {
       owner: undefined,
       startedAt: state === "running" ? start.at : undefined,
       state,
-      stateAt: start.at,
+      stateAt: state === "running" ? start.at : undefined,
       toolCallId,
     };
     const facts = make();
@@ -183,13 +184,16 @@ export class AgentWork<T> {
    * The child or job `id` runs, from `at`: a pending child starts, and one that had ended works
    * again (it waits on work of its own, or its records go on past its end), so its end and the
    * message of its end are gone. Work the process's end ended runs again only by a record dated
-   * after that end, since a record of the ended process may be read after it, from another file.
-   * Whether its state changed.
+   * after that end, since a record of the ended process may be read after it, from another file;
+   * a record dated before it still gives the work the start it had. Whether its state changed.
    */
   running(id: string, at?: number): boolean {
     const work = this.#work(id);
     if (work === undefined || older(work, at)) return false;
-    if (work.goneAt !== undefined && (at === undefined || at <= work.goneAt)) return false;
+    if (work.goneAt !== undefined && (at === undefined || at <= work.goneAt)) {
+      work.startedAt ??= at;
+      return false;
+    }
     work.stateAt = at ?? work.stateAt;
     if (work.state === "running") return false;
     work.startedAt ??= at;

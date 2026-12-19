@@ -433,6 +433,32 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a record of the ended process that says work ran gives it its start, and a recorded end then its end",
+    {
+      steps: [
+        { processGone: 10 },
+        { at: 3, call: "A", child: "c1", state: "pending" },
+        { at: 4, running: "c1" },
+        { at: 6, ended: "c1", state: "completed" },
+      ],
+      returned: [false, true, false, true],
+      calls: { A: "completed" },
+      states: { c1: { endedAt: 6, startedAt: 4, state: "completed" } },
+    },
+  ],
+  [
+    "a pending child runs by its own record dated before the record of the call that started it",
+    {
+      steps: [
+        { at: 10, call: "A", child: "c1", state: "pending" },
+        { at: 9, running: "c1" },
+      ],
+      returned: [true, true],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 9, state: "running" } },
+    },
+  ],
+  [
     "work whose id the module no longer remembers holds its call in progress until the process ends",
     {
       limit: 1,
