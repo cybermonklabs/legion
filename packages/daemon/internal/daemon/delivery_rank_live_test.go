@@ -41,6 +41,7 @@ type deliveryRankProof struct {
 	root, broker, legion, baseRoot, baseLegion, baseDispatch string
 	baseStandin, baseContract, seedRepo, seedSHA             string
 	daemonLog, dispatchLog                                   io.Writer
+	archives                                                 *rankArchives
 }
 
 type rankStep struct {
@@ -61,7 +62,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	if root == "" {
 		t.Fatal("the script must name its repository root")
 	}
-	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker}
+	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker, archives: newRankArchives(t, root)}
 	if log := os.Getenv(liveDaemonLogEnv); log != "" {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
@@ -82,7 +83,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
 		{"c-event-unrelated-during-read", false, false, (*deliveryRankProof).unrelatedDuringRead},
-		{"c-event-legacy-during-read", false, false, (*deliveryRankProof).legacyDuringRead},
+		{legacyDuringReadStep, false, false, (*deliveryRankProof).legacyDuringRead},
 		{"c-event-ancestor-during-read", false, false, (*deliveryRankProof).ancestorDuringRead},
 		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
 		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},
@@ -116,6 +117,14 @@ func TestDeliveryRankLive(t *testing.T) {
 		steps = slices.DeleteFunc(steps, func(step rankStep) bool {
 			return !slices.ContainsFunc(picks, func(pick string) bool { return matches(step.name, strings.TrimSpace(pick)) })
 		})
+	}
+	// The releases the selected steps run build in the background from here, beside this build's
+	// legion and each other.
+	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
+		p.archives.start(p.resolveBase(os.Getenv("DELIVERY_RANK_BASE_COMMIT")))
+	}
+	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.name == legacyDuringReadStep }) {
+		p.archives.start(p.resolveBase(dispatchWithoutRankRevisions))
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")

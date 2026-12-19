@@ -29,8 +29,9 @@ Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinn
 It defaults to the merge base with `origin/main`.
 The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
 If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
-The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
-The proof pays that cost once per run that selects steps requiring a base.
+The proof runs two archived releases: the base, for the steps that require one, and main at `7a913c8d`, the older Dispatch of `c-event-legacy-during-read`.
+Each selected release builds once per run, in the background from the proof's start, its `legion` and its Dispatch at the same time as each other, the other release and the current build's `legion`.
+The builds are `-trimpath`, so a run whose Go build cache holds a previous run's compiles nothing of a release again; a run with an empty cache pays the whole build, plus the disk space for each extracted tree.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
