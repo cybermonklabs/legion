@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -16,31 +15,34 @@ import (
 // about, and judges a question at heads of that format; a question whose commits are of the other
 // format is refused, naming both. Each subtest's origin is a bare repository of its format, with
 // one base on main and three heads on it: one that edits the line a protected head edits, and one
-// that edits a line five lines away from it. The formats are named here rather than read from
-// commitid's table, so a table that drops one fails.
+// that edits a line five lines away from it. The formats, their lengths and the other format's
+// head are written here rather than read from commitid's table, so a table that drops one fails.
 func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"sha1", "sha256"} {
-		format, ok := commitid.FormatNamed(name)
-		if !ok {
-			t.Fatalf("commitid's table holds no format %s", name)
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		format    string
+		digits    int
+		other     string
+		otherHead string
+	}{
+		{"sha1", 40, "sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"sha256", 64, "sha1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+	} {
+		t.Run(row.format, func(t *testing.T) {
 			t.Parallel()
-			origin := newFormatOrigin(t, format)
+			origin := newFormatOrigin(t, row.format, row.digits)
 			gitDir := t.TempDir()
 			server := httptest.NewServer(conflicts.NewHandler(gitDir, origin.url, 2))
 			defer server.Close()
 			client := conflicts.NewClient(server.URL, server.Client())
 
-			other := strings.Repeat("a", otherFormat(t, format).HexLength())
 			r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.base, Questions: []conflicts.Question{
 				{Head: origin.conflicting, Protected: origin.protected},
 				{Head: origin.clean, Protected: origin.protected},
-				{Head: other, Protected: origin.protected},
+				{Head: row.otherHead, Protected: origin.protected},
 			}})
 			if err != nil {
-				t.Fatalf("a %s request: %v", format.Name(), err)
+				t.Fatalf("a %s request: %v", row.format, err)
 			}
 			if a := r.Answers[0]; a.Verdict != conflicts.VerdictConflict || len(a.Files) != 1 || a.Files[0] != "f" {
 				t.Errorf("the head that edits the protected head's line: %+v, want a conflict in f", a)
@@ -48,11 +50,11 @@ func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 			if a := r.Answers[1]; a.Verdict != conflicts.VerdictClean {
 				t.Errorf("the head that edits another line: %+v, want clean", a)
 			}
-			if a := r.Answers[2]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, format.Name()) || !strings.Contains(a.Error, otherFormat(t, format).Name()) {
-				t.Errorf("a head of the other format: %+v, want an error naming %s and %s", a, format.Name(), otherFormat(t, format).Name())
+			if a := r.Answers[2]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, row.format) || !strings.Contains(a.Error, row.other) {
+				t.Errorf("a head of the other format: %+v, want an error naming %s and %s", a, row.format, row.other)
 			}
-			if got := gitOutput(t, filepath.Join(gitDir, "o", "r"), "rev-parse", "--show-object-format"); got != format.Name() {
-				t.Errorf("the worker's clone is %s, want %s", got, format.Name())
+			if got := gitOutput(t, filepath.Join(gitDir, "o", "r"), "rev-parse", "--show-object-format"); got != row.format {
+				t.Errorf("the worker's clone is %s, want %s", got, row.format)
 			}
 		})
 	}
@@ -65,15 +67,15 @@ type formatOrigin struct {
 	base, protected, conflicting, clean string
 }
 
-func newFormatOrigin(t *testing.T, format commitid.Format) formatOrigin {
+func newFormatOrigin(t *testing.T, format string, digits int) formatOrigin {
 	t.Helper()
 	root := t.TempDir()
 	bare := filepath.Join(root, "server", "o", "r.git")
 	work := filepath.Join(root, "work")
-	gitOutput(t, root, "init", "--quiet", "--bare", "--object-format="+format.Name(), bare)
+	gitOutput(t, root, "init", "--quiet", "--bare", "--object-format="+format, bare)
 	gitOutput(t, bare, "config", "uploadpack.allowFilter", "true")
 	gitOutput(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
-	gitOutput(t, root, "init", "--quiet", "--object-format="+format.Name(), "-b", "main", work)
+	gitOutput(t, root, "init", "--quiet", "--object-format="+format, "-b", "main", work)
 	commit := func(parent, line, text string) string {
 		t.Helper()
 		if parent != "" {
@@ -89,8 +91,8 @@ func newFormatOrigin(t *testing.T, format commitid.Format) formatOrigin {
 		gitOutput(t, work, "add", "f")
 		gitOutput(t, work, "commit", "--quiet", "-m", "edit "+line)
 		sha := gitOutput(t, work, "rev-parse", "HEAD")
-		if got, ok := commitid.FormatOf(sha); !ok || got != format {
-			t.Fatalf("the work tree made %q, not a %s commit id", sha, format.Name())
+		if len(sha) != digits || strings.Trim(sha, "0123456789abcdef") != "" {
+			t.Fatalf("the work tree made %q, not a %d-digit %s commit id", sha, digits, format)
 		}
 		return sha
 	}
@@ -102,18 +104,6 @@ func newFormatOrigin(t *testing.T, format commitid.Format) formatOrigin {
 	gitOutput(t, work, "push", "--quiet", bare, o.base+":refs/heads/main", o.protected+":refs/heads/protected",
 		o.conflicting+":refs/heads/conflicting", o.clean+":refs/heads/clean")
 	return o
-}
-
-// otherFormat is a format of the table other than format.
-func otherFormat(t *testing.T, format commitid.Format) commitid.Format {
-	t.Helper()
-	for other := range commitid.Formats() {
-		if other != format {
-			return other
-		}
-	}
-	t.Fatalf("the table holds no format but %s", format.Name())
-	return commitid.Format{}
 }
 
 // gitOutput runs git in dir with no configuration but the fixture's identity, and answers its

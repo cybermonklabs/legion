@@ -78,11 +78,11 @@ func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 // Each check 20261218221850 writes spells commitid.Pattern out, and each must take exactly the
 // heads commitid.Valid takes. Each check, as the store holds it (pg_get_constraintdef), is copied
 // onto a temporary table of the columns it reads, and a row of each probe head is inserted there:
-// lower-case hex of every length from 0 to headProbeDigits, a bound fixed here rather than read from
-// commitid's table, so a length the table drops or gains is probed all the same; and for each
-// format an id of its length in upper case, holding a `g`, and with a trailing newline. A row is
-// taken exactly where commitid.Valid takes its head, so a check that drifts from the Go value, in
-// either direction, fails.
+// lower-case hex of every length from 0 to headProbeDigits, and for each of the two empty trees,
+// written out here, that id in upper case, with a `g` or a `-` in place of its last digit and
+// with a trailing newline. No probe is read from commitid's table, so a length the table drops or
+// gains is probed all the same. A row is taken exactly where commitid.Valid takes its head, so a
+// check that drifts from the Go value, in either direction, fails.
 func TestMigration20261218221850HoldsEachHeadCheckToCommitIDPattern(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -92,9 +92,12 @@ func TestMigration20261218221850HoldsEachHeadCheckToCommitIDPattern(t *testing.T
 	for n := 0; n <= headProbeDigits; n++ {
 		heads = append(heads, strings.Repeat("a", n))
 	}
-	for format := range commitid.Formats() {
-		n := format.HexLength()
-		heads = append(heads, strings.Repeat("A", n), strings.Repeat("a", n-1)+"g", strings.Repeat("a", n)+"\n")
+	for _, id := range []string{
+		"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+		"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+	} {
+		last := len(id) - 1
+		heads = append(heads, id, strings.ToUpper(id), id[:last]+"g", id[:last]+"-", id+"\n")
 	}
 	// A temporary table is its session's alone, so every statement runs on one connection.
 	conn := openWayBackConn(t, store).conn

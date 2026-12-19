@@ -8,22 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestTheCheckRowsAgreeWithResultCommitSHA(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	for _, check := range []string{"check_results_commit_sha_check", "spec_check_results_commit_sha_check", "deploys_commit_sha_check"} {
-		holdStringCheckRows(t, db, check, "commit_sha", commitid.Valid,
-			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
-			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n",
-			strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
-			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", strings.Repeat("A", 64), strings.Repeat("g", 64), strings.Repeat("0", 63)+"-", strings.Repeat("a", 64)+"\n")
-	}
-}
 
 func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
 	t.Parallel()

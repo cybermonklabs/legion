@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-// Format is one object format Legion works; a Format comes only from Formats, FormatOf and
-// FormatNamed. The zero Format answers "", 0, "" and a nil Hash.
+// Format is one object format Legion works; a Format comes only from Formats, FormatOf,
+// FormatNamed and FormatOfSize. The zero Format answers "", 0, "", 0 and a nil Hash.
 type Format struct {
 	name      string
 	hexLength int
@@ -29,6 +29,10 @@ func (f Format) HexLength() int { return f.hexLength }
 
 // EmptyTree is the id of the tree that holds nothing, in this format.
 func (f Format) EmptyTree() string { return f.emptyTree }
+
+// Size is the number of bytes of an object name in this format, as its Hash makes them: the
+// length git writes into a pack's and an index's trailing checksum.
+func (f Format) Size() int { return f.hexLength / 2 }
 
 // Hash is the digest this format names its objects by. A function cannot come from the
 // TypeScript table, so a new row of it needs a case here too, which TestEveryFormatHasItsHash
@@ -63,6 +67,16 @@ func FormatOf(id string) (Format, bool) {
 func FormatNamed(name string) (Format, bool) {
 	for _, f := range formats {
 		if f.name == name {
+			return f, true
+		}
+	}
+	return Format{}, false
+}
+
+// FormatOfSize is the format whose object names are size bytes long.
+func FormatOfSize(size int) (Format, bool) {
+	for _, f := range formats {
+		if f.Size() == size {
 			return f, true
 		}
 	}

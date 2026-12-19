@@ -399,6 +399,37 @@ func TestALeftHistoryCheckIsRemovedUnderTheRootAlone(t *testing.T) {
 	}
 }
 
+// A record read back names the size of an object name of a format git writes, 20 bytes in a SHA-1
+// repository and 32 in a SHA-256 one, and each tip and pack checksum it names has twice that many
+// hex digits. A record of any other size, or with a tip of the other format's length, is no record
+// keepVerified writes, so the next check reads the clone's whole history.
+func TestARecordReadBackNamesTheHashSizeOfAFormat(t *testing.T) {
+	t.Parallel()
+	record := func(size, tipDigits int) verifiedHistory {
+		return verifiedHistory{
+			Digest:   "sha256:" + strings.Repeat("c", 64),
+			HashSize: size,
+			Packs:    []string{"objects/pack/pack-" + strings.Repeat("a", 2*size) + ".pack " + strings.Repeat("d", 2*size)},
+			Tips:     []string{strings.Repeat("e", tipDigits)},
+		}
+	}
+	for _, row := range []struct{ size, tipDigits int }{{20, 40}, {32, 64}} {
+		if err := record(row.size, row.tipDigits).check(); err != nil {
+			t.Errorf("a record of %d-byte names with a %d-digit tip: %v, want it read", row.size, row.tipDigits, err)
+		}
+	}
+	for _, size := range []int{0, 19, 21, 31, 33, 64} {
+		if err := record(size, 2*size).check(); err == nil || !strings.Contains(err.Error(), "hash size") {
+			t.Errorf("a record of %d-byte names: %v, want its hash size refused", size, err)
+		}
+	}
+	for _, row := range []struct{ size, tipDigits int }{{20, 64}, {32, 40}} {
+		if err := record(row.size, row.tipDigits).check(); err == nil || !strings.Contains(err.Error(), "tip") {
+			t.Errorf("a record of %d-byte names with a %d-digit tip: %v, want the tip refused", row.size, row.tipDigits, err)
+		}
+	}
+}
+
 // A default branch whose name ends in .pack is a ref, not a pack: the record the cache writes of its
 // history names the clone's packs alone, so a cache made again on the volume reads it back and
 // vouches with no new check.

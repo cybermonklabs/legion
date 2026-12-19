@@ -307,20 +307,32 @@ func TestReviewReadTakesOnlyTheParentsGitReads(t *testing.T) {
 }
 
 // Each format's commit headers are read with its IDs' length: the same cases hold for both. The
-// formats are named here rather than read from commitid's table, so a table that drops one fails.
+// formats and their ids are written here rather than read from commitid's table, so a table that
+// drops a format, or changes its length, fails.
 func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 	t.Parallel()
 	const identity = "author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n"
-	for _, name := range []string{"sha1", "sha256"} {
-		format, ok := commitid.FormatNamed(name)
+	for _, ids := range []struct{ name, tree, one, two string }{
+		{
+			"sha1",
+			"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+			"1111111111111111111111111111111111111111",
+			"abcdef0123456789abcdef0123456789abcdef01",
+		},
+		{
+			"sha256",
+			"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+			"1111111111111111111111111111111111111111111111111111111111111111",
+			"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		},
+	} {
+		format, ok := commitid.FormatNamed(ids.name)
 		if !ok {
-			t.Fatalf("commitid's table holds no format %s", name)
+			t.Fatalf("commitid's table holds no format %s", ids.name)
 		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(ids.name, func(t *testing.T) {
 			t.Parallel()
-			tree := format.EmptyTree()
-			one := strings.Repeat("1", format.HexLength())
-			two := strings.Repeat("abcdef0123456789", 4)[:format.HexLength()]
+			tree, one, two := ids.tree, ids.one, ids.two
 			for _, tc := range []struct {
 				name, body string
 				want       []string

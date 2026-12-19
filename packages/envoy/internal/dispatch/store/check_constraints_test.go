@@ -457,10 +457,10 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 }
 
 // commitIDRows are the rows of a column a check holds to commitid.Pattern, each answered by
-// commitid.Valid: lower-case hex of every length from 0 to commitIDProbeDigits, a bound fixed here
-// rather than read from commitid's table, so a length the table drops or gains is probed all the
-// same; and for each format of the table a real id (its empty tree), that id in upper case, a g in
-// place of its last digit and that id with a trailing newline.
+// commitid.Valid: lower-case hex of every length from 0 to commitIDProbeDigits, and for each of the
+// two empty trees, written out here, that id, in upper case, with a g or a - in place of its last
+// digit and with a trailing newline. No row is read from commitid's table, so a length the table
+// drops or gains is probed all the same.
 func commitIDRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		const commitIDProbeDigits = 130
@@ -468,9 +468,12 @@ func commitIDRows(column string) func() []storetest.CheckRow {
 		for n := 0; n <= commitIDProbeDigits; n++ {
 			values = append(values, strings.Repeat("a", n))
 		}
-		for format := range commitid.Formats() {
-			n, id := format.HexLength(), format.EmptyTree()
-			values = append(values, id, strings.ToUpper(id), id[:n-1]+"g", id+"\n")
+		for _, id := range []string{
+			"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+			"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+		} {
+			last := len(id) - 1
+			values = append(values, id, strings.ToUpper(id), id[:last]+"g", id[:last]+"-", id+"\n")
 		}
 		return storetest.StringCheckRows(column, commitid.Valid, values...)
 	}
