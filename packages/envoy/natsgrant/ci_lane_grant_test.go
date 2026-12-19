@@ -238,13 +238,9 @@ func TestTheWebhookListenersUsersCreateAndRaiseTheCIEventsStreamAlone(t *testing
 		}
 		held = raise
 		other := "$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream
-		if err := conn.Publish(other, body); err != nil {
-			t.Fatalf("%s: publish %s: %v", u.role, other, err)
+		if answer, _ := ciEventsCall(t, u.role, conn, refusals, other, body); answer != nil {
+			t.Fatalf("%s: the server answered %s (%+v), want it refused by name", u.role, other, answer.Error)
 		}
-		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("%s: flush: %v", u.role, err)
-		}
-		refused(u.role, refusals, other)
 	}
 	listener := users[2]
 	conn, refusals := streamNamesConnection(t, server.URL(), listener.seed, listener.role)
@@ -270,6 +266,19 @@ type ciEventsAnswer struct {
 // rather than at the end of a wait for an answer that never comes.
 func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) ciEventsAnswer {
 	t.Helper()
+	answer, refusal := ciEventsCall(t, role, conn, refusals, subject, request)
+	if answer == nil {
+		t.Fatalf("%s: the server refused %s: %v", role, subject, refusal)
+	}
+	return *answer
+}
+
+// ciEventsCall sends request on the JetStream API subject as role's connection conn and returns
+// the server's answer, or no answer and the permissions violation naming subject that refusals
+// carries where the server refused it. The server sends one or the other at once, so neither
+// outcome waits for the test's deadline.
+func ciEventsCall(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) (*ciEventsAnswer, error) {
+	t.Helper()
 	answers := make(chan *natsgo.Msg, 1)
 	reply := natsgo.NewInbox()
 	sub, err := conn.ChanSubscribe(reply, answers)
@@ -291,10 +300,10 @@ func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan e
 			if err := json.Unmarshal(msg.Data, &answer); err != nil {
 				t.Fatalf("%s: decode the answer to %s %q: %v", role, subject, msg.Data, err)
 			}
-			return answer
+			return &answer, nil
 		case err := <-refusals:
 			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `"`+subject+`"`) {
-				t.Fatalf("%s: the server refused %s: %v", role, subject, err)
+				return nil, err
 			}
 			t.Logf("%s: another asynchronous error: %v", role, err)
 		case <-ctx.Done():

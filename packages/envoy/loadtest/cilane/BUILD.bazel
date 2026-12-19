@@ -13,5 +13,21 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: TestLoadGatesEveryLaneClassAt10x, load.sh's gates of each lane class of
+# rates-w1c.json's 10x phase on every delivery answered 2xx and its whole schedule sent, with
+# their controls (no hub, listener or network).
+harness_test(
+    name = "load_gates_test",
+    src = "load-gates.test.sh",
+    data = [
+        "common.sh",
+        "rates.schema.json",
+        "rates-w1c.json",
+    ],
+    deadline = 300,
+    env = {"SRC": "."},
+    tags = ["x86_64"],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

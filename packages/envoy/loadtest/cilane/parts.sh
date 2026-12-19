@@ -447,7 +447,7 @@ part_raise() {
         else
           c raise-older-row-sends-no-update UNKNOWN "the API watch saw no update at the head's start, so it cannot see one now"
         fi
-        c raise-older-row-keeps-the-raise "$(raise_limit_is "$OUT/$SET-r-older.json" "$head_mb"; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-older.json") B, want $head_mb"
+        c raise-older-row-keeps-the-raise "$(raise_limit_is "$OUT/$SET-r-older.json" "$head_mb"; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-older.json") B with a duplicate window of $(jq .config.duplicate_window "$OUT/$SET-r-older.json") ns, want $head_mb and the 3 minutes set"
         c raise-older-row-logs-the-difference "$(grep -qF "$(jq -r '.surface.raise.base_log' "$SETFILE")" "$DATA/${SET}r3-listener.log"; echo $?)"
         stop_listener "${SET}r3"
       fi

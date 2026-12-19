@@ -99,6 +99,21 @@ class_issued() {
   [ "${scheduled:-0}" -gt 0 ] && [ "$issued" = "$scheduled" ] && ! grep -q "^incomplete: $2 " "$1"
 }
 
+# r ARGS...: jq -r ARGS over load.sh's rates file, RATES.
+r() { jq -r "$@" "$RATES"; }
+
+# gate PHASE NAME RESULT DETAIL: the check NAME of the rates file's phase PHASE, by its index,
+# named <phase's name>-NAME, on an INFO line where the phase's report_only names NAME and on a
+# CHECK line otherwise. The schema lets report_only name no-5xx and schedule alone.
+gate() {
+  local phase=$1 name=$2
+  if r -e --argjson p "$phase" --arg n "$name" '(.phases[$p].report_only // []) | index($n) != null' > /dev/null; then
+    note "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
+  else
+    check "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
+  fi
+}
+
 fetch_tools() {
   curl -fsSL -o "$TOOLS/nats.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz || return 1
   # SHA256SUMS of nats-io/nats-server v2.15.4, the release production's hub runs.

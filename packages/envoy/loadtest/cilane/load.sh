@@ -18,7 +18,6 @@ source "$(dirname "$0")/common.sh"
 RATES=$(realpath "$1")
 # The CPU lists below take CPUs 0 to 21 of the pod's.
 MIN_CPUS=22
-r() { jq -r "$@" "$RATES"; }
 
 log "==== SETUP: rates $(r .name)"
 own_outputs "$(r .name)" || exit 64
@@ -75,14 +74,6 @@ class_flag() {
     "name=\(.name),event=\(.event),dir=\(if .set then $sets + "/" + (.set | split("/") | last | rtrimstr(".json")) else $envoy + "/" + .dir end),glob=\(.glob),rate=\(.rate)"
     + (if .weights then ",weights=" + (.weights | to_entries | map("\(.key)=\(.value)") | join(":")) else "" end)
     + (if (.redeliver_every // 0) > 0 then ",redeliver-every=\(.redeliver_every)" else "" end)'
-}
-gate() {
-  local phase=$1 name=$2
-  if r -e --argjson p "$phase" --arg n "$name" '(.phases[$p].report_only // []) | index($n) != null' > /dev/null; then
-    note "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
-  else
-    check "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
-  fi
 }
 
 log "==== LOAD: ENVOY_CI_LANE=on"
