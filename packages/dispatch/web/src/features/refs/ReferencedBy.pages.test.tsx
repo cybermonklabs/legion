@@ -651,22 +651,40 @@ test("the new page's Details: a refresh of every read the page holds names no co
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(26));
 });
 
-test("the new page's Details: a corrected post that rewrites the first page keeps the page's send and the number named", async () => {
+// A corrected post rewrites the first page in the cache while the count read that page's read
+// joined is out: the page it writes is still the page read after that count read was sent.
+test("the new page's Details: a corrected post that rewrites the first page while an earlier count read is out names no number until a count read sent after the page answers", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  const firstPage = () => client.getQueryData<InfiniteData<Page>>(pagesKey(DETAILS))?.pages[0];
-  const before = firstPage();
-  expect(typeof before?.sent, "the first page notes no send").toBe("number");
 
+  const early = reads.holdCount();
+  await readCountAlone(client);
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  const later = reads.holdCount();
+  await readPagesAgain(client);
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 0]));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe("Show more"));
+
+  const before = client.getQueryData<InfiniteData<Page>>(pagesKey(DETAILS))?.pages[0];
   act(() => markCorrectedPost(client, EDIT_OF_FIRST_COMMENT));
   await waitFor(() => expect(rows()[0]?.textContent).toContain(POST_MARK_WORDS.edited));
-  expect(firstPage(), "the edit rewrote no first page").not.toBe(before);
-  expect(firstPage()?.sent).toBe(before?.sent);
-  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
-  expect(reads.offsets()).toEqual([0]);
-  expect(reads.count).toHaveBeenCalledTimes(1);
+  expect(
+    client.getQueryData<InfiniteData<Page>>(pagesKey(DETAILS))?.pages[0],
+    "the edit rewrote no first page"
+  ).not.toBe(before);
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+
+  await act(async () => early.resolve({ count: 45 }));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(3));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+
+  await act(async () => later.resolve({ count: 45 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.offsets()).toEqual([0, 0]);
+  expect(reads.count).toHaveBeenCalledTimes(3);
 });
 
 // The cache holds two pages, as after a press and a close: the list opens on its first 20 rows,
