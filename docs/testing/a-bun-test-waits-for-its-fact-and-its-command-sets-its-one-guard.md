@@ -13,6 +13,7 @@
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
   Neither path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
+  `turnsUntil` also serves under real timers, through its `turn` option, where a wait must read its fact after each turn or task rather than poll it on an interval: `settleReads` (`packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx`, through `onRealTurns`) turns the event loop one turn at a time, and `firstRepaintBatch` (`packages/dispatch/web/src/features/refs/MarkdownBody.test.tsx`) steps a paint one task at a time.
 
 - On either clock path, for a fact a promise carries, observe its fulfilment and its rejection immediately, and track completion separately from its value.
   A falsy value or a rejection must not leave the wait pending.
