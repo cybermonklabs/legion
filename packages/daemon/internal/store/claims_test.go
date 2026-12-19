@@ -2498,7 +2498,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots
 // reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
 // write that moves the claim into a state of a launch under way that has not reached its agent's
-// ready (launch_uncertain, launching, shim_connected or registered) from a state that is none of
+// ready (launching, shim_connected or registered) from a state that is none of
 // them stamps its own time; a move between two of them keeps the first, so a launch tried again
 // before ready is the one start it was; and a write in any other state clears it, so a claim
 // queued (its session ended, or a launch stopped before it ran), ready, in a turn, stopped or

@@ -75,7 +75,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 // A boot relaunch whose admission is refused — its tree's cleanup reserved — leaves the store and
 // the machine agreeing: both hold the claim queued at the generation it had, the release written
 // before the admission is asked. A release kept in memory alone would leave the store saying
-// launch_uncertain, which its readers take for a claim that may still have a process, after the
+// launching with no process, which its readers take for a claim that may still have a process, after the
 // boot's reconciliation had shown it has none (LEGION-650).
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
 	t.Parallel()
@@ -105,7 +105,7 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 // A release whose write the rule owes stands, as a decision whose write is owed stands: the claim
 // is queued in memory, the write is owed, and the release answers true with no error, so its caller
 // launches, and the launch's decision makes the owed write first (repair). A release the rule
-// refuses is undone: the claim stays launch_uncertain in memory as it is in the store, so nothing
+// refuses is undone: the claim stays launching with no process in memory as it is in the store, so nothing
 // launches on a release no restart would find.
 func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 	t.Parallel()
@@ -140,7 +140,7 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 				t.Fatalf("the release write is owed = %t, want %t", owed, tc.owed)
 			}
 			if got := h.store.load(uncertain.Token).State; got != StateLaunching {
-				t.Fatalf("the store holds %s, want the launch_uncertain the failed write left", got)
+				t.Fatalf("the store holds %s, want the launching state the failed write left", got)
 			}
 		})
 	}
