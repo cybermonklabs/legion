@@ -1983,8 +1983,9 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	// A reply writes its node, its author's, the session its follow and its answered attempt
-	// name and the facts of each in four batches, so its transaction is a graph transaction of the
-	// replying actor, whose first graph batch declares every one of those nodes (below).
+	// name and the facts of each in its batches, so its transaction is a graph transaction of the
+	// replying actor: its first graph batch, the one that writes the reply's row, declares every
+	// one of those nodes, and its last carries the commit tail.
 	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2192,23 +2193,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	// Every node the reply's batches write is declared on a batch of its own before the first
-	// of them (registerCommentReplyPlan): no node of no document - the author's, the session's, the
-	// ask's - may be locked by a later batch.
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-		registerCommentReplyPlan(b, plan, comment.ID, actor, attempt.SessionID)
-		b.Queue("open the reply's graph transaction with every node it writes", `select 1`)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The index the named block's comment was found to owe is written here, before the reply's
-	// own writes, as refs.IndexItemIfOwed writes one.
-	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// A callback reply requests no turn, so it hands the turn back the way any session reply
 	// with no `turn` does.
 	turn := plan.thread.replyTurn(actor, nil)
@@ -2216,11 +2200,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	// could be planned for them with nothing held; both are written explicitly here, as the
 	// comments route writes them (comment_create.go). The reply's node goes in before the row,
 	// whose foreign key names it, in the one batch that writes the row (commentStoreWrite), and
-	// a reply left out of the store writes none.
+	// a reply left out of the store writes none. That batch is the reply's first graph batch: it
+	// declares every node the reply's batches write (registerCommentReplyPlan), since no node of
+	// no document - the author's, the session's, the ask's - may be locked by a later batch, and
+	// it writes first the index the named block's comment was found to owe, as
+	// refs.IndexItemIfOwed writes one, before the reply's own writes.
 	var reply model.Comment
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		registerCommentReplyPlan(b, plan, comment.ID, actor, attempt.SessionID)
+		plan.parentIndex.Queue(b)
 		if !plan.stored.unprojected {
 			graphstore.QueueNodes(b, plan.stored.written)
 		}
@@ -2298,7 +2288,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+	if err := store.RunLastWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
 		if !plan.stored.unprojected {
 			graphstore.QueueCaused(b, plan.stored.written, event.ID)

@@ -240,10 +240,12 @@ func (s *server) writeAskFollower(
 		return s.readFollowerBack(w, r, tx, readBack)
 	}
 	// The change's node facts wait for the event that records it: the two are one batch, the
-	// facts appended right after the event, under its id (appendCausingEvent).
+	// facts appended right after the event, under its id (appendCausingEvent). That batch is the
+	// write's last, so it carries the graph transaction's commit tail; the read back after it
+	// reads and writes nothing.
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
-	}), held, store.RunWrite)
+	}), held, store.RunLastWrite)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
