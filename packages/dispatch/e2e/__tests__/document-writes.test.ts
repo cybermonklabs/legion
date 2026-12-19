@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Y } from "@legion/proof-editor/sync-wire";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import {
   createEncoder,
@@ -10,14 +11,16 @@ import {
 } from "lib0/encoding";
 
 import { SYNC_STEP_2, SYNC_UPDATE } from "../document-frames";
-import { documentFrames } from "../document-writes";
+import { documentFrames, watchDocumentWrites } from "../document-writes";
 import { documentWrite, followServer } from "../visual-guard";
 
 // The watch of a page's document writes (e2e/document-writes.ts) reads each frame the page sends
 // against one copy of the server's document per document, across the page's sockets. These rows
 // hold its reading of a reconnect, as the page makes one once its issue closes and the server
 // closes the document's sockets, and the controls: the same reply read against the new socket's
-// frames alone, and a reply that carries a deletion the server never got.
+// frames alone, and a reply that carries a deletion the server never got. The last row drives
+// `watchDocumentWrites` itself through a page whose sockets it opens by hand, since the watch's
+// route is where each socket's frames reach the copy.
 
 const PATH = "/ws/doc/spec";
 
@@ -110,4 +113,90 @@ test("a reconnect's sync reply that carries a deletion the server never got is a
   expect(frames.writes[1]).toBe(
     `a sync reply to document spec that changes it (${pageReply.length} bytes, structs of 0 client(s))`
   );
+});
+
+/** A page whose document sockets the row opens by hand: the watch's route of `/ws/doc/` takes
+ *  each one, and each keeps what the watch forwarded to the server and to the page. It stands in
+ *  for Playwright's page and socket route, of which the watch calls these members alone, so the
+ *  two are cast to those types. */
+function routedPage() {
+  let route: ((socket: WebSocketRoute) => unknown) | undefined;
+  let connected = 0;
+  const page = {
+    routeWebSocket(url: RegExp | ((url: URL) => boolean), handler: typeof route) {
+      if (url instanceof RegExp && url.test(PATH)) route = handler;
+      return Promise.resolve();
+    },
+  } as unknown as Page;
+  const open = () => {
+    if (route === undefined) throw new Error("the watch routes no document socket");
+    let fromPage: ((message: Buffer) => unknown) | undefined;
+    let fromServer: ((message: Buffer) => unknown) | undefined;
+    const toPage: Buffer[] = [];
+    const toServer: Buffer[] = [];
+    const socket = {
+      url: () => `ws://127.0.0.1${PATH}?schema_version=1`,
+      onMessage: (handler: typeof fromPage) => {
+        fromPage = handler;
+      },
+      send: (message: Buffer) => toPage.push(message),
+      connectToServer: () => {
+        connected += 1;
+        return {
+          onMessage: (handler: typeof fromServer) => {
+            fromServer = handler;
+          },
+          send: (message: Buffer) => toServer.push(message),
+        };
+      },
+    } as unknown as WebSocketRoute;
+    route(socket);
+    return {
+      fromPage: (bytes: Uint8Array) => fromPage?.(Buffer.from(bytes)),
+      fromServer: (bytes: Uint8Array) => fromServer?.(Buffer.from(bytes)),
+      toPage,
+      toServer,
+    };
+  };
+  return { connected: () => connected, open, page };
+}
+
+test("the watch keeps a document's copy across the page's sockets and forwards each frame", async () => {
+  const rig = routedPage();
+  const watch = await watchDocumentWrites(rig.page);
+  const server = new Y.Doc();
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("catXhat")]);
+  server.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const page = new Y.Doc();
+  Y.applyUpdate(page, Y.encodeStateAsUpdate(server));
+
+  // The first socket: the server's state, then the page's deletion of an item the server sent.
+  const first = rig.open();
+  const loaded = frame(SYNC_STEP_2, Y.encodeStateAsUpdate(server));
+  first.fromServer(loaded);
+  const before = Y.encodeStateVector(page);
+  ((page.getXmlFragment("prosemirror").get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(6, 1);
+  const deletion = Y.encodeStateAsUpdate(page, before);
+  const deleted = frame(SYNC_UPDATE, deletion);
+  first.fromPage(deleted);
+  Y.applyUpdate(server, deletion);
+  const written = `a Yjs update to document spec (${deletion.length} bytes)`;
+  expect(watch.writes).toEqual([written]);
+
+  // The second socket, a reconnect: both sync replies hold no struct, only the delete set.
+  const second = rig.open();
+  const serverReply = Y.encodeStateAsUpdate(server, Y.encodeStateVector(page));
+  const pageReply = Y.encodeStateAsUpdate(page, Y.encodeStateVector(server));
+  expect(readClients(serverReply)).toBe(0);
+  expect(readClients(pageReply)).toBe(0);
+  second.fromServer(frame(SYNC_STEP_2, serverReply));
+  second.fromPage(frame(SYNC_STEP_2, pageReply));
+  expect(watch.writes).toEqual([written]);
+
+  expect(rig.connected()).toBe(2);
+  expect(first.toPage).toEqual([Buffer.from(loaded)]);
+  expect(first.toServer).toEqual([Buffer.from(deleted)]);
+  expect(second.toPage).toEqual([Buffer.from(frame(SYNC_STEP_2, serverReply))]);
+  expect(second.toServer).toEqual([Buffer.from(frame(SYNC_STEP_2, pageReply))]);
 });
