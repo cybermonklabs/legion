@@ -481,7 +481,7 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	}
 	// The renewal writes its line before it closes Lost, and writes nothing after, so the buffer
 	// is read once Lost has closed.
-	if line := `msg="hold lost: its row names another holder or none" hold=` + holdName; !strings.Contains(logs.String(), line) {
+	if line := `msg="hold lost: its row has lapsed, names another holder or is gone" hold=` + holdName; !strings.Contains(logs.String(), line) {
 		t.Fatalf("the holder's logger holds %q, want the renewal's line %q", logs.String(), line)
 	}
 
@@ -569,6 +569,71 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 		t.Fatal("the hold reported itself lost despite the renewal at 15 s")
 	default:
 	}
+}
+
+// lateRenewal is a hold's pool whose first renewal reaches the database only once the test lets it
+// go, after the hold has given it up: the renewal loop is answered with its context's end as soon as
+// that context ends, and the statement is sent afterwards on a context of its own, as one the hold
+// had sent before its cancel and the database ran later. landed carries that send's error. All
+// other statements reach the database at once.
+type lateRenewal struct {
+	duty.Holds
+	reached, release chan struct{}
+	landed           chan error
+	once             sync.Once
+}
+
+func (l *lateRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	held := false
+	if sql == duty.RenewHold {
+		l.once.Do(func() { held = true })
+	}
+	if !held {
+		return l.Holds.Exec(ctx, sql, args...)
+	}
+	close(l.reached)
+	go func() {
+		<-l.release
+		_, err := l.Holds.Exec(context.Background(), sql, args...)
+		l.landed <- err
+	}()
+	<-ctx.Done()
+	return pgconn.CommandTag{}, ctx.Err()
+}
+
+// A renewal the hold gave up on as it lapsed can still reach the database after the lapse: its
+// statement left before Lapse stopped the renewals, and the database runs it after Lapse's own. It
+// must not renew the lapsed row: the name is free at once, as Lapse says, and a standby takes it
+// now, rather than finding it held for another TTL by a holder that has stopped. The fake clock
+// brings the first renewal at 5 s, the wrapper holds it, Lapse ends the hold, and the renewal then
+// reaches the database.
+func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	fake := clocktest.New(tickDue)
+	db := &lateRenewal{Holds: database.Pool, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: "deliver.pending start=7", Clock: fake}
+	ctx := context.Background()
+	hold := mustTakeHold(t, db, uuid.New(), opts)
+
+	fake.AwaitArmedAt(t, "the first renewal", tickDue.Add(opts.Renew))
+	fake.Set(tickDue.Add(opts.Renew))
+	testwait.Receive(t, "the first renewal to reach the wrapper", db.reached)
+	if err := hold.Lapse(ctx); err != nil {
+		t.Fatalf("lapse: %v", err)
+	}
+	close(db.release)
+	if err := testwait.Receive(t, "the renewal the hold gave up to reach the database", db.landed); err != nil {
+		t.Fatalf("the late renewal: %v", err)
+	}
+
+	if token, remaining, err := duty.HoldToken(ctx, database.Pool, holdName); err != nil || remaining > 0 || token != opts.Token {
+		t.Fatalf("HoldToken after a renewal landed past the lapse = %q with %s left, error %v; want %q with none left", token, remaining, err, opts.Token)
+	}
+	standby := opts
+	standby.Clock = nil
+	mustTakeHold(t, second.Pool, uuid.New(), standby)
 }
 
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
