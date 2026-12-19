@@ -164,7 +164,11 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 
 - `sources` names the shared file, and only it.
 
-- `destinations` names the directories the entries go to, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
+- `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
+  A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as Go's `path.Match` reads `*`, `?` and `[...]`, the shared file excepted.
+  A glob destination puts the entries among the directory's other files: `pkg/model/model_*.go` for `pkg/model/model.go`.
+  Choose a pattern the directory's other files do not match: `model_*.go` also selects a test file `model_store_test.go`, which the split then refuses as an occupied destination.
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that matches the shared file's own name or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
@@ -173,7 +177,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `joiner`, which a map may leave out, is the command that joins a split back into the shared file.
   It runs as `splitter` runs, from the same copy of the registry directory and with the same environment.
 
-- `writes` names the shared file and the entries' directories, not each entry: an entry a branch adds is then in `writes` too.
+- `writes` names the shared file and the destinations, not each entry: an entry a branch adds is then in `writes` too.
 
 - `settle` may list the rules below.
 
@@ -188,7 +192,7 @@ It also refuses a non-regular shared file (`malformed-split`) or an entry outsid
 When the splitter writes entries, the carry refuses an occupied destination (`occupied-destination`).
 Each destination must be free or contain the exact entry the splitter writes.
 Each refusal lists every offending line or path at once.
-A map that is not a file split the carry can run (more than one shared file, no splitter, an empty joiner, an unknown settle rule) is refused as `bad-move-map`, and a splitter or a joiner that cannot start at all stops the carry with a `FAILED` line naming its command.
+A map that is not a file split the carry can run (more than one shared file, no splitter, an empty joiner, an unknown settle rule, a glob destination that is no pattern beside the shared file) is refused as `bad-move-map`, and a splitter or a joiner that cannot start at all stops the carry with a `FAILED` line naming its command.
 
 The joiner reads a split on standard input as the splitter writes it: a path and a content for each entry, and last the skeleton at the shared file's path, each followed by a NUL byte.
 It writes, each followed by a NUL byte, the shared file, then a path and a start line for each entry, in the order it read the entries.
@@ -197,16 +201,16 @@ It is deterministic, and the skeleton it reads keeps the real syntax of its file
 `tools/moves/internal/splittest/testdata/join.go` is one: it puts each entry back at the skeleton line that names it.
 
 Where the map names a joiner, the carry joins each split of the merge base's copy and of the branch's, a split of a file with no entry included.
-A split that writes the skeleton alone beside files under the destinations finds a tree that is split already: the carry leaves that tree as it is and does not join it.
+A split that writes the skeleton alone beside files the destinations select finds a tree that is split already: the carry leaves that tree as it is and does not join it.
 It refuses the split as `malformed-split` unless the join gives back the copy's bytes and names the split's entries in their order; a joiner that exits non-zero, or writes output of another form, fails the join.
 The map test and `legion-carry apply` check each split they make the same way.
-Before it splits, `apply` joins a tree that holds the map's entry files: the skeleton and every file under the destinations, in path order.
+Before it splits, `apply` joins a tree that holds the map's entry files: the skeleton and every file the destinations select, in path order.
 A tree that holds the whole shared file and no entry file, as a resolved whole-file conflict leaves it (below), splits as it is.
 
 Where the target or the branch moves an entry boundary inside lines that both change, a merge of the entries one by one moves lines between entry files, or between an entry and the skeleton, and adds a conflict that the merge before the move does not have.
 So after the merge, and before the settle rules, the carry merges the shared file of such a map whole:
 
-1. The target's whole file is the join of its skeleton and every file under the map's destinations, in path order.
+1. The target's whole file is the join of its skeleton and every file the map's destinations select, in path order.
    The merge base's and the branch's are the copies their splits read.
 
 2. The target's and the branch's whole files are each aligned to the merge base's by the hunks of `git diff --histogram -U0`.
@@ -220,8 +224,8 @@ So after the merge, and before the settle rules, the carry merges the shared fil
    Otherwise a layout change of `main`'s, such as a renamed entry file or an entry made executable, would be undone by the split of the merge, with no conflict to show it.
 
 5. The three whole files merge as one file in one `git merge-tree`, the merge base's as the base and the target's first, as the carry's own merge takes them.
-   A clean result is split with the splitter, and its entries and its skeleton take the place of the map's paths: a file under the destinations that the split does not write leaves the tree.
-   A conflicted result goes to the shared file's path as one conflicted file, whose stages are the three whole files, and every file under the destinations leaves the tree, so the file stands as it did before the move.
+   A clean result is split with the splitter, and its entries and its skeleton take the place of the map's paths: a file the destinations select that the split does not write leaves the tree.
+   A conflicted result goes to the shared file's path as one conflicted file, whose stages are the three whole files, and every file the destinations select leaves the tree, so the file stands as it did before the move.
 
 The carry prints `legion-carry: MERGED WHOLE [clean]: map <id>: <shared path>: base lines <lo>-<hi>`, or `[conflict]`, for each map it merges whole, where `<lo>-<hi>` is the first run of the merge base's lines between two anchors that decided it, or `before base line 1` where that run holds only lines added at the top of the file.
 For a conflict, the last `Next:` line gives the command that finishes the merge once you have resolved it and then splits the shared file ("Carry a branch across the moves", below).
@@ -249,6 +253,52 @@ If a later map changes the entry at that path, the earlier split's rules no long
 A comment line is a line whose first byte is `#`.
 Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.
 The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it settles, and leaves every other conflict for you.
+
+#### A Go file split
+
+`tools/moves/gosplit/split.go` and `tools/moves/gosplit/join.go` split a Go file into part files beside the package's other files, and join them back.
+A map copies both into its registry directory beside `manifest.json` and a table, and names them with a glob destination:
+
+```json
+{
+  "id": "20261220120000-model-modules",
+  "kind": "file_split",
+  "sources": ["pkg/model/model.go"],
+  "destinations": ["pkg/model/model_*.go"],
+  "splitter": ["go", "run", "split.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
+  "joiner": ["go", "run", "join.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
+  "reads": ["pkg/model/model.go"],
+  "writes": ["pkg/model/model.go", "pkg/model/model_*.go"]
+}
+```
+
+`go run` builds each leading argument that ends in `.go`, so `-local` and the table come before the shared path.
+Each program starts with `//go:build ignore`: no package of the `tools` module builds the copy in a registry directory, and `go run` of the file still builds it.
+
+The table is a file of the registry directory with one line per run, `<part file name> <start declaration>`; blank lines and lines that start with `#` are left out.
+A start declaration is the name of a top-level func, type, const or var, or `T.M` for the method `M` of the type `T`; any name of a parenthesized `const`, `var` or `type` group names the whole group.
+A part file name is a file name of the shared file's directory, which the destination must select, and the part `-` keeps a run in the skeleton.
+A run begins at the first line of its start's doc comment, or at the declaration where it has none, and ends where the next run begins or at the end of the file.
+The lines before the first run stay in the skeleton, and a start the file does not hold has no run.
+A part may hold several runs, so the split takes no line out of its order: a part file holds its runs in file order, one blank line between two.
+The skeleton holds one line, `//carry:part <part file name>`, in place of each run of a part, followed by the run's trailing blank lines.
+
+Each part is a whole Go file of the shared file's package: `package <name>`, a blank line, the import declaration of the imports its own runs use and a blank line where they use any, then its runs.
+So the skeleton, the parts and the package's other files compile together, and each part is gofmt-clean.
+The joiner cuts each part at its starts and puts its k-th run in place of the part's k-th `//carry:part` line.
+A split joins back into the shared file's bytes, and the skeleton split again is the skeleton alone.
+
+The shared file's import declaration must be the canonical one, which `split.go` checks before it splits, naming the first line that differs, so you can fix the file before the move.
+The canonical import declaration is one parenthesized `import (...)` block after the package clause and a blank line, with the standard library's paths (whose first element holds no dot), then the other paths, then the paths under `-local`, each group sorted by path and then by name, and a blank line between two groups; each import keeps its own line text, a trailing comment included.
+The skeleton and each part hold the canonical block of the imports their own code uses, and the joiner rebuilds the shared file's from all of them, each line once.
+A blank `_` import, and an import no code uses, stays in the skeleton.
+Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
+A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
+
+`split.go` also refuses a file that does not parse, a NUL byte, a build constraint (a `//go:build` line, or a file name that only some systems build), cgo, a dot import, a table line that is not two fields, a part file name that is no Go file name every system builds, the shared file's own name, or a test file's where the shared file is none (or the other way), a start of two table lines, a start that names two declarations, two starts of one declaration or group, a `//carry:part` line in a file it takes runs from, and a run of a part, or a run after one, that does not begin after a blank line, where `gofmt` would add one before the `//carry:part` line.
+It names every problem on standard error and exits 1, so the carry refuses the split as `splitter-failed`.
+A part whose header is not the form above, or whose runs and `//carry:part` lines differ in number, fails the join: an edit of a part on `main` can do that, and the carry then merges that map's files one by one (above), while `legion-carry apply` refuses it as `malformed-split`.
+Their tests, `go -C tools test ./moves/gosplit`, split, join and compile a fixture, and carry a branch across a move made with them.
 
 ### A `go_decl_extract` map
 

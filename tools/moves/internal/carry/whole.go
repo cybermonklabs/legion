@@ -162,11 +162,11 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 }
 
 // writesInto reports whether later's writes hold m's shared file, a destination of m or a path
-// under one, or any of paths.
+// under one, a path a glob destination of m selects, or any of paths.
 func writesInto(later manifest.Loaded, m *manifest.Loaded, paths []string) bool {
 	for _, w := range later.Writes {
 		for _, d := range m.Destinations {
-			if manifest.Under(w, d) {
+			if manifest.Under(w, d) || manifest.Match(d, w) {
 				return true
 			}
 		}

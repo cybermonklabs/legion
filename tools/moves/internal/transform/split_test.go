@@ -3,6 +3,7 @@ package transform_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,12 @@ const (
 
 func splitMap() manifest.Manifest {
 	return splittest.Map("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry ")
+}
+
+// besideMap is a split of docs/guide.md, joined back, into entry files beside it in docs, which
+// docs/entry-* selects.
+func besideMap() manifest.Manifest {
+	return splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-*")
 }
 
 // A file_split runs the map's splitter from the map's registry directory on the tree's copy of
@@ -140,6 +147,84 @@ func TestSplitTransform(t *testing.T) {
 		}
 	})
 
+	// A glob destination selects the files of the shared file's own directory that it matches:
+	// the split puts its entries there, and leaves the directory's other files, and the files
+	// below it, as they are. Applied again, it finds the tree split already and changes nothing.
+	t.Run("a glob destination beside the directory's other files", func(t *testing.T) {
+		others := map[string]string{"README.md": "readme\n", "docs/index.md": "index\n", "docs/entry-notes/a.md": "notes\n"}
+		files := maps.Clone(others)
+		files["docs/guide.md"] = splitGuide
+		r, dir, tree := repo(t, files)
+		tree, m := splittest.WithRegistry(t, r, tree, besideMap())
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := maps.Clone(others)
+		want["docs/guide.md"] = "# The guide.\nRead each entry.\n\n@entry docs/entry-alpha\n@entry docs/entry-beta\n"
+		want["docs/entry-alpha"] = splitAlpha
+		want["docs/entry-beta"] = splitBeta
+		var paths []string
+		for _, p := range testrepo.Paths(t, dir, got) {
+			if !strings.HasPrefix(p, manifest.RegistryDir+"/") {
+				paths = append(paths, p)
+			}
+		}
+		if !slices.Equal(paths, slices.Sorted(maps.Keys(want))) {
+			t.Fatalf("the split tree holds %v outside the registry, want %v", paths, slices.Sorted(maps.Keys(want)))
+		}
+		for p, content := range want {
+			if out, err := r.Run(ctx, nil, "cat-file", "blob", got+":"+p); err != nil || string(out) != content {
+				t.Fatalf("%s = %q (%v), want %q", p, out, err, content)
+			}
+		}
+		again, err := transform.Apply(ctx, r, got, m)
+		if err != nil || again != got {
+			t.Fatalf("a second application changed the tree: %s, %v; want %s", again, err, got)
+		}
+	})
+
+	t.Run("a file a glob destination selects that the split does not write", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "docs/index.md": "index\n", "docs/entry-zeta": "the branch's own zeta\n"})
+		tree, m := splittest.WithRegistry(t, r, tree, besideMap())
+		_, err := transform.Apply(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "occupied-destination" || !strings.Contains(refusal.Reason, "docs/entry-zeta: the tree holds a file there that is no entry of the split") ||
+			strings.Contains(refusal.Reason, "docs/index.md") {
+			t.Fatalf("Apply = %v, want an occupied-destination refusal naming docs/entry-zeta alone", err)
+		}
+	})
+
+	t.Run("an entry outside a glob destination", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+		tree, m := splittest.WithRegistry(t, r, tree, splittest.Beside(besideMap(), "docs/entry-a*"))
+		_, err := transform.Apply(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" ||
+			!strings.Contains(refusal.Reason, "record 2 (docs/entry-beta): an entry outside the map's destinations (docs/entry-a*)") {
+			t.Fatalf("Apply = %v, want a malformed-split refusal naming docs/entry-beta", err)
+		}
+	})
+
+	// Before it splits, apply joins the skeleton and the files the destinations select: a file the
+	// skeleton does not name fails that join, and the refusal names the glob.
+	t.Run("a join of the files a glob destination selects", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{
+			"docs/guide.md":    "# The guide.\n\n@entry docs/entry-alpha\n",
+			"docs/entry-alpha": splitAlpha,
+			"docs/entry-zeta":  "entry zeta\n",
+			"docs/index.md":    "index\n",
+		})
+		tree, m := splittest.WithRegistry(t, r, tree, besideMap())
+		_, err := transform.Rejoin(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" ||
+			!strings.Contains(refusal.Reason, "does not join docs/guide.md and the files its destinations select (docs/entry-*)") ||
+			!strings.Contains(refusal.Next, "make docs/guide.md and the entry files its destinations (docs/entry-*) select join again") {
+			t.Fatalf("Rejoin = %v, want a malformed-split refusal naming the files docs/entry-* selects", err)
+		}
+	})
+
 	t.Run("bad map", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		tree, good := splittest.WithRegistry(t, r, tree, splitMap())
@@ -151,6 +236,16 @@ func TestSplitTransform(t *testing.T) {
 			{"no splitter", "splitter", func(m *manifest.Manifest) { m.Splitter = nil }},
 			{"an unknown settle rule", "squash", func(m *manifest.Manifest) { m.Settle = []string{"removed", "squash"} }},
 			{"a settle rule twice", "removed", func(m *manifest.Manifest) { m.Settle = []string{"removed", "removed"} }},
+			{"a glob in sources", "source docs/guide*.md holds a glob character", func(m *manifest.Manifest) { m.Sources = []string{"docs/guide*.md"} }},
+			{"a glob destination in another directory", "destination other/entry-* is a glob outside docs, the shared file's directory",
+				func(m *manifest.Manifest) { m.Destinations = []string{"other/entry-*"} }},
+			{"a glob outside a destination's last segment", "destination docs/*/entry holds a glob outside its last segment",
+				func(m *manifest.Manifest) { m.Destinations = []string{"docs/*/entry"} }},
+			{"a ** destination", "destination docs/** holds **", func(m *manifest.Manifest) { m.Destinations = []string{"docs/**"} }},
+			{"a glob destination that selects the shared file", "destination docs/*.md selects the shared file docs/guide.md",
+				func(m *manifest.Manifest) { m.Destinations = []string{"docs/*.md"} }},
+			{"a glob destination that is no pattern", "destination docs/entry-[ is no valid glob",
+				func(m *manifest.Manifest) { m.Destinations = []string{"docs/entry-["} }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				m := good
