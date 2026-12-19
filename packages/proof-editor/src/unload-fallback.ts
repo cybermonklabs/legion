@@ -17,7 +17,13 @@
  */
 
 import { startEverySessionSave } from "./editing-session";
-import { keepInMemory, openPendingEdits, type RowDocument, setPageHiding } from "./pending-edits";
+import {
+  keepInMemory,
+  openPendingEdits,
+  type RowDocument,
+  readKeptRows,
+  setPageHiding,
+} from "./pending-edits";
 
 declare global {
   interface Window {
@@ -152,6 +158,16 @@ export interface MoveOutcome {
   unrecorded: UnloadRow[];
 }
 
+/** Whether a row of `row`'s document that `row`'s login reads holds `row`'s edit, byte for byte. */
+async function documentHolds(row: UnloadRow): Promise<boolean> {
+  const kept = await readKeptRows(row.artifactId, row.login);
+  return kept.some(
+    ({ update }) =>
+      update.length === row.update.length &&
+      update.every((byte, index) => byte === row.update[index])
+  );
+}
+
 /**
  * Moves every edit a page kept in `storage` as it went into the store, each as a saved row of its
  * document with what the going page's store would have held, and removes the key of each it
@@ -159,9 +175,12 @@ export interface MoveOutcome {
  * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
  * the order it made them, after the rows its store already holds; a refused record keeps its key
  * and every later key of that run, each of which builds on it, for the next move, and answers them
- * as unrecorded. Where the browser opens no IndexedDB, it holds each edit of the run in the page's
- * memory as a row of its document, in the same order, and keeps its key: the key goes as that
- * row does (`keepInMemory`). A key whose value it cannot read stays as it is.
+ * as unrecorded. A record that meets a row under its key - another tab that loaded at the same
+ * time moves the same edits under the same client - counts as recorded where a row of the
+ * document holds the edit, which that tab stored, and is made again on a store opened afresh
+ * where none does. Where the browser opens no IndexedDB, it holds each edit of the run in the
+ * page's memory as a row of its document, in the same order, and keeps its key: the key goes as
+ * that row does (`keepInMemory`). A key whose value it cannot read stays as it is.
  */
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
@@ -188,10 +207,9 @@ export async function moveUnloadFallback(
     run.sort((left, right) => left.time - right.time);
     const first = run[0]?.row;
     if (first === undefined) continue;
-    const store = await openPendingEdits(first.artifactId, first.clientId, first.deletes, {
-      document: first.document,
-      login: first.login,
-    });
+    const writer = { document: first.document, login: first.login };
+    const open = () => openPendingEdits(first.artifactId, first.clientId, first.deletes, writer);
+    let store = await open();
     if (store === undefined) {
       for (const { key, row } of run) keepInMemory(row, { key, storage });
       inMemory += run.length;
@@ -200,7 +218,23 @@ export async function moveUnloadFallback(
     let taken = 0;
     try {
       for (const { key, row } of run) {
-        await store.record(row.update, row.at).written;
+        try {
+          await store.record(row.update, row.at).written;
+        } catch (error) {
+          const keyTaken =
+            typeof error === "object" &&
+            error !== null &&
+            "name" in error &&
+            error.name === "ConstraintError";
+          if (!keyTaken) throw error;
+          if (!(await documentHolds(row))) {
+            store.close();
+            const fresh = await open();
+            if (fresh === undefined) throw error;
+            store = fresh;
+            await store.record(row.update, row.at).written;
+          }
+        }
         recorded.push(key);
         taken += 1;
       }

@@ -358,3 +358,23 @@ test("two tabs going while a third moves the kept edits lose none of them", asyn
   expect(await recorded(second)).toBe(true);
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
+
+// Two tabs load at once, as a browser restoring its session opens them, and each moves the same
+// kept edits under the going tab's client: one tab's record meets the key the other's took. No
+// edit is lost, and neither tab answers as unrecorded - so shows as not saved, and holds a Reload
+// for - an edit the other stored. Every key goes, each once the edit it holds is stored.
+test("two tabs moving the same kept edits at once answer none unrecorded, and lose none", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const rows = rowsTyped(artifact, 29, " one", " two", " three");
+  writeUnloadFallback(rows, storage, "tab-a");
+
+  const [first, second] = await Promise.all([
+    moveUnloadFallback(storage),
+    moveUnloadFallback(storage),
+  ]);
+
+  expect({ first: first.unrecorded, second: second.unrecorded }).toEqual({ first: [], second: [] });
+  expect(await Promise.all(rows.map(recorded))).toEqual([true, true, true]);
+  expect(Object.keys(snapshot(storage))).toEqual([]);
+});
