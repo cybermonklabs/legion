@@ -60,8 +60,9 @@ const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon
 // AdoptionCopy is the adoption a phase task's send would make: the working copy it adopts, by its
 // issue and its branch (Delivery.BranchOf), and the claim that adopts it. The roles of an issue
 // share a working copy where their tasks name one branch, and each task of a plan of several
-// works one of its own, so what holds an adoption is a turn, a send or background work that may
-// be in that copy (Deps.IssueInTurn, Deps.IssueBackgroundWork).
+// works one of its own, so what holds an adoption is another claim's turn or send that may be in
+// that copy (Deps.IssueInTurn), or the adopting claim's own background work
+// (Deps.IssueBackgroundWork).
 type AdoptionCopy struct {
 	Issue  string
 	Branch string
@@ -113,18 +114,20 @@ func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
 }
 
 // AdoptionClaim reads the published claim whose background work may hold adoption, sharing its
-// slices and maps as Published does. It takes the claim and its copy from one snapshot, copies
-// neither, and never waits for a decision. The adopting claim's own work always counts: it must
-// not move copies while its jobs or an owed report still hold the copy it last worked in.
+// slices and maps as Published does. It takes the claim from one snapshot, copies nothing, and
+// never waits for a decision. Only the adopting claim's own work counts: it must not move copies
+// while its jobs or an owed report still hold the copy it last worked in. Another claim's jobs
+// hold no adoption: they can run for hours, and that claim's turns between them, each of which
+// holds the adoption while it runs (AdoptionTurn), would leave the phase task no moment to go in.
 func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 	v := m.view.Load().ClaimView
-	return v.Claim, v.Issue == adoption.Issue && (v.Token == adoption.Claim || v.MayWorkIn(adoption.Branch))
+	return v.Claim, v.Issue == adoption.Issue && v.Token == adoption.Claim
 }
 
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in
-// it, from background jobs that may run in it, and from the receiving agent's turn. Check other
-// claims before the slower reads and again after them, so they do not widen the gap between the
-// check and the send.
+// it, from the adopting claim's own background jobs, and from the receiving agent's turn. Check
+// other claims before the slower reads and again after them, so they do not widen the gap between
+// the check and the send.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
 	if held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); held || err != nil {

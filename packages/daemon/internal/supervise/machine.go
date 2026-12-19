@@ -1656,11 +1656,11 @@ type Deps struct {
 	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
-	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
-	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
-	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
-	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
-	// machine's own Clock, and is not answered at or after that moment.
+	// IssueBackgroundWork names the adopting claim itself where its own background work holds the
+	// adoption, whatever copy it works in (Machine.AdoptionClaim); another claim's background
+	// work holds none. nil holds no delivery. A hold that awaits a turn's report names when it
+	// lapses (AdoptionBackgroundHold.RetryAt), read on the machine's own Clock, and is not
+	// answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
 	// to allow adoption.
