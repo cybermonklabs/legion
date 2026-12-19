@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A pause's resume wakes every lane at once (projectPause.Resumed), so two delivery rows of one
@@ -87,9 +89,11 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 		t.Fatalf("commit the other row's take: %v", err)
 	}
 	// The notice core publishes the notice to the released architect, which the listener keeps, and
-	// starts the architect (startTarget, wakeForDelivery), so the row ends once the start has run.
-	if err := testwait.Receive(t, "the overtaken notice's result", done); err != nil {
-		t.Fatalf("the overtaken notice = %v, want it published and its architect started", err)
+	// starts the architect (startTarget, wakeForDelivery), so once the start has run the row waits
+	// for Envoy's receipt that a session took the notice. Restated for the notice core: before it,
+	// the row ended at the publish.
+	if err := testwait.Receive(t, "the overtaken notice's result", done); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the overtaken notice = %v, want it published, its architect started and the row waiting for Envoy's receipt", err)
 	}
 
 	if lines := loggedLines(t, logs.String(), stuck); len(lines) != 0 {

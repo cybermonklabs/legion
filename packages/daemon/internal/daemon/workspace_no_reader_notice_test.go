@@ -20,8 +20,9 @@ import (
 // The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
 // (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
 //
-//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and
-//     writes delivered, with the moment, on the architect's record alone; the controller's row,
+//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and,
+//     at Envoy's receipt that its session took it, writes delivered, with the moment, on the
+//     architect's record alone; the controller's row,
 //     while no registered controller holds its role, waits and writes nothing; once the controller
 //     holds it live, it publishes and writes delivered on the controller's record alone;
 //   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
@@ -92,12 +93,23 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
 			// A publish its holder answered 200 holder leaves its notice held for Envoy's receipt,
-			// so the row waits; the record of its delivery is written at the publish either way.
+			// so the row waits, and the architect's record holds no outcome yet: Envoy only stored
+			// the publish. Restated for the notice core: before it, the record said delivered at the
+			// publish; the core ends the notice as reached at Envoy's receipt that the session took
+			// it, and the row's next run writes the record then.
 			err = runner.notice(ctx, architectRow, architect)
-			if tc.delivered && !errors.Is(err, wait.ErrWaiting) {
-				t.Fatalf("the architect's row = %v, want it held for Envoy's receipt", err)
-			}
-			if !tc.delivered && err != nil {
+			if tc.delivered {
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the architect's row = %v, want it held for Envoy's receipt", err)
+				}
+				if early := observed(); early.Architect.Outcome != "" || !early.Architect.DeliveredAt.IsZero() {
+					t.Fatalf("the architect's record before Envoy's receipt = %+v, want no outcome: Envoy only stored the publish", early.Architect)
+				}
+				sessionsTakeHeldNotices(t, runner, clock)
+				if err := runner.notice(ctx, architectRow, architect); err != nil {
+					t.Fatalf("run the architect's row after Envoy's receipt: %v", err)
+				}
+			} else if err != nil {
 				t.Fatalf("run the architect's row: %v", err)
 			}
 			got := observed()
