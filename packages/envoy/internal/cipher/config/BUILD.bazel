@@ -52,6 +52,7 @@ go_test(
         "file_refusal_test.go",
         "minted_entry_test.go",
         "nats_callout_test.go",
+        "nats_clickhouse_test.go",
         "nats_services_test.go",
         "person_containers_test.go",
         "pod_operators_test.go",

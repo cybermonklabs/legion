@@ -368,6 +368,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -622,14 +623,16 @@ go_tagged_inner(
 # The previous release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
 # first-rollout build, at owner lock protocol 0, for the owner lock refusal rows
-# (twobuild_owner_lock_test.go) and the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the
-# rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback.
+# (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the
+# rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first
+# build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
         "DISPATCH_PREVIOUS_BUILD": "previous",
+        "DISPATCH_RANK_FIRST_BUILD": "rank-first",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "retry-rollback",
     },
     data = _TWO_BUILD_DATA,
@@ -669,7 +672,8 @@ dispatch_build_test(
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
 # it rather than once a release carries that change. The owner lock refusal rows skip here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset.
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
+# DISPATCH_RANK_FIRST_BUILD is unset.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",

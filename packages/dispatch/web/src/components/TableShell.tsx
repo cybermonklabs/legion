@@ -161,8 +161,8 @@ const TableStyleContext = createContext<TableStyle>({ size: "comfortable", stick
 export interface TableShellProps {
   /** The head and the body, in that order. */
   readonly children: ReactNode;
-  /** The caller's outer placement alone - a maximum width, a maximum height, a margin. The look
-   *  of the table inside it is the shell's. */
+  /** The caller's outer placement alone - a maximum height, a margin. The look of the table
+   *  inside it is the shell's. */
   readonly className?: string;
   /** The table's accessible name. */
   readonly label: string;
