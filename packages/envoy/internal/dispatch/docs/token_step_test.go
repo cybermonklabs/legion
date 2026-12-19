@@ -424,7 +424,7 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 }
 
 // A delete of an untouched document removes its row, and the removal can race a socket's token.
-// The token step reads the document's count of deletes again, with no lock (D7). A removal that
+// The token step reads the document's count of deletes again, with no lock. A removal that
 // committed before that read closes the socket before any answer to its token: 4410 for a page
 // with the document-delete capability, 4412 for an earlier page, a close on which the page neither
 // applies nor prunes the saved row of another client it holds (otherClientsRow). A removal that

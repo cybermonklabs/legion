@@ -945,8 +945,8 @@ func (r *classifiedRoom) connect(t *testing.T, login string) *docstest.Peer {
 }
 
 // landAppends returns once every append of the room's updates has landed: what each connected
-// browser sent has been taken whole, its parked bytes stored on its own read loop
-// (onPeerUpdate, storeParked) - the room answers a connection's messages in order
+// browser sent has been taken whole, its parked bytes stored by the room's appender
+// (onPeerUpdate, storeParkedEntry) - the room answers a connection's messages in order
 // (requireRoomAnswers) - and every update the room counted is durable (waitForLandedAppends),
 // which asks a lingering append to go at once. An append raises the stored head as it commits
 // and takes that version into the room instance's cursor only after (appendRoomTx), and a read
@@ -1722,7 +1722,7 @@ func liveCommitRows() []liveCommitRow {
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
-			testwait.Until(t, "storeParked to store the guarded bytes", func() (int, bool) {
+			testwait.Until(t, "the room's appender to store the guarded bytes", func() (int, bool) {
 				count := storedUpdateCount(t, room.database, room.artifactID)
 				return count, count >= stored+1
 			})
@@ -1830,7 +1830,7 @@ func liveCommitRows() []liveCommitRow {
 			for sent := 1; sent <= 2; sent++ {
 				sendRaw(t, peer, deletion)
 				room.stream.awaitEntries(t, from+sent)
-				testwait.Until(t, fmt.Sprintf("storeParked to store the parked bytes of send %d", sent), func() (int, bool) {
+				testwait.Until(t, fmt.Sprintf("the room's appender to store the parked bytes of send %d", sent), func() (int, bool) {
 					count := storedUpdateCount(t, room.database, room.artifactID)
 					return count, count >= stored+sent
 				})

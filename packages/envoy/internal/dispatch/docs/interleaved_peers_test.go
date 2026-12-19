@@ -189,8 +189,8 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	room.OnUpdate(func([]byte, any) { updates.Add(1) })
 	stored := storedUpdateCount(t, service.store, artifactID)
 	if truncated {
-		// An unjudged apply can fail after parking bytes; prove that the peer hook calls
-		// storeParked on that error, whereas a judged decoder failure rolls back.
+		// An unjudged apply can fail after parking bytes; prove that the peer hook hands them to
+		// the room's appender on that error (storeParkedEntry), whereas a judged decoder failure rolls back.
 		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: room, Origin: "page"}, func() error {
 			return crdt.ApplyUpdateV1(room, parked, "legacy-error")
 		})

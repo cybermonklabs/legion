@@ -551,9 +551,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 	// so the room's other sockets are still its peers and ygo does not evict the room before the
 	// socket reaches it. Then the other sockets' close frames go out while the late socket's is still
 	// held, so a close that waits for the other sockets alone evicts the room and ends the late socket
-	// with no frame, 1006, every time; under the earlier order it did so only when ygo's watcher wrote
-	// the late frame after the eviction, about 1 run in 90 under -race. The wait runs to the test's
-	// give-up, so a socket left open holds the close up.
+	// with no frame, 1006, every time. The wait runs to the test's give-up, so a socket left open
+	// holds the close up.
 	for _, row := range []struct {
 		name     string
 		query    url.Values

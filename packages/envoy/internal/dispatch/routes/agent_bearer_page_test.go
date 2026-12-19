@@ -434,7 +434,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		next := first.Add(2 * agentBearerHeartbeat)
 		awaitArmed(t, fake, next, len(sockets))
 
-		// The loss is read at the next heartbeat, as the design states, so an edit a socket sends
+		// The loss is read at the next heartbeat, so an edit a socket sends
 		// between the loss and that heartbeat is applied; the edits sent once the heartbeat has
 		// closed the sockets are not.
 		rig.giveProjectAway(t)

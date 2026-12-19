@@ -701,8 +701,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		})
 	}
 
-	// The read loop no longer stores the parked bytes, so ygo's Shutdown, which waits for the
-	// read loops, no longer waits for their store: the service's own Shutdown does.
+	// The room's appender stores the parked bytes, not the read loop, so ygo's Shutdown, which
+	// waits for the read loops, does not wait for their store: the service's own Shutdown does.
 	t.Run("Shutdown returns only once doc_updates holds the parked bytes its appender held", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)

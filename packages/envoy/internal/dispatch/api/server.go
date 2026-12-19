@@ -864,7 +864,7 @@ type RouteMux interface {
 // websocket. Both sockets take a bearer as well as a cookie, so both run under decideBrokerToken
 // and the limited-token gate: the live socket admits whichever credential optionalActor resolves,
 // and the document socket a credential that holds the person scope (admitDocumentSocket).
-// It also holds the event stream relay (INFRA-66), which every events subscription reads and which
+// It also holds the event stream relay, which every events subscription reads and which
 // starts its own listening connection on the first of them, also on lifetime. lifetime is the
 // process's own context, cancelled when the server is shutting down (server.lifetime says what else
 // it ends).

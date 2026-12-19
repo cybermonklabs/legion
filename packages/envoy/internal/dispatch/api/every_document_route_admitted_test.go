@@ -112,8 +112,8 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 // conversation's own rule holds it and the walk leaves it out.
 var documentPathShape = regexp.MustCompile(`/(artifacts|documents)/\{|/marks/\{kind\}/\{id\}`)
 
-// designDocumentRoutes are the routes the design lists as naming a document, read from the route
-// table before this work.
+// designDocumentRoutes are the routes the design lists as naming a document, as the route table
+// held them before the document admission was added.
 var designDocumentRoutes = func() []string {
 	var routes []string
 	add := func(method, base string, subs ...string) {

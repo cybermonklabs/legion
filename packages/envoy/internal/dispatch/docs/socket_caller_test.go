@@ -15,7 +15,7 @@ import (
 // A document socket's caller is the one its request's context names (WithSocketCaller), where
 // the API resolved the request's credential, and the sign-in cookie the request also carries
 // decides nothing. A read-only caller joins its room read-only, and the answer to its token
-// keeps it so. A request whose context names no caller is the cookie's, as before: its person
+// keeps it so. A request whose context names no caller is the cookie's: its person
 // writes, and a request with no cookie is refused before the upgrade.
 func TestASocketCallerFromTheContextDecides(t *testing.T) {
 	t.Parallel()
