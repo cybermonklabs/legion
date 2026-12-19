@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // headSHA is the head of pull request #42, the commit a completion of LEGION-208 reports unless a
@@ -243,19 +244,13 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 }
 
 // handoffEngine is the workflow newWorkflowHandoffHarness decides facts with, for a test that
-// applies a fact no route of the harness carries, such as a pull request's webhook.
+// applies a fact no route of the harness carries, such as a pull request's webhook. It raises its
+// pull request events to the workflow core in the fact's transaction (workflowtest.Core), as the
+// daemon's engine raises them, so such a fact moves a completion the core holds for its pull
+// request.
 func handoffEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
-}
-
-// coreEngine is handoffEngine raising its pull request events to the workflow core's runner on h's
-// store (coreRunner), as the daemon's engine raises them: a fact a test applies itself through it
-// moves a completion the core holds for its pull request.
-func coreEngine(h *harness) *workflow.Engine {
-	engine := handoffEngine()
-	coreRunner(h.store.Pool(), record.NewStore(), engine)
-	return engine
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
 // seedIssueAt records key as a root at the given phase, on acme/widgets, which is where the handoff
@@ -670,8 +665,8 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 			}
 
 			// The pull request opens, as its webhook tells the workflow, whose engine raises the held
-			// completion's pull_request event to the workflow core (coreEngine).
-			applyEntryFact(t, h, coreEngine(h), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			// completion's pull_request event to the workflow core (handoffEngine).
+			applyEntryFact(t, h, handoffEngine(), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 			at, row, pr := handoffRecord(t, h, "LEGION-208")
 			if at != tc.want || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != tc.opened {
@@ -723,7 +718,7 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 
 	// The push of the completion's commit reaches the record, as its synchronize tells the workflow,
 	// whose engine raises the held completion's pull_request event to the workflow core.
-	applyEntryFact(t, h, coreEngine(h), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
+	applyEntryFact(t, h, handoffEngine(), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
 		Base: "main", Before: pushedSHA, HeadSHA: headSHA, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != headSHA {
 		t.Fatalf("after #42 moved to %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
@@ -1630,7 +1625,7 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	h := newHarness(t)
 	github := newHandoffGitHub(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	facts := &factRecorder{}
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -1712,7 +1707,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),

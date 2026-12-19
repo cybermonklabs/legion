@@ -684,8 +684,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
-	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
-	w.wireCore()
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).

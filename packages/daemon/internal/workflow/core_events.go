@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -36,7 +35,7 @@ type CoreEvents interface {
 	// holds the one wait for that agent where it is busy, or answers nothing; the engine writes no
 	// wait of its own.
 	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
-		begun record.WaitedStart) (workflowcore.StartAnswer, error)
+		begun record.WaitedStart) (record.StartAnswer, error)
 	// Delivered tells the core, in the fact's transaction, that a writer of the fact finished unrun
 	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
 	// longer live (OwedStartFinished).
@@ -63,20 +62,11 @@ func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.
 	return e.coreEvents.Delivered(ctx, tx, start.Issue, core.EffectID(start.OwedEffect))
 }
 
-// useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its
-// engine (internal/daemon's openWorkflow): the adapter over the engine's writes on its store, and a
-// runner over that adapter on the engine's clock, which applies each event in the transaction of the
-// engine's fact. So every engine settles its own issues through the core, whether or not a runner
-// was built over it; UseCoreEvents gives it the daemon's runner instead.
-func (e *Engine) useOwnCore() {
-	adapter := workflowcore.New(e.store, e)
-	e.coreEvents = workflowcore.NewEvents(workflowcore.Runner(nil, adapter).WithClock(e), adapter)
-}
-
-// UseCoreEvents has the engine raise the core's events through events, the door to a runner built
-// over this engine, in place of its own (useOwnCore). The runner is built over this engine, so it
-// is given here, once, before any fact applies, rather than to New.
-func (e *Engine) UseCoreEvents(events CoreEvents) { e.coreEvents = events }
+// CoreDoor builds the engine's door to the workflow core over e, the engine New makes, and store,
+// the store New was given: the daemon's runner over its pool (internal/daemon's workflowCore), or a
+// test's (internal/workflow/workflowtest's Core). The core's adapter reuses e's writes, so New
+// builds the door once e stands, before any fact applies.
+type CoreDoor func(store record.Store, e *Engine) CoreEvents
 
 // pullRequestEventKey is the key the pull_request event of one observation of pr is applied under:
 // the kind of the fact that observed it, the pull request, its head and GitHub's clock of the fact,

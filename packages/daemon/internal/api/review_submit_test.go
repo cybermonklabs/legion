@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // reviewGitHub is GitHub's REST API for acme/widgets as a review round reads and writes it: the
@@ -182,7 +183,7 @@ func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workf
 	}
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),

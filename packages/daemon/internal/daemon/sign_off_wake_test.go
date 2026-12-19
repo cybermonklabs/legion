@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The queue the merger's start after the owner's sign-off waits in, on the rig of
@@ -74,7 +75,7 @@ func (r *priorityWakeRig) engine() *workflow.Engine {
 		r.t.Fatal(err)
 	}
 	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables,
-		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger())
+		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 }
 
 // queuedStarts is every start of role on issue the outbox holds, oldest first, each read whole

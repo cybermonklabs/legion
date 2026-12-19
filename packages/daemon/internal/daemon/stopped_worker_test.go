@@ -553,7 +553,7 @@ func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact int
 
 // applyCompletion is applyFact of a phase worker's completion the workflow takes, applied as the
 // completion route applies one (complete).
-func applyCompletion(t *testing.T, pool store.TxPool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) {
+func applyCompletion(t *testing.T, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) {
 	t.Helper()
 	result, err := complete(t, context.Background(), pool, eventID, fact, handlers...)
 	if err != nil || result.Refusal != nil {
@@ -567,8 +567,9 @@ func applyCompletion(t *testing.T, pool store.TxPool, eventID string, fact intak
 // one (api's handoffComplete): the fact as the route builds it (routeFact), in one intake.ApplyFact
 // under `api`, first through the workflow core's runner over the engine among handlers
 // (completionRunner, workflowcore.Completion), which decides what the completion advances, then
-// through handlers, which react to the move it made.
-func complete(t testing.TB, ctx context.Context, pool store.TxPool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+// through handlers, which react to the move it made. pool is a *store.Pool, as the route's is: the
+// runner applies in the fact's transaction, which it can join only on the pool that opened it.
+func complete(t testing.TB, ctx context.Context, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
 	for _, handler := range handlers {
 		if engine, ok := handler.(*workflow.Engine); ok {
@@ -635,7 +636,7 @@ func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComple
 // completionRunner is the workflow core's runner on pool that the completion route applies a
 // completion through (api.Options.Completions), writing through engine and reading its clock, as
 // the daemon's own does.
-func completionRunner(pool store.TxPool, engine *workflow.Engine) workflowcore.CompletionRunner {
+func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.CompletionRunner {
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 

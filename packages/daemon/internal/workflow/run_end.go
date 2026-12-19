@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -356,9 +355,9 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		}
 		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
 		switch answer {
-		case workflowcore.StartWaits:
+		case record.StartWaits:
 			e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
-		case workflowcore.StartNothing:
+		case record.StartNothing:
 			e.logOnCommit(ctx, handedStartRefusedLine, args...)
 		}
 	}

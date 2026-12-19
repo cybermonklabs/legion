@@ -510,7 +510,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 					for _, read := range reads {
 						asked = append(asked, prName(read.Repo, read.Number))
 					}
-				}}, nil)
+				}}, nil, testCore)
 
 			applyFacts(t, pool, engine)("fact", tc.fact)
 			if got := len(asked) > 0; got != tc.want {
@@ -2349,7 +2349,7 @@ func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 				var asked []PullRequestKey
 				engine := New(record.NewStore(), Config{Project: "LEGION", Repositories: testRepositories,
-					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil)
+					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil, testCore)
 				// Boot through the existing fixture before counting this settlement's commit hook.
 				bootBefore(t, pool, engine)
 				asked = nil

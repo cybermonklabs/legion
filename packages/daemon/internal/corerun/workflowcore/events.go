@@ -127,22 +127,6 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	return nil
 }
 
-// StartAnswer is what the workflow core made of a start the engine handed it (Events.Start).
-type StartAnswer int
-
-const (
-	// StartNothing: the core made nothing of the start. Its task no longer stands at that step of
-	// the line (the task moved, the step changed, or the task is not running), or the core already
-	// holds a wait of that task there, or already owes its start there.
-	StartNothing StartAnswer = iota
-	// StartOwed: the step's agent is free, and the core owed the start at once (an owe_task whose
-	// carrier made it, Engine.StartHandedStep).
-	StartOwed
-	// StartWaits: the step's agent is busy, and the core holds the start on its one wait for that
-	// agent (an await_agent whose carrier kept it, keepAgentWait).
-	StartWaits
-)
-
 // Start hands the core the start of task's step at place of issue that the engine made and the core
 // did not owe, busy or free, in the transaction of the engine's fact (INFRA-3570 S2): the core
 // decides (workflow.NewAwaitAgent), and Start answers what it made of it. Where the step's agent is
@@ -154,28 +138,28 @@ const (
 // step at place on the task's line as the core reads it, its move back and reason the start's. The
 // event's source time is the engine's clock (Engine.Now).
 func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
-	begun record.WaitedStart) (StartAnswer, error) {
+	begun record.WaitedStart) (record.StartAnswer, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
-		return StartNothing, err
+		return record.StartNothing, err
 	}
 	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
 	if err != nil {
-		return StartNothing, err
+		return record.StartNothing, err
 	}
 	l, ok := lineOf(linesOf(stored), task)
 	if !ok || !l.planned {
-		return StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
 	}
 	start, err := e.core.agentStart(stood, l, l.place(place))
 	if err != nil {
-		return StartNothing, err
+		return record.StartNothing, err
 	}
 	start.MovedBack, start.Reason = movedBack, reason
 	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
 	if err != nil {
-		return StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
 	for _, f := range result.Effects {
 		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {
@@ -183,12 +167,12 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 		}
 		switch {
 		case f.Workflow.Kind == workflow.EffectOweTask && f.Workflow.Owe.FromAgentWait:
-			return StartOwed, nil
+			return record.StartOwed, nil
 		case f.Workflow.Kind == workflow.EffectAwaitAgent:
-			return StartWaits, nil
+			return record.StartWaits, nil
 		}
 	}
-	return StartNothing, nil
+	return record.StartNothing, nil
 }
 
 // agentStart is the start of l's step at the core's place at as the core names it (workflow.Owe):

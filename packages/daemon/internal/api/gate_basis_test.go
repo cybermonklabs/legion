@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
@@ -789,7 +790,7 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h := newHarness(t)
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: steps, Repositories: testRepositories},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	facts := &factRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,

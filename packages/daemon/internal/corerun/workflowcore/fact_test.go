@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // An apply inside a fact of the engine a handler opened, as the engine's pull request handlers
@@ -22,7 +23,7 @@ import (
 func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 	t.Parallel()
 	r, _ := planned(t)
-	handler := engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler))
+	handler := engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core)
 	openPlanner := func(ctx context.Context, tx pgx.Tx) int {
 		var n int
 		if err := tx.QueryRow(ctx, `select count(*) from step_starts where issue = $1 and role = 'planner' and run = 'open'`, issueKey).Scan(&n); err != nil {

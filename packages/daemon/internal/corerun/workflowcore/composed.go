@@ -41,10 +41,6 @@ func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.
 }
 
 var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
-var _ corerun.ComposedStepper[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
-var _ corerun.ProjectLocker = composedCore{}
-var _ corerun.TimedSaver[composed.WorkflowState] = composedCore{}
-var _ corerun.PointSource[composed.WorkflowEvent] = composedCore{}
 
 // project is the project of subject, an issue the record holds.
 func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (string, error) {
@@ -146,10 +142,6 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 		return composed.WorkflowState{}, nil, err
 	}
 	return next, effects, nil
-}
-
-func (c composedCore) Save(ctx context.Context, tx pgx.Tx, subject string, was, next composed.WorkflowState) error {
-	return fmt.Errorf("save composed state of %s without the apply time", subject)
 }
 
 // SaveAt persists the project table, the issue state, the live projection of each obligation and

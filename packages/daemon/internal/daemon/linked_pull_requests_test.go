@@ -314,9 +314,8 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	for _, change := range tune {
 		change(&cfg)
 	}
-	w.engine = workflow.New(record.NewStore(), cfg, log)
+	w.engine = workflow.New(record.NewStore(), cfg, log, w.workflowCore)
 	w.handlers = []intake.Handler{w.engine}
-	w.wireCore()
 	rig.w = w
 	return rig
 }
@@ -353,7 +352,7 @@ func (r *linkedRig) outbox() *outbox {
 		readPullRequest: r.w.readPullRequest, applyMergeability: r.w.applyMergeability, mergeStateWait: r.w.mergeStateWait,
 		followHead:             r.w.followHead,
 		readMergeabilityAnswer: r.w.readMergeabilityAnswer, applyMergeabilityAnswer: r.w.applyMergeabilityAnswer,
-		queueMergeStateFollow: r.w.queueMergeStateFollow, readLinkedPullRequest: r.w.readLinkedPullRequest, linkHead: r.w.setLinkHead}
+		queueMergeStateFollow: r.w.queueMergeStateFollow, readLinkedPullRequest: r.w.readLinkedPullRequest, linkHead: r.w.setLinkHead, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 }
 
 // linkedRow is the record's row of pull request number of repo, nil for none.

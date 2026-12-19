@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
@@ -273,15 +274,26 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	return err
 }
 
-// wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
-// records and engine, the core's runner on the daemon's clock, the engine's, and the engine's door
-// to that runner (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every
-// runtime a test builds by hand that boots or delivers an owed start or a point: the core is never
-// absent where the daemon has one.
-func (w *workflowRuntime) wireCore() {
-	adapter := workflowcore.New(w.records, w.engine)
-	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
-	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
+// workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it
+// with (workflow.CoreDoor): the adapter over the runtime's records and engine's writes, the core's
+// runner over the runtime's pool on the daemon's clock, the engine's (w.runner, which the outbox's
+// doors and the boot apply through too), and the engine's door to that runner. The runtime's
+// records are the store openWorkflow gives the engine (composeWorkflow), so the store New passes
+// is not read again.
+func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
+	adapter := workflowcore.New(w.records, engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+	return workflowcore.NewEvents(w.runner, adapter)
+}
+
+// CensusCore is the workflow core of a census's engine (CensusRead.Engine, workflow.CoreDoor): the
+// adapter over the engine's store and writes, and the core's runner over pool on the engine's
+// clock, as workflowCore builds the daemon's.
+func CensusCore(pool *store.Pool) workflow.CoreDoor {
+	return func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+		adapter := workflowcore.New(records, engine)
+		return workflowcore.NewEvents(workflowcore.Runner(pool, adapter).WithClock(engine), adapter)
+	}
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left

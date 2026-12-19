@@ -1296,7 +1296,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	// deployment: New, with no Config.Deployment.
 	noDeployment := func() *Engine {
 		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
-			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
+			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil, testCore)
 	}
 	// testerRuns fails unless the implementer's completion of key started the tester once, the
 	// issue's one task runs, and no task stopped.
@@ -1712,7 +1712,7 @@ func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 	// No production check, which would hold the tree's close open past the linger.
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
-		Clock: func() time.Time { return stepClock }}, nil)
+		Clock: func() time.Time { return stepClock }}, nil, testCore)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
 
@@ -1765,7 +1765,7 @@ func closingTreeOn(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role, seedC
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: "checker", Claim: "child-checker", Verdict: "pass"})
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
 	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: checkRole,
-		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 }
 
 // stepRoleOf reads the worker of the stored run rather than inferring a role from phase.Step.

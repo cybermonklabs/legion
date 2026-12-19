@@ -113,6 +113,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
@@ -1103,7 +1104,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		}
 	}
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: l.cfg, board: l.board, st: r.st, records: records, project: l.ptoken}
 	number := int(time.Now().Unix() % 100000)
 	issue := func(key string, at phase.Phase, rank string) record.Issue {

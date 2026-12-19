@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // movedAtVersion is the version of the migration that adds the column, so the last part of the
@@ -62,7 +63,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// exactly those monotone no-ops, and no assertion below is answered by one of them.
 	now := fixedNow
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 
@@ -459,7 +460,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 
 		var engineNow, passNow time.Time
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return engineNow }}, nil)
+			Clock: func() time.Time { return engineNow }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 2, testProject, nil)
 		admission.now = func() time.Time { return passNow }
 
@@ -544,7 +545,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-780"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -620,7 +621,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-781"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -726,7 +727,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-782"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -809,7 +810,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-783"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -916,7 +917,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-784"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 

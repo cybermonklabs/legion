@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -371,7 +372,7 @@ func seedTaskState(s *seeding) composition {
 		if err != nil {
 			return err
 		}
-		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, *recorded)
 	})
 	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}

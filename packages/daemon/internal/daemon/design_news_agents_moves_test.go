@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
@@ -117,7 +118,7 @@ func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
 		return fmt.Errorf("the record holds no %s", reconcileRoot)
 	}
 	issue.OwnState = record.IssueStateNone
-	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger()).WriteIssue(r.ctx, tx, *issue)
+	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core).WriteIssue(r.ctx, tx, *issue)
 }
 
 // endRunsOf ends each open run of task of the rig's root, as a move of the task off its step does.

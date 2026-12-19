@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // agentToken is the claim token of the agent named name on issue, in the test project.
@@ -185,7 +186,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	// issue's row is the record the pass runs for (Admission.Apply's pass rule).
 	applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 	var after int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'role' = 'tester'`, key).Scan(&after); err != nil {
@@ -402,7 +403,7 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 			var held bool
 			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, heldID).Scan(&held); err != nil {
@@ -636,7 +637,7 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 			want := []agentStart{{claim: implA, planTask: "a", entry: 4}}
 			if tc.wantB {
@@ -664,7 +665,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -721,7 +722,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)

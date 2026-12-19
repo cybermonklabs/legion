@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
@@ -40,7 +41,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	github := newHandoffGitHub(t)
 	facts := &factRecorder{}
 	records := record.NewStore()
-	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      cfg.Steps,

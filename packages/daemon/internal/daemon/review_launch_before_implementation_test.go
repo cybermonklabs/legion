@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // launchWant is what one launch of a review-role test is due: refused for the missing pull request,
@@ -96,7 +97,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 			}
 			engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-				Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: deployment}, quietLogger())
+				Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: deployment}, quietLogger(), workflowtest.Core)
 			factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 			if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

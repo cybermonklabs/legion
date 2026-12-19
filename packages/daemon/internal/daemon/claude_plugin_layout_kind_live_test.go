@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type layoutCaptureRun struct {
@@ -357,7 +358,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
-		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
+		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log, workflowtest.Core)
 		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)

@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The driver's inputs, which scripts/e2e/admission-pass-load.sh sets for each arm's run.
@@ -825,7 +826,7 @@ func (r *loadRig) seedBootWork() {
 	if err != nil {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
 	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)

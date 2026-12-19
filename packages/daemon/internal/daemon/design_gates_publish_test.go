@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // gatePublishProject is the Dispatch project every design-gate publication here records under. The
@@ -178,10 +179,10 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 	rig := &gatePublishRig{t: t, ctx: context.Background(), pool: pool, records: records, client: &gatePublishDispatch{},
 		steps: steps}
 	rig.engine = workflow.New(records, workflow.Config{Project: gatePublishProject, Repositories: testRepositories,
-		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger())
+		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger(), workflowtest.Core)
 	rig.admission = admit.New(records, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	return rig
 }
 

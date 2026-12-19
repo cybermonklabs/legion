@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // roundNewsHead is the commit the reviewer's own deciding review read in these cases
@@ -130,7 +131,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					fact.Submitted = submitted
 				}
 				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger())
+					Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
 				result, err := intake.ApplyFact(r.ctx, r.pool, "test", "review:entry-2", fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("apply the review: %+v, %v", result.Refusal, err)
@@ -233,7 +234,7 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			return err
 		}
 		issue.OwnState = record.IssueStateNone
-		return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger()).WriteIssue(r.ctx, tx, issue)
+		return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core).WriteIssue(r.ctx, tx, issue)
 	})
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.toldAgent(reconcileRoot, record.AudienceHolder, "q", 4)

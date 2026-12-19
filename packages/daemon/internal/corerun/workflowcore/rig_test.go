@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // workflowcoreTestParallelism is how many of this package's tests run at once when the command line
@@ -64,10 +65,11 @@ var epoch = time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)
 type rig struct {
 	t    *testing.T
 	pool *pgxpool.Pool
-	// facts is pool through the daemon's counted hand-out (testpg.Counted): a fact's lock needs a
-	// connection counted in facts (#9158), so each runner and each transaction that applies a fact
-	// takes it. Seeding and the outbox's own writes take no fact lock and read pool itself.
-	facts store.TxPool
+	// facts is pool through the daemon's counted hand-out (store.NewPool, as testpg.Counted gives
+	// it): a fact's lock needs a connection counted in facts, so each runner and each transaction
+	// that applies a fact takes it. Seeding and the outbox's own writes take no fact lock and read
+	// pool itself.
+	facts *store.Pool
 	clock *clocktest.Fake
 	// reads is each pull request whose merge state the rig's engines asked GitHub for.
 	reads chan engine.PullRequestKey
@@ -82,7 +84,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, facts: testpg.Counted(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: store.NewPool(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).
@@ -137,7 +139,7 @@ func (r *rig) adapter() workflowcore.Core {
 	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
 		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
 		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, log))
+			Prompt: "Read the failing check first."}}}, log, workflowtest.Core))
 }
 
 // runner is a new runner of a new adapter on the rig's clock.

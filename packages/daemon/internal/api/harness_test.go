@@ -411,19 +411,16 @@ func (h *harness) serveWith(options Options) {
 }
 
 // workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
-// which engine raises its pull request events through, as the daemon wires it into
-// Options.Completions.
+// as the daemon wires it into Options.Completions.
 func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
 	return coreRunner(h.store.Pool(), records, engine)
 }
 
-// coreRunner is the workflow core's runner over engine's writes and records on pool, which engine
-// raises its pull request events through.
-func coreRunner(pool store.TxPool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
-	adapter := workflowcore.New(records, engine)
-	runner := workflowcore.Runner(pool, adapter)
-	engine.UseCoreEvents(workflowcore.NewEvents(runner, adapter))
-	return runner
+// coreRunner is the workflow core's runner over engine's writes and records on pool. engine raises
+// its own events through the door it was built with (workflowtest.Core), which applies the same core
+// in the fact's transaction.
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(records, engine))
 }
 
 // applyCompletion applies fact under key as the completion route applies it (answerCompletion):

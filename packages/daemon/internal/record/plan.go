@@ -370,6 +370,23 @@ type WaitedStart struct {
 	AgentWaitEffect int64 `json:"-"`
 }
 
+// StartAnswer is what the workflow core made of a start the engine handed it (workflow's
+// CoreEvents.Start, internal/corerun/workflowcore's Events.Start).
+type StartAnswer int
+
+const (
+	// StartNothing: the core made nothing of the start. Its task no longer stands at that step of
+	// the line (the task moved, the step changed, or the task is not running), or the core already
+	// holds a wait of that task there, or already owes its start there.
+	StartNothing StartAnswer = iota
+	// StartOwed: the step's agent is free, and the core owed the start at once (an owe_task whose
+	// carrier made it, Engine.StartHandedStep).
+	StartOwed
+	// StartWaits: the step's agent is busy, and the core holds the start on its one wait for that
+	// agent (an await_agent whose carrier kept it, keepAgentWait).
+	StartWaits
+)
+
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
 // its row holds, or the issue's own branch (claim.IssueBranch) where it holds none, which is the
 // branch of every task of a release before tasks had branches of their own. Each reader of a task's

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -41,6 +42,13 @@ func countedFixturePool(pool store.TxPool) store.TxPool {
 
 // countedPools holds the counted pool of each raw pool countedFixturePool was given.
 var countedPools sync.Map
+
+// corePool is pool's counted hand-out (countedFixturePool) as the workflow core's runner takes it
+// (corerun.Pool): the counted hand-out of a raw fixture pool takes the fact turn, as the daemon's
+// pool does.
+func corePool(pool store.TxPool) corerun.Pool {
+	return countedFixturePool(pool).(corerun.Pool)
+}
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
@@ -127,7 +135,7 @@ func mergingEngineAt(now time.Time) *Engine {
 		ProductionCheckRole: claim.RoleTester,
 		Deployment:          deploymentRoles(),
 		Clock:               func() time.Time { return now },
-	}, nil)
+	}, nil, testCore)
 }
 
 // applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
@@ -159,7 +167,6 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 			return completeRaw(t, pool, engine, id, done)
 		}
 		bootBefore(t, pool, engine)
-		withCoreEvents(pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
@@ -198,8 +205,7 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 // workflow core's runner over engine (runnerOf), given each completion as the route sends it
 // (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
-	withCoreEvents(pool, engine)
-	return routedCompletion{workflowcore.Completion(runnerOf(countedFixturePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
+	return routedCompletion{workflowcore.Completion(runnerOf(corePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
 }
 
 // adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
@@ -214,29 +220,19 @@ func adapterStore(engine *Engine) record.Store {
 
 // runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
 // clock, as the daemon builds it over its own engine (internal/daemon's openWorkflow).
-func runnerOf(pool store.TxPool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
+func runnerOf(pool corerun.Pool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
 	return workflowcore.Runner(pool, core).WithClock(engine)
 }
 
-// coreEventsSet orders the one setting of each test engine's door to the runner (withCoreEvents)
-// before every apply that reads it, and coreEventsOf holds each engine it was set for.
-var (
-	coreEventsSet sync.Mutex
-	coreEventsOf  = map[*Engine]bool{}
-)
-
-// withCoreEvents has engine raise the workflow core's events through a runner over it on pool, as
-// the daemon's wiring has its own engine, once for each engine: the runner's adapter reads the
+// testCore is the workflow core of each engine this package's tests build (CoreDoor), as
+// internal/workflow/workflowtest's Core builds it for other packages' tests: the adapter over the
 // engine's store less a test's counter of the engine's own reads (adapterStore), so that count is
-// of the engine's start path alone.
-func withCoreEvents(pool store.TxPool, engine *Engine) {
-	coreEventsSet.Lock()
-	defer coreEventsSet.Unlock()
-	if !coreEventsOf[engine] {
-		coreEventsOf[engine] = true
-		core := workflowcore.New(adapterStore(engine), engine)
-		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), core).WithClock(engine), core))
-	}
+// of the engine's start path alone, and the core's runner on the engine's clock. The engine applies
+// each event in its fact's transaction (corerun.Runner.ApplyIn), which takes no pool, so the runner
+// holds none.
+func testCore(_ record.Store, e *Engine) CoreEvents {
+	core := workflowcore.New(adapterStore(e), e)
+	return workflowcore.NewEvents(workflowcore.Runner(nil, core).WithClock(e), core)
 }
 
 // routedCompletion is runner, the runner's handler, given each completion as the route sends it.

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // Checking a different connection while the real carrier runs distinguishes
@@ -50,7 +51,7 @@ func TestDirectComposedApplyTakesTheIntakeFactLock(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	records := record.NewStore()
-	flow := &factLockCheckingEngine{Engine: engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler)), pool: r.pool}
+	flow := &factLockCheckingEngine{Engine: engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core), pool: r.pool}
 	runner := workflowcore.Runner(r.facts, workflowcore.New(records, flow)).WithClock(r.clock)
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)

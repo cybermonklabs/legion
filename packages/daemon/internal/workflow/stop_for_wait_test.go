@@ -27,7 +27,7 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return cwAt },
-	}, nil)
+	}, nil, testCore)
 	t.Run("the tester's pass", func(t *testing.T) {
 		const key, child, number = "LEGION-600", "LEGION-900", 600
 		cwSeedParent(t, pool, key, phase.Testing, number)
