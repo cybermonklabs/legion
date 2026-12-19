@@ -6399,13 +6399,13 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
       HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
   | readyJoin {s i h1} : HeadsNarrowed (EngineWrite.readyJoin s i h1)
-  | runStarted {s tasks h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5)
+  | runStarted {s tasks h1 h2 h3 h4 h5 h6} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5 h6)
   | signedOff {s i c h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.signedOff s i c h1 h2 h3 h4)
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
-  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7} :
-      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7)
+  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8} :
+      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8)
   | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :

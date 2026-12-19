@@ -879,13 +879,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   migration `20261126164240_run_retros` wrote
   one for every started run and its ancestors, and later migrations (`20261201090000`, `20261206214137`) keep existing
   rows' lines. **Named deploy-time gap**: a database where a daemon older than that migration starts runs after it, or
-  rolled back past it, which the migration's header forbids. -/
+  rolled back past it, which the migration's header forbids. Every run's task has started and does not wait for its
+  join (a Go guard): a run starts only by the start move, after the join of a task with needs (`line.go:532-546`, the
+  join's answer `task_copy.go:116`, then `StartRun`) (ProgressProof 2026-12-19, for `JoinedHeadKept`'s run clause,
+  which the plan's turning attesting starts reading). -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
+      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       EngineWrite s { s with attests := true, tasks } [] []
   /-- G11. The owner's sign-off (`signOff`, `workflow/engine_acceptance.go:279-321`, past `signOffRefusal`
   `:384-409`, the task standing at its acceptance, `actScope`): `MarkSignedOff` (`:316-319`,
@@ -923,7 +927,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   is a task that does not merge now and whose steps passed. Not over an issue whose tasks ended: the named gap
   `VersionOverEnded` (Go accepts it today). **Plan contract (L)**: a task with no implementer needs a task (`noImplementer`,
   `plan/validate_steps.go:99-108`; Go's test `TestATaskThatNeedsAnotherTaskMayHaveNoImplementer`,
-  `plan/validate_test.go:774`). -/
+  `plan/validate_test.go:774`). A task the version adds has no run of its id (a Go guard): runs hang off the stored
+  task's identity (`insertRun`, `record/step_starts.go:574-575`; `StartRun` of a stored task identity), a version
+  removes only a waiting or stopped task (`DeleteTasks`, `record/plan.go:1615-1649`), and a task it adds is a new
+  stored task (ProgressProof 2026-12-19, for `JoinedHeadKept`'s run clause). -/
   | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
       ¬ VersionOverEnded s →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
@@ -931,6 +938,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
       (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows → (∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) →
+      (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs, r.task ≠ t'.id) →
       EngineWrite s { s with tasks, rows, planRoles } [] []
   /-- G23, W5 (replacing `readmitFresh`). A new generation with no plan rows: a re-admission that carries nothing
   (`readmit`, `admit/admit.go:2242-2345, 2486-2500`), a next change (`StartNextChange`,
@@ -1108,13 +1116,15 @@ inductive CloseAct : State → Act → Prop
   /-- G1 inside the close: `startReady`'s move marks the issue moved (`engine_transition.go:459`). -/
   | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → CloseAct s (.write { s with movedAt := m })
   /-- G10 inside the close: `startReady`'s move out of admitted records the run's start
-  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`). -/
+  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`), the run
+  clause among them. -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
+      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
   `corerun/workflowcore/events.go:180-203`). -/

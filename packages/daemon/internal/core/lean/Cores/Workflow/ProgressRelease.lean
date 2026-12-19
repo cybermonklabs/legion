@@ -1071,11 +1071,12 @@ loads, `EngineWrite.newRun`): Go's `startReady` starts no task of a run with no 
 first version (`EngineWrite.replan`: `takeFirstPlan`, `workflow/plan.go:164-190`, after the promotion that opens the
 tree, `admit/admit.go:3705-3730`): the plan's tasks, each with an id and waiting at no act, take its place, and it is
 no task of the state after; each of them is then M9's or M6's (`needsWait`) as its needs stand. The version meets the
-plan contract (`hP`: a task with no implementer needs a task, `noImplementer`, `plan/validate_steps.go:99-108`). -/
+plan contract (`hP`: a task with no implementer needs a task, `noImplementer`, `plan/validate_steps.go:99-108`), and the
+run with no plan rows holds runs of its one task alone (`hR`), so no task the version adds has a run. -/
 theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String) (line : List LineStep)
     (hl : s.lingers = false) (hwf : s.outOfWorkflow = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line])
     (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "")
-    (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) :
+    (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) (hR : ∀ r ∈ s.runs, r.task = "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
   have hV : ¬ VersionOverEnded s := by
     rintro (h | ⟨t, ht, hv⟩ | ⟨-, hall⟩)
@@ -1091,8 +1092,8 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     rw [hT, List.mem_singleton] at hu
     subst hu
     exact absurd huid.symm (hid t ht)
-  refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows hP,
-    fun hm => hid _ hm rfl⟩
+  refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows hP
+    (fun t' ht' _ r hr he => hid t' ht' (he.symm.trans (hR r hr))), fun hm => hid _ hm rfl⟩
   rw [hT, List.mem_singleton] at ht
   subst ht
   exact (hnu ⟨rfl, rfl, rfl⟩).elim
