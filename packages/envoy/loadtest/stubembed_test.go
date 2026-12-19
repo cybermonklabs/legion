@@ -385,8 +385,9 @@ func TestNewStubEmbedWritesItsCertificateAndTakesItsPort(t *testing.T) {
 // embedding times (-query-delays), the stub holds each query call's answer (input_type query) for
 // a time drawn from them and logs that time on the call's line, in whole microseconds as
 // /api/v2/search-records gives embed_us; a batch the embedding queue sends (input_type document)
-// is answered with no wait, and its line names none. The times are one value, so every draw is
-// that value, and the query's answer comes no sooner than it.
+// is answered with no wait, and its line names none. Each line names the model (deployment) the
+// request named. The times are one value, so every draw is that value, and the query's answer
+// comes no sooner than it.
 func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T) {
 	const delay = 300 * time.Millisecond
 	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key", queryDelays: []time.Duration{delay}})
@@ -395,7 +396,7 @@ func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T)
 	if _, err := azure.Embed(context.Background(), []string{"a document the queue embeds"}, embed.InputDocument); err != nil {
 		t.Fatalf("the batch was refused: %v", err)
 	}
-	batch := fmt.Sprintf("1 texts, %d bytes, HTTP 200\n", len("a document the queue embeds"))
+	batch := fmt.Sprintf("model %q, 1 texts, %d bytes, HTTP 200\n", "embed-v-4-0", len("a document the queue embeds"))
 	if line := logged.Lines("HTTP 200"); !strings.HasSuffix(line, batch) {
 		t.Fatalf("the stub logged the batch call as %q, want a line ending %q, which names no delay", line, batch)
 	}
@@ -408,7 +409,7 @@ func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T)
 	if took < delay {
 		t.Errorf("the query call was answered in %v, before the %v drawn for it", took, delay)
 	}
-	query := fmt.Sprintf("1 texts, %d bytes, HTTP 200, query delay %dus\n", len("the words of a search"), delay.Microseconds())
+	query := fmt.Sprintf("model %q, 1 texts, %d bytes, HTTP 200, query delay %dus\n", "embed-v-4-0", len("the words of a search"), delay.Microseconds())
 	if line := logged.Lines("query delay"); !strings.HasSuffix(line, query) || strings.Count(line, "\n") != 1 {
 		t.Errorf("the stub logged the query calls as %q, want one line ending %q:\n%s", line, query, logged.String())
 	}
