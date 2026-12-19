@@ -44,7 +44,7 @@ func TestAnAnswerToAnAskInADocumentAtTheDecodeCapIsWithheldOverTheAPI(t *testing
 	before := storedState(t, memory, document)
 
 	server := memory.start(t)
-	text := server.text(t, document)
+	markdown := server.text(t, document)
 	words := "Ship it on Friday."
 	body, err := json.Marshal(map[string]any{"selected": []string{}, "text": words, "expected_edited_at": nil})
 	if err != nil {
@@ -69,8 +69,8 @@ func TestAnAnswerToAnAskInADocumentAtTheDecodeCapIsWithheldOverTheAPI(t *testing
 	}
 	memory.waitForSettled(t, document)
 	server.loadOverWebsocket(t, document)
-	if after := server.text(t, document); after != text {
-		t.Errorf("the document's text changed after the answer:\n%.400s\nwant as before:\n%.400s", after, text)
+	if after := server.text(t, document); after != markdown {
+		t.Errorf("the document's text changed after the answer:\n%.400s\nwant as before:\n%.400s", after, markdown)
 	}
 	output := server.output.String()
 	for _, failure := range []string{"dispatch: settle document", "dispatch: a document room failed"} {
