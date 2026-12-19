@@ -49,10 +49,11 @@ import (
 // are locked. Every directory a role's namespace covers — the roles directory, with every role's
 // launcher token, among them — is an empty filesystem there.
 //
-// watchman's socket, its pidfile and its log are in WatchmanDir, which the worker image makes, owned
-// by the runtime user, and which no role's namespace covers: every role connects to the socket at
-// the same path. The roles of an issue are no boundary against each other (each writes the clone
-// and its configuration), so the directory is not one either.
+// The socket every role is told, watchman's listener, its statefile and its log are in
+// WatchmanDir, which the worker image makes, owned by the runtime user, and which no role's
+// namespace covers: every role connects to the socket at the same path. The roles of an issue are
+// no boundary against each other (each writes the clone and its configuration), so the directory
+// is not one either.
 
 // WatchmanSubcommand is `legion launcher`'s fifth hidden subcommand: the init of the namespaces the
 // pod's watchman runs in (Watchman), which the launcher runs itself, as it runs role-init, the
@@ -92,10 +93,10 @@ func watchmanSocket(dir string) string { return filepath.Join(dir, watchmanSocke
 // watchmanPaths are the flags that name every path watchman would otherwise make under its
 // default state directory, which the image's runtime user cannot write: sock, the socket it serves
 // or reaches, the statefile and the log in the watchman directory dir, and the pidfile in private,
-// the init's own home. The pidfile holds watchman's pid in the init's PID namespace, which in the
-// container names another process (a thread of the launcher, say), so it is kept where no role
-// would read it. watchman's own client computes the same three even when it starts no server, and
-// fails where it cannot make the default directory, so it is given them too.
+// the init's own home. In a gVisor pod the pidfile holds watchman's pid in the init's own PID
+// namespace, which in the container names another process (a thread of the launcher, say), so it
+// is kept where no role would read it. watchman's own client computes the same three even when it
+// starts no server, and fails where it cannot make the default directory, so it is given them too.
 func watchmanPaths(dir, private, sock string) []string {
 	return []string{
 		"--unix-listener-path=" + sock,
@@ -117,11 +118,11 @@ const watchmanConfig = `{"ignore_vcs": [".git", ".svn", ".hg", ".jj"]}` + "\n"
 // watchmanConfigName is the configuration's name in the init's home.
 const watchmanConfigName = "watchman.json"
 
-// The bounds of the init's steps before it says watchman serves the workspace. The socket comes
-// within a second of watchman's start. A crawl of the 455,000 files of the largest tree measured took
-// 40 s under gVisor at 3 vCPUs, and the first snapshot through watchman, which reads every file's
-// metadata once, about as long; the bounds leave room for a node many times slower, since nothing
-// waits on these steps but the steps themselves.
+// The bounds of the init's steps. The socket comes within a second of watchman's start. A crawl of
+// the 455,000 files of the largest tree measured took 40 s under gVisor at 3 vCPUs, and the first
+// snapshot through watchman, which reads every file's metadata once, about as long; the bounds leave
+// room for a node many times slower. Before the socket is made nothing waits on these steps; during
+// the first snapshot a role's jj waits on the working copy's lock, as it would on any snapshot.
 const (
 	watchmanSocketWait   = 30 * time.Second
 	watchmanCommandBound = 2 * time.Minute
@@ -147,8 +148,9 @@ var watchmanForwarded = []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQ
 
 // WatchmanConfig is `legion launcher watchman`'s resolved flags: the cover its namespace is built
 // over, whether the pod runs in a GKE Sandbox microVM, the issue's workspace watchman watches and
-// the directory of its socket, pidfile and log. Stdout and Stderr are where the init writes its own
-// lines and watchman its output, the ones this process was given: the launcher's log.
+// the directory of the socket every role is told and of watchman's listener, statefile and log.
+// Stdout and Stderr are where the init writes its own lines and watchman its output, the ones this
+// process was given: the launcher's log.
 type WatchmanConfig struct {
 	RoleCover
 	MicroVM   bool      `json:"microVM"`
@@ -471,8 +473,14 @@ func Watchman(cfg WatchmanConfig) error {
 	if err := os.Remove(watchmanSocket(cfg.StateDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		cfg.say("watchman: the socket every role is told was not removed (%s)", errLine(err))
 	}
-	if primed != nil {
-		<-primed
+	// A snapshot that runs on after watchman's end still stops with a stop of the container.
+	for primed != nil {
+		select {
+		case <-primed:
+			primed = nil
+		case <-caught:
+			cancel()
+		}
 	}
 	cfg.say("watchman: watchman ended (%s)", server.ProcessState)
 	return nil
@@ -591,6 +599,10 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 		err = watchmanAnswer(out, &clock)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			cfg.say("watchman: the first snapshot through watchman took %s; the read of watchman's clock stopped with the container", took)
+			return true
+		}
 		cfg.say("watchman: the first snapshot through watchman took %s; watchman's clock could not be read (%s), so whether jj kept it is not known", took, errLine(err))
 		return true
 	}

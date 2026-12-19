@@ -53,7 +53,7 @@ Each issue pod therefore runs watchman as jj's file monitor for the issue's work
 
 - **watchman's log** is `/var/run/legion/watchman/log`: its start, its crawl, its timings and its end, which it writes at its error level, as well as its errors.
   watchman's own client, run by hand in the `roles` container, needs the socket and a statefile, pidfile and log it can write, since it computes all three even when it starts no server: `watchman --no-spawn --unix-listener-path=/var/run/legion/watchman/sock --statefile=/tmp/wm-state --pidfile=/tmp/wm-pid --logfile=/tmp/wm-log watch-list`.
-  Watchman's pid as the container sees it is that of the `/usr/local/bin/watchman` process under `legion launcher watchman`; its pidfile, which names its pid in the init's own PID namespace, is kept out of the container's view, since that number names another process there, a thread of the launcher among them.
+  Watchman's pid as the container sees it is that of the `/usr/local/bin/watchman` process under `legion launcher watchman`; its pidfile is kept in the init's own home, out of the container's view, since in a gVisor pod it names watchman's pid in the init's own PID namespace, a number that in the container names another process, a thread of the launcher among them.
 
 - **A watchman that ends** is started again after 30 s, a delay that doubles at each end that follows a run shorter than 15 minutes, up to 15 minutes, so a watchman this sandbox cannot run is not started over and over, each start crawling the whole tree.
   The init's line `launcher: watchman: watchman ended (<how>)` says how watchman ended, and the launcher's `launcher: watchman: its init ended (<how>) after <d>; it starts again in <d>` follows it.
@@ -76,7 +76,8 @@ Each issue pod therefore runs watchman as jj's file monitor for the issue's work
 
 - **A watchman that hangs.**
   The launcher starts watchman again only when it ends; a watchman that stays up but does not answer is not detected, and a role's jj that asks it waits.
-  `watchman … shutdown-server` (with the paths above) ends it, and the launcher starts it again; a role can also run one jj command without it, `jj --config fsmonitor.backend=none <command>`.
+  A watchman that still answers its socket ends with `watchman … shutdown-server` (with the paths above); one that does not ends with a `kill` of its pid as the container sees it (above).
+  Either way the launcher starts it again; a role can also run one jj command without it, `jj --config fsmonitor.backend=none <command>`.
 
 - **Rolling back** is a re-pin of the worker image before this release: the launcher, `workspace-init` and watchman are all the image's, and the daemon sends nothing new.
   A pod of the earlier image sets no file monitor and tells no role a socket.
