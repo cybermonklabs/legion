@@ -717,7 +717,7 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 				time.Since(began).Round(time.Second), pods, r.pod1.UID, r.images[0])
 		}
 		listed := r.listed(r.implementer)
-		if state, _ := listed["state"].(string); state == string(supervise.StateQueued) || state == string(supervise.StateFailed) {
+		if served := operatorClaimOf(listed); claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) {
 			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
 				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
 		}
@@ -752,7 +752,7 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 		s.fail("the task's record reads %+v (%v), where %s in implementing at generation %d is wanted", issue, err, r.issue, r.generation)
 	}
 	listed := r.listed(r.implementer)
-	if listed == nil || listed["state"] == string(supervise.StateFailed) {
+	if listed == nil || claimHeldIn(operatorClaimOf(listed), supervise.StateFailed, nil) {
 		s.fail("the daemon lists the implementer %v", listed)
 	}
 	ask, err := r.rootAsk()

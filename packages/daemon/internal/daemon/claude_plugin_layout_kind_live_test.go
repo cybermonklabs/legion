@@ -120,7 +120,7 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
-		return held, held.State == string(supervise.StateIdle) && !held.ProcessGone
+		return held, claimHeldIn(held, supervise.StateIdle, r.storedState(a)) && !held.ProcessGone
 	})
 	if kept.Generation != first.Generation || kept.Session != first.Session {
 		t.Fatalf("restart changed A before the operator's retry: generation %d, session %s", kept.Generation, kept.Session)
@@ -382,7 +382,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 		for _, c := range r.d.claims() {
 			if c.Token == implementer {
 				r.requireNotFailed(c)
-				return c, c.State == string(supervise.StateIdle) && r.answers.ready(c.Token, c.Generation)
+				return c, claimHeldIn(c, supervise.StateIdle, r.storedState(c.Token)) && r.answers.ready(c.Token, c.Generation)
 			}
 		}
 		return api.OperatorClaim{}, false
@@ -506,14 +506,20 @@ func (r *layoutCaptureRun) stop(token claim.Token) {
 	testwait.Until(r.t, string(token)+": the operator's stop ended its process", func() (string, bool) {
 		held := r.d.claim(token)
 		r.requireNotFailed(held)
-		return held.State, held.State == string(supervise.StateQueued) && held.Locator == nil
+		return held.State, claimHeldIn(held, supervise.StateQueued, nil) && held.Locator == nil
 	})
 }
 
 func (r *layoutCaptureRun) requireNotFailed(held api.OperatorClaim) {
-	if held.State == string(supervise.StateFailed) {
+	if claimHeldIn(held, supervise.StateFailed, nil) {
 		r.t.Fatalf("claim %s is %s (start failure %q; death %q)", held.Token, held.State, held.LastStartFailure, held.LastDeathCause)
 	}
+}
+
+// storedState reads token's state as the store holds it, for claimHeldIn: the operator's view
+// serves ready and idle alike as running out of a turn.
+func (r *layoutCaptureRun) storedState(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) }
 }
 
 func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, previous *layoutLaunchCapture) *layoutLaunchCapture {
@@ -527,12 +533,12 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
-		if c.State == string(supervise.StateQueued) && time.Since(retried) > 10*time.Second {
+		if claimHeldIn(c, supervise.StateQueued, nil) && time.Since(retried) > 10*time.Second {
 			retried = time.Now()
 			r.operatorAction(token, "retry", nil)
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
-		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
+		return c, newGeneration && claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && r.answers.ready(token, c.Generation)
 	})
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
@@ -560,7 +566,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		if c.Generation != capture.Generation {
 			r.t.Fatalf("%s moved from generation %d to %d during capture", name, capture.Generation, c.Generation)
 		}
-		completed := c.State == string(supervise.StateIdle) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
+		completed := claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
 	})
@@ -663,7 +669,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
-			held.State == string(supervise.StateIdle) && held.Pending == nil
+			claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
 	})
 }
 

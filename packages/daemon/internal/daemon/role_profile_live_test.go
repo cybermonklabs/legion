@@ -1229,7 +1229,7 @@ func (l *roleProfileLeg) captureFresh() {
 	controller, sub := l.claim("controller"), l.claim("sub-architect")
 	r.check(name+"-the-controller-and-the-sub-architect-send-their-first-requests", func(c *roleProfileCheck) {
 		l.awaitFirst(c, controller, 0)
-		if l.awaitState(c, sub, "ready", "idle") {
+		if l.awaitState(c, sub, supervise.StateReady, supervise.StateIdle) {
 			mark := r.standin.last()
 			l.deliver(c, sub)
 			l.awaitFirst(c, sub, mark)
@@ -1302,7 +1302,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 				w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
 			return
 		}
-		if held = l.listed(w.token); held != nil && held["state"] == string(supervise.StateFailed) {
+		if held = l.listed(w.token); held != nil && claimHeldIn(operatorClaimOf(held), supervise.StateFailed, nil) {
 			break
 		}
 		time.Sleep(time.Second)
@@ -1328,25 +1328,36 @@ func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n 
 	}
 }
 
-// awaitState waits for the daemon to list c in one of states, and answers whether it did.
-func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...string) bool {
+// awaitState waits for the daemon to list c in one of states (claimHeldIn), and answers whether it
+// did.
+func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...supervise.ClaimState) bool {
 	bound := roleProfileFirstRequest[l.run.runtime]
 	deadline := time.Now().Add(bound)
 	var held map[string]any
 	for time.Now().Before(deadline) {
 		held = l.listed(w.token)
-		state, _ := held["state"].(string)
-		if slices.Contains(states, state) {
+		served := operatorClaimOf(held)
+		if slices.ContainsFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, nil) }) {
 			return true
 		}
-		if state == string(supervise.StateFailed) {
+		if claimHeldIn(served, supervise.StateFailed, nil) {
 			break
 		}
 		time.Sleep(time.Second)
 	}
 	shown, _ := json.Marshal(held)
-	c.failFor(w, "%s did not reach %s within %s; the daemon lists it %s", w.token, strings.Join(states, " or "), bound, shown)
+	c.failFor(w, "%s did not reach %v within %s; the daemon lists it %s", w.token, states, bound, shown)
 	return false
+}
+
+// operatorClaimOf is held, a claim of the operator's listing read as JSON, as the listing's own
+// type, so claimHeldIn reads its word and turn; nil is the zero claim, which no state matches.
+func operatorClaimOf(held map[string]any) api.OperatorClaim {
+	var served api.OperatorClaim
+	if body, err := json.Marshal(held); err == nil {
+		_ = json.Unmarshal(body, &served)
+	}
+	return served
 }
 
 // listed is token as the operator's claim listing shows it now, nil where it shows none.
@@ -1417,8 +1428,8 @@ func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
 	}
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
-		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateQueued) || state == string(supervise.StateFailed) || state == "" {
+		served := operatorClaimOf(l.listed(w.token))
+		if state := served.State; claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}

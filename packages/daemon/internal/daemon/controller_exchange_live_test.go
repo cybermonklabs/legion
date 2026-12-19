@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -731,7 +732,9 @@ func (r *controllerExchangeRun) listed(l *controllerExchangeLeg, token claim.Tok
 
 func (r *controllerExchangeRun) stopClaim(l *controllerExchangeLeg, token claim.Token) {
 	r.operator(l, token, "stop", nil)
-	r.await("claim-stopped", func() bool { return r.listed(l, token)["state"] == "queued" })
+	r.await("claim-stopped", func() bool {
+		return claimHeldIn(operatorClaimOf(r.listed(l, token)), supervise.StateQueued, nil)
+	})
 }
 
 func (r *controllerExchangeRun) agent(l *controllerExchangeLeg, token claim.Token, role string, after uint64) controllerExchangeAgent {

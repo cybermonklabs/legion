@@ -31,14 +31,15 @@ func readyWithAPhaseTask(t *testing.T, h *harness) string {
 // or retires it, by who ends the session (Machine.endKeepsTask). A worker's stop keeps it, so the
 // operator's retry sends it (R3 of the provider-error ladder); a worker's exit keeps it, so the
 // worker started again is sent it again; every close keeps it, so the start of the tree's
-// re-admission gives the claim that task once. A tree root's stop and exit end the root's phase
-// and retire it, and so does every end the daemon makes on its own — its end, an end over a
-// process a report found gone, a relaunch the tree's lifecycle refuses, a start whose work the
-// issue left — so the next start of the claim is handed the task its start brings. Each row gives
-// the claim an unconfirmed task of its phase, ends its session one way, and reads the claim and its
-// stored delivery, then reads them again after a daemon restart and the operator's retry that
-// follows it: the claim records which end it was (Claim.EndKeptTask), so the build from the store
-// keeps or retires the task as the end did (endRetiresOf).
+// re-admission gives the claim that task once; and an end over a process a report found gone keeps
+// the task it took back from the dead turn, so the relaunch sends it again marked interrupted. A
+// tree root's stop and exit end the root's phase and retire it, and so does every other end the
+// daemon makes on its own — its end, a relaunch the tree's lifecycle refuses, a start whose work
+// the issue left — so the next start of the claim is handed the task its start brings. Each row
+// gives the claim an unconfirmed task of its phase, ends its session one way, and reads the claim
+// and its stored delivery, then reads them again after a daemon restart and the operator's retry
+// that follows it: the claim records which end it was (Claim.EndKeptTask), so the build from the
+// store keeps or retires the task as the end did (endRetiresOf).
 //
 // The fault it catches is an end that keeps the task where its kind retires it, or retires it where
 // its kind keeps it. The kept rows and the retired rows are each other's controls: a rule that kept
@@ -99,7 +100,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			}
 			daemonEnds(h)
 			return h, held
-		}},
+		}, kept: true},
 		{name: "a relaunch the tree's lifecycle refuses", end: func(t *testing.T) (*harness, string) {
 			store := &epochStore{epoch: 1}
 			h := lifecycleHarness(t, store, queuedClaim())
