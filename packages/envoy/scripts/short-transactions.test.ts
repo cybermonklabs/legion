@@ -15781,7 +15781,14 @@ test("F35: the analysis reports each HNSW freeze VACUUM its activity sampler saw
   const columns = ["pid", "application_name", "query_start_us", "backend_start_us"];
   const vacuum = `${HNSW_FREEZE_VACUUM}"public"."meaning_vectors_seed1"`;
   const text = (pid: number, query: string) =>
-    JSON.stringify({ type: "text", key: `${pid}:500:600`, pid, backend_start_us: 500, query_start_us: 600, query });
+    JSON.stringify({
+      type: "text",
+      key: `${pid}:500:600`,
+      pid,
+      backend_start_us: 500,
+      query_start_us: 600,
+      query,
+    });
   const sample = (t_us: number, ...rows: [number, string][]) =>
     JSON.stringify({
       type: "sample",
@@ -15796,13 +15803,30 @@ test("F35: the analysis reports each HNSW freeze VACUUM its activity sampler saw
     text(12, "select pg_try_advisory_lock($1, 0)"),
     text(13, vacuum),
     sample(900_000, [11, HNSW_FREEZE_APPLICATION]),
-    sample(1_000_000, [11, HNSW_FREEZE_APPLICATION], [12, HNSW_FREEZE_APPLICATION], [13, "dispatch"]),
-    sample(1_050_000, [11, HNSW_FREEZE_APPLICATION], [12, HNSW_FREEZE_APPLICATION], [13, "dispatch"]),
+    sample(
+      1_000_000,
+      [11, HNSW_FREEZE_APPLICATION],
+      [12, HNSW_FREEZE_APPLICATION],
+      [13, "dispatch"]
+    ),
+    sample(
+      1_050_000,
+      [11, HNSW_FREEZE_APPLICATION],
+      [12, HNSW_FREEZE_APPLICATION],
+      [13, "dispatch"]
+    ),
     sample(1_100_000, [11, HNSW_FREEZE_APPLICATION]),
   ];
   const seen = await freezeVacuums(lines, 1_000_000, 2_000_000);
   expect(seen).toEqual([
-    { pid: 11, backend_start_us: 500, query: vacuum, first_us: 1_000_000, last_us: 1_100_000, samples: 3 },
+    {
+      pid: 11,
+      backend_start_us: 500,
+      query: vacuum,
+      first_us: 1_000_000,
+      last_us: 1_100_000,
+      samples: 3,
+    },
   ]);
   expect(freezeVacuumNote(seen[0] as (typeof seen)[number])).toBe(
     `an HNSW freeze VACUUM ran in the window, which the transaction log leaves out: backend 11, ${vacuum}, in 3 samples from 1970-01-01T00:00:01.000Z to 1970-01-01T00:00:01.100Z`
@@ -21085,9 +21109,9 @@ test("R14b: each writer's staged drive takes its target's lock and stages its de
  * writing its name to the record ($1): the stub names the loadgen it runs, the first boot listens
  * at once, its fills and preflight pass, st_reboot names the boot it makes, and each
  * short-transactions.ts command a meaning-only drive runs writes its name (lock-waits its witness
- * sites; meaning-cases its server log; manifest its first pair; timeout its bound). Every other
- * command, such as a sampler or the load, writes its name and fails. meaning-summary answers
- * ST_TEST_VERDICT.
+ * sites; meaning-cases its server log; manifest its first pair; timeout its bound). Each sampler
+ * writes its name and its ready file and runs until it is stopped. Every other command, such as the
+ * load, writes its name and fails. meaning-summary answers ST_TEST_VERDICT.
  */
 const MEANING_ONLY_SHELL = `
 set -euo pipefail
@@ -21096,6 +21120,7 @@ shift 2
 st_ts=short-transactions.ts st_root=$root st_self=$root/short-transactions.sh
 st_case="" st_case_pgbin="" st_case_dir="" st_event_at=60 st_reconnect_limit=300
 st_stub_pid="" st_key_fill_pid="" st_tokens_per_minute=1000000 st_postgres_control="" st_postgres_data=""
+st_sampler_pid="" st_clock_pid="" st_lock_sampler_pid="" st_backlog_pid=""
 st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
 declare -A st_log_names=()
 st_log() { :; }
@@ -21162,6 +21187,13 @@ bun() {
     inputs) printf '{}\\n' ;;
     capture) printf 'capture %s\\n' "$3" >>"$record" ;;
     key-fill-drive | fills | preflight | post-window-bounds | window-backlog) printf '%s\\n' "$2" >>"$record" ;;
+    sample | clock-sample | lock-sample)
+      printf '%s\\n' "$2" >>"$record"
+      while [[ "$1" != --ready ]]; do shift; done
+      trap 'exit 0' TERM
+      printf 'ready\\n' >"$2"
+      while :; do sleep 0.1; done
+      ;;
     lock-waits)
       while [[ "$1" != --witness-sites ]]; do shift; done
       printf 'lock-waits %s\\n' "$2" >>"$record"
@@ -21220,6 +21252,8 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
         "st_cold_case",
         "st_value",
         "st_meaning_only",
+        "st_start_samplers",
+        "st_stop_samplers",
         "st_meaning_cases",
         "st_capture_remove",
         "st_keep_run_logs",
@@ -21257,6 +21291,9 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "post-window-bounds",
     "reboot measured",
     "window-backlog",
+    "sample",
+    "clock-sample",
+    "lock-sample",
     "timeout 2700s",
     "lock-waits meaning-owner-window-write,meaning-task-progress-try",
     "psql pg_buffercache",
@@ -21267,8 +21304,10 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "manifest meaning_only:b=true",
     "meaning-summary",
   ];
-  // The undo control: round 15's drive ran the window after its first boot, whose first command
-  // is the activity sampler, so its record would hold "unexpected sample" after "capture install".
+  // The undo controls: round 15's drive ran the window after its first boot, whose first command
+  // is the activity sampler, so its record would hold "sample" right after "capture install"; and a
+  // meaning-only drive whose lock-wait sites run under no sampler records "timeout 2700s" right
+  // after "window-backlog", and its sites' drives find no live journal to read their pauses from.
   expect(run("pass", smoke)).toEqual({ exit: 0, stderr: "", steps });
   expect(run("fail", smoke)).toEqual({ exit: 1, stderr: "", steps });
   for (const [command, refusal] of [

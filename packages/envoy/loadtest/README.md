@@ -5520,8 +5520,8 @@ builds it for every diagnostic (`build-stub-loadgen`). A drive without `--diagno
 
 `drive --lock-waits none --diagnostic --meaning-only` is the meaning cases' smoke stage, counted
 for no check. It runs the drive's setup and first boot as a diagnostic does (the project-key fill's
-drive, the fills, the preflight and the write capture), then runs no window: no cold phase, load or
-sampler. The server boots again as the measured boot does (`logs/measured.log`), and the drive
+drive, the fills, the preflight and the write capture), then runs no window: no cold phase or load.
+The server boots again as the measured boot does (`logs/measured.log`), and the drive
 waits for the block-index tick to drain the window backlog the boot left (`short-transactions.ts
 window-backlog`, `window-backlog.json`): its window arm walks the owners owed windows in id order,
 200 a tick, so the window write's site would wait for its own comment's windows a whole walk of
@@ -5533,7 +5533,11 @@ lock-wait phase's own drives of them (`lock-waits --diagnostic true --witness-si
 meaning-owner-window-write,meaning-task-progress-try`, `MEANING_ONLY_SITES`, `lock-waits.json`,
 bounded by `meaning_only_sites_s` in `post-window-bounds.json`, needing no NATS server, listener or
 identity issuer, since `lock-waits` asks for those only for sites it drives), so the liveness
-record covers every writer; then the meaning vector cases and their writer drives run against the
+record covers every writer. Each site's drive reads the activity, clock and lock samplers' live
+journals for its node-pause evidence, as in the window, so those three samplers (`samples`,
+`clock-samples` and `lock-samples`) run from just before the sites until they end
+(`st_start_samplers`, `st_stop_samplers`); no refusal backlog sampler runs, since no window's
+refusals are read. Then the meaning vector cases and their writer drives run against the
 server alone under their bound (`meaning-cases.json`), and the server, the capture and the stub
 stop. The full diagnostic is unchanged. `run.json` records the boots, the cases' span, the two
 sites and their phase's exit (`meaning_only: true`), and

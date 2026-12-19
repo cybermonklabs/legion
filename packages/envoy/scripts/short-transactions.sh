@@ -729,15 +729,64 @@ st_sampler_failure() {
   printf 'the %s %s: %s' "$1" "$how" "${said:-its log is empty}"
 }
 
-# Stop the window's sampler processes, letting each close its stream and write its counts; the
-# refusal backlog sampler takes its last read and writes refusal-backlog.json on the same signal.
+# st_start_samplers: the activity, clock and lock samplers of the drive's database, each its own
+# process, inside st_drive, whose locals it reads, until st_stop_samplers. A lock-wait phase's
+# drives read their live journals for each drive's node-pause evidence (short-transactions.ts
+# LiveSamplerReader), so every lock-wait phase runs under them, a meaning-only drive's too.
+st_start_samplers() {
+  # The samplers and the lock-wait phase's holders log in as the administrative role, never as the
+  # Dispatch role: its role default of transaction_timeout (role-timer) would cut a holder past 5 s,
+  # and a backend of the Dispatch role is Dispatch's code alone (Verification v30 rule (1)).
+  st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/samples.ndjson.gz" --ready "$st_work/sampler.ready" \
+    >"$st_out/logs/sampler.log" 2>&1 &
+  st_sampler_pid=$!
+  local waited=0
+  until [[ -s "$st_work/sampler.ready" ]]; do
+    kill -0 "$st_sampler_pid" 2>/dev/null || st_die "the sampler exited: $(tail -n 5 "$st_out/logs/sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  # The clock and lock readers have their own processes, connections and schedules.
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/clock-samples.ndjson.gz" --ready "$st_work/clock-sampler.ready" \
+    >"$st_out/logs/clock-sampler.log" 2>&1 &
+  st_clock_pid=$!
+  waited=0
+  until [[ -s "$st_work/clock-sampler.ready" ]]; do
+    kill -0 "$st_clock_pid" 2>/dev/null ||
+      st_die "the clock sampler exited: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the clock sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" lock-sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/lock-samples.ndjson.gz" --ready "$st_work/lock-sampler.ready" \
+    >"$st_out/logs/lock-sampler.log" 2>&1 &
+  st_lock_sampler_pid=$!
+  waited=0
+  until [[ -s "$st_work/lock-sampler.ready" ]]; do
+    kill -0 "$st_lock_sampler_pid" 2>/dev/null ||
+      st_die "the lock sampler exited: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the lock sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+}
+
+# Stop the sampler processes, letting each close its stream and write its counts; the window's
+# refusal backlog sampler takes its last read and writes refusal-backlog.json on the same signal. A
+# meaning-only drive starts none: it has no window whose refusals it would read.
 st_stop_samplers() {
   local sampler_status=0 clock_status=0 lock_status=0 backlog_status=0
-  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" "$st_backlog_pid" 2>/dev/null || true
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" 2>/dev/null || true
+  [[ -z "$st_backlog_pid" ]] || kill -TERM "$st_backlog_pid" 2>/dev/null || true
   wait "$st_sampler_pid" || sampler_status=$?
   wait "$st_clock_pid" || clock_status=$?
   wait "$st_lock_sampler_pid" || lock_status=$?
-  wait "$st_backlog_pid" || backlog_status=$?
+  [[ -z "$st_backlog_pid" ]] || wait "$st_backlog_pid" || backlog_status=$?
   st_sampler_pid=""
   st_clock_pid=""
   st_lock_sampler_pid=""
@@ -2558,53 +2607,14 @@ SQL
     return
   fi
 
-  # The samplers and the lock-wait phase's holders log in as the administrative role, never as the
-  # Dispatch role: its role default of transaction_timeout (role-timer) would cut a holder past 5 s,
-  # and a backend of the Dispatch role is Dispatch's code alone (Verification v30 rule (1)).
-  st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
-  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" sample --database-env ST_SAMPLE_DATABASE \
-    --interval-ms "$interval_ms" --out "$st_out/samples.ndjson.gz" --ready "$st_work/sampler.ready" \
-    >"$st_out/logs/sampler.log" 2>&1 &
-  st_sampler_pid=$!
-  local waited=0
-  until [[ -s "$st_work/sampler.ready" ]]; do
-    kill -0 "$st_sampler_pid" 2>/dev/null || st_die "the sampler exited: $(tail -n 5 "$st_out/logs/sampler.log")"
-    [[ "$waited" -lt 300 ]] || st_die "the sampler took no sample within 60 s"
-    sleep 0.2
-    waited=$((waited + 1))
-  done
-  # The clock and lock readers have their own processes, connections and schedules.
-  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
-    --interval-ms "$interval_ms" --out "$st_out/clock-samples.ndjson.gz" --ready "$st_work/clock-sampler.ready" \
-    >"$st_out/logs/clock-sampler.log" 2>&1 &
-  st_clock_pid=$!
-  waited=0
-  until [[ -s "$st_work/clock-sampler.ready" ]]; do
-    kill -0 "$st_clock_pid" 2>/dev/null ||
-      st_die "the clock sampler exited: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
-    [[ "$waited" -lt 300 ]] || st_die "the clock sampler took no sample within 60 s"
-    sleep 0.2
-    waited=$((waited + 1))
-  done
-  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" lock-sample --database-env ST_SAMPLE_DATABASE \
-    --interval-ms "$interval_ms" --out "$st_out/lock-samples.ndjson.gz" --ready "$st_work/lock-sampler.ready" \
-    >"$st_out/logs/lock-sampler.log" 2>&1 &
-  st_lock_sampler_pid=$!
-  waited=0
-  until [[ -s "$st_work/lock-sampler.ready" ]]; do
-    kill -0 "$st_lock_sampler_pid" 2>/dev/null ||
-      st_die "the lock sampler exited: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
-    [[ "$waited" -lt 300 ]] || st_die "the lock sampler took no sample within 60 s"
-    sleep 0.2
-    waited=$((waited + 1))
-  done
+  st_start_samplers
   # The turned tries' refusals, from every serving process's log, and the backlogs they leave,
   # read now, every 60 s and when the samplers stop (refusal-backlog.json).
   ST_BACKLOG_DATABASE="$admin_conninfo" bun "$st_ts" refusal-backlog --database-env ST_BACKLOG_DATABASE \
     --logs "$baseline_work/logs" --ready "$st_work/refusal-backlog.ready" \
     --out "$st_out/refusal-backlog.json" >"$st_out/logs/refusal-backlog.log" 2>&1 &
   st_backlog_pid=$!
-  waited=0
+  local waited=0
   until [[ -s "$st_work/refusal-backlog.ready" ]]; do
     kill -0 "$st_backlog_pid" 2>/dev/null ||
       st_die "the refusal backlog sampler exited: $(tail -n 5 "$st_out/logs/refusal-backlog.log")"
@@ -3212,13 +3222,14 @@ st_meaning_cases() {
 # window-backlog.json), since the window write's site waits for its comment's windows behind it.
 # The two converted writers no meaning case stages, the window write and the task-progress
 # publish, are staged by the lock-wait phase's own drives of them (st_meaning_only_sites,
-# lock-waits.json, under meaning_only_sites_s), so the liveness record covers every writer; then
-# the meaning cases and their writer drives run against the server alone, with no load or sampler,
-# under their bound (short-transactions.ts post-window-bounds). Then the server stops, the write
-# capture comes off, the logs are kept,
-# run.json records the boots and the cases' span, and the cases' summary (short-transactions.ts
-# meaning-summary, meaning-summary.json), which counts for no check, decides the exit: 0 on a
-# pass, 1 on a fail.
+# lock-waits.json, under meaning_only_sites_s), so the liveness record covers every writer. Those
+# drives read the activity, clock and lock samplers' live journals for their node-pause evidence,
+# so the samplers run from just before the sites until they end (st_start_samplers); then the
+# meaning cases and their writer drives run against the server alone, with no load or window
+# sampler, under their bound (short-transactions.ts post-window-bounds). Then the server stops, the
+# write capture comes off, the logs are kept, run.json records the boots and the cases' span, and
+# the cases' summary (short-transactions.ts meaning-summary, meaning-summary.json), which counts
+# for no check, decides the exit: 0 on a pass, 1 on a fail.
 st_meaning_only() {
   local meaning_s sites_s verdict window_start post_window_start_us post_window_end_us lock_status=0
   bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
@@ -3238,6 +3249,7 @@ st_meaning_only() {
   ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN \
     --out "$st_out/window-backlog.json" >"$st_out/logs/window-backlog.log" 2>&1 ||
     st_log "the window backlog's reads ended in an error (logs/window-backlog.log)"
+  st_start_samplers
   st_log "the meaning-only lock-wait sites: $st_meaning_only_sites (logs/lock-waits.log, lock-waits.json), within $sites_s s"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
@@ -3250,6 +3262,7 @@ st_meaning_only() {
     --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
     --boot-script "$st_work/second-boot.sh" --phase-limit-s "$sites_s" \
     --diagnostic true --witness-sites "$st_meaning_only_sites"
+  st_stop_samplers
   st_log "the meaning-only lock-wait sites exited $lock_status (logs/lock-waits.log, lock-waits.json)"
   st_log "the meaning vector cases run alone (logs/meaning-cases.log, meaning-cases.json)"
   st_meaning_cases "$meaning_s"
