@@ -73,8 +73,8 @@ func TestACoverageRefreshRepairsARowTheWritersPolicyHides(t *testing.T) {
 		switch {
 		case !owner:
 			t.Errorf("%s does not run as its owner, so a request's refresh reads this table as the request", function)
-		case !strings.Contains(settings, "search_path=pg_catalog, public"):
-			t.Errorf("%s runs as its owner with the settings %q, want search_path pinned to pg_catalog, public", function, settings)
+		case !strings.Contains(settings, "search_path=pg_catalog, public, pg_temp"):
+			t.Errorf("%s runs as its owner with the settings %q, want search_path pinned to pg_catalog, public, pg_temp, the temporary schema last", function, settings)
 		case open:
 			t.Errorf("%s runs as its owner and PUBLIC may run it, so the read login runs it past every policy", function)
 		}

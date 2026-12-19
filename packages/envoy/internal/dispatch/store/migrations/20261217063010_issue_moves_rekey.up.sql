@@ -42,7 +42,7 @@
 -- rewrites and refuses no row, and the release before moves no issue. Rollback is an image
 -- rollback; the trigger stays.
 create function public.dispatch_rekey_issue_children() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.embedding_issue_sources set project_key = new.project_key where key = new.key;
