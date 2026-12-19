@@ -15,7 +15,7 @@ ALL stands for the condition below, which each job writes out in full: every run
 ```
 github.event_name != 'workflow_dispatch'
 || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
-|| (startsWith(github.ref, 'refs/heads/force-march/')
+|| (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == ''
     && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))
 || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
     && inputs.two-builds-previous == ''
@@ -24,6 +24,7 @@ github.event_name != 'workflow_dispatch'
 ```
 
 Each test job's train term also needs `github.triggering_actor`, who started the attempt, to be one of the two ([routes and events](#routes-and-events)).
+The train names no job, so `inputs.job == ''` keeps an owner's named dispatch of a ref that spells `force-march/` in another case, which `ci-route.sh` routes as named, from taking the train term that GitHub's `startsWith` grants it without regard to case.
 
 The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
 The latter placement reads the validator's route step output, not another event selector, and changes no population.

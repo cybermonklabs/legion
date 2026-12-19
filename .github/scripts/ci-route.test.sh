@@ -83,9 +83,9 @@ GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-ta
 # train is the dispatch's actor's (github.actor, which a re-run keeps); a test job's needs the
 # attempt's own actor to drive the train too.
 TRAIN_ACTORS = ("sjawhar", "sjawhar-agent[bot]")
-TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' "
+TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && (github.actor == 'sjawhar' "
                 "|| github.actor == 'sjawhar-agent[bot]'))")
-TEST_TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' "
+TEST_TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && (github.actor == 'sjawhar' "
                      "|| github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' "
                      "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
 # The train as the attempt's actor's alone, which the broken copies put back.
@@ -296,6 +296,10 @@ CASES = [
     Case("named job on a force-march ref by another actor, re-run by sjawhar", "workflow_dispatch",
          "refs/heads/force-march/x", actor="someone", triggering="sjawhar", attempt="2",
          inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    # GitHub's startsWith ignores case and ci-route.sh's prefix does not: the train names no job, so
+    # an owner's named dispatch of this ref still runs its one job.
+    Case("named job on the train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/x",
+         actor="sjawhar", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
     Case("dispatch off main naming nothing but the daily comparison", "workflow_dispatch", "refs/heads/feature",
@@ -1110,6 +1114,7 @@ class Shape(unittest.TestCase):
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
         "named job on a force-march ref by another actor, re-run by sjawhar": 16,
+        "named job on the train prefix in another case": 16,
         "merge bot staging on its staging ref": 37, "merge bot staging on a merge group's ref": 37,
         "merge bot staging re-run": 36,
     }
@@ -1689,8 +1694,8 @@ class Verdict(unittest.TestCase):
         return runs(step, Evaluator(context, **status), f"ci-ok withhold {case.name}")
 
     def test_a_refused_train_attempt_is_not_withheld(self):
-        # The refusal fails ci-ok, which posts no pass; a withhold after it would force-cancel the
-        # run once the train's branch moved, and the refused attempt would conclude cancelled.
+        # After the refusal fails, ci-ok has already failed and posts no pass, so the withhold step
+        # has nothing to withhold.
         document = load(CI_TEXT)
         rerun = next(case for case in CASES if case.name == "train re-run by another actor")
         self.assertFalse(self.withhold_runs(document, rerun, "failure", failure=True))
