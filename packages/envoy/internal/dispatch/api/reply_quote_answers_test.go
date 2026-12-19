@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // holdsReplyBlock reports whether a value of ty can hold a model.ReplyBlock as encoding/json
@@ -63,7 +64,7 @@ var replyQuoteAnswerExceptions = map[string]string{
 // of the log.
 const deliveryFrameKind = "message.created, the delivery frame"
 
-// replyQuoteEventExceptions are the event kinds of postBodyEventKinds that no reply's write
+// replyQuoteEventExceptions are the event kinds of refs.EventPostKinds that no reply's write
 // appends, each with the reason.
 var replyQuoteEventExceptions = map[string]string{
 	"comment.reopened": "a reply is refused its reopen (reopen the thread root), so no reply writes one",
@@ -85,7 +86,7 @@ var replyQuoteEventExceptions = map[string]string{
 // read again, gives neither member and the deleted_at of a reply to them, and both of a reply to
 // the ask and to the direct posts, which no route deletes.
 //
-// The event part holds every kind of postBodyEventKinds and the delivery frame's message.created
+// The event part holds every kind of refs.EventPostKinds and the delivery frame's message.created
 // the same way: each is written for a quoting reply by a row, or excepted with its reason. Each
 // event of a reply written before the delete carries both members and still carries them in the
 // feed after it; each written after the delete carries neither; and a reply's own comment.deleted
@@ -232,7 +233,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return eventsAbout(f.listener.frames(t), "message.created", id)
 		}, []string{"message", "direct", "copy"}, []string{"message"}},
 	}
-	kinds := append(slices.Collect(maps.Keys(postBodyEventKinds)), deliveryFrameKind)
+	kinds := append(slices.Collect(maps.Keys(refs.EventPostKinds)), deliveryFrameKind)
 	for _, kind := range kinds {
 		_, written := events[kind]
 		if _, excepted := replyQuoteEventExceptions[kind]; !written && !excepted {
@@ -241,7 +242,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	}
 	for _, listed := range append(slices.Collect(maps.Keys(events)), slices.Collect(maps.Keys(replyQuoteEventExceptions))...) {
 		if !slices.Contains(kinds, listed) {
-			t.Errorf("event kind %s is listed here, and is no kind of postBodyEventKinds or the delivery frame", listed)
+			t.Errorf("event kind %s is listed here, and is no kind of refs.EventPostKinds or the delivery frame", listed)
 		}
 	}
 	if t.Failed() {

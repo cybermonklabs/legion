@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // --- edits -----------------------------------------------------------------------------------------
@@ -371,7 +373,7 @@ func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string
 // --- the markdown as Dispatch's find reads it -----------------------------------------------------
 
 // mdLine is one line of a document: its offset in the text, the line, and whether it can hold a
-// plain run at all: no line in a code fence, front matter or a directive block, nor a directive
+// plain run at all: no line in a code block, front matter or a directive block, nor a directive
 // line, can.
 type mdLine struct {
 	start    int
@@ -393,7 +395,8 @@ type mdDoc struct {
 func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
-	inFence, inFront := false, false
+	code := dispatchtext.CodeBlockLines(text)
+	inFront := false
 	directive, start := 0, 0
 	for i, line := range strings.Split(text, "\n") {
 		l := mdLine{start: start, text: line}
@@ -404,9 +407,7 @@ func scanMarkdown(text string) *mdDoc {
 			inFront = true
 		case inFront:
 			inFront = trimmed != "---"
-		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
-			inFence = !inFence
-		case inFence:
+		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):
 			if trimmed == ":::" {

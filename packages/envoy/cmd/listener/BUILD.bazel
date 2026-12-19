@@ -25,6 +25,7 @@ go_library(
         "ci_lane.go",
         "ci_verify.go",
         "claim_wiring.go",
+        "clickhouse_durable.go",
         "confirmed.go",
         "connection_probe.go",
         "consumer_hold.go",
@@ -283,6 +284,34 @@ _ENVOY_TEST_BINARIES = json.encode({
     "binaries": _LISTENER_BINARIES,
 })
 
+# listener_test's data, which event_store_containers_test takes too, beside the store image
+# helper: a part given data takes none of its base's (go_test_part).
+_LISTENER_TEST_DATA = glob(["testdata/**"]) + [
+    ":listener_test_default",
+    ":listener_test_alone",
+    ":listener_test_held_bounds",
+    ":listener_test_held_request_wait",
+    ":listener_test_held_windows",
+    ":listener_test_prompt",
+    ":listener_test_short_budget",
+    ":listener_test_short_grant",
+    ":listener_test_silent_cut",
+    ":listener_test_store_wait",
+    "//packages/contracts:fixtures/dispatch-frame-property.json",
+    "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
+    "//packages/contracts:fixtures/envoy-session-no-interests.json",
+    "//packages/contracts:fixtures/legion-wake-envelopes.json",
+    "//packages/envoy/infra/gcp:clusteredhub_listener.go",
+    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
+    "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
+    # event_store_route_test.go's cases of the event store.
+    "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
+    # the callers of bus.WithCredentialWait.
+    "//packages/envoy:tree",
+]
+
 go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
@@ -304,6 +333,7 @@ go_test(
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
+        "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
@@ -312,6 +342,7 @@ go_test(
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
+        "clickhouse_durable_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
@@ -320,6 +351,7 @@ go_test(
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
+        "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
@@ -678,31 +710,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + EVENT_STORE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":listener_test_default",  # keep
-        ":listener_test_alone",  # keep
-        ":listener_test_held_bounds",  # keep
-        ":listener_test_held_request_wait",  # keep
-        ":listener_test_held_windows",  # keep
-        ":listener_test_prompt",  # keep
-        ":listener_test_short_budget",  # keep
-        ":listener_test_short_grant",  # keep
-        ":listener_test_silent_cut",  # keep
-        ":listener_test_store_wait",  # keep
-        "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
-        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
-        "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
-        "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
-        "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
-        "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
-        # event_store_route_test.go's cases of the event store.
-        "//packages/envoy/internal/dispatch/telemetry:testdata",  # keep
-        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
-        # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-        # the callers of bus.WithCredentialWait.
-        "//packages/envoy:tree",  # keep
-    ],
+    data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
@@ -845,9 +853,10 @@ go_test_part(
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
-# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them
-# (telemetrytest.EnvOptions), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it
-# takes no service of listener_test's, and listener_test's declared binaries and data.
+# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# telemetrytest's image helper (cmd/storeimage, which TELEMETRY_STORE_IMAGE_HELPER names), and the
+# listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of listener_test's,
+# and listener_test's declared binaries and data, with the helper.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -856,12 +865,14 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
+    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage"],
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
         "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
         "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
         "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage)",
     },
     images = [
         "//bazel/images:ci_clickhouse_server",
