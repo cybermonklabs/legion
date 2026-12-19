@@ -1982,6 +1982,13 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// A reply writes its node, its author's, the session its follow and its answered attempt
+	// name and the facts of each in four batches, so its transaction is a graph transaction of the
+	// replying actor, whose first graph batch declares every one of those nodes (below).
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2185,6 +2192,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// Every node the reply's batches write is declared on a batch of its own before the first
+	// of them (registerCommentReplyPlan): no node of no document - the author's, the session's, the
+	// ask's - may be locked by a later batch.
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		registerCommentReplyPlan(b, plan, comment.ID, actor, attempt.SessionID)
+		b.Queue("open the reply's graph transaction with every node it writes", `select 1`)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The index the named block's comment was found to owe is written here, before the reply's
 	// own writes, as refs.IndexItemIfOwed writes one.
 	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {
@@ -2363,4 +2381,34 @@ func queueAnsweredDelivery(
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}})
 	return nil
+}
+
+// registerCommentReplyPlan registers on b every node a callback reply's batches write
+// (answerCommentDelivery): the reply's node and the from-end of each fact it states
+// (graphstore.RegisterWrite), where the store holds the reply; the answered comment, which the
+// index it owed and the attempt's delivered_to go out of; the reply's author and every from-end of
+// what records them (graphstore.AuthorFacts, as graphstore.QueueAuthored states it); the ask a
+// reply in an ask's thread follows; and the session the answered attempt reached
+// (queueAnsweredDelivery).
+func registerCommentReplyPlan(b *store.WriteBatch, plan commentReplyPlan, answered string, actor model.Actor, session *string) {
+	if !plan.stored.unprojected {
+		graphstore.RegisterWrite(b, plan.stored.written)
+	}
+	b.RegisterGraphNode(graphstore.KindComment, answered)
+	if nodes, tuples, named := graphstore.AuthorFacts(graphstore.KindComment, plan.id, actor, plan.createdAt, graphstore.NoEvent); named {
+		for _, node := range nodes {
+			b.RegisterGraphNode(node.Kind, node.ID)
+		}
+		for _, tuple := range tuples {
+			b.RegisterGraphNode(tuple.FromKind, tuple.FromID)
+		}
+	}
+	if plan.thread.AskID != nil {
+		b.RegisterGraphNode(graphstore.KindAsk, *plan.thread.AskID)
+	}
+	if session != nil {
+		if reached := strings.TrimSpace(*session); reached != "" && graphstore.AddressFits(reached) {
+			b.RegisterGraphNode(graphstore.KindSession, reached)
+		}
+	}
 }
