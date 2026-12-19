@@ -46,8 +46,9 @@ func storeOwed(t *testing.T, rig *relayRig, sessionID string, item contracts.Env
 
 // requireReceipt fails t unless the daemon's report subject (receiptReports) holds exactly one
 // message, Envoy's receipt id of item, which names holder and role and carries the sender's key,
-// and the daemon's agent subject holds none: a receipt goes where no edge or session credential
-// publishes (bus.LegionReportSubject).
+// and the daemon's agent subject holds none: a receipt goes on the report subject
+// (bus.LegionReportSubject), which a shared listener writes for every project, an edge listener
+// only for the projects it serves, and no session.
 func requireReceipt(t *testing.T, rig *relayRig, item contracts.Envelope, id, key, holder, role string) {
 	t.Helper()
 	if onAgent := sentTo(t, rig.harness.client, receiptDaemon); len(onAgent) != 0 {

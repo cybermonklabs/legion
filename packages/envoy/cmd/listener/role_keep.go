@@ -2471,8 +2471,9 @@ const (
 // (bus.Keep.Receipts, a Legion daemon's role publish under its own session, daemonSendsAsItself)
 // has its letter stored on the daemon's report subject (daemonReports, bus.LegionReportSubject) in
 // place of the sender's agent subject, with source_dedupe_key carrying that key, so the daemon's
-// notice core maps the letter onto its notice by a field, on a subject no edge or session
-// credential publishes. Every other sender's letter stays on its agent subject and carries no key,
+// notice core maps the letter onto its notice by a field, on a subject a shared listener writes
+// for every project, an edge listener only for the projects it serves, and no session (natsgrant.Edge,
+// natsgrant.Session). Every other sender's letter stays on its agent subject and carries no key,
 // so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
