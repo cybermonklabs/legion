@@ -477,11 +477,10 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 // is the one snapshots list. An ownerless event has no lock and no row and takes only the id.
 //
 // An unlinked artifact's branch takes, before its row, its session's key lock shared when it is a
-// conversation file (dispatch_share_session_key): a placement or tie of the session takes that
+// conversation file (store.QueueShareSessionKey): a placement or tie of the session takes that
 // lock exclusive and then updates the file, so a writer that took the file's row first and the
 // session's lock second, in the key trigger of a row it writes under the file later in the
-// transaction, could deadlock with it. The read takes no lock: a conversation file's session_id
-// never changes and it never gains a project_key.
+// transaction, could deadlock with it.
 func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	owner, ok := eventOwnerLock(*e)
 	if !ok {
@@ -507,8 +506,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	}
 	store.QueueLockOwner(batch, owner)
 	if owner.Kind == store.OwnerArtifact {
-		batch.Queue("lock the session key of artifact for event",
-			`select public.dispatch_share_session_key(project_key, session_id) from artifacts where id = $1 and issue_key is null`, owner.Key)
+		store.QueueShareSessionKey(batch, owner.Key)
 	}
 	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&e.Project, nil); err != nil {
