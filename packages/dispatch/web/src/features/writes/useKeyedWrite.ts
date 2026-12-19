@@ -33,6 +33,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
+import { useStableMutationOptions } from "./stable-mutation-options";
 import {
   isLive,
   plainWrite,
@@ -607,6 +608,12 @@ function pressCallbacks<TData, TVariables, TContext>(
  * never offer Stop trying. A press that lands with no answer is kept as `unanswered` for the
  * surface to say so, until the next press or `forgetUnanswered`.
  *
+ * The options the hook hands `useMutation` keep their identity across renders that give options
+ * of the same meaning, each function among them calling the newest render's
+ * (`useStableMutationOptions`): so a surface that writes its options inline tells no subscriber of
+ * the mutation cache as it draws again, and each call TanStack makes of them - a press's run, its
+ * callbacks, a Retry's run - reaches the newest render's `write` or `request` and callbacks.
+ *
  * A write given `holds` holds back the reads of those queries from its press until Dispatch has
  * taken it (`KeyedWriteOptions.holds`): TanStack counts the write as pending until its
  * `onSettled` has run, which may itself read those queries again, so the hold ends as `onSuccess`
@@ -665,7 +672,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       : typeof method === "function"
         ? method(variables)
         : method;
-  const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
+  const mutationOptions = useStableMutationOptions<
+    TData | null,
+    DefaultError,
+    Press<TVariables>,
+    TContext
+  >({
     ...options,
     mutationFn: (press) => {
       const { key, variables } = press;
@@ -776,6 +788,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           },
         }),
   });
+  const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
   const mutate = useCallback(
     (
