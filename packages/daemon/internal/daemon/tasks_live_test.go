@@ -344,16 +344,18 @@ func (l *tasksLive) stepsRead() {
 // output and what holds found wrong in it.
 func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, error) {
 	l.t.Helper()
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		out, code := l.reads.steps()
-		wrong := holds(l.key, out)
+	var out string
+	var wrong error
+	testwait.Holds(stepRecordsWait, time.Second, func() bool {
+		var code int
+		out, code = l.reads.steps()
+		wrong = holds(l.key, out)
 		if code != 0 {
 			wrong = fmt.Errorf("`dispatch steps --issue %s` exited %d", l.key, code)
 		}
-		if wrong == nil || time.Now().After(deadline) {
-			return out, wrong
-		}
-	}
+		return wrong == nil
+	})
+	return out, wrong
 }
 
 // exampleTaskLines is the line `dispatch steps` prints of each task of the example plan, in the
@@ -1161,25 +1163,37 @@ var drainKinds = []string{string(record.OutboxKindSupervise), string(record.Outb
 // stepRecordsWait has passed fails the check naming it.
 func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
-	var quiet time.Time
-	for !l.done {
-		if got, ok := l.promptOn(); ok {
+	var (
+		quiet   time.Time
+		queued  []string
+		taken   *stepClaimant
+		step    taskStep
+		stopped bool
+	)
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		for !l.done {
+			got, ok := l.promptOn()
+			if !ok {
+				break
+			}
 			quiet = time.Time{}
-			step, isStep := taskStepOf(got.prompt)
+			given, isStep := taskStepOf(got.prompt)
 			if !isStep {
 				l.passOver(got.agent, got.prompt)
 				continue
 			}
-			l.take(got.agent, got.prompt, step)
+			l.take(got.agent, got.prompt, given)
 			l.played[l.key][got.agent.token] = true
-			if stop(step) {
-				return got.agent, step, true
+			if stop(given) {
+				taken, step, stopped = got.agent, given, true
+				return true
 			}
-			l.workStep(got.agent, step)
-			continue
+			l.workStep(got.agent, given)
 		}
-		queued := l.queuedWork()
+		if l.done {
+			return true
+		}
+		queued = l.queuedWork()
 		switch {
 		case len(queued) > 0:
 			quiet = time.Time{}
@@ -1188,16 +1202,15 @@ func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepC
 		case time.Since(quiet) >= liveSettle:
 			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
 				l.key, what, liveSettle)
-			return nil, taskStep{}, false
+			return true
 		}
-		if time.Now().After(deadline) {
-			l.tasksNow("when the drain for " + what + " ended")
-			l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
-				queued, l.key, stepRecordsWait, what)
-		}
-		time.Sleep(100 * time.Millisecond)
+		return false
+	}) {
+		l.tasksNow("when the drain for " + what + " ended")
+		l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
+			queued, l.key, stepRecordsWait, what)
 	}
-	return nil, taskStep{}, false
+	return taken, step, stopped
 }
 
 // queuedWork is the work of the walk's issue on its way to an agent: each row the outbox holds of

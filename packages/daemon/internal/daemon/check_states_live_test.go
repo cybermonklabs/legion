@@ -86,8 +86,10 @@ type statesCase struct {
 }
 
 // statesCaseOrder is every case, in the order a run makes them.
-var statesCaseOrder = []statesCase{
-	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+func statesCaseOrder() []statesCase {
+	return []statesCase{
+		{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+	}
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
@@ -158,17 +160,18 @@ func TestCheckStatesLive(t *testing.T) {
 func statesSelected(t *testing.T) []statesCase {
 	t.Helper()
 	named := strings.FieldsFunc(os.Getenv(statesCasesEnv), func(r rune) bool { return r == ',' || r == ' ' })
+	cases := statesCaseOrder()
 	var chosen []statesCase
 	for _, name := range named {
-		if !slices.ContainsFunc(statesCaseOrder, func(c statesCase) bool { return c.name == name }) {
+		if !slices.ContainsFunc(cases, func(c statesCase) bool { return c.name == name }) {
 			var names []string
-			for _, c := range statesCaseOrder {
+			for _, c := range cases {
 				names = append(names, c.name)
 			}
 			t.Fatalf("%s names %q, which is no case of this proof; the cases are %s", statesCasesEnv, name, strings.Join(names, ", "))
 		}
 	}
-	for _, c := range statesCaseOrder {
+	for _, c := range cases {
 		if len(named) == 0 || slices.Contains(named, c.name) {
 			chosen = append(chosen, c)
 		}

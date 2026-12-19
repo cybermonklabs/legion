@@ -447,18 +447,19 @@ func (p *bootProcess) exited() (bool, error) {
 // fails as a setup failure where none comes or the component ends first.
 func (p *bootProcess) await(t *testing.T, what string, found func(output string) string) string {
 	t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
-		if value := found(p.output.String()); value != "" {
-			return value
+	var value string
+	if !testwait.Holds(2*time.Minute, 25*time.Millisecond, func() bool {
+		if value = found(p.output.String()); value != "" {
+			return true
 		}
 		if ended, err := p.exited(); ended {
 			t.Fatalf("setup: %s ended before it logged %s: %v\n%s", p.name, what, err, p.output.String())
 		}
-		time.Sleep(25 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("setup: %s logged no %s in two minutes\n%s", p.name, what, p.output.String())
 	}
-	t.Fatalf("setup: %s logged no %s in two minutes\n%s", p.name, what, p.output.String())
-	return ""
+	return value
 }
 
 // bootJSONLines is every line of output that is one JSON object, as cipherd writes each line.

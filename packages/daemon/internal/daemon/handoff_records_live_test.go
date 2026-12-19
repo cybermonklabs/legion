@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -106,6 +107,14 @@ type handoffRecordsLive struct {
 	renewHead handoffRecordsHead
 }
 
+// handoffRecordsRun is this proof's run (handoffRecordsLive) with the daemon's supervisor of its
+// claims, whose machines holdPhase waits on. review_range_live_test.go and
+// review_head_relaunch_live_test.go embed a handoffRecordsLive of their own and boot it with boot.
+type handoffRecordsRun struct {
+	*handoffRecordsLive
+	sup *supervisor
+}
+
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs last, since it stops Dispatch under the daemon.
 func TestHandoffRecordsLive(t *testing.T) {
@@ -126,13 +135,12 @@ func TestHandoffRecordsLive(t *testing.T) {
 
 // newHandoffRecordsLive starts Dispatch, sets up its project, default repository and issues, seeds
 // the daemon's store with those issues where each step starts them, and boots the daemon at Dispatch.
-func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
+func newHandoffRecordsLive(t *testing.T) *handoffRecordsRun {
 	t.Helper()
 	r := startOnDispatch(t, "scripts/e2e/handoff-records.sh", "HR", "Handoff records live proof")
 	r.setUpDispatch()
 	r.seed()
-	r.boot()
-	return r
+	return &handoffRecordsRun{handoffRecordsLive: r, sup: r.bootKeepingSupervisor()}
 }
 
 // startOnDispatch readies a whole-daemon proof over the real Dispatch, for this driver and for
@@ -178,6 +186,23 @@ func (r *handoffRecordsLive) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s; daemon at dispatch_url %s",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
+}
+
+// bootKeepingSupervisor boots the daemon as boot does and answers its supervisor of its claims
+// (overrides.supervising), whose machines holdPhase waits on.
+func (r *handoffRecordsLive) bootKeepingSupervisor() *supervisor {
+	r.t.Helper()
+	o := fakeRuntime(r.rt, r.built)
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.github
+	var sup *supervisor
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup = s
+	}
+	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
+	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s; daemon at dispatch_url %s",
+		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
+	return sup
 }
 
 // The head issues stay open in Dispatch because it refuses handoff writes on closed issues.
@@ -365,7 +390,7 @@ func (r *handoffRecordsLive) a6OverCap() {
 // Step A3. Another session writes the planner's handoff; the planner's completion naming that
 // record is refused 403 HANDOFF_SESSION_MISMATCH naming both sessions, and the issue stays in
 // planning.
-func (r *handoffRecordsLive) a3Refused() {
+func (r *handoffRecordsRun) a3Refused() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a3, "ses_a3_planner")
 	const other = "ses_a3_another_session"
@@ -402,7 +427,7 @@ func (r *handoffRecordsLive) a3Accepted() {
 // HANDOFF_SESSION_MISMATCH; the tester reads it with `dispatch handoff-read`, writes it again
 // under its own session, and completes; and the reviewer the pass starts is told that record in
 // its task, the version its command reads, with the command that reads the phase's newest version.
-func (r *handoffRecordsLive) a7DaemonSessionRecord() {
+func (r *handoffRecordsRun) a7DaemonSessionRecord() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
 	body := r.smallBody(r.a7, "test", "written under the daemon's session before handoffs moved to Dispatch")
@@ -477,7 +502,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 // the daemon starts fails the round, which sends the issue back to implementing; the implementer's
 // round-2 completion naming its round-1 record is refused 409 HANDOFF_NOT_NEW, and naming a new
 // record moves the issue to testing again.
-func (r *handoffRecordsLive) notNew() {
+func (r *handoffRecordsRun) notNew() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	first := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 1"))
@@ -635,7 +660,7 @@ func (r *handoffRecordsLive) a10Up() {
 // Step A10. With the Dispatch process stopped, `dispatch handoff-write` exits non-zero naming the
 // connection failure, and the planner's completion naming the record that exists is refused 502
 // DISPATCH_READ_FAILED; the issue stays in planning.
-func (r *handoffRecordsLive) a10Down() {
+func (r *handoffRecordsRun) a10Down() {
 	t := r.t
 	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
 	r.dispatch.stop()
@@ -685,15 +710,28 @@ func (r *handoffRecordsLive) a10Restarted() {
 	}
 }
 
-// holdPhase holds that key is still in want, for liveSettle, as the refusal left it.
-func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
+// holdPhase holds that key is still in want, as the refusal left it, once what the refusal could
+// still have set going has settled: the machine of every claim of key has decided each event
+// posted to it and ended each send it started (liveClaimsSettled), and every row of key due on the
+// outbox has run.
+func (r *handoffRecordsRun) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(key).Phase; got != want {
-			r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
+	var tokens []claim.Token
+	for _, role := range claim.Roles {
+		tokens = append(tokens, r.token(key, role))
+	}
+	if bound := testwait.Remaining(r.t); !liveClaimsSettled(r.sup, bound, tokens...) {
+		r.t.Fatalf("the machines of the claims of %s did not settle within %s after the refusal", key, bound)
+	}
+	testwait.Eventually(r.t, "the outbox to run every row of "+key+" that is due", func() bool {
+		var due bool
+		if err := r.st.Pool().QueryRow(context.Background(), "select exists (select 1 from outbox where issue = $1 and next_at <= now())", key).Scan(&due); err != nil {
+			r.t.Fatalf("read the outbox rows of %s: %v", key, err)
 		}
-		time.Sleep(100 * time.Millisecond)
+		return !due
+	})
+	if got := r.issue(key).Phase; got != want {
+		r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
 	}
 	r.note("read back: %s is still in %s", key, want)
 }

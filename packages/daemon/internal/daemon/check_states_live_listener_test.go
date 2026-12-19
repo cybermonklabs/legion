@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The real Envoy listener of the check states proof (packages/envoy/cmd/listener), as a process
@@ -96,21 +97,16 @@ func (l *statesListener) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	l.command, l.exited = command, exited
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			l.command = nil
 			t.Fatalf("the Envoy listener exited before it was healthy: %v", err)
 		default:
 		}
-		if l.healthy() {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the Envoy listener's /healthz did not answer healthy within 2m")
-		}
-		time.Sleep(250 * time.Millisecond)
+		return l.healthy()
+	}) {
+		t.Fatalf("the Envoy listener's /healthz did not answer healthy within 2m")
 	}
 }
 

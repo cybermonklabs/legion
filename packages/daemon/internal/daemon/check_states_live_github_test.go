@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The stand-in of GitHub's REST API that every process of the check states proof calls: the run's
@@ -233,22 +234,18 @@ func (g *statesGitHub) maker(request statesGitHubRequest) string {
 // it waited for at within.
 func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
 	g.t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
 		g.mu.Lock()
-		learned := false
+		defer g.mu.Unlock()
 		for _, at := range g.reconcile {
-			learned = learned || !at.Before(since)
+			if !at.Before(since) {
+				return true
+			}
 		}
-		g.mu.Unlock()
-		if learned {
-			return
-		}
-		if time.Now().After(deadline) {
-			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs with a new token within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
-				within, g.summary(since))
-		}
-		time.Sleep(200 * time.Millisecond)
+		return false
+	}) {
+		g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs with a new token within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
+			within, g.summary(since))
 	}
 }
 

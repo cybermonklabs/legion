@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -890,25 +891,25 @@ func (j *joinedRun) restartAt(at string) {
 // answered, for restartAt to judge as it stands.
 func (j *joinedRun) settle(when string) string {
 	j.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
-	last := ""
-	for {
-		held, unsettled := j.standing(), j.unsettled()
+	var held string
+	var unsettled []string
+	if !testwait.Holds(stepRecordsWait, 250*time.Millisecond, func() bool {
+		var now string
+		now, unsettled = j.standing(), j.unsettled()
 		switch {
-		case len(unsettled) > 0 || held != last:
-			last, quiet = held, time.Time{}
+		case len(unsettled) > 0 || now != held:
+			held, quiet = now, time.Time{}
 		case quiet.IsZero():
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
-			return held
+			return true
 		}
-		if time.Now().After(deadline) {
-			j.note("%s, the daemon's work for %s had not settled after %s: %v; it holds %s", when, j.key, stepRecordsWait, unsettled, held)
-			return held
-		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) {
+		j.note("%s, the daemon's work for %s had not settled after %s: %v; it holds %s", when, j.key, stepRecordsWait, unsettled, held)
 	}
+	return held
 }
 
 // unsettled is the daemon's work for the walk's issue that settle waits on: each join or
@@ -1230,28 +1231,33 @@ func (j *joinedRun) askGate() bool {
 // certificates need (workflow's queueAttestationRead) is work of the issue on the daemon's outbox.
 func (j *joinedRun) gateOnceDrained() bool {
 	j.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
-	for {
+	var queued []string
+	admitted, drained := false, false
+	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		if j.askGate() {
+			admitted = true
 			return true
 		}
-		queued := j.queuedWork()
+		queued = j.queuedWork()
 		switch {
 		case len(queued) > 0:
 			quiet = time.Time{}
 		case quiet.IsZero():
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
-			j.note("the merge gate of c still refused once the daemon had held no work of %s on its way for %s", j.key, liveSettle)
-			return false
+			drained = true
+			return true
 		}
-		if time.Now().After(deadline) {
-			j.note("the merge gate of c still refused after %s, with %v of %s on its way", stepRecordsWait, queued, j.key)
-			return false
-		}
-		time.Sleep(time.Second)
+		return false
+	}) {
+		j.note("the merge gate of c still refused after %s, with %v of %s on its way", stepRecordsWait, queued, j.key)
+		return false
 	}
+	if drained {
+		j.note("the merge gate of c still refused once the daemon had held no work of %s on its way for %s", j.key, liveSettle)
+	}
+	return admitted
 }
 
 // rolledBack runs body in a transaction on the run's store that it rolls back, failing the test on

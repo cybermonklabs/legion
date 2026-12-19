@@ -78,10 +78,11 @@ import (
 const conflictTestedHead = "1111111111111111111111111111111111111111"
 
 // conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
-// each role topic (conflictLive), the issue it drives, and the two roles the driver acts as over
-// the worker stream.
+// each role topic (conflictLive), the daemon's supervisor of its claims, the issue it drives, and
+// the two roles the driver acts as over the worker stream.
 type conflictNoTakeoverLive struct {
 	conflictLive
+	sup *supervisor
 	// imp and test are the implementer and the tester as their agents reach the daemon, and
 	// delivery the delivery of the tester's testing task, whose turn runs from step 1 to step 4.
 	imp, test *liveClaimant
@@ -119,7 +120,7 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 		conflictBase, "the issue whose head starts conflicting with its base")}}
 	r.serveGitHub(&liveGitHub{sha: conflictTestedHead, also: conflictRulesFor(conflictBase, true)})
 	r.seed()
-	r.bootLogged()
+	r.sup = r.bootKeepingSupervisor()
 	return r
 }
 
@@ -293,9 +294,8 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))
 	r.note("read back: the move started the reviewer, launch %d", launch.Generation)
 
-	time.Sleep(liveSettle)
+	r.settled(r.sup, r.key)
 	r.nothingAsked(r.key, conflictTestedHead)
-	r.published(r.key)
 	var red []record.Notice
 	for _, notice := range r.architectNoticesSince() {
 		if notice.Kind == "checks-red" {
@@ -317,7 +317,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+	r.note("read back once the claims of %s and its outbox settled: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", r.key)
 }
 
 // nothingAsked holds that the daemon asked no merge forward of issue over the whole run: it logged

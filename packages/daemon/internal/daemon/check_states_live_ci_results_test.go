@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The case group ci-results-from-record: Dispatch takes a CI job's result for a check's state from
@@ -160,20 +163,22 @@ func isYes(event statesEvent) bool { return event.state == "yes" }
 // want holds, and ends the row at assertion, naming the events it read, where none comes.
 func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time, after, assertion string, want func(statesEvent) bool) statesEvent {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		events := r.bus.statesOf(issue.key, "k3", head, from)
+	var events []statesEvent
+	var found statesEvent
+	if !testwait.Holds(statesWait, 100*time.Millisecond, func() bool {
+		events = r.bus.statesOf(issue.key, "k3", head, from)
 		for _, event := range events {
 			if want(event) {
-				return event
+				found = event
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "no state of k3 at %.12s of %s that the row waits for came within %s of %s; the bus carried: %s",
-				head, issue.key, statesWait, after, eventLines(events))
-		}
-		time.Sleep(100 * time.Millisecond)
+		return false
+	}) {
+		r.fail(assertion, "no state of k3 at %.12s of %s that the row waits for came within %s of %s; the bus carried: %s",
+			head, issue.key, statesWait, after, eventLines(events))
 	}
+	return found
 }
 
 // daemonHoldsYes holds that the daemon took the yes of k3 at head of issue: its store holds yes,
@@ -181,20 +186,18 @@ func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time
 // the event off its durable as Dispatch's outbox published it.
 func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		held, ok := r.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := r.engineHeld(issue.key, "k3", event.head, "yes")
-		if ok && held.State == "yes" && len(lines) > 0 {
-			r.note("read back: the daemon holds k3 at %.12s of %s %s at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Seq, statesHeldLine)
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("daemon-holds-yes", "within %s of the yes on the bus the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of yes",
-				statesWait, event.head, issue.key, held, ok, len(lines), statesHeldLine)
-		}
-		time.Sleep(200 * time.Millisecond)
+	var held record.HeldCheckState
+	var ok bool
+	var lines []loggedRecord
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		held, ok = r.daemonHolds(issue.key, event.repo, event.head, "k3")
+		lines = r.engineHeld(issue.key, "k3", event.head, "yes")
+		return ok && held.State == "yes" && len(lines) > 0
+	}) {
+		r.fail("daemon-holds-yes", "within %s of the yes on the bus the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of yes",
+			statesWait, event.head, issue.key, held, ok, len(lines), statesHeldLine)
 	}
+	r.note("read back: the daemon holds k3 at %.12s of %s %s at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Seq, statesHeldLine)
 }
 
 // noSettlerRequests holds that the stand-in's log holds no request attributable to state settlement
@@ -410,20 +413,15 @@ func (r *statesProof) formerHead() {
 // ci_reconcile_passes), the pass that takes up every head an event left unread by then.
 func (r *statesProof) awaitPassAfter(from time.Time) {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
+	if !testwait.Holds(statesWait, time.Second, func() bool {
 		var ended bool
 		if err := r.dispatchDB.QueryRow(r.t.Context(), `
 			select exists (select 1 from ci_reconcile_passes where started_at > $1 and ended_at is not null)`, from).Scan(&ended); err != nil {
 			r.t.Fatalf("read Dispatch's CI reconcile passes: %v", err)
 		}
-		if ended {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("pass", "no CI reconcile pass that began after %s ended within %s", from.UTC().Format(time.RFC3339), statesWait)
-		}
-		time.Sleep(time.Second)
+		return ended
+	}) {
+		r.fail("pass", "no CI reconcile pass that began after %s ended within %s", from.UTC().Format(time.RFC3339), statesWait)
 	}
 }
 
@@ -516,19 +514,20 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 // from, and ends the row at assertion where none comes.
 func (r *statesProof) awaitRead(head string, from time.Time, within time.Duration, assertion string) statesLoggedRequest {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	var read statesLoggedRequest
+	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
 		for _, request := range r.github.readsOf(head, from) {
 			if request.maker == statesMakerReconcile && strings.HasSuffix(request.path, "/check-runs") {
-				return request
+				read = request
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "the CI reconcile pass read no check runs of %.12s from GitHub within %s; the stand-in was asked: %s",
-				head, within, requestLines(r.github.readsOf(head, from)))
-		}
-		time.Sleep(200 * time.Millisecond)
+		return false
+	}) {
+		r.fail(assertion, "the CI reconcile pass read no check runs of %.12s from GitHub within %s; the stand-in was asked: %s",
+			head, within, requestLines(r.github.readsOf(head, from)))
 	}
+	return read
 }
 
 // awaitExpired waits for the record of expired's head to leave the CI record's bucket, which its age
@@ -538,25 +537,27 @@ func (r *statesProof) awaitRead(head string, from time.Time, within time.Duratio
 // these polls.
 func (r *statesProof) awaitExpired(expired statesExpiredPrep) time.Time {
 	r.t.Helper()
-	deadline := expired.written.Add(statesRecordLifetime + statesWait)
-	for {
+	var seen time.Time
+	if !testwait.Holds(time.Until(expired.written.Add(statesRecordLifetime+statesWait)), time.Second, func() bool {
 		held, err := recordHeld(r.ciRecords, expired.pull.number, expired.head)
 		if err != nil {
 			r.t.Fatalf("read the CI record's bucket: %v", err)
 		}
 		if !held {
-			return time.Now()
+			seen = time.Now()
+			return true
 		}
 		for _, request := range r.github.readsOf(expired.head, expired.from) {
 			if request.maker == statesMakerReconcile {
-				return request.at
+				seen = request.at
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			r.fail("expired", "the CI record's bucket still holds #%d at %.12s %s after its write", expired.pull.number, expired.head, time.Since(expired.written).Round(time.Second))
-		}
-		time.Sleep(time.Second)
+		return false
+	}) {
+		r.fail("expired", "the CI record's bucket still holds #%d at %.12s %s after its write", expired.pull.number, expired.head, time.Since(expired.written).Round(time.Second))
 	}
+	return seen
 }
 
 // statesBefore is each of events read before at.

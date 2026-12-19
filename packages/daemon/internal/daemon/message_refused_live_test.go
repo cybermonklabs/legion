@@ -351,10 +351,11 @@ func (p *refusalProof) setUp() {
 // refusedOnce reads the front's record of each large row's publishes (rigPublishes, by the
 // producer's dedupe key, refusedRow.key): within refusedWithin every row has one, which went to the topic of the
 // role the row is for, as a request under the listener's body bound, and the listener answered it
-// 413 with NATS's refusal, whose text the note quotes. It then waits refusedSettle past the last
-// of those answers and reads that each row was published once: a row the daemon retried would
-// have been published again by then. The evidence keeps every publish of the rows, and the
-// listener's answer to each, as refused-publishes.json.
+// 413 with NATS's refusal, whose text the note quotes. It then waits until each row has left the
+// outbox, at most refusedSettle past the last of those answers, and reads that each row was
+// published once: a row the daemon retried stays on the outbox until its next run publishes it
+// again, and a row whose run ended it has left, so no lane runs it again. The evidence keeps every
+// publish of the rows, and the listener's answer to each, as refused-publishes.json.
 func (p *refusalProof) refusedOnce() {
 	if len(p.rows) != 9 {
 		p.fails("publish", "the proof put %d large rows on the outbox, want nine", len(p.rows))
@@ -397,7 +398,18 @@ func (p *refusalProof) refusedOnce() {
 		p.note("row %d (%s): a request of %d bytes to %s, answered %d at %s: %s",
 			row.id, row.kind, first.size, first.topic, first.status, clockAt(first.at), strings.TrimSpace(first.answer))
 	}
-	time.Sleep(time.Until(last.Add(refusedSettle)))
+	ids := make([]int64, 0, len(p.rows))
+	for _, row := range p.rows {
+		ids = append(ids, row.id)
+	}
+	testwait.Holds(time.Until(last.Add(refusedSettle)), time.Second, func() bool {
+		var left int
+		if err := p.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where id = any($1)", ids).Scan(&left); err != nil {
+			p.fails("413-once", "read whether the nine rows are on the outbox: %v", err)
+		}
+		return left == 0
+	})
+	counted := time.Now()
 	p.keepPublishes()
 	var again []string
 	for _, row := range p.rows {
@@ -412,15 +424,15 @@ func (p *refusalProof) refusedOnce() {
 		again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
 	}
 	if len(again) > 0 {
-		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
+		p.fails("413-once", "at %s, after the last first refusal at %s, the listener was sent %s; want each row once", clockAt(counted), clockAt(last), strings.Join(again, "; "))
 	}
-	p.note("%s after the last first refusal at %s, each of the nine rows had been published once", refusedSettle, clockAt(last))
+	p.note("at %s, after the last first refusal at %s, each of the nine rows had been published once", clockAt(counted), clockAt(last))
 }
 
 // rowsLeft reads, row by row, that none of the nine large rows is on the outbox any more
 // (outbox_next_change_test.go's rowLeft reads a row the same way), naming each one still there
-// with its attempts and its last error. The step before it waited refusedSettle past the last
-// refusal, so a row whose run ended it has had its finish committed by then.
+// with its attempts and its last error. The step before it waited for every row to leave the
+// outbox, at most refusedSettle past the last refusal, and this step names each one that did not.
 func (p *refusalProof) rowsLeft() {
 	var still []string
 	for _, row := range p.rows {

@@ -64,6 +64,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -77,6 +78,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,6 +103,14 @@ type conflictMergerLive struct {
 	watch             *phaseWatch
 }
 
+// conflictMergerRun is this proof's run (conflictMergerLive) with the daemon's supervisor of its
+// claims, whose machines settled waits on. conflict_after_review_live_test.go builds a
+// conflictMergerLive of its own and boots it with bootLogged.
+type conflictMergerRun struct {
+	*conflictMergerLive
+	sup *supervisor
+}
+
 // TestAConflictPastTheReviewIsTheMergersLive drives a confirmed conflict in accepting through
 // sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
 // the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
@@ -120,15 +130,80 @@ func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 // newConflictMergerLive boots the daemon over the script's broker with the issue already recorded
 // in accepting (seed), and its architect's claim as a launch a previous daemon began and never
 // recorded, which this boot relaunches, then starts the watch of the issue's phase.
-func newConflictMergerLive(t *testing.T) *conflictMergerLive {
+func newConflictMergerLive(t *testing.T) *conflictMergerRun {
 	t.Helper()
-	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
-		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
+	r := &conflictMergerRun{conflictMergerLive: &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
+		conflictBase, "the accepted issue whose head starts conflicting with its base")}}}
 	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
 	r.seed()
-	r.bootLogged()
+	r.sup = r.bootKeepingSupervisor()
 	r.watch = watchPhase(t, r.d, r.key)
 	return r
+}
+
+// bootKeepingSupervisor boots the daemon as bootLogged does and answers its supervisor of its
+// claims (overrides.supervising), whose machines settled waits on.
+func (r *conflictLive) bootKeepingSupervisor() *supervisor {
+	r.t.Helper()
+	r.rt.InPod = true
+	r.notices.refuseUnheldRoles()
+	o := fakeRuntime(r.rt, r.built)
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.github.url
+	var sup *supervisor
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup = s
+	}
+	r.logged = newRecordingLog(r.log())
+	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
+	return sup
+}
+
+// settled waits until the machine of every claim of issue under sup has decided each event posted
+// to it and ended each send it started (liveClaimsSettled), and then until the outbox holds no
+// message of issue still to be published (published): a message the facts of a step owe a role
+// topic is then on that topic, so a step that counts the topics counts all of it.
+func (r *conflictLive) settled(sup *supervisor, issue string) {
+	r.t.Helper()
+	var tokens []claim.Token
+	for _, role := range claim.Roles {
+		token, err := claim.NewToken(r.project, issue, role)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		tokens = append(tokens, token)
+	}
+	if bound := testwait.Remaining(r.t); !liveClaimsSettled(sup, bound, tokens...) {
+		r.t.Fatalf("the machines of the claims of %s did not settle within %s", issue, bound)
+	}
+	r.published(issue)
+}
+
+// liveClaimsSettled reports whether, within bound, the machine sup supervises for each of tokens has
+// decided every event posted to it so far (supervisor.drained) and ended every send and
+// registration event it started (supervise.Machine.Wait). A token sup supervises no machine of has
+// nothing to settle.
+func liveClaimsSettled(sup *supervisor, bound time.Duration, tokens ...claim.Token) bool {
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		for _, token := range tokens {
+			handled := make(chan struct{})
+			sup.drained(token, handled)
+			<-handled
+			if machine, ok := sup.Machine(token); ok {
+				machine.Wait()
+			}
+		}
+	}()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-settled:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // seed records the issue as the daemon holds it once its review approved its head and before its
@@ -261,7 +336,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 // are the merger's to resolve. The implementer's topic takes nothing, and the architect is told
 // once, in a checks-red notice naming merging and the merger; no role topic refuses a publish. The
 // merger takes its merging task. Nothing repeats.
-func (r *conflictMergerLive) mergingAsksTheMerger() {
+func (r *conflictMergerRun) mergingAsksTheMerger() {
 	t := r.t
 	r.arch.startTurn("")
 	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
@@ -353,8 +428,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 
 	task := r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
-	r.published(r.key)
-	time.Sleep(liveSettle)
+	r.settled(r.sup, r.key)
 	red, other = checksRed()
 	if len(red) != 1 {
 		t.Fatalf("the architect was told the checks-red notices %+v by merging, want one: nothing repeats", red)
@@ -371,7 +445,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes by merging, want %v as at the baseline: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: nothing more reached any role topic of %s, and none refused a publish; the merger's took the ask once and the implementer's took nothing", liveSettle, r.key)
+	r.note("read back once the claims of %s and its outbox settled: nothing more reached any role topic of it, and none refused a publish; the merger's took the ask once and the implementer's took nothing", r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
 }
 
@@ -417,7 +491,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 // implementer, whose claim is live and would take a message published to it, is told nothing, and
 // the daemon logs no role message to it; no role topic refuses a publish. The issue stays in
 // merging.
-func (r *conflictMergerLive) redCheckReachesTheMerger() {
+func (r *conflictMergerRun) redCheckReachesTheMerger() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
@@ -437,8 +511,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 		}
 		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
 	}
-	r.published(r.key)
-	time.Sleep(liveSettle)
+	r.settled(r.sup, r.key)
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
 	want[claim.RoleArchitect]++
@@ -454,7 +527,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	}); len(lines) != 0 {
 		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
 	}
-	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
+	r.note("read back once the claims of %s and its outbox settled: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", r.key)
 	if got := r.issue(r.key); got.Phase != phase.Merging {
 		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
 	}
