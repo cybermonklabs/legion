@@ -232,6 +232,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store:            second,
+		System:           second,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",

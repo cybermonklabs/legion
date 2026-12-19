@@ -102,7 +102,15 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store       *store.Store
+	Store *store.Store
+	// System is the system store: the one the server's own work runs on (a loop or goroutine the
+	// server starts, the event stream relay, the delivery hub, the test hooks' fan-out, and every
+	// server built for that work alone, systemWork), and the reads a request makes of the
+	// deployment's own state before or beside its work (the caller's credential and viewer, the
+	// fills' done flags). TestTheAPIsSystemCallsAreTheListedOnes lists each use with its reason.
+	// cmd/dispatch names the same store as Store. A Deps with a Store must name it: register
+	// refuses one whose System is nil, since Store is not the store the server's own work runs on.
+	System      *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    CIStamps
@@ -432,7 +440,10 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store       *store.Store
+	Store *store.Store
+	// System is Deps.System, which NewDeps hands on as it is and builds the GitHub client's limits
+	// and the architecture importer on. NewDeps refuses an input with a Store and no System.
+	System      *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    CIStamps
@@ -595,7 +606,7 @@ type DepsInput struct {
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
-// no document service (DepsInput.Docs).
+// no document service (DepsInput.Docs), and one with a Store and no system store (DepsInput.System).
 func NewDeps(input DepsInput) (Deps, error) {
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
@@ -603,6 +614,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)
 	case "session":
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
+	}
+	if input.Store != nil && input.System == nil {
+		return Deps{}, errors.New("api.NewDeps: DepsInput.System is nil beside a Store: name the system store, the store the server's own work runs on")
 	}
 	if input.Docs == nil {
 		return Deps{}, errors.New("api.NewDeps: Docs is required: the caller builds the document service and shuts it down once its server is done with it")
@@ -642,10 +656,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
-	// the App and each installation, not this process.
+	// the App and each installation, not this process. The limits are read and written on the
+	// system store, since the delivery intakes and the architecture importer's runs use the same
+	// client as the server's own work.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	if input.System != nil {
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.System.Pool)))
 	}
 	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	if err != nil {
@@ -665,6 +681,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	deps := Deps{
 		Store:                    input.Store,
+		System:                   input.System,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
 		CIStamps:                 input.CIStamps,
@@ -684,7 +701,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHub:                   github,
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
-		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:             architecture.NewImporter(input.System, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
@@ -725,6 +742,16 @@ func NewDeps(input DepsInput) (Deps, error) {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+const noSystemStore = "Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)"
+
+func (deps Deps) systemWork() Deps {
+	if deps.Store != nil && deps.System == nil {
+		panic("api: " + noSystemStore)
+	}
+	deps.Store = deps.System
+	return deps
 }
 
 // server holds the construction fields used by named composite literals and one embedded state
@@ -1147,6 +1174,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if deps.Store != nil && deps.System == nil {
+		panic("api.Register: " + noSystemStore)
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
@@ -1202,6 +1232,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
+	if refused := sightClassRefusals(routes); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
+	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
@@ -1254,10 +1290,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it, with the person's read
 		// of the document's project (signInStillReadsRoom), and the check of the document's project
-		// at the upgrade reads that same sign-in (seenDocumentSocket).
+		// at the upgrade reads that same sign-in (seenDocumentSocket). The sight gate in front of it
+		// reads what that cookie's person sees (browserViewer) and refuses a restricted member,
+		// since what the socket relays is held to no viewer yet; E3 replaces both checks.
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
-			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
+			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.refuseDocumentSocket(websocket),
+				s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket))))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1394,6 +1433,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
+		// The sight gate, just outside the project check: for a caller that does not see every
+		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
+		// one answer before the project check reads either, since that check answers a row of
+		// another project and a missing row differently. The session, login and sign-in checks
+		// outside answer first, as they do for a missing row (sight.go).
+		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1407,6 +1452,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
+	} else {
+		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
+		// whole id the handler reads (sight.go).
+		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
@@ -1490,11 +1539,14 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves).
+// its heartbeat resolves that same credential again (callerStillResolves). What the socket relays
+// is held to no viewer yet, so the sight gate refuses it to a restricted member at the upgrade and
+// admits every full member (holdUntilPrivate).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
+				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -2386,7 +2438,7 @@ func cutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.System == nil {
 		return r
 	}
 	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {

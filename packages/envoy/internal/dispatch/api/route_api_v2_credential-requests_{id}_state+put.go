@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightOpenOnly,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +

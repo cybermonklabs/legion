@@ -260,11 +260,11 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 		return s.resumeSideQuestion(ctx, owed.definitionID)
 	}
 	if owed.commentID != "" {
-		comment, err := s.loadComment(ctx, s.deps.Store.Pool, owed.commentID)
+		comment, err := s.loadComment(ctx, s.deps.System.Pool, owed.commentID)
 		if err != nil {
 			return err
 		}
-		created, err := s.loadCommentCreatedEvent(ctx, s.deps.Store.Pool, comment)
+		created, err := s.loadCommentCreatedEvent(ctx, s.deps.System.Pool, comment)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 		}
 		return err
 	}
-	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", owed.messageID)
+	message, err := s.loadMessage(ctx, s.deps.System.Pool, "", owed.messageID)
 	if err != nil {
 		return err
 	}
@@ -298,7 +298,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.deps.System.Pool.Query(ctx, `
 		select d.message_id::text, d.attempt, d.delivery, d.requested_by
 		from message_deliveries d
 		where `+owedMessageAttempt+`
@@ -327,7 +327,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, messages...)
 
-	rows, err = s.deps.Store.Pool.Query(ctx, owedKeyedSendsQuery,
+	rows, err = s.deps.System.Pool.Query(ctx, owedKeyedSendsQuery,
 		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the keyed sends with no attempt: %w", err)
@@ -342,7 +342,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, unattempted...)
 
-	rows, err = s.deps.Store.Pool.Query(ctx, `
+	rows, err = s.deps.System.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, d.delivery
 		from comment_deliveries d
 		where `+owedCommentAttempt+`
@@ -365,7 +365,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 
 	// A Define sends its side question right after its commit, within the listener client's
 	// window (dispatchenvoy.CallWindow), so a younger one may still be its own process's to send.
-	rows, err = s.deps.Store.Pool.Query(ctx, `
+	rows, err = s.deps.System.Pool.Query(ctx, `
 		select id::text from definitions
 		where question_owed and agent_answer is null
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
@@ -440,7 +440,7 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 func (s *server) settleSupersededMentions(ctx context.Context) error {
 	total := 0
 	for {
-		rows, err := s.deps.Store.Pool.Query(ctx, `
+		rows, err := s.deps.System.Pool.Query(ctx, `
 			select `+commentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
@@ -483,7 +483,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 // since, or that settled meanwhile, is left as it stands. The comment's author is the actor, as
 // it is for every other attempt this sweep settles (settleUndeliverableMention).
 func (s *server) settleSupersededMention(ctx context.Context, attempt model.CommentDelivery) (bool, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, attempt.CommentID)
+	comment, err := s.loadComment(ctx, s.deps.System.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -516,7 +516,7 @@ const lapsedSideQuestion = `question_owed and (agent_answer is not null or creat
 func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
 	for {
-		settled, err := s.deps.Store.Pool.Exec(ctx, `
+		settled, err := s.deps.System.Pool.Exec(ctx, `
 			update definitions set `+settleUnsentSideQuestionSet+`
 			where `+lapsedSideQuestion+` and id in (
 				select id from definitions
@@ -540,7 +540,7 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 // undeliverableDeliveries reads, oldest first, up to a batch (sweepBatchSize) of the owed comment
 // mention attempts nothing can send, and whether that read filled its batch.
 func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAttempt, bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.deps.System.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
 		from comment_deliveries d
 		where `+owedCommentAttempt+`
@@ -574,13 +574,13 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 // whether it did: one someone claimed or settled meanwhile, or whose cause no longer holds under
 // that lock - a comment that holds its mention again - is left as it is.
 func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable undeliverableAttempt) (bool, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, undeliverable.commentID)
+	comment, err := s.loadComment(ctx, s.deps.System.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.deps.System.Pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := s.deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,

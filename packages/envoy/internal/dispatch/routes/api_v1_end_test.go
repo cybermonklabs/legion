@@ -31,6 +31,7 @@ func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *tim
 		People:           people,
 		Identity:         identity.HeaderIdentity{People: people},
 		Store:            database,
+		System:           database,
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
 		APIV1End:         end,

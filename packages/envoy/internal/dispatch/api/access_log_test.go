@@ -1346,6 +1346,7 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	deps.Store = callStore
+	deps.System = deps.Store
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun

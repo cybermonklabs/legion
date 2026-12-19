@@ -416,7 +416,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		sessions = encoded
 	}
 	var stored bool
-	err := s.deps.Store.Pool.QueryRow(ctx, storeRouteRosterQuery,
+	err := s.deps.System.Pool.QueryRow(ctx, storeRouteRosterQuery,
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {

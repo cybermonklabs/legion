@@ -65,7 +65,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	writeReasoning(other.Key, reasoningNode{kind: graphstore.KindLens, id: otherLens, parentKind: graphstore.KindIssue, parentID: other.Key})
 	// A run of the command bar the reader asked, which the reader may read and which stands under
 	// no issue.
-	run, err := directServer(Deps{Store: fixture.database}).recordGoingRequest(ctx, reader, "PRIV", "What stands under this issue?")
+	run, err := directServer(Deps{Store: fixture.database, System: fixture.database}).recordGoingRequest(ctx, reader, "PRIV", "What stands under this issue?")
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)
 	}

@@ -535,7 +535,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // (settleLapsedSideQuestions), since no answer to it would be taken.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	var writer, question string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
 		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
 		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)

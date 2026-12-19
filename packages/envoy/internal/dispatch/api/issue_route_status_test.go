@@ -642,6 +642,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	t.Helper()
 	deps := served.deps
 	deps.Store = storetest.SecondProcess(t, served.deps.Store)
+	deps.System = deps.Store
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, other) })

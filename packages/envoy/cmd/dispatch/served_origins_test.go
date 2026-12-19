@@ -106,7 +106,7 @@ func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
 	t.Helper()
 	const unrelated = "https://other.example.test/issues/ABC-1"
 	origins := documentDeps(boot, "https://a.example.test", docs.Deps{}).Origins
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, oneStore(routes.AppContextOptions{Store: storetest.Open(t), ServerURL: "https://a.example.test"}))
 	targets := func(page string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/reference-targets?ref="+url.QueryEscape(page), nil), "alice"))

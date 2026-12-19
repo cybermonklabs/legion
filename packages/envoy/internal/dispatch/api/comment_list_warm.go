@@ -42,7 +42,7 @@ var commentListWarm = commentListWarmPlan{active: 7 * 24 * time.Hour, minComment
 // The candidates are read once a start, over the issues heap, which a scan reads whole in less than
 // any index of events reads a week of events.
 func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan) {
-	if s.commentLists == nil || s.deps.Store == nil {
+	if s.commentLists == nil || s.deps.System == nil {
 		return
 	}
 	clock := s.clock()
@@ -50,7 +50,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		return
 	}
 	started := clock.Now()
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.deps.System.Pool.Query(ctx, `
 		select i.key from issues i
 		cross join lateral (select count(*) as comments from comments c where c.issue_key = i.key) counted
 		where i.last_event_at > $1 and counted.comments >= $2

@@ -169,6 +169,7 @@ func (startup *startupState) configureRuntime() {
 		Identity:       requestIdentity,
 		SignIn:         signIn,
 		Store:          database,
+		System:         database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,

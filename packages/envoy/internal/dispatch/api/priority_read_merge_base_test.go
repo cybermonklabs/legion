@@ -837,7 +837,7 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 		requirePriorityMembersRead(t, served, read.members, read.fields, over)
 		paths = append(paths, path{over: over + ", " + read.name, handler: handler})
 	}
-	frozen := directServer(Deps{Store: database})
+	frozen := directServer(Deps{Store: database, System: database})
 	for _, form := range prioritiesReadForms {
 		for _, projects := range projectLists {
 			target := form.target(projects)

@@ -140,7 +140,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		// statement counts what a resume is behind (eventSubscriptionCheck), so a resume reads
 		// the pool once before its replay rather than twice.
 		var cursorAt *time.Time
-		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.Store.Pool, subscription.head, since); err != nil {
+		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.System.Pool, subscription.head, since); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's head", err: err})
 			return
 		}
@@ -437,7 +437,7 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "could not subscribe to the event stream relay", err: err}
 	}
-	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
+	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.System.Pool, next.head, &after)
 	var end eventsEnd
 	switch {
 	case err != nil:

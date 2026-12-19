@@ -420,7 +420,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	var scopes []string
 	var revokedAt *time.Time
 	var readOnly bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select id::text, name, owner, scopes, revoked_at, false
 		from agent_tokens
 		where token_hash = $1
@@ -443,7 +443,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if readOnly {
 		recordUse = `update agent_read_tokens ` + agentTokenUse
 	}
-	if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+	if _, err := s.deps.System.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
 		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the

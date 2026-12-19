@@ -1014,10 +1014,10 @@ func (unrecordedPeople) Record(context.Context, string) error { return nil }
 func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{
+	Register(mux, t.Context(), oneStore(Deps{
 		Store:    &store.Store{},
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
-	})
+	}))
 
 	for _, route := range []struct {
 		name   string

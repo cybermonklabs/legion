@@ -275,7 +275,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
-				routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: verifier}).ServeHTTP(response, request)
+				routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, OIDC: verifier}).ServeHTTP(response, request)
 				return response.Code, errorCode(response)
 			}
 			if status, code := read(resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": reader})); status != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {

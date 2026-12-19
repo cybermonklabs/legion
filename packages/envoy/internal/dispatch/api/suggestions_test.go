@@ -282,6 +282,7 @@ func suggestionsBehindLock(
 
 	callDeps := deps
 	callDeps.Store = callStore
+	callDeps.System = callDeps.Store
 	clock := clocktest.New(lockedCheckStart)
 	callDeps.Clock = clock
 	srv := directServer(callDeps)

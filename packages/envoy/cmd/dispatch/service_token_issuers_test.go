@@ -30,7 +30,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	for _, c := range []struct {
@@ -93,7 +93,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	t.Run("two issuers and no list", func(t *testing.T) {

@@ -35,7 +35,7 @@ type gateContentsToken struct {
 
 // NewGateReader reads through deps and the same conflict worker that the window uses.
 func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
-	return &GateReader{s: &server{deps: deps}, worker: worker}
+	return &GateReader{s: &server{deps: deps.systemWork()}, worker: worker}
 }
 
 // ResultsAt reads issueKey's owner acceptance and before_merge checks for pull request number in

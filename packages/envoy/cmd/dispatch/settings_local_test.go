@@ -963,7 +963,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 					"DISPATCH_TEST_HOOKS":           "1",
 					"DISPATCH_TEST_ROSTER_UNCACHED": value,
 					"ENVOY_URL":                     listener.URL,
-				}), routes.AppContextOptions{Store: storetest.Open(t), Lifetime: t.Context()})
+				}), oneStore(routes.AppContextOptions{Store: storetest.Open(t), Lifetime: t.Context()}))
 				for range 2 {
 					response := httptest.NewRecorder()
 					router.ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))

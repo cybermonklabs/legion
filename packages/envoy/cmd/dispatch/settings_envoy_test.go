@@ -66,7 +66,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			overrides["ENVOY_URL"] = listener.URL
 			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
 			response := httptest.NewRecorder()
-			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
+			routerFor(t, resolveWith(t, overrides), oneStore(routes.AppContextOptions{Store: storetest.Open(t)})).ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
 			}

@@ -171,7 +171,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	if err != nil {
 		t.Fatalf("build the broker-token check: %v", err)
 	}
-	rig.handler = routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: brokerOrigin, BrokerTokens: verifier})
+	rig.handler = routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, ServerURL: brokerOrigin, BrokerTokens: verifier})
 	return rig
 }
 

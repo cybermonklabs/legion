@@ -107,7 +107,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
 // beside them.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
 	return repair, err
 }
@@ -136,7 +136,7 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // carried issues (no window on its first interval pass, so it sweeps every closed issue whose
 // documents owe a settlement) and never sees these.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
 	var unrepaired []string
 	duty.RunLeased(ctx, leases, issueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, func(ctx context.Context) {

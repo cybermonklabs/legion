@@ -30,6 +30,7 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 			}
 			callDeps := deps
 			callDeps.Store, callDeps.TestHooksEnabled = callStore, hooks
+			callDeps.System = callDeps.Store
 			callHandler := http.NewServeMux()
 			testcleanup.Add(t, Register(callHandler, t.Context(), callDeps).Wait)
 
