@@ -189,10 +189,11 @@ const HorizonPoolSize = 2
 // them, and holds no connection a request could use. Like every purpose pool its user does not
 // wrap in a store.Pool, it is outside the nested-acquire guard, because a separate pool cannot
 // close the cycle the guard prevents: none of those statements (each one batch or one row) asks for
-// a second connection while it holds one. cmd/dispatch opens one per process, which the API
-// server's Horizon and the document service's block-index Horizon both observe through, and closes
-// it before the shared pool. A test process's connection budget keeps it at one connection at
-// least, which serves every observation (store.Purpose.MinSize).
+// a second connection while it holds one. cmd/dispatch makes one per process (store.NewPurposePool),
+// which opens at the first observation through it and which the API server's Horizon and the
+// document service's block-index Horizon both observe through, and closes it before the shared
+// pool. A test process's connection budget keeps it at one connection at least, which serves every
+// observation (store.Purpose.MinSize).
 var HorizonPurpose = store.Purpose{Name: "event horizon", Size: HorizonPoolSize, MinSize: 1}
 
 // horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
