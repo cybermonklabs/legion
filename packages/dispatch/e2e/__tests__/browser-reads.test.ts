@@ -100,6 +100,9 @@ test("every file of this package an e2e module reads by a literal URL is in the 
   expect(reads.get("e2e/verified-identity.ts")).toEqual([
     "e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json",
   ]);
+  expect(reads.get("e2e/backlink-count-pages-helpers.ts")).toEqual([
+    "e2e/backlink-count-catalog-difference.sql",
+  ]);
   expect(undeclared(reads, table)).toEqual([]);
 });
 
