@@ -91,7 +91,8 @@ var sharedFiles = []string{
 	"internal/normalize/ci_lane_test.go", "internal/normalize/ci_observations_test.go",
 	"internal/normalize/envelope_size_test.go",
 	"internal/normalize/export_test.go", "internal/normalize/golden_test.go",
-	"internal/normalize/message_envelope_test.go", "internal/normalize/normalize_test.go",
+	"internal/normalize/message_envelope_test.go", "internal/normalize/normalize_pushed_at_test.go",
+	"internal/normalize/normalize_test.go",
 	"internal/normalize/parallel_rule_test.go", "internal/normalize/verdict_app_test.go",
 }
 

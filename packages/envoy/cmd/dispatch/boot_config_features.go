@@ -59,6 +59,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	default:
 		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
 	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
