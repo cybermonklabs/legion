@@ -7,10 +7,13 @@ body: |-
     of a recreated branch and its `jj new` each snapshotted the working copy, which on such a
     checkout takes about a minute: the start failed, and the task waited unsent. The fetch and the
     track now leave the working copy alone, so a start snapshots only to read the working copy
-    and, where it moves, to write it with `jj new`. The start now has the budget of the adoption
-    of a working copy, `slow_command_timeout_seconds` (300 s by default). A pod of an earlier
-    worker image still snapshots for its fetch, but it starts within the budget the daemon sends,
-    so the daemon's release alone lets such a start finish. The adoption of a working copy reads
+    and, where it moves, to write it with `jj new`. The fetch also keeps the commits it leaves
+    unreachable whatever the clone's configuration says, so it never rewrites the working-copy
+    commit. The start now has the budget of the adoption of a working copy,
+    `slow_command_timeout_seconds` (300 s by default). The daemon sends that budget to the shim, so
+    a pod of an earlier worker image gets it at the daemon's release, though that shim still
+    snapshots for its fetch and its track: a start there that also tracks a recreated branch can
+    need `slow_command_timeout_seconds` raised. The adoption of the issue's own working copy reads
     whether the working copy is described without a snapshot too, so it snapshots only for the
     change it makes. A command that a budget ends now reports how much of the budget it ran
     itself, beside how long the budget ran.

@@ -202,7 +202,9 @@ func describedArgs(jj, dir string) []string {
 // --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. The read
 // takes no snapshot (describedArgs), and the change, like any jj command run without
 // --ignore-working-copy, first snapshots the working copy: a snapshot reads every file of it,
-// which on the checkout of a large repository under a slow filesystem takes about a minute. Both
+// which on the checkout of a large repository under a slow filesystem takes about a minute. A
+// task's own working copy that is already there takes one more, in the `jj workspace update-stale`
+// that brings it up to date (adoptionDir). Both
 // commands run in the working copy itself, never in the shim's own directory: jj reads the
 // repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
 // configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,

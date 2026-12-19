@@ -185,6 +185,32 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	}
 }
 
+// The start's fetch takes no snapshot, so it must not rewrite the working-copy commit either: a
+// rewrite would leave the working copy stale, and `jj new` and every later jj command of the
+// workspace would fail. With jj's default git.abandon-unreachable-commits, a fetch that moves the
+// branch off the merged head O abandons O and rebases the working copy off it. Provisioning turns
+// that setting off on the clone, but the clone's configuration is the roles' to change, so the
+// start turns it off for its own fetch. Here the clone has jj's default, and the start still moves
+// and leaves the working copy current.
+func TestStartAtBranchMovesUnderJJsDefaultForUnreachableCommits(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.run.Run(f.clone, f.jj, "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "true")
+	old := f.workingCopy()
+	merged := f.squashMerge()
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.inWorkspace("log", "-r", "parents(@)", "--no-graph", "-T", "commit_id"); got != merged {
+		t.Fatalf("the working copy's parents, read with a snapshot, are %q, want main's head %s", got, merged)
+	}
+}
+
 // A bookmark or a tag named with the branch's commit id, on another commit, takes no part in the
 // start: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the ref
 // stands on main's commit before the squash merge, an ancestor of the branch's commit M, which is

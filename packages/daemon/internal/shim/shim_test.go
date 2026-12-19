@@ -1950,8 +1950,9 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 // Each jj command run without --ignore-working-copy first snapshots the working copy, which on the
 // checkout of a large repository under a slow filesystem takes about a minute. The adoption's read
 // of whether the working copy is described needs no snapshot, since a snapshot changes no
-// description, so only the change the adoption runs snapshots. Here the shim's jj writes a file
-// into the working copy before each command, so each command that snapshots records an operation.
+// description, so the adoption of the issue's own working copy snapshots only in the change it
+// runs. Here the shim's jj writes a file into the working copy before each command, so each command
+// that snapshots records an operation.
 func TestAdoptWorkingCopySnapshotsTheWorkingCopyOnlyToChangeIt(t *testing.T) {
 	useCommandBudget(t)
 	jj := fixturegit.CompiledJJ(t)

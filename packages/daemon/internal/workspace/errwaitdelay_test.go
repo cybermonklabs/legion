@@ -192,8 +192,10 @@ func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 	}
 	sinceBudget, _ := strconv.ParseFloat(found[1], 64)
 	inCommand, _ := strconv.ParseFloat(found[2], 64)
-	if sinceBudget < 31 || inCommand < 0.5 || inCommand > 10 {
-		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 31 s and about 1 s", sinceBudget, inCommand)
+	// The 30 s spent before the command are the budget's and not the command's, whatever the load
+	// spent between the budget's start and the command's.
+	if spentBefore := sinceBudget - inCommand; sinceBudget < 31 || spentBefore < 29.9 || inCommand <= 0 {
+		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 31 s, of which the 30 s before the command are not the command's", sinceBudget, inCommand)
 	}
 }
 
