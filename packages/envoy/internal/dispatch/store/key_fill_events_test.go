@@ -247,6 +247,63 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 	}
 }
 
+// TestAConversationFilesEventsFollowItsSession: the seeded conversation file's event
+// (eventKeySeeds' "conversation file", of ses_free, which no project places and session_owners ties
+// to bob) and an expiry of its copy, written under the session's key, take the session's new key
+// when the session is placed in PRIV, and, on a database of its own, when it is tied to carol too,
+// as the file itself does (dispatch_rekey_session_documents); and the census of events and of
+// outbox_role_copy_expiries counts no row.
+//
+// Control: agent_sessions_rekey_events_placed and session_owners_rekey_events not made fail it at
+// the event's keys after each write.
+func TestAConversationFilesEventsFollowItsSession(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name, statement string
+		want            []string
+	}{
+		{"placed", `insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`,
+			[]string{"PRIV", keyNull, keyNull}},
+		{"tied", `insert into session_owners (session_id, login) values ('ses_free', 'carol')`,
+			[]string{keyNull, "session:ses_free", "{session:ses_free,person:bob,person:carol}"}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := openMigratedTestStore(t, latestVersion)
+			seedKeyWorld(t, ctx, database)
+			keyExec(t, ctx, database.Pool, "expire a copy of the file's event, then "+write.name+" the session",
+				`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+					select id, 'reviewer', 1, 11, 'file', now(), now(), null, null from events where payload->>'seed' = 'conversation file'`,
+				write.statement)
+			if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'conversation file'`, eventSubject); !slices.Equal(got, write.want) {
+				t.Errorf("after ses_free was %s, the conversation file's event keys %v are %v, want %v", write.name, eventSubject, got, write.want)
+			}
+			expiry := []string{"project_key", "owner", "parties"}
+			if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'file'`, expiry); !slices.Equal(got, write.want) {
+				t.Errorf("after ses_free was %s, the expiry of a copy of the file's event keys %v are %v, want %v", write.name, expiry, got, write.want)
+			}
+			census, err := KeyCensus(ctx, database.Pool)
+			if err != nil {
+				t.Fatalf("read the key census: %v", err)
+			}
+			read := 0
+			for _, row := range census {
+				if row.Table != "events" && row.Table != "outbox_role_copy_expiries" {
+					continue
+				}
+				read++
+				if row.Rows != 0 {
+					t.Errorf("after ses_free was %s, the key census counts %d rows of %s", write.name, row.Rows, row.Table)
+				}
+			}
+			if read != 2 {
+				t.Errorf("the key census read %d of events and outbox_role_copy_expiries, want both", read)
+			}
+		})
+	}
+}
+
 // TestADirectReplyTakesItsThreadRootsSubjectAtAnyDepth: dispatch_subject_of_message, which gives an
 // issue-less message's events their subject, walks a reply up to its thread's root however deep the
 // thread is, as main's own thread walk does (api.messageThreadCTE): the last reply of the seeded
