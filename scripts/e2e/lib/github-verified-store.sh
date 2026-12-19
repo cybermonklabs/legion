@@ -1,9 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # dgv_root, dgv_work and dgv_store_dir are the caller's; dgv_store_ports is the caller's to read
 # The S3 file store of dispatch-github-verified.sh: its ports, its start and its readiness, as the
 # CI browser image's shard job runs them (.github/scripts/dispatch-browser-shard-suite.sh). Sourced
-# by that driver alone, after it sets dgv_root, dgv_work and dgv_store_dir; it defines the store's
-# ports and file_store_start, file_store_ready and file_store_endpoint, which the driver exports to
-# its steps.
+# by that driver alone, once it sets dgv_root; the functions read dgv_work and dgv_store_dir, which
+# the driver sets later, only when its steps run them. It defines the store's ports and
+# file_store_start, file_store_ready and file_store_endpoint, which the driver exports to its steps.
 #
 # `weed server` can neither serve on a socket the run holds nor report a port 0 bind, so its ports
 # are fixed, held by no other proof, and below a gVisor pod's ephemeral range (16000-65535; the

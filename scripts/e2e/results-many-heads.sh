@@ -175,7 +175,7 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and 
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
 # An empty port is one the run holds once it starts; a set one is used as given.
 port_problem=$(given_ports_problem "results many heads" "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port") ||
-  fail "$port_problem"
+  fail "$port_problem; leave a port unset so the run holds one"
 # The run's two databases, named for this run alone, on the server DATABASE_URL names; the
 # connection strings are rebuilt by lib/loopback-dsn.py and never printed.
 run_tag=$(openssl rand -hex 4)

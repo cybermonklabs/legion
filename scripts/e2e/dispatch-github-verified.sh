@@ -140,8 +140,6 @@ dgv_pg_port=${DISPATCH_GITHUB_VERIFIED_PG_PORT:-15091}
 dgv_caller_home=$HOME
 dgv_pg_bin=/usr/lib/postgresql/18/bin
 
-port_answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-
 [ "$(id -u)" -ne 0 ] || refuse "run it as a user other than root: initdb, which this run and the browser harness run, refuses root"
 for tool in git go bun node curl wget weed jq timeout localedef sha256sum; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
@@ -159,7 +157,7 @@ done
 # to `weed server` as flags (lib/github-verified-store.sh). None may already answer, lie inside the
 # ephemeral range or repeat another.
 port_problem=$(given_ports_problem "dispatch github verified" "$dgv_pg_port" "${dgv_store_ports[@]}") ||
-  refuse "$port_problem (DISPATCH_GITHUB_VERIFIED_PG_PORT=$dgv_pg_port)"
+  refuse "$port_problem: this run binds PostgreSQL's port (DISPATCH_GITHUB_VERIFIED_PG_PORT, default 15091) and the file store's 15092-15099"
 git -C "$dgv_root" rev-parse --git-dir >/dev/null 2>&1 ||
   refuse "$dgv_root is no git checkout: run the driver from a clone of this repository"
 git -C "$dgv_root" remote get-url origin >/dev/null 2>&1 ||

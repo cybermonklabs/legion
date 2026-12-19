@@ -228,7 +228,7 @@ two_builds_prerequisites() {
   # a set one is used as given, so it must be a free port below the ephemeral range.
   local port_problem
   port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
-    fail "$port_problem"
+    fail "$port_problem; leave a port unset so the run holds one"
   # The `vector` extension is the deployment's bootstrap's to install, as a cluster's master role
   # (0072_embeddings_core.up.sql), and the role this run connects as is not one, so a database
   # without it is one no build can migrate. It is read here rather than met with a failed boot.

@@ -26,8 +26,29 @@ const guard = (range: string | null, label: string, ...ports: string[]) =>
 const given = (range: string | null, ...ports: string[]) =>
   run("given_ports_problem", range, "a proof", ...ports);
 
+// freePorts takes N ports the kernel reports free, by binding port 0 and closing, so no case
+// depends on a fixed port nothing else holds. A range file of "65535 65535" puts them below the
+// ephemeral range whatever port they got.
+async function freePorts(n: number): Promise<string[]> {
+  const servers = Array.from({ length: n }, () => createServer().listen(0, "127.0.0.1"));
+  await Promise.all(
+    servers.map((server) => {
+      const listening = Promise.withResolvers<void>();
+      server.once("listening", () => listening.resolve());
+      return listening.promise;
+    })
+  );
+  const ports = servers.map((server) => {
+    const address = server.address();
+    return String(typeof address === "object" && address !== null ? address.port : 0);
+  });
+  for (const server of servers) server.close();
+  return ports;
+}
+
 describe("given_ports_problem", () => {
   const gvisor = "16000\t65535\n";
+  const belowAll = "65535\t65535\n";
 
   test("ports left empty are the run's to hold: nothing to check", () => {
     const ran = given(gvisor, "", "", "");
@@ -35,14 +56,15 @@ describe("given_ports_problem", () => {
     expect(ran.out).toBe("");
   });
 
-  test("distinct free ports below the range pass", () => {
-    const ran = given(gvisor, "15201", "", "15202");
+  test("distinct free ports below the range pass", async () => {
+    const [a, b] = await freePorts(2);
+    const ran = given(belowAll, a ?? "", "", b ?? "");
     expect(ran.code).toBe(0);
     expect(ran.out).toBe("");
   });
 
   test("a word that is no port is the problem printed", () => {
-    const ran = given(gvisor, "15201", "19x71");
+    const ran = given(gvisor, "", "19x71");
     expect(ran.code).toBe(1);
     expect(ran.out).toContain("'19x71' is not a port");
   });
@@ -55,7 +77,7 @@ describe("given_ports_problem", () => {
     const address = server.address();
     const port = String(typeof address === "object" && address !== null ? address.port : 0);
     try {
-      const ran = given("65535\t65535\n", port);
+      const ran = given(belowAll, port);
       expect(ran.code).toBe(1);
       expect(ran.out).toContain(`something already answers on 127.0.0.1:${port}`);
     } finally {
@@ -63,15 +85,17 @@ describe("given_ports_problem", () => {
     }
   });
 
-  test("a port inside the ephemeral range is the problem printed, the range named on stderr", () => {
-    const ran = given(gvisor, "19091");
+  test("a port inside the ephemeral range is the problem printed, the range named on stderr", async () => {
+    const [port] = await freePorts(1);
+    const ran = given(`1\t65535\n`, port ?? "");
     expect(ran.code).toBe(1);
-    expect(ran.out).toContain("inside the ephemeral port range");
-    expect(ran.err).toContain("16000-65535");
+    expect(ran.out).toContain("ephemeral port range");
+    expect(ran.err).toContain("1-65535");
   });
 
-  test("the same port given twice is the problem printed", () => {
-    const ran = given(gvisor, "15201", "15201");
+  test("the same port given twice is the problem printed", async () => {
+    const [port] = await freePorts(1);
+    const ran = given(belowAll, port ?? "", port ?? "");
     expect(ran.code).toBe(1);
     expect(ran.out).toContain("must differ");
   });

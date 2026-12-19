@@ -1,7 +1,7 @@
 # lib/github-verified-store.sh
 
 The S3 file store of [`dispatch-github-verified.sh`](../dispatch-github-verified.md): its ports, its start and its readiness, as the CI browser image's `shard` job runs them (`.github/scripts/dispatch-browser-shard-suite.sh`).
-Sourced by that driver alone, after it sets `dgv_root`, `dgv_work` and `dgv_store_dir`.
+Sourced by that driver alone, once it sets `dgv_root`; the functions read `dgv_work` and `dgv_store_dir`, which the driver sets later, only when its steps run them.
 
 It defines the store's eight ports (`dgv_s3_port` 15092 to `dgv_volume_grpc_port` 15099, and all eight as `dgv_store_ports`) and three functions the driver exports to its steps:
 

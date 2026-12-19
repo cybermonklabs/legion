@@ -117,7 +117,7 @@ if [ -n "$dispatch_bin" ]; then
 fi
 # An empty port is one the run holds once it starts; a set one is used as given.
 port_problem=$(given_ports_problem "dispatch claimant delivery" "$dispatch_port" "$envoy_port") ||
-  fail "$port_problem"
+  fail "$port_problem; leave a port unset so the run holds one"
 note "database host $db_host (URL not printed)"
 pass
 

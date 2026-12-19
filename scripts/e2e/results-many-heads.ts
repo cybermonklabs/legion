@@ -1723,7 +1723,8 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (problem) => problem.startsWith("$.detail")
   );
   // The fake GitHub origins the stacks recorded become one token, and nothing else does: with two
-  // recorded origins, a detail whose path differs, and a detail on a host no stack recorded, still
+  // recorded origins, a detail whose path differs, a detail on a host no stack recorded, and one
+  // on 127.0.0.1 at a port no stack recorded (which a rule for any loopback port would pass), still
   // fail the comparison.
   const [baseGithub, headGithub] = ["http://127.0.0.1:40001", "http://127.0.0.1:40002"];
   const runsPath = "/repos/acme/many/commits/c0ffee/check-runs?filter=all&page=1&per_page=100";
@@ -1742,6 +1743,16 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   plant(
     "a CI detail on a host no stack recorded",
     { detail: `GET http://127.0.0.2:40002${runsPath}: 500` },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
+    (problem) => problem.startsWith("$.detail")
+  );
+  plant(
+    "a CI detail on 127.0.0.1 at a port no stack recorded",
+    { detail: `GET http://127.0.0.1:40003${runsPath}: 500` },
     (value) =>
       answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
         baseGithub,

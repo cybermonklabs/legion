@@ -61,11 +61,11 @@ given_ports_problem() {
   done
   [ "${#_given[@]}" -gt 0 ] || return 0
   if ! ports_below_ephemeral_range "$_label" "${_given[@]}"; then
-    echo "a port given to this run lies inside the ephemeral port range (above); leave it unset so the run holds one"
+    echo "a port lies inside this machine's ephemeral port range (above)"
     return 1
   fi
   if [ "$(printf '%s\n' "${_given[@]}" | sort -u | wc -l)" -ne "${#_given[@]}" ]; then
-    echo "the ports given must differ (${_given[*]})"
+    echo "the ports must differ (${_given[*]})"
     return 1
   fi
 }
