@@ -8,6 +8,7 @@ go_library(
         "github_use.go",
         "reader.go",
         "store.go",
+        "storeimage.go",
     ],
     embedsrcs = [
         "clickhouse/legion.xml",
@@ -20,17 +21,14 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
-        "@com_github_docker_docker//api/types/container",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//network",
-        "@com_github_testcontainers_testcontainers_go//wait",
-        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ],
 )
 

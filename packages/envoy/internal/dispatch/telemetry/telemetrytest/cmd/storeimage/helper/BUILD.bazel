@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "helper",
+    srcs = ["helper.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "helper_test",
+    srcs = ["helper_test.go"],
+    embed = [":helper"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
