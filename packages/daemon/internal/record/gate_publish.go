@@ -8,16 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GateDocuments is the step-to-document pairs of gates, in step order: the set one publication
-// carries (DesignGatesPublish). The order is the one a gate runs the steps in (DesignSteps), the
-// order every other list of steps in this record takes, so a publication reads as the gate runs.
-// An issue whose gates record no document gives an empty set rather than none, which is the set
-// that clears what Dispatch holds, and which every path writes the same way, so a cleared issue
-// and one published empty again queue the same payload. A `decisions` row an earlier release
-// wrote is in no set, the boot's (the daemon's queueRecordedGatesPublish) included, because no
-// read of the store hands one over (Postgres.GatesOf): the outbox never carries a step that
-// Dispatch would refuse, and a publication of a changed set takes that issue's `decisions` row
-// off Dispatch by the write's own rule, since it replaces the whole set.
+// GateDocuments returns the issue's step-to-document pairs in gate order. An empty set clears
+// the documents Dispatch holds. Retired decisions rows are excluded by the store's gate reads.
 //
 // Each pair says whether it holds the issue's tree (DesignGateDocument.Holds): whether the steps
 // that tree is gated on (TreeSteps over steps, the deployment's list, and gates, the issue's own
@@ -38,19 +30,8 @@ func GateDocuments(steps []DesignStep, gates map[DesignStep]DesignGate) []Design
 	return documents
 }
 
-// PublishChangedGates queues one publication of issue's design-gate documents when the gate write
-// the caller has just made moved the issue's step-to-document pairs away from before, the pairs it
-// read before that write. Every path that writes a gate calls it, so Dispatch is shown the set the
-// record holds whichever path changed it, and the queued set is read after the write, in the
-// caller's transaction, so it is the whole set as that write left it rather than the one row the
-// caller touched. steps are the deployment's (GateDocuments).
-//
-// The comparison is of the pairs alone. A write that moves only a version, a review mark or
-// ever_opened leaves them as they were and queues nothing: every review and every version of every
-// gated tree reaches this helper, and each would otherwise cost Dispatch a write that says what it
-// already holds. What each pair says of holding its tree follows from the steps the pairs name and
-// the deployment's list, which is the same on both sides, so pairs that stand as they were hold as
-// they did.
+// PublishChangedGates publishes changed documents and gate state in the gate write's transaction.
+// A tree's members read the root's gate, so an opening or closing is published to each member.
 //
 // The enqueue goes through the store the caller holds, which is what tells the issue's board lane
 // on commit that a publication is due (the daemon's projectRecords), and it is here rather than
@@ -62,15 +43,81 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 	if err != nil {
 		return err
 	}
+	owner, err := store.Issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if owner == nil {
+		return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue, Gates: GateDocuments(steps, after)}, now)
+	}
+	if owner.Tree != issue {
+		if slices.EqualFunc(GateDocuments(steps, after), GateDocuments(steps, before), samePair) {
+			return nil
+		}
+		return QueueGatePublication(ctx, store, tx, steps, *owner, now)
+	}
+	beforeOpen := (TreeGate{Steps: steps, Rows: before}).Open()
+	afterOpen := (TreeGate{Steps: steps, Rows: after}).Open()
 	documents := GateDocuments(steps, after)
-	if slices.EqualFunc(documents, GateDocuments(steps, before), samePair) {
+	if beforeOpen == afterOpen && slices.EqualFunc(documents, GateDocuments(steps, before), samePair) {
 		return nil
 	}
-	return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue, Gates: documents}, now)
+	if err := store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue, Gates: documents, Open: new(afterOpen)}, now); err != nil {
+		return err
+	}
+	if beforeOpen == afterOpen {
+		return nil
+	}
+	members, err := store.TreeIssues(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(members))
+	for _, member := range members {
+		if member.Key != issue && member.DispatchStatus != DoneStatus {
+			keys = append(keys, member.Key)
+		}
+	}
+	memberGates, err := store.Gates(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{
+			Issue: key, Gates: GateDocuments(steps, memberGates[key]), Open: new(afterOpen),
+		}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// samePair is whether two entries of a publication bind the same step to the same document,
-// which is all PublishChangedGates compares.
+// QueueGatePublication publishes the issue's documents and its tree's evaluated gate.
+func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, issue Issue, now time.Time) error {
+	gates, err := store.GatesOf(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	var open *bool
+	root, err := store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	if root != nil {
+		rootGates := gates
+		if root.Key != issue.Key {
+			rootGates, err = store.GatesOf(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+		}
+		open = new((TreeGate{Steps: steps, Rows: rootGates}).Open())
+	}
+	return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{
+		Issue: issue.Key, Gates: GateDocuments(steps, gates), Open: open,
+	}, now)
+}
+
 func samePair(a, b DesignGateDocument) bool {
 	return a.Step == b.Step && a.ArtifactID == b.ArtifactID
 }
