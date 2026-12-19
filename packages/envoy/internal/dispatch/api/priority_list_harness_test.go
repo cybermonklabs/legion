@@ -208,28 +208,52 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
-		t.Fatalf("prepare the listing: %v", err)
-	}
-	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
-			t.Errorf("deallocate the listing: %v", err)
-		}
-	}()
-	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-		t.Fatalf("explain the listing under %s: %v", p.mode, err)
-	}
-	var plans []explainedPlan
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("read the listing's plan under %s: %d plans, %v", p.mode, len(plans), err)
-	}
-	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
-	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
+	analysed(t, connection, statement, &reading)
 	if reading.buffers() == 0 {
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
 	return reading
+}
+
+// explainPlanted reads statement's plan on the forced plan's connection, as explain does, for a
+// statement no request sends, so with no count of the runs the connection made of it.
+func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
+	t.Helper()
+	connection, err := p.store.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the forced plan's connection: %v", err)
+	}
+	defer connection.Release()
+	reading := forcedPlanReading{mode: p.mode}
+	analysed(t, connection, statement, &reading)
+	return reading
+}
+
+// analysed runs statement on connection as a prepared statement, with its arguments, under
+// EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON), and fills reading's plan, its execution
+// time and the shared buffers sending its rows read. It is the one reading of a plan every caller
+// takes, so a control and the arm it controls measure the same way.
+func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+		t.Fatalf("prepare the statement: %v", err)
+	}
+	defer func() {
+		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+			t.Errorf("deallocate the statement: %v", err)
+		}
+	}()
+	var raw []byte
+	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
+	}
+	var plans []explainedPlan
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the statement's plan under %s: %d plans, %v", reading.mode, len(plans), err)
+	}
+	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
+	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
 }
 
 // explainedPlan is one plan of EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON).

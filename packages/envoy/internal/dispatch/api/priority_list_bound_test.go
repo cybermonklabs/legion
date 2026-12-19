@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -391,29 +390,7 @@ func (request priorityListRequest) rows() int {
 // none for a plan that keeps to the shape.
 func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows int) []string {
 	t.Helper()
-	touched, scanned := map[string]float64{}, 0.0
-	indexes := []string{}
-	for _, node := range reading.top.everyNode() {
-		if node.IndexName != "" && node.RelationName == "" {
-			indexes = append(indexes, node.IndexName)
-		}
-	}
-	tableOf := c.indexTables(t, indexes)
-	for _, node := range reading.top.everyNode() {
-		table := node.RelationName
-		if table == "" && node.IndexName != "" {
-			table = tableOf[node.IndexName]
-		}
-		if table == "" {
-			continue
-		}
-		own := node.SharedHitBlocks + node.SharedReadBlocks
-		for _, child := range node.Plans {
-			own -= child.SharedHitBlocks + child.SharedReadBlocks
-		}
-		touched[table] += own
-		scanned += own
-	}
+	touched, scanned := c.tableBlocks(t, reading)
 	// Every table the plan touched or the shape names, and every index the shape walks whole.
 	named := map[string]bool{}
 	for table := range touched {
@@ -447,6 +424,39 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 		over = append(over, fmt.Sprintf("outside every scan of a table: %.0f blocks, over its bound of 0 (%.0f sending the rows read; the rest a node above every scan read: the TOAST of the values it reads, among them)", outside, reading.serialized))
 	}
 	return over
+}
+
+// tableBlocks is the blocks reading's plan touched of each table it reads, every node's own
+// (its shared hit and read less its children's) charged to the table it scans, an index's node to
+// the index's table, and their sum: the one reading of which tables a plan reads and how much of
+// each, which the buffer arm bounds and the lock arm locks. A table a node scans that touched no
+// block is there with 0.
+func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64) {
+	t.Helper()
+	touched, scanned := map[string]float64{}, 0.0
+	indexes := []string{}
+	for _, node := range reading.top.everyNode() {
+		if node.IndexName != "" && node.RelationName == "" {
+			indexes = append(indexes, node.IndexName)
+		}
+	}
+	tableOf := c.indexTables(t, indexes)
+	for _, node := range reading.top.everyNode() {
+		table := node.RelationName
+		if table == "" && node.IndexName != "" {
+			table = tableOf[node.IndexName]
+		}
+		if table == "" {
+			continue
+		}
+		own := node.SharedHitBlocks + node.SharedReadBlocks
+		for _, child := range node.Plans {
+			own -= child.SharedHitBlocks + child.SharedReadBlocks
+		}
+		touched[table] += own
+		scanned += own
+	}
+	return touched, scanned
 }
 
 // pagesOf is the pages each named table or index holds now (its main fork's size over the block
@@ -543,36 +553,6 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	}
 }
 
-// explainPlanted reads statement's plan on the forced plan's connection, as explain does, for a
-// statement no request sends, so with no count of the runs the connection made of it.
-func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
-	t.Helper()
-	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
-	}
-	defer connection.Release()
-	if _, err := connection.Exec(ctx, "prepare planted_statement as "+statement.sql); err != nil {
-		t.Fatalf("prepare the planted read: %v", err)
-	}
-	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate planted_statement"); err != nil {
-			t.Errorf("deallocate the planted read: %v", err)
-		}
-	}()
-	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute planted_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-		t.Fatalf("explain the planted read: %v", err)
-	}
-	var plans []explainedPlan
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("read the planted read's plan: %d plans, %v", len(plans), err)
-	}
-	return forcedPlanReading{top: plans[0].Plan, plan: string(raw), mode: p.mode,
-		serialized: plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks}
-}
-
 // The lock arm holds the part of R1's condition a read's CPU time cannot see, a read that waits:
 // while a transaction holds what an ordinary writer of the list's tables holds, ROW EXCLUSIVE on
 // each table the request's plan reads and the row lock an update of one listed issue takes (FOR NO
@@ -625,28 +605,11 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 	}
 }
 
-// planTables is every table reading's plan reads, each once, an index's by its table.
+// planTables is every table reading's plan reads, each once (tableBlocks).
 func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string {
 	t.Helper()
-	indexes := []string{}
-	for _, node := range reading.top.everyNode() {
-		if node.IndexName != "" && node.RelationName == "" {
-			indexes = append(indexes, node.IndexName)
-		}
-	}
-	tableOf := c.indexTables(t, indexes)
-	tables := []string{}
-	for _, node := range reading.top.everyNode() {
-		table := node.RelationName
-		if table == "" {
-			table = tableOf[node.IndexName]
-		}
-		if table != "" && !slices.Contains(tables, table) {
-			tables = append(tables, table)
-		}
-	}
-	slices.Sort(tables)
-	return tables
+	touched, _ := c.tableBlocks(t, reading)
+	return slices.Sorted(maps.Keys(touched))
 }
 
 // readTakingShare is the planted read of the lock arm: statement, run on the forced plan's one
