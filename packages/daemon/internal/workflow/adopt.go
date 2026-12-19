@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -225,6 +226,124 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", issue.Generation+1)
 	return nil
+}
+
+// takeParkedMember moves member, a member of a parked tree, into the live tree of the parent
+// Dispatch now shows it under, with every record of the parked tree beneath it, and says whether
+// it moved them (dispatch://INFRA-7180). Dispatch writes an issue's parent and the daemon's tree is
+// a copy of it, so the record must not keep in a parked tree the work a person moved under a live
+// one. A parked tree is one whose root left the workflow at phase done and stands in an
+// out-of-workflow status other than done (record.ParkedTree): nothing of it runs, and only the
+// root's re-admission would resume a member where it stands. A member of a live tree, of a closed
+// tree (its root done) and a root are no such member, and nothing moves for them.
+//
+// Each record moves as moveIntoTree writes every adopted record: a todo one enters the live tree
+// admitted, and any other stands parked at done, which a todo runs again (ReenterChild). The
+// member takes the parent Dispatch shows; every other record keeps its own. No record that holds
+// an admission slot moves: the slot is work the daemon started, so nothing moves and both are
+// told which record holds it. The daemon writes nothing to Dispatch. The architect that owns the
+// member's new parent is told with a child-status notice (joinedTheTree), and the project's
+// controller with a tree-member-moved notice of the same words, which name each moved record
+// that had started: the architect writes a child's todo only from triage, so the controller
+// writes it todo with set_status to run it again, and a person may as well.
+func (e *Engine) takeParkedMember(ctx context.Context, tx pgx.Tx, member record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if fact.Parent == "" || claim.IsTreeRoot(member.Key, member.Tree) {
+		return false, nil
+	}
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil || parent == nil || parent.Tree == member.Tree {
+		return false, err
+	}
+	own, err := e.store.Issue(ctx, tx, member.Tree)
+	if err != nil || own == nil || own.Status == record.DoneStatus || !record.ParkedTree(*own) {
+		return false, err
+	}
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	if live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !live {
+		return false, err
+	}
+	members, err := e.store.TreeIssues(ctx, tx, member.Tree)
+	if err != nil {
+		return false, err
+	}
+	moving := subtreeOf(member, members)
+	slots, err := e.store.Slots(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	for _, slot := range slots {
+		for _, issue := range moving {
+			if slot.Issue != issue.Key {
+				continue
+			}
+			held := fmt.Sprintf("%s stays in the parked tree of %s, though Dispatch shows it under %s: %s, beneath it, holds admission slot %d.",
+				member.Key, own.Key, fact.Parent, issue.Key, slot.Index)
+			if err := e.notice(ctx, tx, member.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: held}); err != nil {
+				return false, err
+			}
+			return false, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: held})
+		}
+	}
+	child := intake.AdoptedChild{Issue: member.Key, Parent: fact.Parent}
+	var started []string
+	for _, issue := range moving {
+		if issue.Status != "todo" && treeStarted(issue.DispatchStatus) {
+			started = append(started, issue.Key)
+		}
+		if err := e.moveIntoTree(ctx, tx, issue, *root, child); err != nil {
+			return false, err
+		}
+	}
+	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, *root); err != nil {
+		return false, err
+	}
+	notice := joinedTheTree(member.Key, root.Key, "the parked tree of "+own.Key)
+	if len(started) > 0 {
+		notice.Reason += fmt.Sprintf(". %s already started, so it stands parked at done: the controller writes %s todo with set_status to run it again, "+
+			"since its architect writes a child's todo only from triage", strings.Join(started, ", "), strings.Join(started, ", "))
+	}
+	if err := e.notice(ctx, tx, member.Key, notice); err != nil {
+		return false, err
+	}
+	if err := e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: notice.Reason}); err != nil {
+		return false, err
+	}
+	e.logOnCommit(ctx, "workflow: a parked tree's member a person moved under a live tree joined it with the records beneath it", "issue", member.Key,
+		"tree", root.Tree, "from", own.Key, "moved", len(moving), "started", started, "generation", member.Generation+1)
+	return true, nil
+}
+
+// treeStarted says whether a Dispatch status is one a child reaches only once it started: any
+// status that is not triage, backlog, icebox, todo or done.
+func treeStarted(status string) bool {
+	return status != "todo" && !record.OutOfWorkflow(status)
+}
+
+// subtreeOf is member and every record of members beneath it by each record's own parent
+// (record.Issue.Parent), member first and each parent before its children. The tree's root stands
+// beneath no member, and a record already taken is not taken again, so a cycle of parents ends.
+func subtreeOf(member record.Issue, members []record.Issue) []record.Issue {
+	children := make(map[string][]record.Issue, len(members))
+	for _, other := range members {
+		if other.Parent != nil && !claim.IsTreeRoot(other.Key, other.Tree) {
+			children[*other.Parent] = append(children[*other.Parent], other)
+		}
+	}
+	moving := []record.Issue{member}
+	taken := map[string]bool{member.Key: true}
+	// The list grows as the walk reads it, so its length is read on every turn.
+	for next := 0; next < len(moving); next++ {
+		for _, child := range children[moving[next].Key] {
+			if !taken[child.Key] {
+				taken[child.Key] = true
+				moving = append(moving, child)
+			}
+		}
+	}
+	return moving
 }
 
 // moveIntoTree writes one member into root's tree: the queued root's adoption (Adopt) writes each

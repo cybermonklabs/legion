@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A member of a parked tree that a person makes a child of a live tree in Dispatch joins that tree
+  on the event of the move, in any phase, with every record of the parked tree beneath it
+  (dispatch://INFRA-7180, which `release_children` did before this release removed it). Each moved
+  record takes its next generation there: a todo one enters admitted, and any other stands parked
+  at done. The rest of the parked tree stays where it stands, and the daemon writes nothing to
+  Dispatch. A moved record that holds an admission slot moves nothing, and says so. The live
+  tree's architect is told the member joined with a `child-status` notice, and the project's
+  controller with a new `tree-member-moved` notice, which names each moved record that had already
+  started: the controller writes it `todo` with `set_status` to run it again, since an architect
+  sets a child `todo` only from `triage`. The way back of migration
+  20261214080226_linger_and_promotion_deleted deletes the unsent notices of that kind.
+time: 2026-12-19T05:43:11Z
+custom:
+  Issue: INFRA-3570

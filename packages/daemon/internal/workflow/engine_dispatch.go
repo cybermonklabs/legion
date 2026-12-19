@@ -83,6 +83,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
 			return intake.Result{}, err
 		}
+		// A member of a parked tree that a person moved under a live tree joins it on this event
+		// (takeParkedMember); what follows reads the record as the move wrote it.
+		moved, err := e.takeParkedMember(ctx, tx, *issue, fact)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if moved {
+			if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
+				return intake.Result{}, err
+			}
+		}
 	}
 	// An event of a next change's own todo write is matched by the write's UUID (ownNextChangeWrite).
 	// Its status moves nothing, however far the record has moved on. Its known links still apply.

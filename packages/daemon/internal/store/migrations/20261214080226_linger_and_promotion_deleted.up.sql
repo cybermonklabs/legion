@@ -42,7 +42,9 @@
 -- words, and step_run_witness and outbox_project_kind_due as that release wrote them, and deletes
 -- this migration's schema_version row, so the roll forward applies this file again. The deleted
 -- hand-over status rows do not come back: the release before writes one only when a linger ends.
--- Each statement runs again with no error.
+-- It deletes each unsent controller notice of the kind tree-member-moved, which this release adds
+-- (record.TreeMemberMovedNotice) and the release before does not decode. Each statement runs again
+-- with no error.
 --
 -- begin;
 -- alter table issues add column if not exists linger_until timestamptz;
@@ -83,6 +85,7 @@
 --     'reparent_seed', 'issue_branch', 'task_branch', 'task_pull_requests_close',
 --     'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due'
 --   );
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'tree-member-moved';
 -- delete from schema_version where version = 20261214080226;
 -- commit;
 update outbox
