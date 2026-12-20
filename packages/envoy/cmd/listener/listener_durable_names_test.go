@@ -39,7 +39,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	t.Cleanup(client.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
@@ -70,7 +70,7 @@ func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.S
 // current is the durable's current as its record names it.
 func (r *durableRig) current(t *testing.T) string {
 	t.Helper()
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -80,7 +80,7 @@ func (r *durableRig) current(t *testing.T) string {
 // removeFromOutside deletes consumer name as the server's inactivity removal would.
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 		}
 		_ = msg.Ack()
 	})
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
