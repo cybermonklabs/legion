@@ -309,6 +309,7 @@ go_test(
         "late_report_taken_test.go",
         "late_report_test.go",
         "late_synchronize_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
         "link_read_before_the_run_test.go",
