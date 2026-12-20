@@ -225,13 +225,30 @@ func idleRigProcessState(pid int) string {
 // 202 kept or 404, and either answer says what the listener found of the role's holder.
 func (l *idleRigListener) publish(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/publish", body)
+	return l.stored("/v1/messages/publish", body)
 }
 
 // send sends one message to a session's agent subject, as a sender's envoy_send does.
 func (l *idleRigListener) send(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/send", body)
+	return l.stored("/v1/messages/send", body)
+}
+
+// stored makes a send or publish of the listener, and makes it again under the same body while
+// the listener answers 503 maybe_stored, until the test's deadline: the stream did not acknowledge
+// the publish in time, so it may hold the message. The daemon sends such a message again too (its
+// publisher reads that answer as one to retry, notify.HTTPPublisher), and the stream drops the
+// repeat of a copy it stored as a duplicate of its idempotency key. Every other answer is the
+// caller's to read, and so is a maybe_stored one still standing at the deadline.
+func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
+	l.t.Helper()
+	var status int
+	var answer string
+	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+		status, answer = l.call(path, body)
+		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
+	})
+	return status, answer
 }
 
 // freeClaims removes a session's interest record and frees every role claim the session holds,
