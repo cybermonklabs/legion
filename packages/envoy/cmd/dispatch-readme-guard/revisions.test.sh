@@ -2,11 +2,11 @@
 # Harness for revisions.sh over scratch repositories: no base (unset) and the no-base fact (none)
 # write no revision, and the fact beside a base is refused; a README unchanged since the base writes
 # none; a run of one change writes the base; a run of a merged range writes the revisions below and
-# at each entry that edits the README beside other files, none for an entry that edits the README
-# alone, and none for the working tree; each tree holds the commit's packages/envoy and its module
-# files, leaves out a symbolic link, and is the same bytes for the same files at another commit and
-# on another run; a blobless clone's trees are read in full; and a base no one holds, a base that is
-# no commit id and bad arguments are refused.
+# at each entry that edits the README beside other files, though a later entry puts the README back,
+# none for an entry that edits the README alone, and none for the working tree; each tree holds the
+# commit's packages/envoy and its module files, leaves out a symbolic link, and is the same bytes
+# for the same files at another commit and on another run; a blobless clone's trees are read in
+# full; and a base no one holds, a base that is no commit id and bad arguments are refused.
 #
 # Run from anywhere: bash packages/envoy/cmd/dispatch-readme-guard/revisions.test.sh
 set -euo pipefail
@@ -167,6 +167,24 @@ check "it writes the base and the first entry" "$(is "$revisions" "$base $first"
 check "each has its own key and tree" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 2)"
 check "the entry's tree holds the entry's bytes" \
   "$(is "$(tar -xOf "$(tar_of "$out" "$first")" ./cmd/dispatch/main.go)" "package main // first")"
+
+echo "case: a merged range whose README edit beside code a later entry puts back"
+# HEAD's README is the base's, so a run of one change builds nothing; a merged range judges the
+# first entry all the same, and the guard reads the builds below and at it.
+git -C "$repo" checkout -q "$base"
+printf 'package main // put back\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
+printf '# Dispatch\n\nEdited, then put back.\n' > "$repo/$readme"
+edited=$(commit "entry 1: README and code")
+git -C "$repo" show "$base:$readme" > "$repo/$readme"
+commit "entry 2: the README put back" > /dev/null
+check "HEAD's README is the base's" "$(git -C "$repo" diff --quiet "$base" HEAD -- "$readme" && echo true || echo false)"
+out=$work/put-back
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+check "it exits 0" "$(is "$status" 0)"
+check "it writes the base and the entry that edits the README" "$(is "$revisions" "$base $edited")"
+out=$work/put-back-head
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+check "the same commits as one change write none" "$(is "$revisions" "")"
 
 echo "case: a merged range whose last entry edits the README beside code"
 git -C "$repo" checkout -q "$route"

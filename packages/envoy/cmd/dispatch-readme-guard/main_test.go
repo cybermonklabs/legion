@@ -820,53 +820,95 @@ func TestRevisionsScriptDeclaresTheBuildsTheGuardReads(t *testing.T) {
 		{"merged-range", []string{base, one, three, four}},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
-			t.Setenv("REGISTRY_MODE", c.mode)
-			out := t.TempDir()
-			cmd := exec.Command("bash", script, root, out)
-			for _, entry := range os.Environ() {
-				if !strings.HasPrefix(entry, "LEGION_BASE_SHA=") && !strings.HasPrefix(entry, "CI_COMPARISON_KIND=") {
-					cmd.Env = append(cmd.Env, entry)
-				}
-			}
-			cmd.Env = append(cmd.Env, "LEGION_BASE_SHA="+base)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("revisions.sh: %v\n%s", err, output)
-			}
-			listed, err := os.ReadFile(filepath.Join(out, "revisions"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			declared := manifest{State: "base", Base: base, Builds: map[string]string{}}
-			var listedCommits []string
-			for line := range strings.Lines(string(listed)) {
-				fields := strings.Fields(line)
-				if len(fields) != 3 {
-					t.Fatalf("revisions.sh wrote %q, want a commit, a key and a module key", line)
-				}
-				listedCommits = append(listedCommits, fields[0])
-				declared.Builds[fields[0]] = fields[1]
-				fakeBuild(t, out, fields[1], f.base)
-			}
-			head := fakeBuild(t, out, "head", f.head)
-			path := writeManifest(t, out, declared)
-			var asked []string
-			open := func(head, path string) (binaryResolver, error) {
-				resolve, err := declaredBuilds(head, path)
-				return func(revision string) (string, error) {
-					if revision != "" && !slices.Contains(asked, revision) {
-						asked = append(asked, revision)
-					}
-					return resolve(revision)
-				}, err
-			}
-			assertRun(t, []string{"--base", base, "--head", head, "--builds", path}, execute, open, 0, "dispatch-readme-guard: ok")
-			if !slices.Equal(listedCommits, c.want) {
-				t.Errorf("revisions.sh declared %v, want %v", listedCommits, c.want)
-			}
-			if !slices.Equal(asked, listedCommits) {
-				t.Errorf("the command read the builds of %v; revisions.sh declared %v", asked, listedCommits)
-			}
+			assertScriptDeclaresWhatTheGuardReads(t, f, script, root, base, c.mode, c.want)
 		})
+	}
+}
+
+// A merged range whose first entry edits the README beside code and whose second puts the README
+// back holds the base's README at HEAD. The command still judges the first entry on a merged range,
+// so the script declares the builds below and at it; as one change, the run builds nothing.
+func TestRevisionsScriptDeclaresTheBuildsOfAnEditALaterEntryPutsBack(t *testing.T) {
+	script, err := filepath.Abs("revisions.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newGuardFixture(t)
+	root, _ := scratchHistory(t)
+	original, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := commitScratch(t, root, "module files", map[string]string{
+		"packages/envoy/go.mod": "module example.invalid/envoy\n", "packages/envoy/go.sum": "",
+	})
+	edit := commitScratch(t, root, "entry 1: README and code", map[string]string{
+		readme: "Edited.\n", "packages/envoy/cmd/dispatch/one.go": "package main\n",
+	})
+	commitScratch(t, root, "entry 2: the README put back", map[string]string{readme: string(original)})
+	for _, c := range []struct {
+		mode string
+		want []string
+	}{
+		{"head", nil},
+		{"merged-range", []string{base, edit}},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			assertScriptDeclaresWhatTheGuardReads(t, f, script, root, base, c.mode, c.want)
+		})
+	}
+}
+
+// assertScriptDeclaresWhatTheGuardReads runs revisions.sh over root with base as the change base in
+// mode, hands the command a manifest of the builds the script declared, and holds both to want:
+// the script's commits, and the builds the command reads, in the command's order.
+func assertScriptDeclaresWhatTheGuardReads(t *testing.T, f *guardFixture, script, root, base, mode string, want []string) {
+	t.Helper()
+	t.Setenv("REGISTRY_MODE", mode)
+	out := t.TempDir()
+	cmd := exec.Command("bash", script, root, out)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "LEGION_BASE_SHA=") && !strings.HasPrefix(entry, "CI_COMPARISON_KIND=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, "LEGION_BASE_SHA="+base)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("revisions.sh: %v\n%s", err, output)
+	}
+	listed, err := os.ReadFile(filepath.Join(out, "revisions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := manifest{State: "base", Base: base, Builds: map[string]string{}}
+	var listedCommits []string
+	for line := range strings.Lines(string(listed)) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			t.Fatalf("revisions.sh wrote %q, want a commit, a key and a module key", line)
+		}
+		listedCommits = append(listedCommits, fields[0])
+		declared.Builds[fields[0]] = fields[1]
+		fakeBuild(t, out, fields[1], f.base)
+	}
+	head := fakeBuild(t, out, "head", f.head)
+	path := writeManifest(t, out, declared)
+	var asked []string
+	open := func(head, path string) (binaryResolver, error) {
+		resolve, err := declaredBuilds(head, path)
+		return func(revision string) (string, error) {
+			if revision != "" && !slices.Contains(asked, revision) {
+				asked = append(asked, revision)
+			}
+			return resolve(revision)
+		}, err
+	}
+	assertRun(t, []string{"--base", base, "--head", head, "--builds", path}, execute, open, 0, "dispatch-readme-guard: ok")
+	if !slices.Equal(listedCommits, want) {
+		t.Errorf("revisions.sh declared %v, want %v", listedCommits, want)
+	}
+	if !slices.Equal(asked, listedCommits) {
+		t.Errorf("the command read the builds of %v; revisions.sh declared %v", asked, listedCommits)
 	}
 }
 

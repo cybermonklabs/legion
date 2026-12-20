@@ -15,13 +15,16 @@
 #   <out>/mods/<module key>/packages/envoy/go.mod and go.sum, the files a module tree is read from:
 #                              trees whose go.mod and go.sum are the same share one module tree.
 #
-# It picks the revisions as the guard does (main.go, check and changeSteps): none where the README
-# is unchanged between the change base, LEGION_BASE_SHA, and the working tree; on a run that checks
-# a merged range (REGISTRY_MODE=merged-range), the revisions below and at each first-parent entry
-# of base..HEAD that edits the README and changes more than the README; on every other run, the
-# base. The working tree's own server is the go_binary Bazel builds from the workspace, so no
-# revision here stands for it. The guard looks each revision up by its commit and fails, naming
-# it, where this repository holds no build of it.
+# It picks the revisions as the guard does (main.go, check and changeSteps). On a run that checks a
+# merged range (REGISTRY_MODE=merged-range) with entries, the revisions below and at each
+# first-parent entry of base..HEAD that edits the README and changes more than the README, whatever
+# the README reads at HEAD: an entry whose edit a later entry puts back is judged, and built, all
+# the same, and a range in which no entry touches the README writes none. On every other run, one
+# change, and on a merged range with no entry: none where the README is unchanged between the change
+# base, LEGION_BASE_SHA, and the working tree, and the base otherwise. The working tree's own server
+# is the go_binary Bazel builds from the workspace, so no revision here stands for it. The guard
+# looks each revision up by its commit and fails, naming it, where this repository holds no build
+# of it.
 #
 # Each tree is read from the checkout's objects with a read-tree of an index of its own into a
 # scratch work tree: git fetches the blobs a blobless checkout lacks in one batch, as a checkout
@@ -83,7 +86,6 @@ differs() {
   fail "git diff $* -- $readme exited $status"
 }
 
-differs "$base" || exit 0
 revisions=()
 entries=()
 if [ "${REGISTRY_MODE:-}" = merged-range ]; then
@@ -92,6 +94,7 @@ if [ "${REGISTRY_MODE:-}" = merged-range ]; then
   [ -z "$listed" ] || mapfile -t entries <<< "$listed"
 fi
 if [ "${#entries[@]}" -eq 0 ]; then
+  differs "$base" || exit 0
   revisions=("$base")
 else
   before=$base
