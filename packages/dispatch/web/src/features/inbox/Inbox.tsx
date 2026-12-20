@@ -1441,6 +1441,14 @@ function InboxBody({
         ? { ...filter, answeredBy: undefined, item: undefined, show: undefined }
         : { ...filter, item: undefined, section: undefined, show: "done" }
     );
+  // Scratch control for the crossing row, never merged: the open item is let go as the layout
+  // changes.
+  const controlLayout = useRef(phonePage);
+  useEffect(() => {
+    if (controlLayout.current === phonePage) return;
+    controlLayout.current = phonePage;
+    changeFilter({ ...filter, item: undefined });
+  });
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
   // The box stands in the page's head beside the column and in the phone layout's bar below it:
