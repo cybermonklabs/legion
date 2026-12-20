@@ -88,8 +88,8 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	go h.serve()
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	// FreezeWrite's doc says why the proxy's receive window is the kernel's smallest.
-	h.Proxy = StartProxy(t, relayed.String(), ProxySmallestClientWindow())
+	// FreezeWrite's doc says why the proxy's receive window is small (smallBuffer).
+	h.Proxy = StartProxy(t, relayed.String(), ProxySmallClientWindow())
 	return h
 }
 
@@ -458,18 +458,18 @@ type FrozenWrite struct {
 // what ends it, which Ended reads from the write's own answer.
 //
 // The parked write is the first publish's, and so stalled for good: the proxy's receive buffer
-// (ProxySmallestClientWindow) and the client's send buffer (startStalledPublishes) are the
-// kernel's smallest, together less than one 64 KiB publish, so no publish can return until the link
-// thaws or the write is ended. Under gVisor the proxy's first window is its default's, about 64 KiB,
-// whatever the listener's buffer, and the bound comes from the client's 4096-byte send buffer:
-// what the two hold is still less than one publish. With a send buffer the kernel sizes itself, the
-// buffer can grow after a write has parked and let later publishes return, and the row's Close can
-// then take nats.go's lock between two of them, so the frozen write's publish answers nats.go's
-// closed connection rather than the deadline. FreezeWrite fails the test when a publish returned
-// without error before the write parked. Under gVisor a link thawed after its window filled
-// resumes only at the client's next zero-window probe, seconds later (4.7 s after a 3 s freeze,
-// against about a millisecond on Linux); a row that thaws and then waits on the same socket must
-// allow for it.
+// (ProxySmallClientWindow) and the client's send buffer (startStalledPublishes) are asked for
+// smallBuffer bytes each, which Linux doubles to 16 KiB, so together they hold at most 32 KiB, half
+// of one 64 KiB publish, and no publish can return until the link thaws or the write is ended.
+// Under gVisor the proxy's first window is its default's, about 64 KiB, whatever the listener's
+// buffer, and the accepted socket's setting and the client's send buffer still keep a whole
+// publish from passing. With a send buffer the kernel sizes itself, the buffer can grow after a
+// write has parked and let later publishes return, and the row's Close can then take nats.go's
+// lock between two of them, so the frozen write's publish answers nats.go's closed connection
+// rather than the deadline. FreezeWrite fails the test when a publish returned without error
+// before the write parked. Under gVisor a link thawed after its window filled resumes only at the
+// client's next zero-window probe, seconds later (4.7 s after a 3 s freeze, against about a
+// millisecond on Linux); a row that thaws and then waits on the same socket must allow for it.
 //
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
@@ -549,9 +549,9 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 		t.Errorf("%v", err)
 		return nil, nil, release, false
 	}
-	// FreezeWrite's doc says why the client's send buffer is the kernel's smallest.
-	if err := setSmallestSendBuffer(lock, conn); err != nil {
-		t.Errorf("testnats: give the client's socket at %s the smallest send buffer, so no publish fits past the frozen proxy: %v", reader, err)
+	// FreezeWrite's doc says why the client's send buffer is small (smallBuffer).
+	if err := setSmallSendBuffer(lock, conn); err != nil {
+		t.Errorf("testnats: give the client's socket at %s a %d-byte send buffer, so no publish fits past the frozen proxy: %v", reader, smallBuffer, err)
 		return nil, nil, release, false
 	}
 	publishes := &stalledPublishes{started: make(chan struct{}), done: make(chan struct{})}
@@ -766,11 +766,11 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
 }
 
-// setSmallestSendBuffer gives the socket under conn the kernel's smallest send buffer
-// (setSmallestBuffer). It reads nats.go's connection (the Conn's conn field, nats.go v1.55.0
+// setSmallSendBuffer asks for a send buffer of smallBuffer bytes on the socket under conn
+// (setSmallBuffer). It reads nats.go's connection (the Conn's conn field, nats.go v1.55.0
 // nats.go:667) under lock, conn's connection lock, and the socket under it through the wrappers a
 // dialer put around it (socketOf).
-func setSmallestSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
+func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	lock.RLock()
 	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
 	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
@@ -783,7 +783,7 @@ func setSmallestSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	if err != nil {
 		return err
 	}
-	return setSmallestBuffer(socket, syscall.SO_SNDBUF)
+	return setSmallBuffer(socket, syscall.SO_SNDBUF)
 }
 
 // socketOf returns the socket under c: c itself when it is one (syscall.Conn), else the socket under

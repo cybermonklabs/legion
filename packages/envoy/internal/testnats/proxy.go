@@ -44,9 +44,9 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
-	// smallestClientWindow is set by ProxySmallestClientWindow: the proxy's sockets from its clients
-	// receive into the kernel's smallest buffer.
-	smallestClientWindow bool
+	// smallClientWindow is set by ProxySmallClientWindow: the proxy's sockets from its clients
+	// receive into a buffer of smallBuffer bytes.
+	smallClientWindow bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -109,29 +109,35 @@ func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
 }
 
-// ProxySmallestClientWindow gives the proxy's sockets from its clients the kernel's smallest
-// receive buffer, on the proxy's listener before any client dials and again on each socket the
-// proxy accepts. On Linux an accepted socket takes the listener's size, so the first window the
-// proxy offers a client is already that small (a TCP receiver does not take back a window it has
+// ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
+// bytes, on the proxy's listener before any client dials and again on each socket the proxy
+// accepts. On Linux an accepted socket takes the listener's size, so the first window the proxy
+// offers a client is already that small (a TCP receiver does not take back a window it has
 // offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
 // there only the accept's setting holds, and the first window is the default's, about 64 KiB.
 // Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
 // receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
-func ProxySmallestClientWindow() ProxyOption {
-	return func(p *Proxy) { p.smallestClientWindow = true }
+func ProxySmallClientWindow() ProxyOption {
+	return func(p *Proxy) { p.smallClientWindow = true }
 }
 
-// setSmallestBuffer sets the kernel's smallest size of conn's socket buffer option (SO_RCVBUF or
-// SO_SNDBUF), and the size being set, the kernel sizes it no more itself. Linux raises 1 to its
-// minimum (2304 bytes for SO_RCVBUF, 4608 for SO_SNDBUF) and gVisor to 4096; XNU keeps 1 byte.
-func setSmallestBuffer(conn syscall.Conn, option int) error {
+// smallBuffer is the size setSmallBuffer asks for. Linux doubles it, to 16 KiB, so the proxy's
+// receive buffer and the client's send buffer hold at most 32 KiB together, half of one 64 KiB
+// publish. It is not the kernel's smallest: with a 2,304-byte receive buffer, Linux at times sends
+// no window update once the proxy reads again, and the client's bytes then move only at its
+// zero-window probes.
+const smallBuffer = 8 << 10
+
+// setSmallBuffer asks for smallBuffer bytes of conn's socket buffer option (SO_RCVBUF or
+// SO_SNDBUF), and the size being set, the kernel sizes it no more itself.
+func setSmallBuffer(conn syscall.Conn, option int) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return err
 	}
 	var set error
 	if err := raw.Control(func(fd uintptr) {
-		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, option, 1)
+		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, option, smallBuffer)
 	}); err != nil {
 		return err
 	}
@@ -168,10 +174,10 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	for _, option := range options {
 		option(p)
 	}
-	if p.smallestClientWindow {
-		if err := setSmallestBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+	if p.smallClientWindow {
+		if err := setSmallBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
 			_ = listener.Close()
-			t.Fatalf("give the NATS proxy's listener the smallest receive buffer: %v", err)
+			t.Fatalf("give the NATS proxy's listener a %d-byte receive buffer: %v", smallBuffer, err)
 		}
 	}
 	go p.serve()
@@ -485,17 +491,17 @@ func (p *Proxy) recorded() {
 }
 
 // serve relays each connection the proxy accepts until it closes, and numbers them in the order it
-// accepts them, from 1 (PullRequest.Conn). With ProxySmallestClientWindow it gives each accepted
-// socket the smallest receive buffer again, and closes one whose buffer it cannot set, so its client
-// sees the connection fail rather than a window larger than the option promises.
+// accepts them, from 1 (PullRequest.Conn). With ProxySmallClientWindow it gives each accepted socket
+// a receive buffer of smallBuffer bytes again, and closes one whose buffer it cannot set, so its
+// client sees the connection fail rather than a window larger than the option promises.
 func (p *Proxy) serve() {
 	for number := 1; ; number++ {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
 		}
-		if p.smallestClientWindow {
-			if err := setSmallestBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+		if p.smallClientWindow {
+			if err := setSmallBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
 				_ = client.Close()
 				continue
 			}
