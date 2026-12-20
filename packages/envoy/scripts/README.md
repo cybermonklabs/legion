@@ -1969,6 +1969,67 @@ never a fixed number of milliseconds.
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
 ```
 
+## Measuring the card on a fixed set of questions
+
+`card-questions.sh` asks the command bar's card a fixed set of questions on a server with the
+real chat model, keeps every answer with its times, model calls, searches and tokens, and scores
+the answers by a fresh reader's grades. The question set names real items, so it is kept on the
+Dispatch issue that measures the card, never in this repository: a TSV with a header row and the
+columns `kind`, `project`, `words` and `where`, the last a link to the item that holds the answer,
+which the grader never sees.
+
+```bash
+DATABASE_URL=<corpus> DISPATCH_COMMAND_BAR_MODEL_KIND=... packages/envoy/scripts/card-questions.sh ask \
+  --questions <card-questions.tsv> --meaning-query <words> --meaning-project <key> --meaning-hit <href> \
+  [--embedder-env <file>] [--binary <envoy-dispatch>] [--tries 3] [--bar 5000] [--delay-first-text 6000] \
+  [--need-thinking] [--out <dir>]
+packages/envoy/scripts/card-questions.sh grade-file --out <dir> <dir>/runs.jsonl
+packages/envoy/scripts/card-questions.sh score <dir>/runs.jsonl <grades.tsv>
+```
+
+`ask` starts `envoy-dispatch` as `search-smoke.sh` does, with only the chat-model settings of the
+caller's environment (`DISPATCH_ANSWERER*`, `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`) and
+the embedder's settings from `--embedder-env`, a file of `NAME=value` lines. `--server <url>` and
+`--server-log <file>` use a server already running instead. Before it times a card it searches
+each question with `keywords_only=false`, and the meaning control's query, which must find its hit
+with meaning search and not with keywords alone; a degraded answer or a failed control is UNKNOWN.
+It then asks each question `--tries` times, one run after another, and writes one line per run to
+`runs.jsonl`: the client's time to the first text that stays (a `replace` frame voids the text
+before it) and to the end frame, the answer, its citations, and what the run's record (`dispatch:
+model aid run`) and steps line (`going: the short answer's steps`) logged. It prints first text
+p50 and p90 over every run, a failed run counted as the 30 s window, and exits 1 when p90 is above
+`--bar`. `--delay-first-text` holds each stream's read that long, the control that shows the
+harness can see a slow card. A run line with no time or no input and output tokens, or, with
+`--need-thinking`, no thinking tokens, makes the whole run UNKNOWN (exit 2), as does a set with no
+question. Every file goes to `--out`, a `mktemp -d` directory when not given.
+
+`grade-file` writes `grading.tsv`, one line per answer of a random id, the words and the answer's
+text, and nothing else, shuffled with ten controls: seven production answers that must grade
+`nothing` and three answers that state the fact asked with a link, which must grade `answers`.
+`grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score` reads a
+grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is UNKNOWN
+(exit 2) when a control has the wrong grade or an answer has none, and a new reader grades again.
+`card-questions.test.sh` checks the bar, each UNKNOWN and the controls over a stand-in server; CI
+runs it as `//packages/envoy/scripts:card_questions_test`.
+
+### The grading rule
+
+The grader is a fresh reader: a model given only `grading.tsv` and this rule, with no repository,
+Dispatch, plan or code, of another model family than the one that answered. For each line it
+writes one grade:
+
+- `answers`: the reply states the fact the words ask for (a count, a status, a name, what a thing
+  is, a pull request) in its own words, with a link to an item.
+- `points`: the reply does not state that fact, but links at least one item and says what that
+  item holds that bears on the question.
+- `nothing`: anything else, such as a reply that says Dispatch holds no answer or that the
+  question needs another surface, links with no word of what they hold, a reply to another
+  question, or no reply.
+
+A reply is useful when it grades `answers` or `points`. The reader does not judge whether a fact
+is true: the server's check holds each number to an item or a read, and the set's `where` column
+lets a later reader check a fact.
+
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build

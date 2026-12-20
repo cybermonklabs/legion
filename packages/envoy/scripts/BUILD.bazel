@@ -113,6 +113,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the time bar, UNKNOWN and grading test for card-questions.sh, over a stand-in
+# python3 server (no Dispatch server and no model).
+harness_test(
+    name = "card_questions_test",
+    src = "card-questions.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
 # Docker commands.
 harness_test(
