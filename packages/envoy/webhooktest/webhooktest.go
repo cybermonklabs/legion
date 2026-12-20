@@ -3,8 +3,8 @@
 // Dispatch's redelivery sweep, which asks GitHub to send a failed delivery to the listener again.
 // It holds only aliases of internal/webhook's types and a forwarder of its handler, so
 // internal/webhook stays the one place the handler is described and changed. It is a package of
-// its own, outside internal/, because Dispatch imports no package under
-// github.com/sjawhar/envoy/internal/ of Envoy's.
+// its own, outside internal/, so that Dispatch's tests reach the handler without importing
+// Envoy's internal/webhook.
 package webhooktest
 
 import (

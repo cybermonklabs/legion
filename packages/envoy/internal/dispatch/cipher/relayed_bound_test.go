@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// boundMargin is how far past the broker's bound of a route Dispatch relays (the routes' one
-// caller) Dispatch must still wait: the time the broker's failure needs to reach Dispatch, on a
-// loaded pod and across the network between them.
-const boundMargin = time.Second
-
 // relayedCalls are Dispatch's calls of the two routes the broker bounds at
 // cipherwire.RelayedDeadline, GET /v1/pending and POST /v1/grants/{id}/revoke-by-approver.
 var relayedCalls = []struct {
@@ -36,15 +31,15 @@ var relayedCalls = []struct {
 }
 
 // TestCallTimeoutOutlastsTheRelayedBound: Dispatch's window for a broker call (CallTimeout) ends
-// at least boundMargin after the bound the broker gives the two routes Dispatch relays
+// at least cipherwire.CallerMargin after the bound the broker gives the two routes Dispatch relays
 // (cipherwire.RelayedDeadline), so a store that stalls on either ends the call as the broker's own
 // failure, with its line, before Dispatch gives up rather than as Dispatch's leaving, which writes
 // none. The broker's half, internal/cipher/api's TestEachBoundedRouteEndsBeforeItsCallersGiveUp,
 // holds each of those routes to a bound of RelayedDeadline at most.
 func TestCallTimeoutOutlastsTheRelayedBound(t *testing.T) {
-	if left := CallTimeout - cipherwire.RelayedDeadline; left < boundMargin {
+	if left := CallTimeout - cipherwire.RelayedDeadline; left < cipherwire.CallerMargin {
 		t.Fatalf("CallTimeout %s ends %s after the broker's relayed bound %s, want at least %s: a store that stalls would end as Dispatch's leaving, with no failure line",
-			CallTimeout, left, cipherwire.RelayedDeadline, boundMargin)
+			CallTimeout, left, cipherwire.RelayedDeadline, cipherwire.CallerMargin)
 	}
 }
 
@@ -57,7 +52,7 @@ func TestCallTimeoutOutlastsTheRelayedBound(t *testing.T) {
 // the call must read it as the broker's *Error, with its status, within what is left of the window
 // past that bound, held on the wall clock. The broker's half, internal/cipher/api's
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp, holds the broker to that answer, its
-// line and its count within RelayedDeadline + boundMargin of a stalled request's start.
+// line and its count within RelayedDeadline + CallerMargin of a stalled request's start.
 func TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp(t *testing.T) {
 	for _, relayed := range relayedCalls {
 		t.Run(relayed.what, func(t *testing.T) {

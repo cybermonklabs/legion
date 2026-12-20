@@ -6,7 +6,8 @@
 // declaration rather than read off the relay. It also holds how long the broker works on one
 // request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
 // broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
+// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline) and the
+// margin each such bound keeps below its callers' timeouts (CallerMargin).
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
@@ -76,6 +77,12 @@ const RelayedDeadline = 4 * time.Second
 // store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
 // failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
+
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.

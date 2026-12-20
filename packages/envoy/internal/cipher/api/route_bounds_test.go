@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// boundMargin is how far below the timeout of each of its callers a bounded route must end: the
-// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
-// across the network between them.
-const boundMargin = time.Second
-
 // callerTimeout is how long one caller of the broker waits for an answer, read from the constant
 // that caller's client is built with, and the name of that constant.
 type callerTimeout struct {
@@ -24,12 +19,13 @@ type callerTimeout struct {
 }
 
 // TestEachBoundedRouteEndsBeforeItsCallersGiveUp: each route whose callers give up before
-// wire.RequestDeadline carries a bound (bounded, routeHandler.bound) at least boundMargin below
-// the timeout of every one of its callers, each read from the constant that caller's client is
-// built with, or for Dispatch's client, which the broker's tests do not import, the least window
-// Dispatch's own tests hold it to. A route with no bound, or with one too close to a caller's
-// timeout, ends a store or an upstream that stalls as that caller's leaving, context.Canceled,
-// which writes no failure line, so a store that stalls on every request would leave none at all.
+// wire.RequestDeadline carries a bound (bounded, routeHandler.bound) at least wire.CallerMargin
+// below the timeout of every one of its callers, each read from the constant that caller's client
+// is built with, or for Dispatch's client, which the broker's tests do not import, the least
+// window Dispatch's own tests hold it to. A route with no bound, or with one too close to a
+// caller's timeout, ends a store or an upstream that stalls as that caller's leaving,
+// context.Canceled, which writes no failure line, so a store that stalls on every request would
+// leave none at all.
 // Each row of routes() that carries a bound has its callers listed here, so no bound goes
 // unchecked against them.
 //
@@ -46,9 +42,9 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	}
 	// Dispatch's broker client, the one caller of the routes Dispatch's server relays, at the
 	// least window it may have: internal/dispatch/cipher's TestCallTimeoutOutlastsTheRelayedBound
-	// holds its CallTimeout to wire.RelayedDeadline + boundMargin or more, so a relayed route is
-	// held here to a bound of wire.RelayedDeadline at most.
-	dispatch := []callerTimeout{{"Dispatch's least window, wire.RelayedDeadline + boundMargin", wire.RelayedDeadline + boundMargin}}
+	// holds its CallTimeout to wire.RelayedDeadline + wire.CallerMargin or more, so a relayed route
+	// is held here to a bound of wire.RelayedDeadline at most.
+	dispatch := []callerTimeout{{"Dispatch's least window, wire.RelayedDeadline + wire.CallerMargin", wire.RelayedDeadline + wire.CallerMargin}}
 	// The OAuth provider's callers: Dispatch's sign-in code flow to a broker that is its issuer,
 	// whose calls internal/oidc bounds, and the Go clients.
 	oauthCallers := append([]callerTimeout{{"oidc.TokenTimeout", oidc.TokenTimeout}}, goClients...)
@@ -80,9 +76,9 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 			continue
 		}
 		for _, caller := range timeouts {
-			if caller.timeout-handler.bound < boundMargin {
+			if caller.timeout-handler.bound < wire.CallerMargin {
 				t.Errorf("%s is bounded to %s, which is not %s below %s (%s): a store that stalls would end as that caller's leaving, with no failure line",
-					pattern, handler.bound, boundMargin, caller.name, caller.timeout)
+					pattern, handler.bound, wire.CallerMargin, caller.name, caller.timeout)
 			}
 		}
 	}

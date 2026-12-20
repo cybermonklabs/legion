@@ -33,10 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// callerMargin is how far below the timeout of each of its callers a bounded route must end,
-// matching boundMargin in route_bounds_test.go.
-const callerMargin = time.Second
-
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
 // callers' timeouts (bounded, routes_table.go), with its store never answering, runs on an
 // armedClock (clocktest.Fake) of its own. A caller that leaves once its request reached the
@@ -45,11 +41,11 @@ const callerMargin = time.Second
 // callers to give up — that caller's own client, an http.Client carrying the timeout constant its
 // client is built with, or, for the two routes Dispatch relays, an http.Client sending Dispatch's
 // request with the least window Dispatch's own tests hold its client to (relayedCallerTimeout) —
-// the row verifies that the exact bound was armed on the fake clock and that bound + callerMargin
-// <= callerTimeout, advances the fake clock past the bound, and holds the caller to the rest of
-// its timeout on the wall clock (holdCallersTimeout). The broker must answer with its own failure
-// before the caller gives up: the handler's status, its ERROR line written before the caller read
-// the answer, the answer counted failed, and the bound disarmed.
+// the row verifies that the exact bound was armed on the fake clock and that bound +
+// wire.CallerMargin <= callerTimeout, advances the fake clock past the bound, and holds the caller
+// to the rest of its timeout on the wall clock (holdCallersTimeout). The broker must answer with
+// its own failure before the caller gives up: the handler's status, its ERROR line written before
+// the caller read the answer, the answer counted failed, and the bound disarmed.
 //
 // The named reverts: take bounded off one of the rows, or take the WithTimeout out of
 // server.handle, and nothing is armed on the fake clock when the request reaches the stalled
@@ -276,8 +272,8 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 		t.Fatalf("%s armed %v on the server clock at its stall, want one bound at %s (bound=%s from %s)",
 			c.what, armed, wantDeadline.Format(time.RFC3339Nano), c.bound, start.Format(time.RFC3339Nano))
 	}
-	if c.bound+callerMargin > c.callerTimeout {
-		t.Fatalf("%s bound %s + margin %s exceeds caller timeout %s", c.what, c.bound, callerMargin, c.callerTimeout)
+	if c.bound+wire.CallerMargin > c.callerTimeout {
+		t.Fatalf("%s bound %s + margin %s exceeds caller timeout %s", c.what, c.bound, wire.CallerMargin, c.callerTimeout)
 	}
 	select {
 	case res := <-answered:
@@ -425,9 +421,9 @@ func stalledReread(t *testing.T) stalledCall {
 // relayedCallerTimeout is the least window Dispatch's broker client, the one caller of the two
 // routes Dispatch's server relays, may give a call: internal/dispatch/cipher's
 // TestCallTimeoutOutlastsTheRelayedBound holds its CallTimeout to wire.RelayedDeadline +
-// callerMargin or more, so a broker that answers a relayed row within this window answers within
-// Dispatch's.
-const relayedCallerTimeout = wire.RelayedDeadline + callerMargin
+// wire.CallerMargin or more, so a broker that answers a relayed row within this window answers
+// within Dispatch's.
+const relayedCallerTimeout = wire.RelayedDeadline + wire.CallerMargin
 
 // dispatchHeader is the header Dispatch's broker client sends on a call of a relayed route
 // (internal/dispatch/cipher, send): the listed caller's token as its bearer, and the type of a

@@ -31,10 +31,10 @@ go_test(
     ],
     embed = [":natstail_lib"],
     deps = [
+        "//packages/envoy/envoyjsontest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

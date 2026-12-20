@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,77 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/envoyjsontest"
 )
-
-// envoyJSONSet is the fixture set of envoy.json cases, from the repository root.
-const envoyJSONSet = "packages/contracts/fixtures/envoy-json"
-
-// envoyJSONCase is one case of the fixture set: an envoy.json, and the NATS URLs and refusals
-// Dispatch's config.Load gives for it as the user file, which natsServers must give too.
-type envoyJSONCase struct {
-	name     string
-	file     []byte
-	NatsURLs []string `json:"natsUrls"`
-	Issues   []string `json:"issues"`
-}
-
-// envoyJSONCases reads every case of the fixture set. The set is found from the repository root:
-// under Bazel the root of the test's runfiles (testcheckout.Runfile), which holds the files the
-// target declares and no other; under go test the checkout's root, the directory above the
-// package that holds .git or .jj.
-func envoyJSONCases(t *testing.T) []envoyJSONCase {
-	t.Helper()
-	root := testcheckout.Runfile("")
-	if root == "" {
-		root = checkoutRoot(t)
-	}
-	set := filepath.Join(root, envoyJSONSet)
-	entries, err := os.ReadDir(set)
-	if err != nil {
-		t.Fatalf("read the envoy.json fixture set: %v", err)
-	}
-	var cases []envoyJSONCase
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		c := envoyJSONCase{name: entry.Name()}
-		if c.file, err = os.ReadFile(filepath.Join(set, c.name, "envoy.json")); err != nil {
-			t.Fatalf("case %s: %v", c.name, err)
-		}
-		want, err := os.ReadFile(filepath.Join(set, c.name, "want.json"))
-		if err != nil {
-			t.Fatalf("case %s: %v", c.name, err)
-		}
-		if err := json.Unmarshal(want, &c); err != nil {
-			t.Fatalf("case %s: want.json: %v", c.name, err)
-		}
-		cases = append(cases, c)
-	}
-	if len(cases) == 0 {
-		t.Fatalf("the envoy.json fixture set %s holds no case", set)
-	}
-	return cases
-}
-
-// checkoutRoot is the directory above the test's package that holds .git or .jj.
-func checkoutRoot(t *testing.T) string {
-	t.Helper()
-	here := testcheckout.Dir(t)
-	for directory := here; ; {
-		for _, marker := range []string{".git", ".jj"} {
-			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
-				return directory
-			}
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("no repository root above %s", here)
-		}
-		directory = parent
-	}
-}
 
 // environment is the environment natsServers reads holding exactly values: a key present is set,
 // even when its value is empty, as os.LookupEnv answers.
@@ -110,12 +40,12 @@ func writeFile(t *testing.T, path, contents string) {
 // internal/dispatch/config's TestLoadReadsEachEnvoyJSONCase holds Load to, is the user file here.
 func TestNATSServersReadEachEnvoyJSONCaseAsDispatchsLoaderDoes(t *testing.T) {
 	t.Parallel()
-	for _, c := range envoyJSONCases(t) {
-		t.Run(c.name, func(t *testing.T) {
+	for _, c := range envoyjsontest.Cases(t) {
+		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
 			path := userFile(home)
-			writeFile(t, path, string(c.file))
+			writeFile(t, path, string(c.File))
 			urls, err := natsServers(environment(nil), home, statDevice)
 			if len(c.Issues) == 0 {
 				if err != nil {
