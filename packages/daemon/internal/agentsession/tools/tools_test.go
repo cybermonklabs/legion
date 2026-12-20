@@ -217,11 +217,12 @@ func TestPlan(t *testing.T) {
 
 // fakeSession records what the driver-side tools ask of the driver.
 type fakeSession struct {
-	children []Child
-	notes    []string
-	events   []event.Event
-	chunks   []byte
-	saveErr  error
+	children   []Child
+	notes      []string
+	events     []event.Event
+	chunks     []byte
+	chunkReads [][2]int
+	saveErr    error
 }
 
 func (s *fakeSession) StartChild(_ context.Context, c Child) (uuid.UUID, error) {
@@ -248,6 +249,7 @@ func (s *fakeSession) Range(_ context.Context, from, to int64) ([]event.Event, e
 }
 
 func (s *fakeSession) Chunks(_ context.Context, _ string, from, to int) ([]byte, error) {
+	s.chunkReads = append(s.chunkReads, [2]int{from, to})
 	return s.chunks, nil
 }
 
@@ -302,7 +304,7 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 		t.Errorf("history of 291 events: %d bytes starting %q", len(text), text[:min(80, len(text))])
 	}
 	res, err = RunDriver(ctx, s, parent, History, args(t, map[string]any{"call_id": "c", "from_chunk": 0, "to_chunk": 3}))
-	if err != nil || res.Content[0].Text != "exact\uFFFDbytes\uFFFD" {
-		t.Errorf("history of a call's chunks: %+v, %v", res, err)
+	if err != nil || res.Content[0].Text != "exact\uFFFDbytes\uFFFD\n[read on from chunk 1]\n" || !slices.Equal(s.chunkReads, [][2]int{{0, 1}}) {
+		t.Errorf("history of a call's chunks: %+v, %v, reads %v; want chunk 0 alone as valid text", res, err, s.chunkReads)
 	}
 }
