@@ -422,7 +422,6 @@ func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
 				Name: pulumi.String(clusteredHubCatchupSeedVolume), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true),
 			}},
 			LivenessProbe:   clusteredHubCatchupProbe("/healthz", 6),
-			ReadinessProbe:  clusteredHubCatchupProbe("/readyz", 3),
 			SecurityContext: restrictedContainerSecurity(),
 		}},
 		Volumes: corev1.VolumeArray{corev1.VolumeArgs{
