@@ -75,8 +75,7 @@
         "state": "open"
       },
       "counts": {
-        "pass": 3,
-        "rounds": 2
+        "pass": 3
       }
     },
     {
@@ -110,8 +109,7 @@
         "toldState": "behind"
       },
       "counts": {
-        "pass": 0,
-        "rounds": 0
+        "pass": 0
       }
     },
     {
@@ -132,8 +130,7 @@
         "position": 1
       },
       "counts": {
-        "pass": 0,
-        "rounds": 0
+        "pass": 0
       }
     },
     {
@@ -150,8 +147,7 @@
       "phaseEntry": 1,
       "phaseEntryRole": "implementer",
       "counts": {
-        "pass": 0,
-        "rounds": 0
+        "pass": 0
       }
     },
     {
@@ -167,8 +163,7 @@
       "claim": "legion-legion-legion-208-implementer-2",
       "holdReason": "escalated",
       "counts": {
-        "pass": 0,
-        "rounds": 0
+        "pass": 0
       }
     }
   ]
