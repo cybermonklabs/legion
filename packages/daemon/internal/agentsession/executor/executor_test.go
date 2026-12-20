@@ -712,15 +712,15 @@ func (r *rig) held(call string) (io.WriteCloser, *toolwrap.Record) {
 	return stdin, rec
 }
 
-// requireNotStarted waits for call's one result and requires the result of a call recorded as not
-// started (its status and note as ending gives them), with the tool's mark absent and the record
-// gone once the result is in the log.
+// requireNotStarted waits for call's one result and requires the result of a call whose tool never
+// ran: status not_started, an error with a note for the model (whatever its words), the tool's mark
+// absent, and the record gone once the result is in the log.
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)
-	status, note := ending(&toolwrap.Record{State: toolwrap.StateExited, Ended: toolwrap.EndedNotStarted})
-	if res.Status != status || len(res.Result.Content) != 2 || res.Result.Content[1].Text != note || fileExists(r.file("ran")) {
-		r.t.Fatalf("result %+v; want the result of a call recorded as not started", res)
+	if res.Status != event.StatusNotStarted || !res.Result.IsError || len(res.Result.Content) != 2 ||
+		strings.TrimSpace(res.Result.Content[1].Text) == "" || fileExists(r.file("ran")) {
+		r.t.Fatalf("result %+v; want status %s, an error with a note", res, event.StatusNotStarted)
 	}
 	if _, n, _ := r.log.result(r.t, r.sid, call); n != 1 {
 		r.t.Fatalf("%d results for %s, want 1", n, call)
