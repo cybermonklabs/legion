@@ -63,32 +63,22 @@ func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 // landed, and no time where it says it did not.
 func requireLandings(t *testing.T, r *stagingRig, g *landingGitHub, number int, landed map[int]bool) {
 	t.Helper()
-	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-	if err != nil {
-		t.Fatal(err)
+	a := journalRow(t, r, number)
+	if len(a.Layers) != len(landed) {
+		t.Fatalf("the row of #%d has layers %+v, want %d", number, a.Layers, len(landed))
 	}
-	for _, a := range rows {
-		if len(a.Layers) == 0 || a.Layers[0].Number != number {
-			continue
+	for _, layer := range a.Layers {
+		g.mu.Lock()
+		want := g.pulls[layer.Number].mergedAt
+		g.mu.Unlock()
+		if !landed[layer.Number] {
+			want = time.Time{}
 		}
-		if len(a.Layers) != len(landed) {
-			t.Fatalf("the row of #%d has layers %+v, want %d", number, a.Layers, len(landed))
+		if want.IsZero() && landed[layer.Number] {
+			t.Fatalf("setup: #%d did not merge on GitHub", layer.Number)
 		}
-		for _, layer := range a.Layers {
-			g.mu.Lock()
-			want := g.pulls[layer.Number].mergedAt
-			g.mu.Unlock()
-			if !landed[layer.Number] {
-				want = time.Time{}
-			}
-			if want.IsZero() && landed[layer.Number] {
-				t.Fatalf("setup: #%d did not merge on GitHub", layer.Number)
-			}
-			if !layer.LandedAt.Equal(want) {
-				t.Fatalf("the row of #%d records #%d landed at %s, want %s; journal=\n%s", number, layer.Number, layer.LandedAt, want, strings.Join(journal(t, r), "\n"))
-			}
+		if !layer.LandedAt.Equal(want) {
+			t.Fatalf("the row of #%d records #%d landed at %s, want %s; journal=\n%s", number, layer.Number, layer.LandedAt, want, strings.Join(journal(t, r), "\n"))
 		}
-		return
 	}
-	t.Fatalf("the journal holds no row of #%d:\n%s", number, strings.Join(journal(t, r), "\n"))
 }

@@ -53,23 +53,29 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 // or after the refusal: each refusal the bot records comes before the failure it posts for it.
 func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.MergeAction {
 	t.Helper()
+	a := journalRow(t, r, number)
+	switch {
+	case a.RefusedKind != kind || a.Refused == "":
+		t.Fatalf("the row of #%d records the refusal %q of kind %q, want kind %q; journal=\n%s", number, a.Refused, a.RefusedKind, kind, strings.Join(journal(t, r), "\n"))
+	case a.RefusedAt.IsZero() || a.RefusedAt.Before(a.IntendedAt):
+		t.Fatalf("the row of #%d, written at %s, records its refusal at %s, want a time at or after its write", number, a.IntendedAt, a.RefusedAt)
+	case a.Action != mergebot.MergeFailurePosted || a.FailurePostedAt.IsZero() || a.FailurePostedAt.Before(a.RefusedAt):
+		t.Fatalf("the row of #%d is %s with its failure posted at %s, refused at %s; want failure_posted at or after the refusal", number, a.Action, a.FailurePostedAt, a.RefusedAt)
+	}
+	return a
+}
+
+// journalRow is the journal row of r's staging whose bottom layer is number.
+func journalRow(t *testing.T, r *stagingRig, number int) mergebot.MergeAction {
+	t.Helper()
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range rows {
-		if len(a.Layers) == 0 || a.Layers[0].Number != number {
-			continue
+		if len(a.Layers) > 0 && a.Layers[0].Number == number {
+			return a
 		}
-		switch {
-		case a.RefusedKind != kind || a.Refused == "":
-			t.Fatalf("the row of #%d records the refusal %q of kind %q, want kind %q; journal=\n%s", number, a.Refused, a.RefusedKind, kind, strings.Join(journal(t, r), "\n"))
-		case a.RefusedAt.IsZero() || a.RefusedAt.Before(a.IntendedAt):
-			t.Fatalf("the row of #%d, written at %s, records its refusal at %s, want a time at or after its write", number, a.IntendedAt, a.RefusedAt)
-		case a.Action != mergebot.MergeFailurePosted || a.FailurePostedAt.IsZero() || a.FailurePostedAt.Before(a.RefusedAt):
-			t.Fatalf("the row of #%d is %s with its failure posted at %s, refused at %s; want failure_posted at or after the refusal", number, a.Action, a.FailurePostedAt, a.RefusedAt)
-		}
-		return a
 	}
 	t.Fatalf("the journal holds no row of #%d:\n%s", number, strings.Join(journal(t, r), "\n"))
 	return mergebot.MergeAction{}

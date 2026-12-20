@@ -81,8 +81,8 @@ type HeadCheck struct {
 	Read   bool
 }
 
-// Commit is a commit's root tree and parents, and when it was committed (its committer date, zero
-// where GitHub answered none): a squash merge's commit is committed when its pull request merges.
+// Commit is a commit's root tree, its parents and its committer date (CommittedAt), zero where
+// GitHub answered none.
 type Commit struct {
 	Tree        string
 	Parents     []string
@@ -187,16 +187,17 @@ type LandStore interface {
 	// PostedSuccess records that merge-bot success went out on every head of row id.
 	PostedSuccess(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
-	// ConfirmMerge confirms row id's merge with each layer's squash commit and when it landed,
-	// found where the bot found it merged rather than read its own call's answer.
-	ConfirmMerge(ctx context.Context, id int64, commits []string, landed []time.Time, found bool) error
+	// ConfirmMerge confirms row id's merge with layers, the row's layers bottom first, each with its
+	// squash commit and when it landed, found where the bot found it merged rather than read its
+	// own call's answer.
+	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
 	// RefuseMerge records the refusal of row id's merge, of kind, one of RefusalKinds, and with
 	// reason, its words, once: a row already refused so takes it again and keeps its first time.
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	// PostedFailure records that merge-bot failure went out on each head of row id that did not
-	// merge, with commits, each layer's squash commit or "" where it did not merge, and landed,
-	// when each merged layer landed, zero where it did not merge.
-	PostedFailure(ctx context.Context, id int64, commits []string, landed []time.Time) error
+	// merge, with layers, the row's layers bottom first, each with its squash commit and when it
+	// landed where it merged, neither where it did not.
+	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
 	// Drained is whether the latest row of repo's journal is drained.
 	Drained(ctx context.Context, repo string) (bool, error)
 	// JournalDrained writes repo's drained row, unless the journal's latest row is one.

@@ -29,10 +29,10 @@ func TestMergeBotJournalAnswersWhenEachLayerLandedAndListsTheRowThatDay(t *testi
 	writtenDaysAgo(t, db, stack)
 	yesterday := databaseClock(t, db).UTC().Add(-24 * time.Hour).Truncate(24 * time.Hour)
 	fiveLanded, sixLanded := yesterday.Add(time.Hour), yesterday.Add(2*time.Hour)
-	if err := bot.ConfirmMerge(t.Context(), alone, []string{"squash-5"}, []time.Time{fiveLanded}, true); err != nil {
+	if err := bot.ConfirmMerge(t.Context(), alone, []mergebot.MergeLayer{{Number: 5, Head: "head-5", Commit: "squash-5", LandedAt: fiveLanded}}, true); err != nil {
 		t.Fatalf("confirm #5's merge: %v", err)
 	}
-	if err := bot.PostedFailure(t.Context(), stack, []string{"squash-6", ""}, []time.Time{sixLanded, {}}); err != nil {
+	if err := bot.PostedFailure(t.Context(), stack, []mergebot.MergeLayer{{Number: 6, Head: "head-6", Commit: "squash-6", LandedAt: sixLanded}, {Number: 7, Head: "head-7"}}); err != nil {
 		t.Fatalf("record the stack's failure: %v", err)
 	}
 	for number, want := range map[int][]any{5: {fiveLanded.Format(time.RFC3339)}, 6: {sixLanded.Format(time.RFC3339), nil}} {

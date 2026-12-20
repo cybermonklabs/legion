@@ -26,7 +26,7 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	}
 	fail := func() {
 		t.Helper()
-		if err := bot.PostedFailure(t.Context(), id, []string{""}, []time.Time{{}}); err != nil {
+		if err := bot.PostedFailure(t.Context(), id, []mergebot.MergeLayer{{Number: 5, Head: "head-5"}}); err != nil {
 			t.Fatalf("record #5's failure posted: %v", err)
 		}
 	}

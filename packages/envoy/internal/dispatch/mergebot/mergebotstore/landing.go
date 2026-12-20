@@ -71,10 +71,11 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
 }
 
-// ConfirmMerge confirms row id's merge with commits, each layer's squash commit, and landed, when
-// each layer landed, once: a row already confirmed keeps its commits and times. found says the bot
-// found the unit merged rather than read its own call's answer.
-func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, landed []time.Time, found bool) error {
+// ConfirmMerge confirms row id's merge with layers, the row's layers bottom first, each with its
+// squash commit and when it landed, once: a row already confirmed keeps its commits and times.
+// found says the bot found the unit merged rather than read its own call's answer.
+func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
+	commits := commitsOf(layers)
 	if len(commits) == 0 || slices.Contains(commits, "") {
 		return errors.New("a confirmed merge needs each layer's commit")
 	}
@@ -82,14 +83,14 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, la
 	if found {
 		action = mergebot.MergeFoundDone
 	}
-	return s.updateMerge(ctx, id, commits, landed, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
+	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
 		if !a.ConfirmedAt.IsZero() {
 			if slices.Equal(commitsOf(a.Layers), commits) {
 				return nil
 			}
 			return fmt.Errorf("merge %d is confirmed with other commits", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, layers)
+		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, encoded)
 		return err
 	})
 }
@@ -111,24 +112,21 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 }
 
 // PostedFailure records that merge-bot failure went out on each head of row id that did not
-// merge, with commits, each layer's squash commit or "" where it did not merge, and landed, when
-// each merged layer landed, and when it first recorded so.
-func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string, landed []time.Time) error {
-	return s.updateMerge(ctx, id, commits, landed, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
+// merge, with layers, the row's layers bottom first, each with its squash commit and when it
+// landed where it merged, and when it first recorded so.
+func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
 		if !a.ConfirmedAt.IsZero() {
 			return fmt.Errorf("merge %d is confirmed", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, layers)
+		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, encoded)
 		return err
 	})
 }
 
-// updateMerge runs update on unit row id, locked, with its layers carrying commits and landed, one
-// of each for each layer, as JSON: a layer with no commit lands at no time.
-func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, landed []time.Time, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
-	if len(landed) != len(commits) {
-		return fmt.Errorf("merge %d: %d landing times for %d commits", id, len(landed), len(commits))
-	}
+// updateMerge runs update on unit row id, locked, with its layers taking each one's squash commit
+// and landing time from layers, the row's layers in order, as JSON.
+func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -142,17 +140,14 @@ func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, lan
 		return fmt.Errorf("merge %d is absent", id)
 	}
 	a := rows[0]
-	if len(a.Layers) != len(commits) {
-		return fmt.Errorf("merge %d has %d layers, not %d", id, len(a.Layers), len(commits))
+	if len(a.Layers) != len(layers) {
+		return fmt.Errorf("merge %d has %d layers, not %d", id, len(a.Layers), len(layers))
 	}
-	layers := slices.Clone(a.Layers)
-	for i := range layers {
-		layers[i].Commit, layers[i].LandedAt = commits[i], time.Time{}
-		if commits[i] != "" {
-			layers[i].LandedAt = landed[i].UTC()
-		}
+	written := slices.Clone(a.Layers)
+	for i, layer := range layers {
+		written[i].Commit, written[i].LandedAt = layer.Commit, layer.LandedAt.UTC()
 	}
-	encoded, err := json.Marshal(layers)
+	encoded, err := json.Marshal(written)
 	if err != nil {
 		return err
 	}
