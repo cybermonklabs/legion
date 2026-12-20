@@ -54,6 +54,8 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
   }
 })
 
+// A role the daemon launched gets the skill, as a person's session does: the role's own prompt
+// points to the Dispatch skills and says nothing of how to use them.
 test("a daemon role under profile omitted gets the dispatch-first skill", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
   try {
@@ -74,7 +76,6 @@ test("a daemon role under profile omitted gets the dispatch-first skill", async 
       HOME: home,
       CLAUDE_PLUGIN_ROOT: packageRoot,
       ...withDispatch,
-      LEGION_ROLE_PROFILE: "rebuilt",
     })
     expect(ordinary.exitCode).toBe(0)
     expect(JSON.parse(ordinary.stdout).hookSpecificOutput.additionalContext).toEqual(

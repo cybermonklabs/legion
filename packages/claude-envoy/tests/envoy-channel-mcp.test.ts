@@ -93,6 +93,10 @@ function observeServer(client: Client, transport: StdioClientTransport) {
 // MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row's own 600 s
 // through `useRowGuard`), and the dial row's MCP requests 5 s inside that 600 s (`untilTheGuard`,
 // `./row-deadline.ts`), so a step that never comes fails naming itself before Bun's line would.
+// The first two rows had 5 s waits and a 20 s limit, and at loads of 720 to 1,150 the first row's
+// server, writing that cache into its empty HOME, had not started within them; the dial row's
+// `initialize` had the MCP SDK's 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed
+// there at 99 s (dispatch://INFRA-3904).
 
 // What Claude Code sees over MCP, with Dispatch configured: the Envoy tools and nothing else, since
 // agents reach Dispatch through the `dispatch` command the plugin's bin/ puts on the Bash tool's
