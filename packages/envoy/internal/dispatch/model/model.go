@@ -83,21 +83,18 @@ const ScopeRead = "read"
 // ReadTokenScopes are the words a read-only personal token may hold.
 var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 
-// ActorAct names the agent that acted when a credential acted for its person, so a write records
-// which credential made it and not only whom it was made for: Session is the session a
-// broker-issued token proved, TokenID and TokenName the personal token presented, and Scopes the
-// scopes of Scopes that credential holds (api's actScopes: a Legion daemon's ScopeLegionStatus is
-// never recorded). A browser's cookie is the person themselves acting, so it names
-// no agent and carries none of this.
+// ActorAct names the credential or session that acted: a person's agent, an owned session's
+// own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
+// name a personal token. Scopes snapshots the credential's scopes that an approval reader
+// needs; a delegation carries none.
 //
 // Scopes is a snapshot of the credential as it stood at the act, and is never read back from the
 // token: a person who narrows a token afterwards narrows what it may do next, and must not
 // retroactively un-approve what it approved while it held approve (docs.carryVerdict reads these
 // scopes to decide whether an answer can carry an approval).
 //
-// SessionProven says the credential itself proved Session - a broker-issued token's own session -
-// rather than the request naming it (a personal token's `?session=` or body actor). Absent means
-// Dispatch did not see the credential prove it, which is also every act recorded before the mark.
+// SessionProven distinguishes a session the credential proved, including a delegation's daemon,
+// from one the request named. Older records carry no mark.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
@@ -158,6 +155,10 @@ type Credential struct {
 	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
 	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
+	// Delegated narrows a registered subject's credential to reads and its project's text
+	// answer writes. ActingSession is the daemon the broker proved beside that subject.
+	Delegated     bool
+	ActingSession string
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
 	SignInApprove bool
@@ -182,6 +183,13 @@ type Credential struct {
 	// token as, which a successor's reply is held to (api's callerPrincipal and
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
+	// PersonPod is a broker-issued token the secrets broker minted for a person's pod
+	// (ciphertoken.Caller.PersonPod): an agent in that person's pod, acting for them. It writes
+	// what any of the person's agents writes, and is refused where a route records a person's own
+	// decision rather than a write made for them: the answer, the approval, the decline and the
+	// hand-on of that person's ask, and the close of another session's approval request
+	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
+	PersonPod bool
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
 	// nil for every other credential until a later slice sets a personal token's
 	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
@@ -248,10 +256,8 @@ type Actor struct {
 	Owner   *string      `json:"owner,omitempty"`
 	Service *string      `json:"service,omitempty"`
 	Project *string      `json:"project,omitempty"`
-	// Act names the agent that made this act for the person, and is set only where a
-	// credential acted as its person (actingPerson). A browser's act carries none, and so
-	// does an agent's own write on a route that always took tokens, which is recorded as the
-	// session it always was.
+	// Act names the credential or session that acted beside the recorded author: a person's
+	// agent, an owned session's own broker credential, or a delegated write's checked daemon.
 	Act *ActorAct `json:"act,omitempty"`
 	// Proven says a credential itself proved Kind and ID: a browser's cookie its person, a
 	// broker-issued token its session, and actingPerson's person. It is set by the server and
@@ -2300,12 +2306,14 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
-	// Quiet marks an event that publishes a state a release that withheld check.state_changed
-	// stored before this process's settler started, unchanged since: the backlog the first start
-	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
-	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
-	// stream, the event log and the Legion daemon read it as every other. A change of state never
-	// sets it.
+	// Quiet marks an event that tells a follower of no change it can act on: a state a release
+	// that withheld check.state_changed stored before this process's settler started, unchanged
+	// since, the backlog the first start of a release that appends the event publishes (api's
+	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
+	// that held no state, such as each check of a push's new head, or after a state of no result
+	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
+	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
+	// as every other. Any other change of state never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 
