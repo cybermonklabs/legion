@@ -220,7 +220,7 @@ bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a
 bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
   DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases and protocol-0 refusals
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
 ```
 
 [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) says what the two-build test runs and why it needs the first-rollout build.
