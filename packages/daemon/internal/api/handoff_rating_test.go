@@ -92,6 +92,9 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 		role claim.Role
 		// request is the completion before the grant and the rating are added.
 		request func(c liveClaim) HandoffCompleteRequest
+		// pull seeds the task's open pull request: without it the merger's completion without the
+		// rating is refused MERGE_NO_PULL_REQUEST, as its task holds no pull request to merge.
+		pull bool
 	}{
 		{name: "the tester in testing", at: phase.Testing, role: claim.RoleTester, request: func(c liveClaim) HandoffCompleteRequest {
 			return HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass", Report: c.report("test", 1)}
@@ -99,13 +102,16 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 		{name: "the implementer in implementing", at: phase.Implementing, role: claim.RoleImplementer, request: func(c liveClaim) HandoffCompleteRequest {
 			return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 		}},
-		{name: "the merger in merging", at: phase.Merging, role: claim.RoleMerger, request: func(liveClaim) HandoffCompleteRequest {
+		{name: "the merger in merging", at: phase.Merging, role: claim.RoleMerger, pull: true, request: func(liveClaim) HandoffCompleteRequest {
 			return HandoffCompleteRequest{Summary: "merged", Commit: "c0ffee"}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", tc.at)
+			if tc.pull {
+				seedPullRequest(t, h, "LEGION-208", "c0ffee")
+			}
 			worker := newLiveClaim(t, h, "LEGION-208", tc.role)
 			request := tc.request(worker)
 
