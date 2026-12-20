@@ -787,7 +787,7 @@ const githubDefaultBranchKind = "default_branch"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, "mutant_kind"}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
