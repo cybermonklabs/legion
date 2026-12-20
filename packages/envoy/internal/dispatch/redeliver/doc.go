@@ -35,14 +35,14 @@
 // inside the look-back, unless an attempt GitHub lists above it already lies past the listing's
 // end; an attempt GitHub lists above the judged one is listed whatever its time. A cursor that
 // names no judged attempt sends the listing back to the cursor less cursorOverlap; a first sweep,
-// with no cursor, lists the 72 hours GitHub keeps. What a sweep's listing costs
-// follows the deliveries since the sweep before, one request for each page of up to 100 attempts,
-// and not a fixed window. It reads a page at a time and decides that page's
-// deliveries before it asks for the next, so it never holds the attempts it listed (listing.go). A
-// delivery is decided when the listing names it: a failed attempt brings it into the sweep, and
-// so does an OK redelivery of a delivery whose record is still open, which closes that record
-// (openRedelivered). A listing a failure, a rate limit or a cap cuts short leaves its progress,
-// and the next sweep takes it up at the first page this one did not finish.
+// with no cursor, lists the 72 hours GitHub keeps. What a sweep's listing costs follows the
+// deliveries since the sweep before, one request for each page of up to 100 attempts, and not a
+// fixed window. It reads a page at a time and decides that page's deliveries before it asks for the
+// next, so it never holds the attempts it listed (listing.go). A delivery is decided when the
+// listing names it: a failed attempt brings it into the sweep, and so does an OK redelivery of a
+// delivery whose record is still open, which closes that record (openRedelivered). A listing a
+// failure, a rate limit or a cap cuts short leaves its progress, and the next sweep takes it up at
+// the first page this one did not finish.
 //
 // The running sweep reads the rest of the deliveries it must decide from an index of its records,
 // keyed by the minute each next needs a sweep (index.go), rather than from every record the bucket

@@ -72,7 +72,7 @@ type Webhook struct {
 	clientID  string
 
 	mu        sync.Mutex
-	log       []Delivery // in the order GitHub recorded them
+	log       []Delivery // the reverse of the order GitHub lists them
 	positions map[int64]int
 	payloads  map[int64]Attempt
 	nextID    int64
@@ -306,7 +306,7 @@ func (w *Webhook) Requests() []int64 {
 	return slices.Clone(w.requests)
 }
 
-// Log returns every attempt recorded, in the order GitHub recorded them.
+// Log returns every attempt recorded, in the reverse of the order GitHub lists them.
 func (w *Webhook) Log() []Delivery {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -248,14 +248,14 @@ func (r *sweepRun) atDecisionCap() bool {
 	return r.continuous && len(r.decided) >= r.maxDecisions()
 }
 
-// resume takes up the progress the bucket holds for a sweep whose head, the newest attempts down to
-// head.bound, is head. It keeps as the backlog the stretches an earlier sweep left unfinished, read
+// resume takes up the progress the bucket holds for a sweep whose head reads the newest attempts
+// down to headBound. It keeps as the backlog the stretches an earlier sweep left unfinished, read
 // as one from the newest one's page down past the end of each (segment.ends): below the oldest
 // bound and, where a stretch names a judged attempt, no newer by id than the oldest one named. That
 // rereads what lies between them, already decided, and keeps the progress to two stretches however
 // many sweeps are cut short. Nothing GitHub no longer keeps is listed.
-func (r *sweepRun) resume(held listingProgress, head segment) {
-	r.progress, r.saved, r.headBound = held, held, head.bound
+func (r *sweepRun) resume(held listingProgress, headBound time.Time) {
+	r.progress, r.saved, r.headBound = held, held, headBound
 	if len(held.Owed) == 0 {
 		return
 	}
@@ -309,7 +309,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if err != nil && seg.stored && link == seg.from && r.ctx.Err() == nil {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
-			seg = segment{from: r.headLast, bound: seg.bound, judged: seg.judged}
+			seg.from, seg.stored = r.headLast, false
 			r.backlog = &seg
 			r.keepBacklog()
 			link = seg.from

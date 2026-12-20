@@ -415,7 +415,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
 			head.judged = cursor.Judged.ID
 		}
-		run.resume(held, head)
+		run.resume(held, head.bound)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
 			s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 		}
@@ -427,7 +427,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		if err != nil {
 			return Report{}, err
 		}
-		run.resume(held, head)
+		run.resume(held, head.bound)
 	}
 	run.report.Since = head.bound
 	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
