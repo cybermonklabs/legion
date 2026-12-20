@@ -137,6 +137,11 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
+	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
+		// Save reads the report the step applies where the step's entry cleared the row it completed
+		// from it (keepClearedReport).
+		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report)
+	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
