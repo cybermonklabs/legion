@@ -803,6 +803,30 @@ ${straceAnswers}
   expect(config.nats_server.object).toEndWith(`/nats-server/${digest}/nats-server`);
 });
 
+test("the client refuses with exit 2 where the manifest has no nats-server row", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const manifest = join(repo, ".github/ci-tools.yaml");
+  const text = readFileSync(manifest, "utf8");
+  expect(text).toContain("\n  - name: nats-server\n");
+  writeFileSync(manifest, text.replace("\n  - name: nats-server\n", "\n  - name: nats-server-renamed\n"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const calls = join(dir, "calls");
+  writeFileSync(join(bin, "gcloud"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n${straceAnswers}\nexit 1\n`, { mode: 0o755 });
+  const result = client(
+    repo,
+    [
+      "--ref", "HEAD", "--step", "packages/daemon:./internal/intake:TestExample",
+      "--session", "abc", "--session-title", "fixture", "--out", join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), CALLS: calls, PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain(".github/ci-tools.yaml names no nats-server digest");
+  expect(readFileSync(calls, "utf8")).not.toContain("/nats-server/");
+});
+
 test("the client refuses a NATS run before any bucket call where python3 has no PyYAML", () => {
   const dir = scratch();
   const repo = checkout(dir);
