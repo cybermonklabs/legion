@@ -44,13 +44,16 @@ The directory is relative to the repository root.
 The Job's own steps fetch their inputs from buckets, not from GitHub or the Go module proxy.
 Two exceptions remain: a test that reads the tree or a file of another commit makes git fetch it from GitHub, as below, and a node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
 Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
-The snapshot pack holds an anchor commit of main and its whole tree: the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
+The snapshot pack holds an anchor commit of main, its whole tree, and the commit objects of its history without their trees; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
-The run's own pack holds the commit objects of the checkout's and `origin/main`'s whole history without their trees, as a clone filtered by `tree:0` holds them, and every object the checkout's tree adds to the anchor's.
+The run's own pack holds the commit objects of the checkout's and `origin/main`'s history that the anchor's lacks, and every object the checkout's tree adds to the anchor's, so the two packs hold the whole history without trees, as a clone filtered by `tree:0` holds it.
+The client refuses a shallow checkout, whose history it could not send whole.
 `origin/main` is the client's, so the history, the merge base, a short commit id, `HEAD~<n>` and `git merge-base --is-ancestor` answer as in such a clone.
 No other branch and no tag is there.
 When a test reads the tree or a file of another commit, git fetches it from GitHub, as a filtered clone does.
 The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
+It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
+The Job sets `GOPROXY=off`, so a module the cache lacks fails the step and is not fetched.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.

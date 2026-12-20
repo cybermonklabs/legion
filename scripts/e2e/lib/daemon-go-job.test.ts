@@ -565,12 +565,18 @@ ${straceAnswers}
   return { snapshot, source, calls, packCalls };
 }
 
-/** The staged checkout has no reachable GitHub origin; it must use the uploaded packs. */
-function podCheckout(dir: string, ref: string, main: string, packs: { snapshot: string; source: string }) {
+/** Runs the staged checkout with an unreachable origin unless a fixture origin is supplied. */
+function podCheckout(
+  dir: string,
+  ref: string,
+  main: string,
+  packs: { snapshot: string; source: string },
+  origin = join(dir, "missing-origin")
+) {
   const config = join(dir, "pod.gitconfig");
   writeFileSync(
     config,
-    `[url "file://${join(dir, "missing-origin")}"]\n\tinsteadOf = https://github.com/cybermonklabs/legion\n`
+    `[url "file://${origin}"]\n\tinsteadOf = https://github.com/cybermonklabs/legion\n`
   );
   const pod = join(dir, "pod");
   const result = Bun.spawnSync(
@@ -602,6 +608,70 @@ test("the Job checks out a main commit offline with its full history", () => {
   expect(existsSync(join(pod, "other.txt"))).toBe(false);
 });
 
+test("the shared snapshot holds anchor history rather than repeating it in the run pack", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [old, , ref] = mainHistory(repo);
+  const packs = packClient(dir, repo, ref);
+  fixtureGit(repo, ["index-pack", packs.snapshot]);
+  fixtureGit(repo, ["index-pack", packs.source]);
+  const snapshotObjects = fixtureGit(repo, [
+    "verify-pack", "-v", packs.snapshot.replace(/\.pack$/, ".idx"),
+  ]);
+  const sourceObjects = fixtureGit(repo, [
+    "verify-pack", "-v", packs.source.replace(/\.pack$/, ".idx"),
+  ]);
+  expect(snapshotObjects).toContain(`${old} commit `);
+  expect(snapshotObjects).toContain(`${ref} commit `);
+  expect(sourceObjects).not.toContain(`${old} commit `);
+  expect(sourceObjects).not.toContain(`${ref} commit `);
+});
+
+test("the Job lazily fetches an older commit's file from its origin", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [old, , ref] = mainHistory(repo);
+  fixtureGit(repo, ["config", "uploadpack.allowFilter", "true"]);
+  fixtureGit(repo, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+  const oldBlob = fixtureGit(repo, ["rev-parse", `${old}:lines.txt`]);
+  const packs = packClient(dir, repo, ref);
+  const { pod, config, ...ran } = podCheckout(dir, ref, ref, packs, repo);
+  expect(ran).toMatchObject({ code: 0 });
+  const before = fixtureGit(
+    pod, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], config
+  );
+  expect(before.split("\n")).not.toContain(oldBlob);
+  expect(fixtureGit(pod, ["show", `${old}:lines.txt`], config)).toBe("v1");
+  const after = fixtureGit(
+    pod, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], config
+  );
+  expect(after.split("\n")).toContain(oldBlob);
+});
+
+test("the Job refuses a ref absent from its packs without fetching it", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [, , main] = mainHistory(repo);
+  fixtureGit(repo, ["config", "uploadpack.allowFilter", "true"]);
+  fixtureGit(repo, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+  const packs = packClient(dir, repo, main);
+  writeFileSync(join(repo, "not-packed.txt"), "not packed\n");
+  fixtureGit(repo, ["add", "not-packed.txt"]);
+  fixtureGit(repo, ["commit", "-qm", "not packed"]);
+  const other = fixtureGit(repo, ["rev-parse", "HEAD"]);
+  const { pod, config, code, stderr } = podCheckout(dir, other, main, packs, repo);
+  expect(code).not.toBe(0);
+  expect(stderr).toContain(other);
+  expect(existsSync(join(pod, "not-packed.txt"))).toBe(false);
+  const held = fixtureGit(
+    pod, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], config
+  );
+  expect(held.split("\n")).not.toContain(other);
+  const fetched = gitIn(pod, ["fetch", "origin", other], config);
+  expect({ code: fetched.exitCode, stderr: fetched.stderr.toString() }).toMatchObject({ code: 0 });
+  expect(fixtureGit(pod, ["cat-file", "-t", other], config)).toBe("commit");
+});
+
 test("an unpushed ref that restores an older file reaches the Job's checkout whole", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -628,7 +698,7 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   const uploads = readFileSync(first.calls, "utf8");
   expect(uploads.trim().split("\n")).toHaveLength(1);
   expect(uploads).toContain(`--if-generation-match=0 --custom-metadata=sha256=${sha}`);
-  expect(uploads).toContain(`/legion-snapshot/${ref}.pack`);
+  expect(uploads).toContain(`/legion-snapshot/${ref}.history.pack`);
   expect(readFileSync(first.packCalls, "utf8").trim().split("\n")).toHaveLength(2);
   const second = packClient(dir, repo, ref, "second");
   expect(readFileSync(second.calls, "utf8")).toBe(uploads);
@@ -636,6 +706,295 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   const { pod, config, ...ran } = podCheckout(dir, ref, ref, second);
   expect(ran).toMatchObject({ code: 0 });
   expectCheckout(repo, pod, config, ref, ref, ref);
+});
+
+function runSharedCopy(regionalContents: string, clientContents: string) {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const object = "gs://client-bucket/out/builds/infra/shared/object.tar";
+  const good = "trusted shared bytes\n";
+  const sha = new Bun.CryptoHasher("sha256").update(good).digest("hex");
+  const regional = `gs://regional-bucket/out/builds/infra/shared/object.tar.sha256-${sha}`;
+  const clientFile = join(dir, "client");
+  const regionalFile = join(dir, "regional");
+  const output = join(dir, "output");
+  const uploaded = join(dir, "uploaded");
+  const calls = join(dir, "calls");
+  writeFileSync(clientFile, clientContents);
+  writeFileSync(regionalFile, regionalContents);
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+[ "$1" = storage ] && [ "$2" = cp ] || exit 2
+shift 2
+case "$1" in
+  "$REGIONAL") cp "$REGIONAL_FILE" "$2";;
+  "$CLIENT_OBJECT#7") cp "$CLIENT_FILE" "$2";;
+  --if-generation-match=0)
+    [ "$2" = "--custom-metadata=sha256=$DIGEST" ] && [ "$4" = "$REGIONAL" ] || exit 2
+    cp "$3" "$UPLOADED"
+    exit 1;;
+  *) exit 2;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const result = Bun.spawnSync(
+    ["bash", join(root, "scripts/e2e/lib/daemon-go-job-shared.sh"), object, "7", sha, output],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        BUILD_IO_BUCKET: "regional-bucket",
+        CALLS: calls,
+        REGIONAL: regional,
+        REGIONAL_FILE: regionalFile,
+        CLIENT_OBJECT: object,
+        CLIENT_FILE: clientFile,
+        DIGEST: sha,
+        UPLOADED: uploaded,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  return { result, object, regional, sha, output, uploaded, calls, good };
+}
+
+test("a valid regional shared copy avoids reading the client object", () => {
+  const run = runSharedCopy("trusted shared bytes\n", "bad client bytes\n");
+  expect(run.result.exitCode).toBe(0);
+  expect(readFileSync(run.output, "utf8")).toBe(run.good);
+  expect(readFileSync(run.calls, "utf8")).toBe(`storage cp ${run.regional} ${run.output}\n`);
+  expect(existsSync(run.uploaded)).toBe(false);
+});
+
+test("a corrupt regional shared copy falls back to the pinned client object and attempts a create-only copy", () => {
+  const run = runSharedCopy("bad regional bytes\n", "trusted shared bytes\n");
+  expect(run.result.exitCode).toBe(0);
+  expect(readFileSync(run.output, "utf8")).toBe(run.good);
+  expect(readFileSync(run.uploaded, "utf8")).toBe(run.good);
+  expect(readFileSync(run.calls, "utf8").split("\n")).toEqual([
+    `storage cp ${run.regional} ${run.output}`,
+    `storage cp ${run.object}#7 ${run.output}`,
+    `storage cp --if-generation-match=0 --custom-metadata=sha256=${run.sha} ${run.output} ${run.regional}`,
+    "",
+  ]);
+});
+
+test("a corrupt pinned client copy is refused without a regional upload", () => {
+  const run = runSharedCopy("bad regional bytes\n", "bad client bytes\n");
+  expect(run.result.exitCode).toBe(1);
+  expect(run.result.stderr.toString()).toContain("is not the copy of sha256");
+  expect(readFileSync(run.calls, "utf8").split("\n")).toEqual([
+    `storage cp ${run.regional} ${run.output}`,
+    `storage cp ${run.object}#7 ${run.output}`,
+    "",
+  ]);
+  expect(existsSync(run.uploaded)).toBe(false);
+});
+
+/** A Go stand-in for module staging: records each invocation and creates a download cache. */
+function installModuleGo(bin: string) {
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$*" "\${GOWORK-unset}" "\${GOMODCACHE-unset}" "\${GOPROXY-unset}" "\${GOFLAGS-unset}" >> "$GO_CALLS"
+case "$*" in
+  "env GOMODCACHE") echo /fixture/modcache;;
+  "env GOPROXY") echo https://proxy.example;;
+  *" env GOWORK") echo "\${WORK_FILE:-off}";;
+  "mod edit -json "*|"work edit -json "*) printf '%s\\n' "$MODULE_JSON";;
+  *" mod download"*)
+    mkdir -p "$GOMODCACHE/cache/download"
+    printf 'fixture module\\n' > "$GOMODCACHE/cache/download/fixture";;
+  *) echo "unexpected go call: $*" >&2; exit 2;;
+esac
+`,
+    { mode: 0o755 }
+  );
+}
+
+test("module staging uses GOWORK=auto per step and downloads the higher Go or toolchain release", () => {
+  for (const [goVersion, toolchain, expected, workspace] of [
+    ["1.27", "", "go1.27.0", false],
+    ["1.27.3", "go1.27.4", "go1.27.4", true],
+    ["1.27.4", "go1.27.3", "go1.27.4", false],
+  ] as const) {
+    const dir = scratch();
+    const repo = checkout(dir);
+    const bin = join(dir, "bin");
+    const work = join(dir, "work");
+    const calls = join(dir, "go-calls");
+    mkdirSync(bin);
+    mkdirSync(work);
+    mkdirSync(join(repo, "packages/other"), { recursive: true });
+    const mod = `module example.test/fixture\n\ngo ${goVersion}\n${toolchain ? `toolchain ${toolchain}\n` : ""}`;
+    writeFileSync(join(repo, "packages/daemon/go.mod"), mod);
+    writeFileSync(join(repo, "packages/other/go.mod"), mod);
+    if (workspace) {
+      writeFileSync(join(repo, "go.work"), `go ${goVersion}\ntoolchain ${toolchain}\n`);
+    }
+    fixtureGit(repo, ["add", "."]);
+    fixtureGit(repo, ["commit", "-qm", "module fixture"]);
+    installModuleGo(bin);
+    const archive = join(dir, "cache.tar");
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -euo pipefail
+root=$1 work=$2
+module_files=(packages/daemon/go.mod packages/other/go.mod)
+if [ "$3" = yes ]; then module_files+=(go.work); fi
+module_dirs=(packages/daemon packages/other)
+GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree HEAD
+${jobFunctions("daemon_go_modules")}
+daemon_go_modules "$4"`,
+        "_",
+        repo,
+        work,
+        workspace ? "yes" : "no",
+        archive,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GOWORK: "/wrong/inherited/go.work",
+          GO_CALLS: calls,
+          MODULE_JSON: JSON.stringify({
+            Go: goVersion,
+            ...(toolchain ? { Toolchain: toolchain } : {}),
+          }),
+          WORK_FILE: workspace ? join(work, "modules/go.work") : "off",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const rows = readFileSync(calls, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("\t"));
+    for (const moduleDir of ["packages/daemon", "packages/other"]) {
+      const command = `-C ${join(work, "modules", moduleDir)} mod download`;
+      expect(rows.filter(([args]) => args === command)).toEqual([
+        [
+          command,
+          "auto",
+          join(work, "gomod"),
+          "file:///fixture/modcache/cache/download,https://proxy.example",
+          "-mod=mod -modcacherw",
+        ],
+      ]);
+      const workQuery = rows.filter(
+        ([args]) => args === `-C ${join(work, "modules", moduleDir)} env GOWORK`
+      );
+      expect(workQuery).toHaveLength(1);
+      expect(workQuery[0][1]).toBe("auto");
+    }
+    const toolchains = rows.filter(([args]) => args.includes("mod download golang.org/toolchain@"));
+    expect(toolchains.map(([args]) => args)).toEqual([
+      `-C ${join(work, "modules")} mod download golang.org/toolchain@v0.0.1-${expected}.linux-amd64`,
+      `-C ${join(work, "modules")} mod download golang.org/toolchain@v0.0.1-${expected}.linux-amd64`,
+    ]);
+    for (const row of toolchains) {
+      expect(row.slice(2)).toEqual([
+        join(work, "gomod"),
+        "file:///fixture/modcache/cache/download,https://proxy.example",
+        "-modcacherw",
+      ]);
+    }
+    const listed = Bun.spawnSync(["tar", "-tf", archive], { stdout: "pipe", stderr: "pipe" });
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout.toString()).toContain("download/fixture");
+  }
+});
+
+test("the client uploads a module cache with its digest and keys it by go.sum", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  installModuleGo(bin);
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+case "$*" in
+  *"objects describe"*"/gomodcache/"*)
+    [ -f "$MODULE_COPY" ] || exit 1
+    printf '7\\t%s\\n' "$(sha256sum "$MODULE_COPY" | cut -d ' ' -f1)"
+    exit 0;;
+  *"storage cp"*"/gomodcache/"*)
+    cp "$5" "$MODULE_COPY"
+    printf '%s\\n' "$*" > "$MODULE_UPLOAD"
+    exit 0;;
+  *"storage cp"*"/tools.tar"*) exit 1;;
+esac
+${straceAnswers}
+case "$*" in *"objects describe"*) echo 1;; esac
+`,
+    { mode: 0o755 }
+  );
+  const objects: string[] = [];
+  for (const [run, sum] of [
+    ["first", "example.test/dep v1.0.0 h1:first\n"],
+    ["second", "example.test/dep v1.0.0 h1:second\n"],
+    ["unrelated", null],
+  ] as const) {
+    if (sum === null) {
+      writeFileSync(join(repo, "unrelated.txt"), "not a module input\n");
+      fixtureGit(repo, ["add", "unrelated.txt"]);
+    } else {
+      writeFileSync(join(repo, "packages/daemon/go.sum"), sum);
+      fixtureGit(repo, ["add", "packages/daemon/go.sum"]);
+    }
+    fixtureGit(repo, ["commit", "-qm", `${run} fixture`]);
+    fixtureGit(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    const copy = join(dir, `${run}.tar`);
+    const upload = join(dir, `${run}-upload`);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--no-nats",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, `out-${run}`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        PATH: `${bin}:${process.env.PATH}`,
+        GO_CALLS: join(dir, `${run}-go-calls`),
+        MODULE_JSON: JSON.stringify({ Go: "1.24" }),
+        WORK_FILE: "off",
+        MODULE_COPY: copy,
+        MODULE_UPLOAD: upload,
+      }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
+    const sha = new Bun.CryptoHasher("sha256").update(readFileSync(copy)).digest("hex");
+    const sent = readFileSync(upload, "utf8").trim();
+    expect(sent).toContain(`storage cp --if-generation-match=0 --custom-metadata=sha256=${sha} `);
+    const object = sent.split(" ").at(-1) ?? "";
+    expect(object).toMatch(/^gs:\/\/example\/out\/builds\/infra\/gomodcache\/[0-9a-f]{64}\.tar$/);
+    objects.push(object);
+  }
+  expect(objects[0]).not.toBe(objects[1]);
+  expect(objects[2]).toBe(objects[1]);
 });
 
 test("an upload failure has no verdict and exits 3", () => {

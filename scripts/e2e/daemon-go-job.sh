@@ -158,11 +158,14 @@ daemon_go_shared() {
   [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
   printf '%s\n' "$read"
 }
-# daemon_go_snapshot <commit> <file>: the pack of <commit> and every object of its tree.
-daemon_go_snapshot() { git -C "$root" rev-list --objects --no-walk "$1" | git -C "$root" pack-objects --stdout -q > "$2"; }
+# daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commit
+# objects of its history, without their trees.
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1"; git -C "$root" rev-list "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # daemon_go_modules <file>: the tar of a Go module download cache (cache/download) holding each
 # module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
+# shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
   local tree=$work/modules proxy dir want work_file
   mkdir -p "$tree" "$work/gomod/cache/download"
@@ -194,7 +197,7 @@ if [ "$dry" = false ]; then
   # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
-    refuse 'this checkout is shallow, and the Job needs its whole history: run `git fetch --unshallow origin` first'
+    refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
@@ -237,9 +240,10 @@ main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapsh
 patch_gen=none tools_gen=none tools_sha=none config_gen=none
 if [ "$dry" = false ]; then
   # The Job's checkout comes from the bucket, never from GitHub: a snapshot pack of an anchor commit
-  # of main with its whole tree, which every run of that anchor shares, and this run's pack of the
-  # commit objects of REF's and origin/main's history, without their trees, as a clone filtered by
-  # tree:0 holds them, with every object REF's tree adds to the anchor's. The anchor is the newest
+  # of main with its whole tree and the commit objects of its history, which every run of that anchor
+  # shares, and this run's pack of the commit objects of REF's and origin/main's history that the
+  # anchor's lacks, without their trees, as a clone filtered by tree:0 holds them, with every object
+  # REF's tree adds to the anchor's. The anchor is the newest
   # first-parent ancestor of REF's merge base with origin/main that was committed before the start of
   # the base's six-hour UTC window, so one snapshot serves six hours of main.
   main=$(git -C "$root" rev-parse --verify 'origin/main^{commit}') || refuse 'this checkout has no origin/main'
@@ -247,14 +251,14 @@ if [ "$dry" = false ]; then
   window=$(( $(git -C "$root" log -1 --format=%ct "$base") / 21600 * 21600 ))
   anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
   anchor=${anchor:-$base}
-  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.pack"
+  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.history.pack"
   snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
   read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
   # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
   # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
   # the snapshot does not.
   git -C "$root" rev-list --objects --no-walk "$anchor" | cut -d ' ' -f1 | LC_ALL=C sort > "$work/anchor.objects"
-  { git -C "$root" rev-list "$ref" "$main"
+  { git -C "$root" rev-list "$ref" "$main" --not "$anchor"
     git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
   source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)

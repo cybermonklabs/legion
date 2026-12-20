@@ -74,6 +74,9 @@ spec:
             - {name: TMPDIR, value: /scratch/tmp}
             - {name: GOCACHE, value: /scratch/gocache}
             - {name: GOMODCACHE, value: /scratch/gomod}
+            # The module cache the client staged holds every module the steps read; a module it
+            # lacks fails the step rather than coming through the cluster's NAT.
+            - {name: GOPROXY, value: "off"}
             - name: INPUT
               value: ${INPUT}
             - name: OUTPUT
