@@ -10,14 +10,14 @@ while its implementer's start was owed again, which Guarantee 1's Occupants and 
 witness of 2026-12-19, `infra-6532-g1-entry`, `scratch-endhold.lean`: a plan that attests; task `a` at its last
 implementation step, passed, not on main, its implementer's row holding `a1`; its own pull request's event closed).
 
-LEGION's rulings of 16:29Z, 17:48Z and 20:12Z end the hold of a *held* completion, and a passed task holds none, so
-the copy now ends no hold of a passed task: its settled pull request changes nothing more (`HoldEndsRule`'s passed
-case, `Step.lean`'s `!stepsPassed t`).
+LEGION's rulings of 16:29Z, 17:48Z and 20:12Z end the hold of a *held* completion, and a passed task holds none, on
+main or not (the review of cybermonklabs/legion#11055, F1 and D1), so the copy's event changes nothing of a passed task
+but the pull request recorded (`HeldCompletion.PassedHolds`, `Step.lean`'s guard `stepsPassed`).
 
 `endsPassed` is `Workflow.step` except at `passedCase` and `event`, G1's witness, where it answers as f38f8114 did
-(`PullRequestRules.refused`). It breaks `HeldCompletion.HoldEndsRule` (`refutes_ends`) and `PullRequestEventRule`
-(`refutes_rule`), and `facts` shows what Guarantee 1 refuses there: the task stays passed and its implementer's start
-is owed.
+(`PullRequestRules.refused`). It breaks `HeldCompletion.PassedHolds` (`refutes_passed_holds`) and
+`PullRequestEventRule` (`refutes_rule`), and `facts` shows what Guarantee 1 refuses there: the task stays passed and its
+implementer's start is owed.
 
 `controls`: the copy answers `passedCase` with the pull request recorded and nothing more, owing no start and leaving
 the task as it was; and a *running* task's held completion still ends as before, the implementer owed again at its
@@ -64,42 +64,30 @@ def endsPassed (s : State) (e : Event) : State × List Effect :=
 theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
   simp only [endsPassed, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, which does not
-stand as on main, is judged held by its implementer's row, and whose steps passed; the tree does not linger; the pull
-request is closed, and settled against `a1`; and f38f8114's answer leaves `a` passed with its implementer's start owed,
-which is neither the rule's answer there nor Guarantee 1's shape. -/
+/-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, whose steps
+passed; and f38f8114's answer leaves `a` passed with its implementer's start owed, which is neither the rule's answer
+there nor Guarantee 1's shape. -/
 theorem facts :
     PullRequestRules.Own passedCase event.pullRequest ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
-      ¬ PullRequestRules.StandsOnMain (passedCase.tasks.getD 0 default) ∧
-      PullRequestRules.Judged (passedCase.tasks.getD 0 default)
-        (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)) ∧
-      passedCase.lingers = false ∧
-      (event.pullRequest.pullRequest.state = PullRequestMerged ∨
-        event.pullRequest.pullRequest.state = PullRequestClosed) ∧
-      PullRequestRules.SettledAt event.pullRequest.pullRequest
-        (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)).commit ∧
       stepsPassed (passedCase.tasks.getD 0 default) = true ∧
       (refusedOut.1.tasks.getD 0 default).state = TaskPassed ∧
       refusedOut.1.owed.any (fun o => o.task == "a" && o.role == Implementer) = true ∧
       refusedOut ≠ (PullRequestRules.recorded passedCase event.pullRequest, []) := by
   decide +kernel
 
-/-- The plant ends the hold of a passed task, which the rule leaves alone. -/
-theorem refutes_ends : ¬ HoldEndsRule endsPassed := by
+/-- The plant ends the hold of a passed task, which holds no completion. -/
+theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
-  have h1 := h passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm
-  rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at, RoundRules.ite_t hS,
-    RoundRules.ite_t hp] at h1
+  obtain ⟨ho, hn, hp, -, -, hne⟩ := facts
+  have h1 := h passedCase 5 event.pullRequest 0 ho hn hp
+  rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
   exact hne h1
 
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
-  have hs : step passedCase (NewPullRequest 5 event.pullRequest) =
-      (PullRequestRules.recorded passedCase event.pullRequest, []) := by
-    rw [hold_ends_rule passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_t hp]
+  obtain ⟨ho, hn, hp, -, -, hne⟩ := facts
+  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hn hp
   have h1 := h passedCase event rfl
   rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1
   exact hne (h1.trans hs)
@@ -124,8 +112,10 @@ theorem controls :
 #guard_msgs in #print axioms facts
 /-- info: 'Workflow.Faults.PassedHoldEnd.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.PassedHoldEnd.refutes_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends
+/--
+info: 'Workflow.Faults.PassedHoldEnd.refutes_passed_holds' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_passed_holds
 /-- info: 'Workflow.Faults.PassedHoldEnd.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_rule
 

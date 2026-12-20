@@ -428,10 +428,10 @@ theorem acceptance_releases (s : State) (i : Nat) (p : Int64) (hi : i < s.tasks.
 def ownEvent (t : Task) (pr : PullRequest) : PullRequestEvent :=
   { (default : PullRequestEvent) with task := t.id, pullRequest := pr }
 
-/-- The core derives a pull request the task's own where the state holds it (`ownPullRequest`, `Held.lean`). -/
+/-- The core derives a pull request the task's own where the state holds it (`State.ownsPullRequest`, `Held.lean`). -/
 theorem own_of_held (s : State) (pr : PullRequest) (h : pr.state ≠ "") :
-    ownPullRequest { s with pullRequest := pr } pr = true := by
-  simp [ownPullRequest, h]
+    State.ownsPullRequest { s with pullRequest := pr } pr = true := by
+  simp [State.ownsPullRequest, h]
 
 theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     (endingOf s t stands row entry).2.task = t.id := by
@@ -498,7 +498,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     refine ⟨?c, ?n, ?w, ?wtask, ?eq, ?frame⟩
     case eq =>
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
-      have hown : ownPullRequest { s with pullRequest := pr } (ownEvent t pr).pullRequest = true :=
+      have hown : State.ownsPullRequest { s with pullRequest := pr } (ownEvent t pr).pullRequest = true :=
         own_of_held s pr (by rw [hopen]; decide)
       unfold pullRequestEvent
       rw [hown]

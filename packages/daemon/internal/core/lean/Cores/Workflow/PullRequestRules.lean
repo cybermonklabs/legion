@@ -3,27 +3,30 @@ import Cores.Workflow.CaseRules
 /-!
 # The rule of a pull request event
 
-doc.go:667-674, its first sentence restated for INFRA-6532's slice S1 (the core derives Own; the event carries none):
+doc.go:751-771, the rule's first sentences and its last (its middle, the end of a hold on a pull request that can change
+no more, is LEGION's rulings below):
 
 > A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request is the task's
 > own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull request has its Repo and its
-> Number). Otherwise PullRequest becomes p's, the write
-> its handler made, and T, the task p.Task names, is judged where it stands in implementing and row, the
-> implementer's row at rolePlace(T, implementer), holds a completion (a Commit or a Record): at p's Head equal to
-> row's Commit, T moves on as a report's move does, carrying row's report under the implement word, telling Owner
-> phase-finished and ending row's run, where the tree does not linger and PullRequest lets an implementation move,
-> and MovedAt is t; at another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
-> Anything else changes nothing more.
+> Number). Otherwise PullRequest becomes p's, the row the record holds after its handler's write, and T, the task
+> p.Task names, is judged where it stands in implementing, its steps not passed (a passed task holds no completion, on
+> main or not, and its event moves nothing), and row, the implementer's row at rolePlace(T, implementer), holds a
+> completion (a Commit or a Record): [...] Else at p's Head equal to row's Commit, T moves on as a report's move does,
+> carrying row's report under the implement word, telling Owner phase-finished and ending row's run, where the tree
+> does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at another head, where
+> p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While the tree lingers, nothing ends a
+> hold. Anything else changes nothing more.
 
-Before S1 the engine computed Own (`ownOfTask`, `workflow/pullrequest.go:525-533`) and the core trusted the flag. The
-loader reads PullRequest by the engine's rule (the pull request of the task's applicable run, else the task's own row)
-and writes it and the event's pull request under one spelling of the repository wherever the configured renames name
-them one repository, so Own is identity: Repo and Number, nothing else.
+Before S1 the engine computed Own (`ownOfTask`, `workflow/pullrequest.go`) and the core trusted the flag. The event
+carries the row the record holds (workflowcore's `Events.PullRequest`), and the loader reads PullRequest by the engine's
+rule (the pull request of the task's applicable run, else the task's own row), so Own is identity: Repo and Number,
+nothing else (`State.ownsPullRequest`, Go's `State.OwnsPullRequest`).
 
-LEGION's rulings of 2026-12-18, which doc.go does not hold yet, add two cases: at row's Commit a pull request merged
-into any branch applies the completion too (15:40Z, `Applies`); where PullRequest is closed without merging, or merged
-at another head (`SettledAt`), and the tree does not linger, the event ends the hold as the refusal the completion
-would have had (16:29Z and 17:48Z, `refused`).
+LEGION's rulings of 2026-12-18, the rule's middle (doc.go:757-768), add the cases of a pull request that can change no
+more: at row's Commit a pull request merged into any branch applies the completion too (15:40Z, `Applies`); where
+PullRequest is closed without merging, or merged at another head (`SettledAt`), and the tree does not linger, the event
+ends the hold as the refusal the completion would have had (16:29Z and 17:48Z, `refused`), or as work on main where
+T's work is on main (20:12Z, `onMainApplied`).
 
 `PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
 with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
@@ -51,9 +54,9 @@ def Own (s : State) (p : PullRequestEvent) : Prop :=
 
 instance (s : State) (p : PullRequestEvent) : Decidable (Own s p) := by unfold Own; infer_instance
 
-/-- The copy's `ownPullRequest` is `Own`. -/
-theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ ownPullRequest s p.pullRequest = true := by
-  unfold Own ownPullRequest
+/-- The copy's `State.ownsPullRequest` is `Own`. -/
+theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ s.ownsPullRequest p.pullRequest = true := by
+  unfold Own State.ownsPullRequest
   simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
 
 /-- doc.go:668, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
@@ -65,10 +68,12 @@ def implementerRow (s : State) (T : Task) : Row :=
   (s.rows.find? fun w => w.task == T.id && w.place == CaseRules.rolePlaceOf T Implementer && w.role == Implementer).getD
     default
 
-/-- doc.go:668-670: T "is judged where it stands in implementing" (phase(T), doc.go:409-411) and row "holds a
-completion (a Commit or a Record)". -/
+/-- doc.go:754-756: T "is judged where it stands in implementing" (phase(T), doc.go:409-411), "its steps not passed (a
+passed task holds no completion, on main or not, and its event moves nothing)", and row "holds a completion (a Commit or
+a Record)". A task's steps passed where it is passed, verifying or done (`stepsPassed`), whatever role its last step
+has. -/
 def Judged (T : Task) (row : Row) : Prop :=
-  CaseRules.phaseOf T = Implementing ∧ (row.commit ≠ "" ∨ row.record ≠ "")
+  CaseRules.phaseOf T = Implementing ∧ stepsPassed T = false ∧ (row.commit ≠ "" ∨ row.record ≠ "")
 
 instance (T : Task) (row : Row) : Decidable (Judged T row) := by unfold Judged; infer_instance
 
@@ -172,17 +177,9 @@ def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) 
     (mainHead T p.pullRequest)
   (st.s, st.effects)
 
-/-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
-whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
-merged to main (`onMain`, a merge into another issue's branch is none) stands as on main, and its own
-pull request's event moves nothing. -/
-def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
-
-instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
-
-/-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
-of a task that stands as on main (`StandsOnMain`) and its rulings of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on
-a pull request that can change no more. -/
+/-- The whole output doc.go:751-771 gives a pull request event `p` at time `t` in the state `s`, with LEGION's rulings
+of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on a pull request that can change no more. A task whose steps passed is
+not judged (`Judged`), so its event records the pull request and changes nothing more. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if ¬ Own s p then (s, [])
@@ -192,14 +189,11 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
     | some ti =>
       let T := s.tasks.getD ti default
       let row := implementerRow s T
-      -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
-      if StandsOnMain T then (recorded s p, [])
-      else if Judged T row then
+      if Judged T row then
         -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
-        -- as work on main where T's work is on main. A task whose steps passed holds no completion to end, so its
-        -- settled pull request changes nothing more (G1On10082's witness, 2026-12-19).
+        -- as work on main where T's work is on main.
         if SettledAt p.pullRequest row.commit then
-          if s.lingers = false ∧ stepsPassed T = false then
+          if s.lingers = false then
             if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
           else (recorded s p, [])
         else if row.commit = p.pullRequest.head then
@@ -342,11 +336,11 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
   unfold pullRequestEvent outcome
   by_cases hown : Own s p
   case neg =>
-    have h' : ownPullRequest s p.pullRequest = false :=
+    have h' : s.ownsPullRequest p.pullRequest = false :=
       Bool.eq_false_iff.mpr fun h => hown ((own_iff s p).2 h)
     simp [hown, h']
   case pos =>
-    have h' : ownPullRequest s p.pullRequest = true := (own_iff s p).1 hown
+    have h' : s.ownsPullRequest p.pullRequest = true := (own_iff s p).1 hown
     simp only [hown, not_true_eq_false, ↓reduceIte]
     clear hown
     simp only [Id.run, h', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -358,14 +352,12 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | some ti =>
       simp only []
       generalize s.tasks.getD ti default = T
-      by_cases hM : StandsOnMain T
-      · have hM' : (onMain T && stepsPassed T) = true := by
-          simp only [Bool.and_eq_true]; exact hM
-        simp only [hM', hM, ↓reduceIte, ite_self]
+      by_cases hP : stepsPassed T = true
+      · have hJ : ∀ row, ¬ Judged T row := fun _ h => by rw [h.2.1] at hP; exact absurd hP (by decide)
+        simp only [hP, Bool.or_true, ↓reduceIte, hJ]
         rfl
-      have hM' : (onMain T && stepsPassed T) = false := by
-        cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
-      simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
+      have hP' : stepsPassed T = false := by simpa using hP
+      simp only [hP', Bool.or_false]
       simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow
@@ -386,9 +378,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
         simp only [hword]
         by_cases hs : CaseRules.phaseOf T = Implementing
         · by_cases hc : w.commit = "" ∧ w.record = ""
-          · have hJ : ¬ Judged T w := fun h => h.2.elim (fun h' => h' hc.1) (fun h' => h' hc.2)
+          · have hJ : ¬ Judged T w := fun h => h.2.2.elim (fun h' => h' hc.1) (fun h' => h' hc.2)
             simp [hs, hc, hJ]; rfl
-          · have hJ : Judged T w := ⟨hs, by
+          · have hJ : Judged T w := ⟨hs, hP', by
               by_cases h1 : w.commit = ""
               · exact Or.inr fun h2 => hc ⟨h1, h2⟩
               · exact Or.inl h1⟩
@@ -403,9 +395,8 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
             · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
               rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
               simp only [hS', ↓reduceIte]
-              by_cases hl : s.lingers = false ∧ stepsPassed T = false
-              · have hl' : (!s.lingers && !stepsPassed T) = true := by
-                  rw [hl.1, hl.2]; rfl
+              by_cases hl : s.lingers = false
+              · have hl' : (!s.lingers) = true := by rw [hl]; rfl
                 rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
                 simp only [hl', ↓reduceIte]
                 by_cases hW : WorkOnMain T p
@@ -438,11 +429,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                       default)).2 with result := ResultPassed } from by
                   rw [endingOf_implementing]; rfl, endHold_result, endingOf_implementing]
                 rfl
-              · have hl' : (!s.lingers && !stepsPassed T) = false := by
+              · have hl' : (!s.lingers) = false := by
                   cases h1 : s.lingers
-                  · cases h2 : stepsPassed T
-                    · exact absurd ⟨h1, h2⟩ hl
-                    · rfl
+                  · exact absurd h1 hl
                   · rfl
                 rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
                 simp only [hl', Bool.false_eq_true, ↓reduceIte]

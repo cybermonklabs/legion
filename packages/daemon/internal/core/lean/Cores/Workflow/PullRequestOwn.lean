@@ -3,14 +3,13 @@ import Cores.Workflow.PullRequestRules
 /-!
 # S1: the core derives whether a pull request event is the task's own
 
-Before INFRA-6532's slice S1 the engine decided Own (`ownOfTask`, `workflow/pullrequest.go:525-533` at the plan's
-commit) and the core trusted the flag the event carried (`held.go:10`, `if !p.Own`). Now the event carries no Own, and
-the core derives it from `State.PullRequest`, the pull request the loader reads for the event's task by the engine's
-rule (the pull request of the task's applicable run, else the task's own row): `ownPullRequest` (`Held.lean`), stated
-from doc.go as `PullRequestRules.Own`. The comparison is identity, Repo and Number of a held PullRequest; head, base,
-branch and state take no part. The configured renames are the loader's obligation: it writes the event's pull request
-and `State.PullRequest` under one spelling of the repository wherever the renames name them one repository, as the
-engine's `samePullRequest` compares them today.
+Before INFRA-6532's slice S1 the engine decided Own (`ownOfTask`, `workflow/pullrequest.go`) and the core trusted the
+flag the event carried (`held.go`, `if !p.Own`). Now the event carries no Own, and the core derives it from
+`State.PullRequest`, the pull request the loader reads for the event's task by the engine's rule (the pull request of
+the task's applicable run, else the task's own row): `State.ownsPullRequest` (`Held.lean`; Go's
+`State.OwnsPullRequest`), stated from doc.go as `PullRequestRules.Own`. The comparison is identity, Repo and Number of a
+held PullRequest; head, base, branch and state take no part. The event carries the row the record holds for its pull
+request (workflowcore's `Events.PullRequest`), so it and `State.PullRequest` name the repository as the record does.
 
 `OwnOnly stepFn`: a pull request event moves or tells only for the task's own pull request; at every state, an event
 whose pull request is not the task's own changes nothing, the state and the effects alike. `own_only` proves that the
@@ -75,8 +74,8 @@ theorem case_foreign_number :
   decide +kernel
 
 /-- Foreign repository: the same number in another repository (a linked pull request) is not Own and changes nothing.
-The core compares the spelling the loader writes, so a renamed repository's own pull request is Own only where the
-loader writes it under `State.PullRequest`'s spelling (the Go note's rename case). -/
+The core compares the spelling it is given, so a renamed repository's own pull request is Own because the event carries
+the record's row and so the record's spelling (workflowcore's `Events.PullRequest`, the Go note's rename case). -/
 theorem case_foreign_repo :
     ¬ Own ownHeld foreignRepo.pullRequest ∧ step ownHeld foreignRepo = (ownHeld, []) := by
   decide +kernel

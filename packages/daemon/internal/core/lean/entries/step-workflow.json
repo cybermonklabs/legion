@@ -5771,6 +5771,11 @@
       "test": "TestLean_HeldCompletion_hold_ends_rule"
     },
     {
+      "name": "Workflow.HeldCompletion.passed_holds",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_passed_holds"
+    },
+    {
       "name": "Workflow.HeldCompletion.enter_nextMove",
       "module": "Cores.Workflow.HeldCompletion",
       "test": "TestLean_HeldCompletion_enter_nextMove"
@@ -5974,6 +5979,11 @@
       "name": "Workflow.Faults.MergedStands.site1_control",
       "module": "Cores.Workflow.Faults.MergedStands",
       "test": "TestLean_Faults_MergedStands_site1_control"
+    },
+    {
+      "name": "Workflow.Faults.MergedStands.site5_facts",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "test": "TestLean_Faults_MergedStands_site5_facts"
     },
     {
       "name": "Workflow.OnMainRejoin.rejoins_on_main",
@@ -9900,9 +9910,9 @@
       "id": "passed-hold-end-ends",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.PassedHoldEnd",
-      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
-      "witness": "Workflow.Faults.PassedHoldEnd.refutes_ends",
-      "test": "TestLean_Faults_PassedHoldEnd_refutes_ends",
+      "refutes": "Workflow.HeldCompletion.passed_holds",
+      "witness": "Workflow.Faults.PassedHoldEnd.refutes_passed_holds",
+      "test": "TestLean_Faults_PassedHoldEnd_refutes_passed_holds",
       "valid": "Workflow.Faults.PassedHoldEnd.controls",
       "valid_test": "TestLean_Faults_PassedHoldEnd_controls"
     },
@@ -10003,6 +10013,36 @@
       "refutes": "Workflow.pull_request_event_rule",
       "witness": "Workflow.Faults.MergedStands.refutes_pull_request",
       "test": "TestLean_Faults_MergedStands_refutes_pull_request",
+      "valid": "Workflow.Faults.MergedStands.controls",
+      "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "passed-pull-request-open-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "refutes": "Workflow.HeldCompletion.passed_holds",
+      "witness": "Workflow.Faults.MergedStands.refutes_open",
+      "test": "TestLean_Faults_MergedStands_refutes_open",
+      "valid": "Workflow.Faults.MergedStands.controls",
+      "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "passed-pull-request-told",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "refutes": "Workflow.HeldCompletion.passed_holds",
+      "witness": "Workflow.Faults.MergedStands.refutes_told",
+      "test": "TestLean_Faults_MergedStands_refutes_told",
+      "valid": "Workflow.Faults.MergedStands.controls",
+      "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "passed-pull-request-merged-into-issue-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "refutes": "Workflow.HeldCompletion.passed_holds",
+      "witness": "Workflow.Faults.MergedStands.refutes_merged_into_issue",
+      "test": "TestLean_Faults_MergedStands_refutes_merged_into_issue",
       "valid": "Workflow.Faults.MergedStands.controls",
       "valid_test": "TestLean_Faults_MergedStands_controls"
     },

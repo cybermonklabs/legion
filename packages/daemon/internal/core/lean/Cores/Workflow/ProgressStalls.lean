@@ -728,7 +728,7 @@ def settleOnce : State :=
                    retroOpen := false }] }
 
 /-- The issue's own pull request's event at `hw`, for `w`: the core derives it own, as it has the Repo and Number of
-`settleOnce`'s pull request (`ownPullRequest`). -/
+`settleOnce`'s pull request (`State.ownsPullRequest`). -/
 def passes : Event := NewPullRequest 4 {
   task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }

@@ -190,8 +190,8 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | acceptance : Idle t → phaseAt t = Accepting →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13: the implementer completed at a commit its own pull request is not at, and the owner is told
-  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:816-817`, and `pullRequestEvent`,
-  `Step.lean:637-638`). -/
+  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:812-813`, and `pullRequestEvent`,
+  `Step.lean:633-634`). -/
   | pullRequestElsewhere : Idle t → phaseAt t = Implementing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
@@ -471,16 +471,16 @@ each task owed to it open, and a report of a role finds the run of each task owe
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
 fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
-own pull request, as the core derives it (`ownPullRequest`, `Held.lean`; `core/workflow/held.go:127-129`, the gate
-`pullRequestEvent` reads, `:15-18`), carries the state and merge base the record holds: each handler that raises the
-event writes its pull request first, in the same transaction (`workflow/pullrequest.go:437` then `:477`, `:589` then
-`:626`, `:1011` and `:1041` then `:1051`, `:1666` then `:1684`), and the event carries the record it wrote
-(`corerun/workflowcore/events.go:48`); the loader reads `State.PullRequest` after that write
-(`corerun/workflowcore/load.go:156-159`), spelled as the event spells it where the configured renames name one
-repository (`spelledAs`, `:227-232`), from the row of the issue, repository and number
-(`record/store_pull_request_readers.go:951`), and the record holds one row per pull request in any spelling of its
+own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
+`core/workflow/held.go:125-127`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
+holds: each handler that raises the event writes its pull request first, in the same transaction
+(`workflow/pullrequest.go:437` then `:477`, `:589` then `:626`, `:1011` and `:1041` then `:1050`, `:1664` then `:1677`),
+the event carries the row the record then holds for that pull request (`corerun/workflowcore/events.go:54-59`,
+`storedPullRequest`), and the loader reads `State.PullRequest` from the record in that transaction
+(`corerun/workflowcore/load.go:156-157`), from the row of the issue, repository and number
+(`record/store_pull_request_readers.go:951`); the record holds one row per pull request in any spelling of its
 repository (`record/store_pull_request_writes.go:92-96, 110`). So a pull request with `State.PullRequest`'s Repo and
-Number is the row the handler wrote. -/
+Number is the row the event carries. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -489,7 +489,7 @@ def EventOK (s : State) (e : Event) : Prop :=
     (∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∨ RefusedStart s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
-  (e.kind = EventPullRequest → ownPullRequest s e.pullRequest.pullRequest = true →
+  (e.kind = EventPullRequest → s.ownsPullRequest e.pullRequest.pullRequest = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
 
