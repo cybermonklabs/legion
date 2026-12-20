@@ -199,7 +199,7 @@ func rebuildablePayload(document *graphqlDocument, payload *graphqlSelection, pa
 	if object == nil || holdsSpread(object) {
 		return graphqlPayload{}, false
 	}
-	p.selection = document.text[object.start:object.end]
+	p.selection = document.graphql.document[object.start:object.end]
 	return p, true
 }
 
@@ -238,8 +238,9 @@ func (g *graphqlWrite) mark(attempt string) ([]byte, error) {
 			return nil, err
 		}
 	case g.input.textToken >= 0:
-		token := g.document.tokens[g.input.textToken]
-		query, err := jsonText(g.document.text[:token.start] + string(text) + g.document.text[token.end:])
+		document := g.document.graphql.document
+		token := g.document.graphql.tokens[g.input.textToken]
+		query, err := jsonText(document[:token.start] + string(text) + document[token.end:])
 		if err != nil {
 			return nil, err
 		}

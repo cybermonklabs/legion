@@ -642,10 +642,13 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 }
 
 // graphQLToken is one lexical token of a GraphQL document: a name ('n'), a string value whose
-// text is the string itself ('s'), a punctuator ('p'), or anything else, a number among them ('o').
+// text is the string itself ('s'), a punctuator ('p'), or anything else, a number among them ('o');
+// and where its text stands in the document, from start to end (byte offsets), which a write's
+// marker reads to put its mark in a string the document writes (github_keyed_graphql.go).
 type graphQLToken struct {
-	kind byte
-	text string
+	kind       byte
+	text       string
+	start, end int
 }
 
 // graphQLTokens is document's tokens as GraphQL's grammar reads them: white space, commas and
@@ -675,7 +678,7 @@ func graphQLTokens(document string) []graphQLToken {
 					end++
 				}
 			}
-			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:end], `\"""`, `"""`)})
+			tokens = append(tokens, graphQLToken{kind: 's', text: strings.ReplaceAll(document[i+3:end], `\"""`, `"""`), start: i, end: min(end+3, len(document))})
 			i = end + 3
 		case c == '"':
 			end := i + 1
@@ -690,24 +693,24 @@ func graphQLTokens(document string) []graphQLToken {
 			if json.Unmarshal([]byte(`"`+raw+`"`), &decoded) != nil {
 				decoded = raw
 			}
-			tokens = append(tokens, graphQLToken{'s', decoded})
+			tokens = append(tokens, graphQLToken{kind: 's', text: decoded, start: i, end: min(end+1, len(document))})
 			i = end + 1
 		case c == '_' || (c|0x20 >= 'a' && c|0x20 <= 'z'):
 			end := i + 1
 			for end < len(document) && (document[end] == '_' || (document[end]|0x20 >= 'a' && document[end]|0x20 <= 'z') || (document[end] >= '0' && document[end] <= '9')) {
 				end++
 			}
-			tokens = append(tokens, graphQLToken{'n', document[i:end]})
+			tokens = append(tokens, graphQLToken{kind: 'n', text: document[i:end], start: i, end: end})
 			i = end
 		case strings.IndexByte("!$&()[]{}:=@|", c) >= 0:
-			tokens = append(tokens, graphQLToken{'p', string(c)})
+			tokens = append(tokens, graphQLToken{kind: 'p', text: string(c), start: i, end: i + 1})
 			i++
 		default:
 			end := i + 1
 			for end < len(document) && strings.IndexByte("!$&()[]{}:=@|\"#, \t\r\n", document[end]) < 0 {
 				end++
 			}
-			tokens = append(tokens, graphQLToken{'o', document[i:end]})
+			tokens = append(tokens, graphQLToken{kind: 'o', text: document[i:end], start: i, end: end})
 			i = end
 		}
 	}

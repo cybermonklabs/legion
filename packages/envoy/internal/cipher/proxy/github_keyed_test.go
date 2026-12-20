@@ -705,7 +705,7 @@ func TestWriteClassTable(t *testing.T) {
 		{"POST", "/graphql", `{"query":"mutation { deleteIssue(input: {issueId: \"I_1\"}) { clientMutationId } }"}`, true, writeClassUnmarked, "graphql:deleteIssue", false},
 		{"POST", "/graphql", `not json`, true, writeClassUnmarked, "graphql", false},
 	} {
-		w := classifyGitHubWrite(row.method, row.path, []byte(row.body), row.app)
+		w := classify(row.method, row.path, []byte(row.body), row.app)
 		if w == nil {
 			t.Errorf("%s %s %s (app %t) reads as no write", row.method, row.path, row.body, row.app)
 			continue
@@ -720,7 +720,7 @@ func TestWriteClassTable(t *testing.T) {
 		{"/graphql", `{"query":"query A { viewer { login } } mutation B { closeIssue(input: {issueId: \"I\"}) { clientMutationId } }","operationName":"A"}`},
 		{"/markdown", `{"text":"x"}`},
 	} {
-		if w := classifyGitHubWrite(http.MethodPost, read.path, []byte(read.body), true); w != nil {
+		if w := classify(http.MethodPost, read.path, []byte(read.body), true); w != nil {
 			t.Errorf("POST %s %s reads as a write of class %s", read.path, read.body, w.class)
 		}
 	}
@@ -738,7 +738,7 @@ func TestGraphQLMarkKeepsTheDocumentGraphQL(t *testing.T) {
 		{"a variable in the document's input", `{"query":"mutation($b: String!) { addComment(input: {subjectId: \"I_1\", body: $b}) { commentEdge { node { url } } } }","variables":{"b":"say \"hi\"\n"}}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := classifyGitHubWrite(http.MethodPost, "/graphql", []byte(row.body), true)
+			w := classify(http.MethodPost, "/graphql", []byte(row.body), true)
 			if w == nil || w.mark == nil {
 				t.Fatalf("the mutation is not marked: %+v", w)
 			}
@@ -746,7 +746,7 @@ func TestGraphQLMarkKeepsTheDocumentGraphQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			again := classifyGitHubWrite(http.MethodPost, "/graphql", marked, true)
+			again := classify(http.MethodPost, "/graphql", marked, true)
 			if again == nil || again.graphql == nil || again.graphql.input.text == "" {
 				t.Fatalf("the marked request %s does not read as the mutation", marked)
 			}
@@ -759,8 +759,8 @@ func TestGraphQLMarkKeepsTheDocumentGraphQL(t *testing.T) {
 
 // TestVerdictOfAnAnswer: what GitHub's answer says it did with a write.
 func TestVerdictOfAnAnswer(t *testing.T) {
-	rest := classifyGitHubWrite(http.MethodPost, keyedComments, []byte(`{"body":"x"}`), true)
-	graphql := classifyGitHubWrite(http.MethodPost, "/graphql", []byte(`{"query":"mutation($input: AddCommentInput!) { addComment(input: $input) { clientMutationId } }","variables":{"input":{"subjectId":"I_1","body":"x"}}}`), true)
+	rest := classify(http.MethodPost, keyedComments, []byte(`{"body":"x"}`), true)
+	graphql := classify(http.MethodPost, "/graphql", []byte(`{"query":"mutation($input: AddCommentInput!) { addComment(input: $input) { clientMutationId } }","variables":{"input":{"subjectId":"I_1","body":"x"}}}`), true)
 	for _, row := range []struct {
 		name   string
 		w      *githubWrite
@@ -800,6 +800,16 @@ func TestWorkflowTakesRequestID(t *testing.T) {
 			t.Errorf("workflowTakesRequestID(%q) = %t, want %t", row.workflow, got, row.want)
 		}
 	}
+}
+
+// classify is classifyGitHubWrite of a write as serveBound hands it one: a POST of /graphql with
+// the call's one parse of its body (parseGitHubGraphQL), every other request with none.
+func classify(method, path string, body []byte, app bool) *githubWrite {
+	var graphql githubGraphQL
+	if method == http.MethodPost && path == "/graphql" {
+		graphql = parseGitHubGraphQL(body)
+	}
+	return classifyGitHubWrite(method, path, body, graphql, app)
 }
 
 // jsonQuote is s as a JSON string.

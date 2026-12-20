@@ -28,9 +28,9 @@ index ae3add66b50..f718a87611f 100644
 +			if end < 0 {
 +				end = len(document) - i - 3
  			}
--			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:end], `\"""`, `"""`)})
+-			tokens = append(tokens, graphQLToken{kind: 's', text: strings.ReplaceAll(document[i+3:end], `\"""`, `"""`), start: i, end: min(end+3, len(document))})
 -			i = end + 3
-+			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:i+3+end], `\"""`, `"""`)})
++			tokens = append(tokens, graphQLToken{kind: 's', text: strings.ReplaceAll(document[i+3:i+3+end], `\"""`, `"""`), start: i, end: min(i+3+end+3, len(document))})
 +			i += 3 + end + 3
  		case c == '"':
  			end := i + 1

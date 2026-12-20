@@ -20,24 +20,24 @@ import (
 )
 
 // TestGraphQLBlockStringsAreReadOnce: a block string ("""…""") is one string token, its \"""
-// read as """, a cut-off one ending with what it held, and its end is found by reading that
-// string alone: a document of a mebibyte of empty block strings with one escaped quote after them,
-// as large as a body the proxy reads (maxGraphQLBody), is read well inside the bound below. The
-// row stops at the bound (endsWithin), so a read that grows as the square of the document fails
-// there rather than running on. The named revert: proxy-graphql-block-string-search-rest, which
-// finds each block string's end by searching the whole rest of the document with every \"""
-// in it replaced, and read that document in about 49 s on a dev box on 2026-12-20, against about
-// 12 ms for the one walk.
+// read as """, a cut-off one ending with what it held, each token naming where its text stands,
+// and its end is found by reading that string alone: a document of a mebibyte of empty block
+// strings with one escaped quote after them, as large as a body the proxy reads (maxGraphQLBody),
+// is read well inside the bound below. The row stops at the bound (endsWithin), so a read that
+// grows as the square of the document fails there rather than running on. The named revert:
+// proxy-graphql-block-string-search-rest, which finds each block string's end by searching the
+// whole rest of the document with every \""" in it replaced, and read that document in about 49 s
+// on a dev box on 2026-12-20, against about 12 ms for the one walk.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
 		want     []graphQLToken
 	}{
-		{`"""a\"""b"""`, []graphQLToken{{'s', `a"""b`}}},
-		{`"""a\\"""`, []graphQLToken{{'s', `a\"""`}}},
-		{`"""unterminated`, []graphQLToken{{'s', "unterminated"}}},
-		{`"""a"""b"""c"""`, []graphQLToken{{'s', "a"}, {'n', "b"}, {'s', "c"}}},
-		{`""""""x`, []graphQLToken{{'s', ""}, {'n', "x"}}},
+		{`"""a\"""b"""`, []graphQLToken{{kind: 's', text: `a"""b`, start: 0, end: 12}}},
+		{`"""a\\"""`, []graphQLToken{{kind: 's', text: `a\"""`, start: 0, end: 9}}},
+		{`"""unterminated`, []graphQLToken{{kind: 's', text: "unterminated", start: 0, end: 15}}},
+		{`"""a"""b"""c"""`, []graphQLToken{{kind: 's', text: "a", start: 0, end: 7}, {kind: 'n', text: "b", start: 7, end: 8}, {kind: 's', text: "c", start: 8, end: 15}}},
+		{`""""""x`, []graphQLToken{{kind: 's', text: "", start: 0, end: 6}, {kind: 'n', text: "x", start: 6, end: 7}}},
 	} {
 		if got := graphQLTokens(row.document); !slices.Equal(got, row.want) {
 			t.Errorf("graphQLTokens(%s) = %v; want %v", row.document, got, row.want)
@@ -47,7 +47,7 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	document := strings.Repeat(`""""""`, (maxGraphQLBody-4)/6) + `\"""`
 	var tokens []graphQLToken
 	endsWithin(t, fmt.Sprintf("reading a %d-byte document of empty block strings", len(document)), bound, func() { tokens = graphQLTokens(document) })
-	if want := (maxGraphQLBody - 4) / 6; len(tokens) < want || tokens[want-1] != (graphQLToken{'s', ""}) {
+	if want := (maxGraphQLBody - 4) / 6; len(tokens) < want || tokens[want-1].kind != 's' || tokens[want-1].text != "" {
 		t.Fatalf("a document of %d empty block strings read as %d tokens; want each of them a string token", want, len(tokens))
 	}
 }
