@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // blockRun is the run id the state events of these tests carry.
@@ -325,7 +326,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	}
 	listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(token), At: fixedNow, Report: "role-message"}, listener)
 

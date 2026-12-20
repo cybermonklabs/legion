@@ -3,7 +3,8 @@
 A remote can accept a request and never answer, so product code bounds issuer IO.
 `packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
-A test that measures an issuer's answer, not these bounds, must not mistake a slow local issuer for an outage.
+`packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
+A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
 
 - Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
   The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
@@ -14,6 +15,10 @@ A test that measures an issuer's answer, not these bounds, must not mistake a sl
   Arm those keys with `NewKeys` too.
   Eager discovery uses `testwait.Context(t)` when the test does not measure caller-context behavior.
   A verifier that needs a fake token-expiry clock uses `NewWithKeysOn` with these armed keys; `NewOn` has no wait-arm option.
+
+- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `internal/dispatch/api`'s `stubBrokerTokens` does.
+  An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
+  `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
 - The token-expiry clock is not the wall clock used for IO give-up.
   A fake clock still judges token expiry, confirmation age, retry spacing, timers and backoffs.
