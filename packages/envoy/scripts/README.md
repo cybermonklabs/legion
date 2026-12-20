@@ -1917,7 +1917,7 @@ shards.
 
 ## Measuring search on a copy of the corpus
 
-Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
+Four scripts measure a change to Dispatch search against the real corpus rather than a seeded
 one. The copy is production data: it stays on the machine that restored it.
 
 `corpus-copy.sh` restores the newest nightly dump into a Postgres container of its own and prints
@@ -1967,6 +1967,21 @@ never a fixed number of milliseconds.
 
 ```bash
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
+```
+
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
+may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`TestSearchReadsOnCorpus` into the base, where an older base lacks it, and runs it from each. For a
+common, a medium and a rare word, a five-word question and a 30-word sentence chosen from the
+copy's own words, the test runs a full search and a `keywords_only` search for a page of 20 and
+reads, under `explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused
+statement and of the keyword statement that ran. The script prints both checkouts' blocks for each
+statement and query, and exits 1 when this checkout reads more than the base for any of them or the
+two did not read the same queries. It prints numbers, query classes and query hashes only, never a
+query's words or an item's text. It is check `ce-placement-reads` of dispatch://INFRA-5540.
+
+```bash
+DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
 ```
 
 ## build-dispatch-build.sh
