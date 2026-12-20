@@ -39,6 +39,10 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 	return s.claim, s.found, nil
 }
 
+func (fixedClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 // An unknown boot token — no claim this daemon's store holds minted it — is rejected at once,
 // bounded by its own resolve timeout, never held waiting for restoration: the worker-stream port
 // is plaintext and reachable from any pod, so holding an unresolved connection with no deadline
@@ -150,6 +154,10 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 	return s.claim, true, nil
 }
 
+func (*flakyClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 // A store that fails to read a hello's claim says nothing about the boot token, so the hello is not
 // refused as an unknown one: the daemon closes the connection unacked and logs the failed read,
 // and the shim's redial, which follows any hello it gets no ack for, is accepted once the store
@@ -221,6 +229,10 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 		return s.current, true, nil
 	}
 	return supervise.Claim{}, false, nil
+}
+
+func (*relaunchingStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
 }
 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
@@ -462,6 +474,55 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 	hellos.confirm("a-claim")
 	if launched, generation, _, known, err := resolve("a-real-boot-token"); err != nil || !known || launched != claim.Token("a-claim") || generation != 1 {
 		t.Fatalf("the hello once the runtime confirmed the claim's process = (%q, %d, known=%t, %v), want (a-claim, 1, true, nil)", launched, generation, known, err)
+	}
+}
+
+// priorTokenStore knows every boot token as one a launch of claim was minted for and has since
+// replaced: the archive's answer for an older generation's token.
+type priorTokenStore struct {
+	claim      supervise.Claim
+	generation uint64
+}
+
+func (priorTokenStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
+func (s priorTokenStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return s.claim, s.generation, true, nil
+}
+
+// Under a pane user, the hello of a generation the claim has left is answered as stale while the
+// runtime still holds the claim's hellos back, so the worker stream tells that shim to stop. The
+// stale answer accepts nothing: the stream sends the stop frame and refuses the hello.
+func TestHelloResolverAnswersAStaleTokenThePaneUserRuntimeHoldsBack(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup.members.Store(claim.Token("a-claim"), &member{})
+	sup.deps.Runtime = &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || !known || !stale || launched != claim.Token("a-claim") || generation != 1 {
+		t.Fatalf("the hello of the claim's replaced generation under a pane user = (%q, %d, stale=%t, known=%t, %v), want (a-claim, 1, stale, known, nil)", launched, generation, stale, known, err)
+	}
+}
+
+// The hello of a replaced generation of a claim this daemon does not supervise, such as another
+// project's, is unknown rather than stale: the worker stream refuses it without a stop frame, so
+// the daemon never tells a shim it does not supervise to stop.
+func TestHelloResolverAnswersAReplacedTokenOfAnUnsupervisedClaimAsUnknown(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("another-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || known || stale || launched != "" || generation != 0 {
+		t.Fatalf("the hello of an unsupervised claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want unknown", launched, generation, stale, known, err)
 	}
 }
 

@@ -79,9 +79,9 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with, the declared PyYAML workflow_conditions.py reads and the declared tar the release
-    # tarball cases pack and read with, in the sandbox: no case reaches the network, so the result
-    # is reused until an input changes.
+    # with, the declared PyYAML release-push.test.sh uses to read a workflow job's `if:`, and the
+    # declared tar the release tarball cases pack and read with, in the sandbox: no case reaches
+    # the network, so the result is reused until an input changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -162,8 +162,8 @@ def release_targets():
 
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the
     # declared go's go list (the go tool: the SDK go.work selects, with caches of this test's own)
-    # over scratch modules of its own, which require no module, so it runs in the sandbox, and
-    # Bazel reuses its result until an input changes.
+    # over scratch modules of its own, which require no module, and reads release.yaml with the
+    # declared PyYAML. It runs in the sandbox, and Bazel reuses its result until an input changes.
     tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
@@ -175,7 +175,10 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
         ],
-        tools = ["go"],
+        tools = [
+            "go",
+            "pyyaml",
+        ],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
@@ -327,10 +330,11 @@ def release_targets():
     # links". checkout.sh runs the check in the tree of the files declared here, made a git
     # repository of one commit (source_tree_git): the declared go (the go tool) lists legion's
     # packages there for each release target, from the declared module proxy, and git lists the
-    # files of that commit release.yaml's version paths cover, so no host go and no download, in
-    # the sandbox, and Bazel reuses its result until an input changes. Its data are the files the
-    # step reads, legion's Go among them; a source file legion links that they do not declare is
-    # not in the tree, so go list fails rather than the check reading past it.
+    # files of that commit release.yaml's version paths cover. The check reads release.yaml with the
+    # declared PyYAML. With no host go and no download, it runs in the sandbox, and Bazel reuses its
+    # result until an input changes. Its data are the files the step reads, legion's Go among them;
+    # a source file legion links that they do not declare is not in the tree, so go list fails
+    # rather than the check reading past it.
     with_tools_test(
         name = "check_legion_release_paths",
         timeout = "long",
@@ -345,6 +349,7 @@ def release_targets():
         test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
+            "pyyaml",
             "source_tree_git",
         ],
     )

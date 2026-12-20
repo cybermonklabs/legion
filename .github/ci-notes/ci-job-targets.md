@@ -146,7 +146,7 @@ The merge group runs every other test under the change's own ci.yaml, with the v
 `bazel run //tools/bazelci/cmd/ci-executed` prints those files from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
 The added tests are no answer of bazel-diff's: a change whose impacted targets hold no test is still UNKNOWN and refused.
-A change to an option line of `.bazelrc` selects `//...`: such a line can change what any test runs, and no test's data holds the file.
+A change to an option line of `.bazelrc` or an imported `bazel/rc/` file selects `//...`: such a line can change what any test runs, and no test's data holds the file.
 Another workflow, action or script selects only tests whose inputs declare it.
 Bazel's test cache still decides whether a selected test executes.
 
@@ -184,7 +184,7 @@ Setup before the test step took at most 9.92 minutes against the 15 the limits a
 The arm64 class, `test-arm64`, holds every test with neither the x86_64 nor the browser tag.
 Each leg's steps run in the order `.github/scripts/ci-leg.sh`'s header gives; its leg steps are shared with the other two test jobs, which name them by their anchors.
 Its matrix is the legs `targets` says the selection needs (at most 12, at least one).
-Step conditions read the part through `ci-leg.sh restores`, the job's own step: a leg whose part is empty and whose entry says no docker (empty=true, a class that selected nothing) skips every restore, install and setup and runs only the leg's validate and verdict; the go-envoy-test restore runs only in a leg whose part holds readme_guard.
+Step conditions read the part through `ci-leg.sh restores`, the job's own step: a leg whose part is empty and whose entry says no docker (empty=true, a class that selected nothing) skips every restore, install and setup and runs only the leg's validate and verdict.
 Where a leg's part needs nothing else a step provides, the script decides.
 
 Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
@@ -194,7 +194,7 @@ It also spreads uncached work where possible so the existing family and hosted-r
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
-On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
+On an empty `test-arm64` leg 1 one step sets up Bazel and its Go SDK as the host go for the graph checks, which run there.
 A tiny pull request that an approving review asks to merge starts 8 jobs: `gate`, `targets`, `pr-title`, `quality`, one leg a class and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (39 on a pull request, with its gate, and 38 on each attempt of a merge group), so a change that starts more jobs is seen.
 
@@ -241,7 +241,7 @@ Each check-state test runs once in a run.
 
 Every admitted route runs `.github/scripts/graph-checks.sh` at most once, using the same command and arguments: exactly once, unless a setup step of the leg that runs it failed.
 Leg 1 skips the checks after a failed checkout, a failed selection download, or a failed Bazel setup (both its own and the graph checks' second one), since they would fail for want of them; the leg fails on that setup step instead.
-The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
+The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Bazel and its host go for the checks first.
 On a pull request whose [gate](#the-pull-request-gate) tests nothing, the gate's `tests` output is `none`, no test job starts, and so no graph check runs.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64` or `test-browser`, no arm64 leg is admitted, so `targets` runs the command after selection instead.

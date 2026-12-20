@@ -45,12 +45,9 @@
 #             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
 #             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill's
 #             darwin vet left it is unmeasured; it was 1.2 GB with it);
-#             go-envoy-test=true on a test-x86_64
-#             leg that holds a label, whose host-go tests build the envoy module's commands, and on
-#             a test-arm64 leg only where it holds
-#             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
-#             builds them (the base commit's Dispatch server, from git history), else
-#             go-envoy-test=false; dispatch-build-cache, the entry's
+#             go-envoy-test=true on a test-x86_64 leg that holds a label, whose host-go tests build
+#             the envoy module's commands, and false on all other legs;
+#             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -163,8 +160,7 @@
 #             each shard, the lane pull-request on the pull_request route and full on every other,
 #             built and run from the checkout's root, which it reads, so they enter the shards'
 #             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
-#             GOCACHE at the one fixed path the Go restores fill; then every
+#             name. In a test-arm64 leg, GOCACHE at the fixed host build-cache path; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -1248,7 +1244,6 @@ cmd_restores() {
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
@@ -1274,7 +1269,7 @@ cmd_restores() {
 
 # A step of its own, so the merge bot restarts a run whose download of the archive failed instead
 # of counting it against the change (staging_recovery.go). env_inherit, not an attr query of the
-# part: a timed service test inherits its service's variables. Oh My Pi has a linux-x64 build alone.
+# part: a timed service test inherits its service's variables. Oh My Pi's only Linux build is linux-x64.
 cmd_omp() {
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp

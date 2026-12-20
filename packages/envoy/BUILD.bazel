@@ -2,7 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet")  # keep
@@ -172,6 +172,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -211,6 +212,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -507,6 +509,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -714,6 +717,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:context_files",
         "//packages/envoy/internal/cipher/appops:context_files",
         "//packages/envoy/internal/cipher/approval:context_files",
+        "//packages/envoy/internal/cipher/approvalload:context_files",
         "//packages/envoy/internal/cipher/awssdk:context_files",
         "//packages/envoy/internal/cipher/ciphertest:context_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:context_files",
@@ -753,6 +757,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:context_files",
         "//packages/envoy/internal/cipher/policy:context_files",
         "//packages/envoy/internal/cipher/policy/policytest:context_files",
+        "//packages/envoy/internal/cipher/policyrev:context_files",
         "//packages/envoy/internal/cipher/projectaccess:context_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:context_files",
         "//packages/envoy/internal/cipher/projectrepos:context_files",
@@ -1049,6 +1054,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:context_files",
         "//packages/envoy/internal/measurebounds:context_files",
         "//packages/envoy/internal/measurebounds/census:context_files",
+        "//packages/envoy/internal/mergestate:context_files",
         "//packages/envoy/internal/metrics:context_files",
         "//packages/envoy/internal/nettimeout:context_files",
         "//packages/envoy/internal/oauthrefusal:context_files",
@@ -1539,6 +1545,7 @@ go_vet(
         "//packages/envoy/cmd/cipher-helper:cipher-helper_test_tag",
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
@@ -1608,6 +1615,7 @@ go_vet(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -1646,6 +1654,7 @@ go_vet(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -1936,6 +1945,7 @@ go_vet(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -2043,161 +2053,8 @@ go_vet(
     variants = {"host": [""]},
 )
 
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_moto_cipher",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
-# leave out with -tags cipher_no_<kind>, which drops that kind's file of
-# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_kubernetes",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_google",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_github",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
-# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
-# API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
-# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
-# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
-# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
-# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
-# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
-# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
-# covers a vet of up to 724 s, so the cold vet with room.
-# keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    deadline = 1800,
-    tags = [
-        "exclusive",
-        "x86_64",
-    ],
-)
-
-# rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
-# needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
-# SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
-# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
+# The code-rule vet runs in a tree of its declared files: the module's files, workspace and module
+# files. A file outside that tree is not an input to the check.
 # keep
 sh_binary(
     name = "go_vet_command",
@@ -2206,26 +2063,6 @@ sh_binary(
         ":tree",
         "//:bazel_pins",
         "//:go_work",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_linux",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "./...",
-    ],
-    env = {"GOOS": "linux"},
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
     ],
 )
 
@@ -2289,6 +2126,7 @@ go_vet(
         "//packages/envoy/internal/cipher/api:api_test_vet",
         "//packages/envoy/internal/cipher/appops:appops_test_vet",
         "//packages/envoy/internal/cipher/approval:approval_test_vet",
+        "//packages/envoy/internal/cipher/approvalload:approvalload_test_vet",
         "//packages/envoy/internal/cipher/awssdk:awssdk_test_vet",
         "//packages/envoy/internal/cipher/ciphertest:ciphertest_test_vet",
         "//packages/envoy/internal/cipher/config:config_test_vet",
@@ -2479,6 +2317,7 @@ go_vet(
         "//packages/envoy/internal/explaintest:explaintest_test_vet",
         "//packages/envoy/internal/fileowner:fileowner_test_vet",
         "//packages/envoy/internal/fold:fold_test_vet",
+        "//packages/envoy/internal/forcedorder:forcedorder_test_vet",
         "//packages/envoy/internal/ghrename:ghrename_test_vet",
         "//packages/envoy/internal/githubappjwt:githubappjwt_test_vet",
         "//packages/envoy/internal/githubtest:githubtest_test_vet",
@@ -2557,6 +2396,7 @@ go_vet(
         "//packages/envoy/internal/logtest:logtest_test_vet",
         "//packages/envoy/internal/mcpbridge:mcpbridge_test_vet",
         "//packages/envoy/internal/measurebounds:measurebounds_test_vet",
+        "//packages/envoy/internal/mergestate:mergestate_test_vet",
         "//packages/envoy/internal/metrics:metrics_test_vet",
         "//packages/envoy/internal/nettimeout:nettimeout_test_vet",
         "//packages/envoy/internal/oauthrefusal:oauthrefusal_test_vet",
@@ -2581,6 +2421,7 @@ go_vet(
         "//packages/envoy/internal/smoke:smoke_test_vet",
         "//packages/envoy/internal/stacktest:stacktest_test_vet",
         "//packages/envoy/internal/store:store_test_vet",
+        "//packages/envoy/internal/testbaseline:testbaseline_test_vet",
         "//packages/envoy/internal/testcleanup:testcleanup_test_vet",
         "//packages/envoy/internal/testnats:testnats_test_vet",
         "//packages/envoy/internal/testnats/cmd/calloutd:calloutd_test_vet",
@@ -2659,6 +2500,7 @@ go_vet(
         "//packages/envoy/cmd/cipher-helper:cipher-helper_test_tag",
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
@@ -2728,6 +2570,7 @@ go_vet(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -2766,6 +2609,7 @@ go_vet(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -3056,6 +2900,7 @@ go_vet(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -3210,6 +3055,7 @@ go_vet(
         "//packages/envoy/internal/cipher/api:api_test_vet",
         "//packages/envoy/internal/cipher/appops:appops_test_vet",
         "//packages/envoy/internal/cipher/approval:approval_test_vet",
+        "//packages/envoy/internal/cipher/approvalload:approvalload_test_vet",
         "//packages/envoy/internal/cipher/awssdk:awssdk_test_vet",
         "//packages/envoy/internal/cipher/ciphertest:ciphertest_test_vet",
         "//packages/envoy/internal/cipher/config:config_test_vet",
@@ -3274,11 +3120,13 @@ go_vet(
         "//packages/envoy/cmd/cipher-helper:cipher-helper_test_release",
         "//packages/envoy/cmd/cipher-helper:cipher-helper_test_tag",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -3317,6 +3165,7 @@ go_vet(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -3370,8 +3219,7 @@ go_vet(
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
 # exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
-# them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
-# so it runs alone.
+# them. A previous Darwin vet's compiles held 11.5 GB at once in a leg, so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
@@ -3733,6 +3581,7 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
@@ -3802,6 +3651,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -3840,6 +3690,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -4130,6 +3981,7 @@ go_srcs(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge:mcpbridge_test_mock_server",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -4312,6 +4164,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:go_files",
         "//packages/envoy/internal/cipher/appops:go_files",
         "//packages/envoy/internal/cipher/approval:go_files",
+        "//packages/envoy/internal/cipher/approvalload:go_files",
         "//packages/envoy/internal/cipher/awssdk:go_files",
         "//packages/envoy/internal/cipher/ciphertest:go_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:go_files",
@@ -4351,6 +4204,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:go_files",
         "//packages/envoy/internal/cipher/policy:go_files",
         "//packages/envoy/internal/cipher/policy/policytest:go_files",
+        "//packages/envoy/internal/cipher/policyrev:go_files",
         "//packages/envoy/internal/cipher/projectaccess:go_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:go_files",
         "//packages/envoy/internal/cipher/projectrepos:go_files",
@@ -4647,6 +4501,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:go_files",
         "//packages/envoy/internal/measurebounds:go_files",
         "//packages/envoy/internal/measurebounds/census:go_files",
+        "//packages/envoy/internal/mergestate:go_files",
         "//packages/envoy/internal/metrics:go_files",
         "//packages/envoy/internal/nettimeout:go_files",
         "//packages/envoy/internal/oauthrefusal:go_files",

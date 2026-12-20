@@ -31,8 +31,7 @@ exports_files(
 )
 
 # The macros whose CONTEXT_EXCLUDED check-image-trigger-paths.test.sh reads, and which
-# go-build-tags.test.sh reads, holding the go_vet_darwin and go_code_rules_vet steps to the build
-# tags go_build_tags.py prints.
+# go-build-tags.test.sh reads to check the code-rule vet's build-tag loop.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],

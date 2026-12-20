@@ -194,18 +194,14 @@ jobs:
         if: github.event_name == 'pull_request'
         continue-on-error: true
         run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
-      # Go for the graph checks' `go list`.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      # setup-bazel's host go runs the graph checks' `go list`.
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - name: Set up Bazel and bazel-diff
         uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: true
+          host-go: 'true'
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -502,59 +498,19 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The Go version go.work names, for the Go cache keys below: setup-bazel puts Bazel's Go SDK
+      # of that version on PATH, after these restores.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - &setup-go
         id: setup-go
+        name: Read the Go version go.work names
         if: steps.restores.outputs.empty != 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # A Go restore extracts its modules read-only, as Go left them, and tar cannot replace a file
-      # in a read-only directory: without this step a later restore would log "Cannot open: File
-      # exists" for each module both entries hold, and read as a miss.
-      - &writable-go-modules
-        name: Make the module cache writable for the go-envoy-test restore
-        if: steps.restores.outputs.go-envoy-test == 'true'
-        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # go-envoy-test, only in a leg whose part holds readme_guard (ci-leg.sh restores): that
-      # guard's host-go build of the base commit's Dispatch server, from git history, is the one
-      # build of the envoy module's commands these legs make; every other test runs commands Bazel
-      # built.
-      # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader
-      - &restore-go-envoy-test
-        if: steps.restores.outputs.go-envoy-test == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-race, last: the race builds that the forced-order tests make with the host go's
-      # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push
-      # to main. Without it each compiled its race build from nothing, beside the leg's other
-      # actions. The same chmod comes first, for the modules the earlier entries left read-only.
-      # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
-      - name: Make the module cache writable for the go-envoy-race restore
-        if: steps.restores.outputs.empty != 'true'
-        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.empty != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
-      - &writable-go-modules-infra
-        name: Make the module cache writable for the go-envoy-infra restore
+      - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - &restore-go-envoy-infra
-        if: steps.restores.outputs.go-envoy-infra == 'true'
+      - if: steps.restores.outputs.go-envoy-infra == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -614,11 +570,25 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          host-go: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
           # The legs' tests analyse many Go repositories, so each gets more of its analysis back
           # than the larger restore costs. The anchor is the setup of test-arm64, test-x86_64 and
           # test-browser, so the fill saves an entry for each platform.
           repo-contents: 'true'
+      # The fixed graph path is part of each graph-reading test's key through env_inherit.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
+      - &graph-tests
+        id: graph-tests
+        name: Read whether this leg runs a test that reads the build graph
+        if: steps.restores.outputs.empty != 'true'
+        run: jq -r --arg job "$GITHUB_JOB" --arg leg "${{ matrix.leg }}" '"graph=\(any(.legs[$job][$leg].env_inherit[]?; . == "CI_SIZE_GRAPH"))"' "$RUNNER_TEMP/ci-targets/selection.json" >> "$GITHUB_OUTPUT"
+      - &graph
+        name: Write the build graph for this leg's tests that read it
+        if: steps.graph-tests.outputs.graph == 'true'
+        run: |
+          .github/scripts/ci-graph.sh /tmp/ci-graph.jsonl
+          .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
@@ -752,25 +722,16 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
-      # Bazel the checks run here (and so does a leg 1 whose restores step failed). The checks run
-      # only where one of the two Bazel setups succeeded: after a failed setup step they would fail
-      # for want of Bazel, and they are no setup step, so the merge bot would read the leg as the
-      # change's failure. The two setup steps and the check also need this run's selection download
+      # the command in targets. An empty leg 1 skipped the setup above, so it sets up Bazel and
+      # host Go here (and so does a leg 1 whose restores step failed). The checks run only where one
+      # of the two Bazel setups succeeded: after a failed setup step they would fail for want of
+      # Bazel, and they are no setup step, so the merge bot would read the leg as the change's
+      # failure. The fallback setup and the check also need this run's selection download
       # (steps.selection), since the check reads its ci-executed.json.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
-      - name: Set up Go for the graph checks
-        id: graph-go
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
       - name: Set up Bazel for the graph checks
         id: graph-bazel
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' && steps.graph-go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
         with:
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
@@ -778,6 +739,7 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          host-go: 'true'
           # This call is leg 1's whole Bazel setup when its part is empty, and the graph checks
           # analyse the tree, so it gains as the legs do.
           repo-contents: 'true'
@@ -833,8 +795,8 @@ jobs:
         uses: ./.github/actions/worker-image-cache
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
-      # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build
-      # wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run the declared go, with
+      # the daemon module's tests (go-daemon), and the two-build wrappers' Dispatch builds
+      # (go-envoy-test). pi-legion's lanes run the declared go, with
       # caches of their own, or no go. Restored before setup-bazel and any module download;
       # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests
       # (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=GOCACHE).
@@ -847,10 +809,19 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The module cache made writable, then go-envoy-test, in every leg whose part holds a test
-      # (ci-leg.sh restores writes go-envoy-test=true for each such test-x86_64 leg).
-      - *writable-go-modules
-      - *restore-go-envoy-test
+      # Go leaves extracted modules read-only, so make them writable before restoring another entry.
+      # Every leg with a test restores go-envoy-test for the two-build wrappers' Dispatch builds.
+      - name: Make the module cache writable for the go-envoy-test restore
+        if: steps.restores.outputs.go-envoy-test == 'true'
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - if: steps.restores.outputs.go-envoy-test == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
@@ -928,6 +899,8 @@ jobs:
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - *undeclared-tools
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *docker-canary
       - *postgres-settings
       - *postgres-ceiling
@@ -989,9 +962,10 @@ jobs:
       - *history
       - *selection
       - *restores
-      - *setup-go
       - *setup-bun
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *validate
       - *prepare
       - *service
