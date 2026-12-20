@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxy/github_route.go
-// The route a GitHub call's line names (githubRoute): the shape of the call with every part that
-// names one object made a placeholder, so a reader counts an hour of calls by what they ask
-// GitHub for (each run's jobs polled, each pull request read) and no route holds an owner, a
-// number, a commit or a file's path.
+// The route a GitHub call's line names (githubRoute): the shape of the call with the parts these
+// rules know to name one object made placeholders, so a reader counts an hour of calls by what they ask
+// GitHub for (each run's jobs polled, each pull request read): the owner and the repository, each
+// number, each 40-hex commit, and a file's path, a ref or a release tag after the words that
+// introduce one. A segment no rule names, a branch after commits or a label's name, stays.
 package proxy
 
 import (

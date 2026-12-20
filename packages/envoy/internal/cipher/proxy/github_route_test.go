@@ -3,8 +3,8 @@
 // The rows about the route a GitHub call's line names: a REST path with every part that names one
 // object made a placeholder, and a GraphQL document named by its operation and the first field it
 // selects. A count by route is what a reader of the call lines asks first (which polls an hour of
-// calls is made of), so two calls of one shape name one route, and no route holds an owner, a
-// number, a commit or a file's path.
+// calls is made of), so two calls of one shape name one route: the owner, the repository, each
+// number, each commit, and a file's path, a ref or a release tag are placeholders.
 package proxy
 
 import (
