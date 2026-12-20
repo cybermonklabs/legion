@@ -113,12 +113,12 @@ func (f driverFlags) deployment() (agentdef.Deployment, error) {
 		if err != nil {
 			return agentdef.Deployment{}, fmt.Errorf("--models-file: %w", err)
 		}
-		return t.Deployment(), nil
+		return t.Deployment()
 	}
 	if f.models == nil {
 		return agentdef.Deployment{}, errors.New("no model table: give --models-file, or harness.models in --config")
 	}
-	return f.models.Deployment(), nil
+	return f.models.Deployment()
 }
 
 // executors resolves an executor id: the one in this process, else the one the log's registry

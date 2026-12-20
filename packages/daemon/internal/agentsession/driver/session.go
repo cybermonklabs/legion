@@ -68,6 +68,8 @@ type session struct {
 
 	model     *modelRun
 	modelDone chan modelResult
+	// retried is the step called again after no route could hold its request.
+	retried core.CallModel
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
 }

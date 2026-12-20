@@ -119,29 +119,49 @@ func (s *session) stillCalling(e core.CallModel) bool {
 
 // modelFinished takes a model call's end: a call no route answered ends its turn at its last
 // recorded attempt, unless a cancel request stopped it. Then the log is fed again, from where it
-// stopped when the call began. A call the context window cut also tells Step the context is full,
-// as the backstop of the size trigger, so the session compacts before its next turn rather than
-// fail each one the same way.
+// stopped when the call began. A call whose every route was too small for the request (cut by its
+// context window, or skipped for a known window) is the size trigger's backstop instead: the
+// session compacts and the step is called again, once; its attempts end nothing. When the step
+// was already called again, its turn ends with context_overflow.
 func (s *session) modelFinished(r modelResult) error {
 	s.model = nil
 	if r.err != nil {
 		return r.err
 	}
-	overflow := false
-	if r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil {
-		if len(r.seqs) == 0 {
-			return s.failReply(core.CallModel{Turn: r.run.turn, Step: r.run.step}, errors.New("the model call recorded no attempt"))
-		}
+	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
+	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
+	if failed && len(r.seqs) == 0 {
+		return s.failReply(e, errors.New("the model call recorded no attempt"))
+	}
+	retry := failed && tooLarge(r.out) && s.retried != e
+	if failed && !retry {
 		s.terminal[r.seqs[len(r.seqs)-1]] = faultOf(r.out.Code)
-		overflow = r.out.Code == event.CodeContextOverflow
 	}
 	if err := s.catchUp(); err != nil {
 		return err
 	}
-	if overflow && !s.state.Compacting {
-		s.step(core.ContextFull{})
+	if !retry || !s.stillCalling(e) {
+		return nil
 	}
-	return nil
+	s.retried = e
+	if !s.state.Compacting {
+		for _, eff := range s.apply(core.ContextFull{}) {
+			if err := s.do(eff); err != nil {
+				return err
+			}
+		}
+	}
+	return s.callModel(e)
+}
+
+// tooLarge says whether every route of a call failed for the request's size.
+func tooLarge(out modelcall.Outcome) bool {
+	for _, a := range out.Attempts {
+		if a.Code != event.CodeContextOverflow {
+			return false
+		}
+	}
+	return len(out.Attempts) > 0
 }
 
 // failReply records a model call that could not be made, as a failed attempt that ends its turn

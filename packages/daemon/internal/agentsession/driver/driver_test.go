@@ -484,16 +484,20 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	}
 }
 
-// A reply the context window cut ends its turn with context_overflow and starts a compaction with
-// no client request, as the size trigger's backstop: a checkpoint follows the turn's end, so the
-// next turn opens a fresh window. Control: a driver that feeds no ContextFull on the cut writes no
-// checkpoint after the turn's end.
-func TestAContextWindowCutCompactsTheSession(t *testing.T) {
+// A reply the context window cut is the size trigger's backstop: the session compacts with no
+// client request and calls the step again, once, and the cut attempt ends nothing. When the
+// retry fits, the turn ends done; when the retry is cut too, the turn ends context_overflow.
+// Control: a driver that ends the turn at the first cut ends both turns with context_overflow
+// and writes no checkpoint between the cut and the turn's end.
+func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	var asked sync.Map
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-		if req.lastUser() == "second" {
+		n, _ := asked.LoadOrStore(req.lastUser(), new(atomic.Int32))
+		count := n.(*atomic.Int32).Add(1)
+		if req.lastUser() == "always too large" || req.lastUser() == "too large once" && count == 1 {
 			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
 		}
 		return say("answered " + req.lastUser()), nil
@@ -502,22 +506,31 @@ func TestAContextWindowCutCompactsTheSession(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
-	r.send(sid, "d2", "second")
-	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
-		t.Fatalf("turn 2 ended %s, want context_overflow", b.Code)
-	}
-	cp := r.await(sid, "a checkpoint after turn 2's end", func(ev event.Event) bool {
-		return ev.Kind == event.KindCheckpoint && ev.Seq > end.Seq
-	})
-	var cut int64
-	for _, ev := range r.events(sid) {
-		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2 {
-			cut = ev.Seq
+	for turn, c := range []struct {
+		input string
+		code  event.TurnCode
+	}{{"too large once", event.CodeDone}, {"always too large", event.CodeContextOverflow}} {
+		r.send(sid, fmt.Sprintf("d%d", turn+2), c.input)
+		end := r.await(sid, fmt.Sprintf("turn %d to end", turn+2), turnEnded(turn+2))
+		if b := decode[event.TurnEnded](t, end); b.Code != c.code {
+			t.Fatalf("turn %d (%q) ended %s, want %s", turn+2, c.input, b.Code, c.code)
 		}
-	}
-	if b := decode[event.Checkpoint](t, cp); b.Method != event.MethodShake || cut == 0 || b.CoversToSeq < cut {
-		t.Fatalf("the checkpoint is %s covering seq %d, want shake covering the cut reply at seq %d", b.Method, b.CoversToSeq, cut)
+		var cut, checkpoint int64
+		for _, ev := range r.events(sid) {
+			switch {
+			case ev.Kind == event.KindModelReply && cut == 0:
+				if b := decode[event.ModelReply](t, ev); b.Turn == turn+2 && b.Fault != nil {
+					cut = ev.Seq
+				}
+			case ev.Kind == event.KindCheckpoint && cut != 0 && checkpoint == 0 && ev.Seq < end.Seq:
+				checkpoint = ev.Seq
+			}
+		}
+		n, _ := asked.Load(c.input)
+		if cut == 0 || checkpoint == 0 || n.(*atomic.Int32).Load() != 2 {
+			t.Fatalf("turn %d: cut at seq %d, checkpoint at %d before the end at %d, %d calls; want a cut, then a checkpoint, then one retry",
+				turn+2, cut, checkpoint, end.Seq, n.(*atomic.Int32).Load())
+		}
 	}
 }
 
