@@ -5445,6 +5445,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [
           { name: "implementer", state: "passed", step: 1 },
@@ -5465,6 +5466,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
         task: "default",
       },
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",
@@ -5529,6 +5531,7 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
@@ -5594,9 +5597,10 @@ test("a task with no run is drawn where it stands, above every page of runs, and
   const steps = drawRuns(async () => ({
     issue: KEY,
     tasks: [
-      { needs: [], steps: runsOf("docs", 15), task: "docs" },
+      { document: null, needs: [], steps: runsOf("docs", 15), task: "docs" },
       waitingTask("first"),
       {
+        document: null,
         needs: [],
         steps: runsOf("default", 5).map((record) =>
           record.id === "default-5" ? { ...record, report: "default-handoff" } : record
@@ -5604,7 +5608,7 @@ test("a task with no run is drawn where it stands, above every page of runs, and
         task: "default",
       },
       waitingTask("second"),
-      { needs: [], steps: runsOf("release", 5), task: "release" },
+      { document: null, needs: [], steps: runsOf("release", 5), task: "release" },
       waitingTask("third"),
     ],
   }));
