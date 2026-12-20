@@ -72,9 +72,9 @@ A run takes each environment event at most as many times as the profile's `budge
 | `window` | O (s1) and R (s2), both on topic A | two A messages, one lost live frame, one stalled handler |
 | `takeover` | O on A | a follow of B by O, B messages, one takeover by term 2, one optional authority pass |
 | `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement, one tick, one expiry |
-| `restore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of both streams or of `envoy_fanout`, one tick, one expiry; `restoreDirect` publishes the direct message alone and `restoreTopic` the B message alone |
+| `restore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of both streams or of `envoy_fanout`, one tick, one expiry |
 | `notificationsRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of ENVOY_NOTIFICATIONS alone, after which the library may register N again before the source lands N's lost records, one tick, one expiry |
-| `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams, one tick, one expiry; `restartRestoreDirect` publishes the direct message alone and `restartRestoreTopic` the B message alone |
+| `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams, one tick, one expiry |
 | `restartFanoutRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of `envoy_fanout`, one tick, one expiry |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
@@ -86,25 +86,39 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 
 ## Rows
 
-The manifest checks the model in seven rows, one for each set of profiles, so that each row's TLC run and planted faults end within the `ci` limit and CI runs the rows side by side.
-The `restore` and `restartRestore` profiles each run in two rows, one for each message they can publish (`baseOf`), since TLC took the whole `ci` limit over either profile in one run; each pair of rows together covers its profile's runs.
-Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its own profiles.
+The manifest checks the model in fourteen rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
+`delivery-promise` checks the profiles with no restore.
+Each restore profile runs as split profiles (`SPLITS`), each in a row of its own.
+A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes a restore of both streams only with a snapshot that keeps the owner's mailbox fence in force or only with one that puts an older fence back, or takes its restore only before or only after N's registration.
+A base profile allows one message, one restore and one registration of N, and each of them is divided among its splits, so its splits' runs together are its runs.
+Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its split.
 Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
-| Row | Module | Profiles | Witnesses | Planted faults |
+| Row | Module | Profile | Witnesses | Planted faults |
 | --- | --- | --- | --- | --- |
 | `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below and `watermark-of-registration-alone` |
-| `delivery-promise-restore-direct` | `restoreDirectRow` | `restoreDirect` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint`, `fanout-rebuild-from-newer-position`, `activation-at-kept-marker` |
-| `delivery-promise-restore-topic` | `restoreTopicRow` | `restoreTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `fanout-rebuild-from-newer-position` |
-| `delivery-promise-notifications-restore` | `notificationsRestoreRow` | `notificationsRestore` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `marks-only-applied-contexts`, `affected-by-landing-position`, `registration-not-landed-again`, `affected-by-replacing-registration` |
-| `delivery-promise-restart-restore-direct` | `restartRestoreDirectRow` | `restartRestoreDirect` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
-| `delivery-promise-restart-restore-topic` | `restartRestoreTopicRow` | `restartRestoreTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
-| `delivery-promise-restart-fanout-restore` | `restartFanoutRestoreRow` | `restartFanoutRestore` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position` |
+| `delivery-promise-restore-streams-direct-unregistered` | `restoreStreamsDirectUnregisteredRow` | `restoreStreamsDirectUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint` |
+| `delivery-promise-restore-streams-direct-registered` | `restoreStreamsDirectRegisteredRow` | `restoreStreamsDirectRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `activation-at-kept-marker` |
+| `delivery-promise-restore-streams-topic` | `restoreStreamsTopicRow` | `restoreStreamsTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint` |
+| `delivery-promise-restore-fanout` | `restoreFanoutRow` | `restoreFanout` | `deliveredSeen`, `retentionGapSeen` | `fanout-rebuild-from-newer-position` |
+| `delivery-promise-notifications-restore-direct` | `notificationsRestoreDirectRow` | `notificationsRestoreDirect` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | none |
+| `delivery-promise-notifications-restore-topic` | `notificationsRestoreTopicRow` | `notificationsRestoreTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `marks-only-applied-contexts`, `affected-by-landing-position`, `registration-not-landed-again`, `affected-by-replacing-registration` |
+| `delivery-promise-restart-restore-direct-kept` | `restartRestoreDirectKeptRow` | `restartRestoreDirectKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | none |
+| `delivery-promise-restart-restore-direct-older-unregistered` | `restartRestoreDirectOlderUnregisteredRow` | `restartRestoreDirectOlderUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-restore-direct-older-registered` | `restartRestoreDirectOlderRegisteredRow` | `restartRestoreDirectOlderRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-restore-topic-kept` | `restartRestoreTopicKeptRow` | `restartRestoreTopicKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | none |
+| `delivery-promise-restart-restore-topic-older` | `restartRestoreTopicOlderRow` | `restartRestoreTopicOlder` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-fanout-restore-direct` | `restartFanoutRestoreDirectRow` | `restartFanoutRestoreDirect` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position` |
+| `delivery-promise-restart-fanout-restore-topic` | `restartFanoutRestoreTopicRow` | `restartFanoutRestoreTopic` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position` |
 
-`floor-under-old-stream-id` and `activation-at-kept-marker` each break N's reading of a copy in O's mailbox through its merged view, and O, on topic A, gets no copy of a B message, so TLC finds no counterexample of either in `delivery-promise-restore-topic`, and they are checked in `delivery-promise-restore-direct` alone.
+Each planted fault is listed in each row of its base profile whose runs hold its counterexample.
+TLC finds no counterexample of `floor-under-old-stream-id` in `delivery-promise-restore-streams-direct-registered`, and none of `activation-at-kept-marker` in `delivery-promise-restore-streams-direct-unregistered`.
+Both break N's reading of a copy in O's mailbox, and O, on topic A, gets no copy of a B message, so TLC finds no counterexample of either in `delivery-promise-restore-streams-topic`.
+The four faults of a restore of ENVOY_NOTIFICATIONS each lose a B message that only N accepts, so TLC finds no counterexample of any of them in `delivery-promise-notifications-restore-direct`.
+`forced-restart-keeps-pre-stop-position` changes the forced restart after a restore that puts an older mailbox fence back, which the `kept` rows exclude, and `fanout-rebuild-from-newer-position` changes the restore of `envoy_fanout`, which only `delivery-promise-restore-fanout` takes.
 
 Every row checks the seven hold properties; `delivery-promise` also runs `tracesDecode` and the scenario tests.
-A restore of `envoy_fanout` loses no record, so `delivery-promise-restart-fanout-restore` reaches no `store_loss` gap.
+Every split row other than the `envoy_fanout` ones also sees `deliveredSeen`, `retentionGapSeen` and `storeLossGapSeen`; a restore of `envoy_fanout` loses no record, so `delivery-promise-restore-fanout` and the two `restart-fanout-restore` rows reach no `store_loss` gap.
 
 ## Properties
 
@@ -222,6 +236,7 @@ Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
 The mailbox fence history is bounded by takeover, the optional restart and recovery after the profile's single restore.
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with four workers in `delivery-promise-restore-direct` and `delivery-promise-restart-restore-direct`, and with two workers in the other rows.
-Those two rows have the model's largest TLC runs, 2,140,067 and 2,410,047 distinct states: with two workers on 4 x86_64 CPUs they reached the 5-minute `ci` limit, and with four workers on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each row ended in about 190 s.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each split row.
+The largest split rows, `delivery-promise-restart-restore-direct-older-registered` and `delivery-promise-restore-streams-direct-registered`, have 1,474,484 and 1,160,223 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 135 s.
+CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 220 s, within the 5-minute `ci` limit.
 `deep` samples 200,000 runs at a new seed each time.

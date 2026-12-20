@@ -347,15 +347,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-direct",
+      "id": "delivery-promise-restore-streams-direct-unregistered",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams or envoy_fanout, publishing a direct message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a direct message alone, with the restore before N's registration, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreDirectRow",
+        "module": "restoreStreamsDirectUnregisteredRow",
         "tests": []
       },
       "properties": [
@@ -380,10 +380,49 @@
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-direct-registered",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a direct message alone, with the restore after N's registration, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreStreamsDirectRegisteredRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
-          "name": "fanout-rebuild-from-newer-position",
-          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
+          "name": "rebuild-from-newer-checkpoint",
+          "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
         },
         {
@@ -406,15 +445,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-topic",
+      "id": "delivery-promise-restore-streams-topic",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams or envoy_fanout, publishing a B message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a B message alone, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreTopicRow",
+        "module": "restoreStreamsTopicRow",
         "tests": []
       },
       "properties": [
@@ -434,7 +473,45 @@
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-fanout",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores envoy_fanout, publishing a direct or B message, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreFanoutRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
           "name": "fanout-rebuild-from-newer-position",
           "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
@@ -445,7 +522,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -455,15 +532,53 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-notifications-restore",
+      "id": "delivery-promise-notifications-restore-direct",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a direct message alone, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "notificationsRestoreRow",
+        "module": "notificationsRestoreDirectRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-topic",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a B message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreTopicRow",
         "tests": []
       },
       "properties": [
@@ -504,7 +619,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -514,15 +629,53 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-restore-direct",
+      "id": "delivery-promise-restart-restore-direct-kept",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores both streams, publishing a direct message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a direct message alone, with a snapshot that keeps the owner's mailbox fence in force, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartRestoreDirectRow",
+        "module": "restartRestoreDirectKeptRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-unregistered",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a direct message alone, with a snapshot that puts an older mailbox fence back, before N's registration, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderUnregisteredRow",
         "tests": []
       },
       "properties": [
@@ -558,15 +711,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-restore-topic",
+      "id": "delivery-promise-restart-restore-direct-older-registered",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores both streams, publishing a B message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a direct message alone, with a snapshot that puts an older mailbox fence back, after N's registration, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartRestoreTopicRow",
+        "module": "restartRestoreDirectOlderRegisteredRow",
         "tests": []
       },
       "properties": [
@@ -592,7 +745,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -602,15 +755,97 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-fanout-restore",
+      "id": "delivery-promise-restart-restore-topic-kept",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores envoy_fanout, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot that keeps the owner's mailbox fence in force, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartFanoutRestoreRow",
+        "module": "restartRestoreTopicKeptRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-topic-older",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot that puts an older mailbox fence back, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreTopicOlderRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore-direct",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores envoy_fanout, publishing a direct message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreDirectRow",
         "tests": []
       },
       "properties": [
@@ -635,7 +870,50 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore-topic",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores envoy_fanout, publishing a B message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreTopicRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "restart-keeps-pre-restart-position",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },

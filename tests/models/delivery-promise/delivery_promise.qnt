@@ -17,9 +17,9 @@ module promise {
   // Each run starts from one profile: its contexts, its starting state and the environment
   // events it may take (README.md, "Profiles").
   pure val PROFILES = Set(
-    "window", "takeover", "move", "restore", "restoreDirect", "restoreTopic", "notificationsRestore",
-    "restartRestore", "restartRestoreDirect", "restartRestoreTopic", "restartFanoutRestore", "authority", "absence"
-  )
+    "window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore",
+    "authority", "absence"
+  ).union(SPLITS.keys())
   pure val NEVER = 1000
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
   // answer names none for it.
@@ -140,24 +140,47 @@ module promise {
     else if (c == "O") Set("A")
     else Set()
 
-  // The profile a split profile is of. restoreDirect and restartRestoreDirect publish a direct
-  // message alone, and restoreTopic and restartRestoreTopic a B message alone, each otherwise as
-  // its base profile, so that the base profile's runs split between two manifest rows whose TLC
-  // runs each fit the ci limit (README.md, "Rows").
-  pure def baseOf(p: str): str =
-    if (p == "restoreDirect" or p == "restoreTopic") "restore"
-    else if (p == "restartRestoreDirect" or p == "restartRestoreTopic") "restartRestore"
-    else p
+  // The split profiles. Each runs as its base profile, but publishes only the message `publish`
+  // names, takes only a restore of the form `form` names, where `fence` is "kept" or "older"
+  // takes only a restore of both streams whose snapshot keeps the owner's mailbox fence in force,
+  // or one that puts an older fence back ("any": as its base profile), and takes its restore only
+  // before each event of `unspent` and after each event of `spent`, of which its base allows one
+  // each. Each base profile's messages and restores are divided among its splits, so its runs are
+  // the union of its splits' runs, and the splits divide it between manifest rows whose TLC runs
+  // each fit the ci limit on CI's legs (README.md, "Rows").
+  pure val SPLITS: str -> Split = Map(
+    "restoreStreamsDirectUnregistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", unspent: Set("register") },
+    "restoreStreamsDirectRegistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register") },
+    "restoreStreamsTopic" -> { ...WHOLE, base: "restore", publish: "B", form: "streams" },
+    "restoreFanout" -> { ...WHOLE, base: "restore", form: "fanout" },
+    "notificationsRestoreDirect" -> { ...WHOLE, base: "notificationsRestore", publish: "D" },
+    "notificationsRestoreTopic" -> { ...WHOLE, base: "notificationsRestore", publish: "B" },
+    "restartRestoreDirectKept" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept" },
+    "restartRestoreDirectOlderUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", unspent: Set("register") },
+    "restartRestoreDirectOlderRegistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", spent: Set("register") },
+    "restartRestoreTopicKept" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "kept" },
+    "restartRestoreTopicOlder" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older" },
+    "restartFanoutRestoreDirect" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D" },
+    "restartFanoutRestoreTopic" -> { ...WHOLE, base: "restartFanoutRestore", publish: "B" }
+  )
+
+  type Split = { base: str, publish: str, form: str, fence: str, unspent: Set[str], spent: Set[str] }
+  pure val WHOLE: Split = { base: "", publish: "any", form: "any", fence: "any", unspent: Set(), spent: Set() }
+
+  pure def splitOf(p: str): Split = if (SPLITS.keys().contains(p)) SPLITS.get(p) else { ...WHOLE, base: p }
+
+  // The profile a split profile is of.
+  pure def baseOf(p: str): str = splitOf(p).base
 
   // The records the environment can publish.
   pure def menu(p: str): Set[Src] =
-    if (p == "restoreDirect" or p == "restartRestoreDirect") Set(msg("D"))
-    else if (p == "restoreTopic" or p == "restartRestoreTopic") Set(msg("B"))
-    else if (p == "window") Set(msg("A"))
-    else if (p == "takeover") Set(follow("O", "B"), msg("B"))
-    else if (p == "move") Set(msg("A"), msg("B"))
-    else if (restoreProfile(p)) Set(msg("D"), msg("B"))
-    else if (p == "authority") Set(msg("G"))
+    val b = baseOf(p)
+    if (splitOf(p).publish != "any") Set(msg(splitOf(p).publish))
+    else if (b == "window") Set(msg("A"))
+    else if (b == "takeover") Set(follow("O", "B"), msg("B"))
+    else if (b == "move") Set(msg("A"), msg("B"))
+    else if (restoreProfile(b)) Set(msg("D"), msg("B"))
+    else if (b == "authority") Set(msg("G"))
     else Set(msg("A"))
 
   // How many times the environment can take each kind of event.
@@ -196,7 +219,8 @@ module promise {
 
   // ------------------------------------------------------------------ reads
 
-  // The base profile of the run: every rule but the menu reads this (baseOf).
+  // The base profile of the run, which every rule reads; only the menu, restoreAllowed and
+  // fenceAllowed read the split's own limits (SPLITS).
   def profile: str = baseOf(env.profile)
   def now: int = env.now
   def src(i: int): Src = stream[i - 1]
@@ -828,15 +852,26 @@ module promise {
   def lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
 
   // Whether the profile allows a restore of the form, "streams", "notifications" or "fanout", now:
-  // within its budget, in a restart profile only after the restart, and only in a form the
-  // profile names.
+  // within its budget, in a restart profile only after the restart, only in a form the profile
+  // and its split name, and only before and after the events its split names.
   def restoreAllowed(form: str): bool =
     val forms =
       if (profile == "restore") Set("streams", "fanout")
       else if (profile == "notificationsRestore") Set("notifications")
       else if (profile == "restartRestore") Set("streams")
       else Set("fanout")
-    allowed("restore") and not(allowed("restart")) and forms.contains(form)
+    val split = splitOf(env.profile)
+    and {
+      allowed("restore"), not(allowed("restart")), forms.contains(form),
+      split.form == "any" or split.form == form,
+      split.unspent.forall(e => allowed(e)), split.spent.forall(e => not(allowed(e))),
+    }
+
+  // Whether the split allows a restore of both streams whose snapshot keeps the owner's mailbox
+  // fence in force (kept) or puts an older fence back, or none (not kept).
+  def fenceAllowed(kept: bool): bool =
+    val fence = splitOf(env.profile).fence
+    fence == "any" or (fence == "kept") == kept
 
   // ENVOY_NOTIFICATIONS restored from a snapshot of its first j records: each later record is lost.
   def restoredStream(j: int): List[Src] =
@@ -867,6 +902,7 @@ module promise {
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
     all {
       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
+      fenceAllowed(newestFence(fences) == { term: t, at: p.fence }),
       stream' = restoredStream(j),
       if (newestFence(fences) == { term: t, at: p.fence }) all {
         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: written._1 },
@@ -1368,16 +1404,16 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention")
 }
 
-// The rows of the restore profiles: each declares deliveryPromise's properties over one profile,
-// with the witnesses that profile reaches. The restore and restartRestore profiles each run in two
-// rows, one for each message they can publish (baseOf), so that each row's TLC run fits the ci
-// limit. Each takes the bodies from module promise, as deliveryPromise does, and imports no other
-// row's module: `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that
-// imports deliveryPromise under a name.
-module restoreDirectRow {
+// The rows of the restore profiles: each declares deliveryPromise's properties over one split
+// profile (SPLITS), with the witnesses that split reaches, so that each row's TLC run fits the ci
+// limit on CI's legs. Each takes the bodies from module promise, as deliveryPromise does, and
+// imports no other row's module: `quint compile --target=tlaplus`, which TLC reads, fails to
+// flatten a module that imports deliveryPromise under a name.
+
+module restoreStreamsDirectUnregisteredRow {
   import promise.*
 
-  action init = initProfile("restoreDirect")
+  action init = initProfile("restoreStreamsDirectUnregistered")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1392,10 +1428,10 @@ module restoreDirectRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restoreTopicRow {
+module restoreStreamsDirectRegisteredRow {
   import promise.*
 
-  action init = initProfile("restoreTopic")
+  action init = initProfile("restoreStreamsDirectRegistered")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1410,10 +1446,10 @@ module restoreTopicRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module notificationsRestoreRow {
+module restoreStreamsTopicRow {
   import promise.*
 
-  action init = initProfile("notificationsRestore")
+  action init = initProfile("restoreStreamsTopic")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1428,10 +1464,28 @@ module notificationsRestoreRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreDirectRow {
+// A restore of envoy_fanout loses no record, so the rows that restore it reach no store_loss gap.
+module restoreFanoutRow {
   import promise.*
 
-  action init = initProfile("restartRestoreDirect")
+  action init = initProfile("restoreFanout")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+}
+
+module notificationsRestoreDirectRow {
+  import promise.*
+
+  action init = initProfile("notificationsRestoreDirect")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1446,10 +1500,10 @@ module restartRestoreDirectRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreTopicRow {
+module notificationsRestoreTopicRow {
   import promise.*
 
-  action init = initProfile("restartRestoreTopic")
+  action init = initProfile("notificationsRestoreTopic")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1464,11 +1518,117 @@ module restartRestoreTopicRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-// A restore of envoy_fanout loses no record, so this row reaches no store_loss gap.
-module restartFanoutRestoreRow {
+module restartRestoreDirectKeptRow {
   import promise.*
 
-  action init = initProfile("restartFanoutRestore")
+  action init = initProfile("restartRestoreDirectKept")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderUnregisteredRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderUnregistered")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderRegisteredRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderRegistered")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreTopicKeptRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreTopicKept")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreTopicOlderRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreTopicOlder")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartFanoutRestoreDirectRow {
+  import promise.*
+
+  action init = initProfile("restartFanoutRestoreDirect")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+}
+
+module restartFanoutRestoreTopicRow {
+  import promise.*
+
+  action init = initProfile("restartFanoutRestoreTopic")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
