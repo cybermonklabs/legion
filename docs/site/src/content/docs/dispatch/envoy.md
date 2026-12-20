@@ -73,6 +73,19 @@ left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
 from a listener older than the key.
 
+A session whose interest names the pull request by its number and matches
+`notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for example `pr.<n>.>` or
+`pr.<n>.merge_state`) is told when the pull request's head conflicts with its base. An interest
+that does not name the number, such as `notifications.github.<owner>.>`, owes no read and is not
+told. The listener does
+not broadcast this event on the GitHub subject: it stores one copy for each subscribed session on
+that session's own consumer, once for each head, from GitHub sources (`source: "github"`). The
+payload (`kind: "merge_state"`) has `repo`, `number`, `url`, `head_sha`, `base_ref`,
+`mergeable` (`CONFLICTING`) and `confirmed_at`. Dispatch confirms a conflict with two reads of one
+head and base at least a minute apart. A push to the head or base, a new subscription and the
+listener's merge-state store becoming ready each owe a read. No periodic read covers a lost
+GitHub delivery.
+
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
 `legion-verdict` is the Legion daemon's own output, not a CI result. A `legion-verdict` run of
@@ -313,8 +326,14 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A state that changes after that start is not quiet. The stream keeps every one, so a
-reader that follows each issue's check states, such as the Legion daemon, reads them there.
+shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
+check ended at the head carries `quiet: true` the same way where the head held no state, as each
+check of a push's new head does, or where the check already held a state of no result there: it
+tells a session of no change it can act on. A state of no result that replaces a pass, a fail or
+`unknown`, that follows a CI run that ended proving nothing (`neutral`, `skipped`, `cancelled`),
+or of a check added at a head that already holds states is not quiet, and neither is any other
+state that changes after that start. The stream keeps every one, so a reader that follows each
+issue's check states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,

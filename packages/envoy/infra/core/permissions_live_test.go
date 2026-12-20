@@ -28,10 +28,27 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain takes the binary's slots of the test connection budget of the server
+// DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots) before the tests run: one for each test at
+// work, one for the harness and one for each Dispatch process, of which
+// TestDispatchPermissionsOnRealServers runs at most two per image of testnats.Images at once (two
+// parallel subtests, each one startDispatch). So the databases testpg.URL makes on that server and
+// those processes count in its one budget. In CI, core_natslive_test (BUILD.bazel) is an external
+// target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
+// DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
+// Postgres. With the variable unset, or under -test.list, it takes nothing, and testpg.URL starts a
+// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
+func TestMain(m *testing.M) {
+	processes := 2 * len(testnats.Images)
+	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
+		os.Exit(1)
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 // The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
 // the hub's, each run with the hub's own server arguments. This branch's listener connects as that
