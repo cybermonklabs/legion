@@ -432,15 +432,17 @@ its id finds (`returnedInput`). -/
 /-- Of a task that owes no rerun, what follows its entry changes nothing. -/
 theorem Fields.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Fields a st) (hr : t.reruns = []) :
     Fields a (afterEntry st t step) := by
-  rw [afterEntry_of_ne (by simp [hr])]
+  have hne : (step.phase == Merging && !t.reruns.isEmpty) = false := by simp [hr]
+  rw [afterEntry_of_ne hne]
   exact h
 
 /-- The work of an entry after its holds (`enterRest`), of a task that owes no rerun. -/
 theorem Fields.enterRest {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Fields a st) (hr : t.reruns = []) : Fields a (enterRest st t mb c reason n) := by
   fields_unfold [Workflow.enterRest]
-  repeat' fields_step
-  all_goals exact hr
+  -- `afterEntry`'s step (`Fields.afterEntry`) leaves the task's no-rerun fact as a goal, which `fields_step` must not
+  -- take: it would name a lemma for `List.nil`.
+  repeat' (first | exact hr | fields_step)
 
 /-- A task written at the index its id finds, then found again by that id, is the one written (or the default, where
 the list is empty): it owes no rerun where the task written owes none. -/
@@ -451,7 +453,8 @@ theorem reruns_reread {l : List Task} {x : String} {u : Task} (hu : u.id = x) (h
   by_cases hlt : (taskIndex l x).1 < l.length
   · rw [SettleFrame.getD_set_self hlt]
     exact hr
-  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by rw [List.length_set]; omega)]
+  · have hle : (l.set (taskIndex l x).1 u).length ≤ (taskIndex l x).1 := by rw [List.length_set]; omega
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hle]
     rfl
 
 /-- Where `holdsStart` holds nothing, the task of `t`'s id it leaves owes no rerun, where `t` and the task of its id
@@ -498,7 +501,7 @@ theorem reruns_returned (st q : Stepping) (id : String) (hq : q.s.tasks = st.s.t
   have hidx : (taskIndex st.s.tasks id).1 = (taskIndex st.s.tasks (returnedInput st.s id).id).1 :=
     (Rows.taskIndex_getD_self st.s.tasks id).symm
   rw [hq, hidx]
-  exact reruns_reread rfl rfl
+  exact reruns_reread (l := st.s.tasks) (x := (returnedInput st.s id).id) (u := returnedInput st.s id) rfl rfl
 
 theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h : Fields a st) :
     Fields a (returnMoved st id why) := by
@@ -825,7 +828,7 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
   have hwait : (heldT st i).wait = WaitAgent := by
     rcases hw with ⟨hw, -⟩ | ⟨h1, h2, h3, h4⟩
     · exact hw
-    · exact absurd (rerunWaits_of_mergeRerunAt ⟨⟨h1, h2⟩, h3, h4⟩) (by rw [hrr]; decide)
+    · exact absurd ((rerunWaits_of_mergeRerunAt ⟨⟨h1, h2⟩, h3, h4⟩).symm.trans hrr) (by decide)
   obtain ⟨-, hrun⟩ := ready_running hre
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hx : heldT st i = st0.s.tasks.getD (heldIdx st i) default := by
@@ -875,7 +878,7 @@ theorem inv2_rerun {st0 st X : Stepping} {i : Nat} (h : Inv2 st0 st) (hF : Field
     Inv2 st0 { enterReady X { heldT st i with «at» := p } step claim mb c reason n true failed with
       s.tasks := X.s.tasks } := by
   obtain ⟨hF0, hI, hT, hR⟩ := h
-  refine ⟨hF0.trans (Fields.enterReady hF), ?_, fun k => ?_, fun x hxu p' r => ?_⟩
+  refine ⟨hF0.trans (fields_tasks (Fields.enterReady hF)), ?_, fun k => ?_, fun x hxu p' r => ?_⟩
   · show X.s.tasks.map (·.id) = _
     rw [ht]; exact hI
   · show X.s.tasks.getD k default = _ ∨ Released _ (X.s.tasks.getD k default)
@@ -935,8 +938,10 @@ theorem inv2_startPass {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.re
     split
     · rename_i hrr
       dsimp only [Id.run, ForInStep.value]
-      exact inv2_rerun hb0 (Fields.removeAgentWait (fields_emit (Fields.refl _))) rfl rfl hv (by simpa using hrr)
-        _ _ _ _ _ _ _ _
+      refine inv2_rerun hb0 ?_ ?_ ?_ hv (by simpa [heldIdx, heldT, heldW] using hrr) _ _ _ _ _ _ _ _
+      · exact Fields.removeAgentWait (fields_emit (Fields.refl _))
+      · rfl
+      · rfl
     · rename_i hrr
       have hb1 : (released b.1 b.2).s.beneath = [] := hb0.1.2.2.2.1.trans hb
       have hr1 : (released b.1 b.2).s.resting = [] := hb0.1.2.2.2.2.1.trans hr
@@ -947,7 +952,7 @@ theorem inv2_startPass {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.re
       · rename_i hh
         exact absurd (hfree.symm.trans hh) (by decide)
       · dsimp only [Id.run, ForInStep.value]
-        exact inv2_releaseFree hb hr hc hb0 hv hre (by simpa using hrr)
+        exact inv2_releaseFree hb hr hc hb0 hv hre (by simpa [heldIdx, heldT, heldW] using hrr)
 
 /-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep `Inv2`, as each pass does. -/
 theorem inv2_startPasses {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
@@ -1149,8 +1154,9 @@ def rerunRows : State :=
   { (default : State) with
     issue := "L-1", tree := "L-1", generation := 3, owner := "L-1/architect", tasks := [rerunTask], lastEffect := 2,
     agentWaiters := [rerunWait],
-    rows := [{ (default : Row) with task := "x", place := 1, role := Reviewer, claim := "cx",
-               decision := { (default : ReviewDecision) with state := "approved" } }] }
+    rows := [{ (default : Row) with
+      task := "x", place := 1, role := Reviewer, claim := "cx",
+      decision := { (default : ReviewDecision) with state := "approved" } }] }
 
 /-- Why the rows clause of `agentAvailable_frame` excludes a task idle at its merge with a stale step: at `rerunRows`,
 which meets the frame's hypotheses, task `x` neither runs waiting for its agent nor writes it, and the start passes

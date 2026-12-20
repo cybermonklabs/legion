@@ -344,28 +344,28 @@ def LedgerOld (P : List (String × Int64)) (s : State) : Prop :=
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
     ((t.id, t.«at») ∉ P → Carried s t)
 
-def implStep : LineStep :=
+def exImplStep : LineStep :=
   { (default : LineStep) with phase := Implementing, role := Implementer, claim := "ci", implements := true }
-def testStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "ct" }
-def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "cm" }
+def exTestStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "ct" }
+def exMergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "cm" }
 
 /-- `t` stands idle at its merge (3), its own pull request open, its test (2) to run again. -/
 def exemptTask : Task :=
   { (default : Task) with
-    id := "t", line := [implStep, testStep, mergeStep], «at» := 3, state := TaskRunning,
+    id := "t", line := [exImplStep, exTestStep, exMergeStep], «at» := 3, state := TaskRunning,
     pullState := PullRequestOpen, reruns := [2] }
 
 /-- The open run of `t`'s test at 2 in the generation, beside the merge, and its run row. -/
-def rerunOpen : OpenRun :=
+def exRerunRun : OpenRun :=
   { (default : OpenRun) with
     generation := 1, task := "t", place := 2, role := Tester, claim := "ct", entry := 1, retroOpen := true }
-def rerunRow : Run := { (default : Run) with task := "t", place := 2, role := Tester, claim := "ct", entry := 1,
-  phase := Testing }
+def exRerunRow : Run :=
+  { (default : Run) with task := "t", place := 2, role := Tester, claim := "ct", entry := 1, phase := Testing }
 
 def exemptPre : State :=
   { (default : State) with
-    issue := "LEG-1", generation := 1, tasks := [exemptTask], runs := [rerunRow], runningAgentsKnown := true,
-    openRuns := [rerunOpen] }
+    issue := "LEG-1", generation := 1, tasks := [exemptTask], runs := [exRerunRow], runningAgentsKnown := true,
+    openRuns := [exRerunRun] }
 
 /-- The `SettleStart` of `t`'s test at 2, as a hand-off's (`handActs`: entry 0, no role). -/
 def exemptStart : Event := NewSettleStartAgain 300 "t" 2 0 ""
@@ -373,20 +373,21 @@ def exemptStart : Event := NewSettleStartAgain 300 "t" 2 0 ""
 /-- The state the `SettleStart` leaves: the run ended (its `end_step` the effect 1). -/
 def exemptPost : State := { exemptPre with openRuns := [], lastEffect := 1 }
 
-theorem post_eq : (step exemptPre exemptStart).1 = exemptPost := by decide +kernel
+theorem exPost_eq : (step exemptPre exemptStart).1 = exemptPost := by decide +kernel
 
-theorem pend_eq : pendAfter [] exemptStart = [("t", 2)] := by decide +kernel
+theorem exPend_eq : pendAfter [] exemptStart = [("t", 2)] := by decide +kernel
 
-theorem rerun_at {p : Int64} (h : MergeRerunAt exemptTask p) : p = 2 := by
+theorem exRerun_at {p : Int64} (h : MergeRerunAt exemptTask p) : p = 2 := by
   have hh := h.2.2
   have hr : exemptTask.reruns.head? = some (2 : Int64) := rfl
   rw [hr] at hh
   exact (Option.some.inj hh).symm
 
-theorem tasks_post : exemptPost.tasks = [exemptTask] := rfl
+theorem exPre_tasks : exemptPre.tasks = [exemptTask] := rfl
+theorem exPost_tasks : exemptPost.tasks = [exemptTask] := rfl
 
 /-- After the event nothing carries `t`'s test at 2: no owe, no open run, no held start, and the raised runs name it. -/
-theorem not_carried_post : ¬ MergeRerunCarried exemptPost exemptTask 2 := by
+theorem exPost_not_carried : ¬ MergeRerunCarried exemptPost exemptTask 2 := by
   rintro (h | h | ⟨i, hi, -⟩ | h)
   · exact absurd h (by decide +kernel)
   · exact absurd h (by decide +kernel)
@@ -395,7 +396,7 @@ theorem not_carried_post : ¬ MergeRerunCarried exemptPost exemptTask 2 := by
     exact Nat.not_lt_zero _ hi
   · exact h (by decide +kernel)
 
-theorem contract_pre : Contract exemptPre := by
+theorem exPre_contract : Contract exemptPre := by
   unfold Contract
   refine ⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide +kernel,
     ⟨fun _ => 0, by decide +kernel⟩, ⟨by unfold OneMerge; decide +kernel, by decide +kernel⟩, by decide +kernel,
@@ -403,30 +404,32 @@ theorem contract_pre : Contract exemptPre := by
     ⟨by unfold RunsApart; decide +kernel, by decide +kernel⟩, by decide +kernel⟩
 
 /-- Before the event `t` carries its test at 2 by the open run. -/
-theorem ledger_pre : Ledger [] exemptPre := by
+theorem exPre_ledger : Ledger [] exemptPre := by
   intro x hx
+  rw [exPre_tasks] at hx
   have hx' : x = exemptTask := List.mem_singleton.mp hx
   subst hx'
   refine ⟨by decide +kernel, fun _ hw => absurd hw (by decide +kernel), fun _ => ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, fun _ => by unfold IdleCarried; decide +kernel,
     fun _ hw => absurd hw (by decide +kernel), fun p hra _ => ?_⟩
-  rw [rerun_at hra]
+  rw [exRerun_at hra]
   exact Or.inr (Or.inl (by decide +kernel))
 
-theorem inv_pre : InvAt [] exemptPre :=
-  ⟨contract_pre, by unfold NoHolds; decide +kernel, ledger_pre, by unfold Occupants; decide +kernel⟩
+theorem exPre_inv : InvAt [] exemptPre :=
+  ⟨exPre_contract, by unfold NoHolds; decide +kernel, exPre_ledger, by unfold Occupants; decide +kernel⟩
 
 /-- After the event the ledger with `t`'s start at 2 owed holds: that step is exempt there. -/
-theorem ledger_post : Ledger [("t", 2)] exemptPost := by
+theorem exPost_ledger : Ledger [("t", 2)] exemptPost := by
   intro x hx
-  rw [tasks_post] at hx
+  rw [exPost_tasks] at hx
   have hx' : x = exemptTask := List.mem_singleton.mp hx
   subst hx'
   refine ⟨by decide +kernel, fun _ hw => absurd hw (by decide +kernel), fun _ => ?_⟩
   exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, fun _ => by unfold IdleCarried; decide +kernel,
-    fun _ hw => absurd hw (by decide +kernel), fun p hra hp => hp (by rw [rerun_at hra]; decide +kernel)⟩
+    fun _ hw => absurd hw (by decide +kernel),
+    fun p hra hp => (hp (by rw [exRerun_at hra]; decide +kernel)).elim⟩
 
 /-- **The exemption is needed.** The state keeps the invariant, the `SettleStart` of `t`'s test at 2 meets the contract
 on events and mints ids above 0, and after it the ledger with that start owed holds; the reading before decision B
@@ -442,10 +445,11 @@ theorem exempt_needed :
   have hok : EventOK exemptPre exemptStart := by
     refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> exact absurd h (by decide +kernel)
   have hids : IdsPositive (step exemptPre exemptStart).2 := by unfold IdsPositive; decide +kernel
-  rw [post_eq, pend_eq]
+  rw [exPost_eq, exPend_eq]
   have hnc : ¬ Carried exemptPost exemptTask := fun h =>
-    not_carried_post (h.2.2.2.2.2.2.2.2.2 2 (by decide +kernel))
-  refine ⟨inv_pre, hok, hids, ledger_post, by decide +kernel, by decide +kernel, by decide +kernel, hnc, fun h => ?_⟩
+    exPost_not_carried (h.2.2.2.2.2.2.2.2.2 2 (by decide +kernel))
+  refine ⟨exPre_inv, hok, hids, exPost_ledger, by decide +kernel, by decide +kernel, by decide +kernel, hnc,
+    fun h => ?_⟩
   exact hnc ((h exemptTask (by decide +kernel)).2.2 (by decide +kernel))
 
 /-- **The control: the exemption hides no stall.** In the same state after the event, a ledger whose `P` names neither
@@ -454,11 +458,11 @@ theorem exempt_control :
     ¬ Ledger [] (step exemptPre exemptStart).1 ∧
       ∀ P : List (String × Int64), (exemptTask.id, exemptTask.«at») ∉ P → (exemptTask.id, (2 : Int64)) ∉ P →
         ¬ Ledger P (step exemptPre exemptStart).1 := by
-  rw [post_eq]
+  rw [exPost_eq]
   have hall : ∀ P : List (String × Int64), (exemptTask.id, exemptTask.«at») ∉ P →
       (exemptTask.id, (2 : Int64)) ∉ P → ¬ Ledger P exemptPost := fun P hq hp h =>
-    not_carried_post (Ledger.rerun h (by decide +kernel) hq (by decide +kernel) hp)
-  exact ⟨hall [] (List.not_mem_nil) (List.not_mem_nil), hall⟩
+    exPost_not_carried (Ledger.rerun h (by decide +kernel) hq (by decide +kernel) hp)
+  exact ⟨hall [] List.not_mem_nil List.not_mem_nil, hall⟩
 
 end SettleStartExemptCx
 

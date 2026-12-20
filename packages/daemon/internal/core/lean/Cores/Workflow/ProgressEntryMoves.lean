@@ -1190,11 +1190,14 @@ theorem Keeps.drop {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P s
   h.step (Grows.refl _) fun hI => by
     have hc := (invAt_iff.mp hI).1
     refine Or.inr ⟨hc.contract, hc.noHolds, ledger_mk (Ledger.always hc.ledger)
-      (fun u hu _ => Ledger.waits hc.ledger u hu) fun u hu hq =>
-      Ledger.carried hc.ledger u hu fun hp => ?_, hc.occupants⟩
-    rcases hd _ hp with h | h
-    · exact hq h
-    · exact h u hu rfl
+      (fun u hu _ => Ledger.waits hc.ledger u hu) fun u hu hq => ?_, hc.occupants⟩
+    refine (Ledger.carried hc.ledger u hu fun hp => ?_).mono fun p hp => ?_
+    · rcases hd _ hp with h | h
+      · exact hq h
+      · exact h u hu rfl
+    · rcases hd _ hp with h | h
+      · exact h
+      · exact absurd rfl (h u hu)
 
 /-! ## `oweFailedFrom` and `setAgentWaitFailure` -/
 

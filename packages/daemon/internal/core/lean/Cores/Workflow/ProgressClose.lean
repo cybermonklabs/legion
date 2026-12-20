@@ -309,7 +309,7 @@ def AttestSettled (s : State) : Prop :=
 /-! ## Reading the invariant -/
 
 theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t :=
-  (h.2.2.1 t ht).2.2 (by simp)
+  ((h.2.2.1 t ht).2.2 (by simp)).carried fun _ _ => List.not_mem_nil
 
 theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
 

@@ -65,7 +65,10 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
   refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub),
     ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw)⟩,
     fun t ht => ⟨(hL t ht).1, fun hr hwa => hheld t ((hL t ht).2.1 hr hwa), fun hq => ?_⟩, hO⟩
-  exact ProgressSettle.carried_of ((hL t ht).2.2 hq) (hheld t) rfl rfl fun _ hic => hic
+  exact ProgressSettle.carried_of ((hL t ht).2.2 hq) (hheld t) rfl rfl (fun _ hic => hic)
+    (fun _ _ _ hrc => rerunCarried_waiters hrc
+      (fun w hw hW => mem_drop_one hw fun he => hi (by rw [← he]; exact hW.2.2.2.2.1))
+      (fun w hw _ _ _ => mem_of_drop_one hw))
 
 /-- `mootAgentWait` of a stale held start keeps the invariant. -/
 theorem mootAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st)
