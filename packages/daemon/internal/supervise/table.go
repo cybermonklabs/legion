@@ -2208,8 +2208,8 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
+// (workIn), since the agent took the prompt that puts it there. It records no news: what a turn of
+// the task is credited with is the one rule's (creditNews), read when the turn is credited. It
 // answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
@@ -2219,9 +2219,21 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
+		m.workIn(at)
 	}
 	return p
+}
+
+// workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
+// of a phase task's prompt puts it there (takeAck) and a build reads it off the acknowledged task
+// the row holds (build): agentCopy names it, and workedCopies holds it among the copies the
+// agent's jobs may run in, since a job it starts there stays there. A copy workedCopies does not
+// hold yet goes on a new slice, since a published view shares the old one.
+func (m *Machine) workIn(at string) {
+	m.agentCopy = at
+	if !slices.Contains(m.workedCopies, at) {
+		m.workedCopies = append(slices.Clip(m.workedCopies), at)
+	}
 }
 
 // ackedInTurn is the acknowledgement of a prompt whose turn the stream reported first: Oh My Pi's
