@@ -17,4 +17,8 @@ ignore_directories([
     # //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+    # What lake build writes beside the daemon cores' Lean copies (internal/core/lean, run from the
+    # checkout as its README.md runs it; the Bazel targets build in copies of their own) and beside
+    # leanlink's axioms fixture, for every core at once.
+    "packages/daemon/internal/core/**/.lake",
 ])

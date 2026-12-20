@@ -246,7 +246,8 @@ export type ExternalLink = z.output<typeof ExternalLinkSchema>;
  *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
-/** `project.created` and `project.updated` carry the project row itself. */
+/** The project row: what the project reads answer and `project.updated` carries.
+ *  `project.created` carries it with the project's visibility (ProjectCreatedEventPayloadSchema). */
 export const ProjectSchema = z
   .strictObject({
     key: z.string(),
@@ -274,6 +275,19 @@ export const ProjectSchema = z
     created_at: z.string(),
   })
   .readonly();
+
+/** `project.created`'s row: the project row, and the project's visibility after the create,
+ *  which Legion's event store reads to keep a private project's rows out of what every tailnet
+ *  member reads. `project.updated`'s row and the project reads carry no visibility, so the
+ *  project row's schema leaves it out. Older events omit it. */
+export const ProjectCreatedEventPayloadSchema = z
+  .strictObject({
+    ...ProjectSchema.unwrap().shape,
+    visibility: z.enum(["public", "private"]).optional(),
+  })
+  .readonly();
+
+export type ProjectCreatedEventPayload = z.output<typeof ProjectCreatedEventPayloadSchema>;
 
 /** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
  *  these events. Dispatch keeps events from earlier builds as history. */
@@ -415,9 +429,10 @@ export const PriorityUpdatedEventPayloadSchema = z
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project, which change it was and the project's delivery-rank
- *  revision, and nothing else: no email, group name or channel id, since every reader of the
- *  project's events reads it. It is owned by the project and wakes nobody. */
+ *  channels committed. It names the project, which change it was, the project's visibility after
+ *  the write and its delivery-rank revision, and nothing else: no email, group name or channel id,
+ *  since every reader of the project's events reads it. It is owned by the project and wakes
+ *  nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -430,6 +445,8 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "group_removed",
       "slack_channels",
     ]),
+    /** The project's visibility after the write; absent from an older Dispatch. */
+    visibility: z.enum(["public", "private"]).optional(),
     /** The project's delivery-rank revision after the change; absent from an older Dispatch. */
     rank_revision: z.number().int().nonnegative().optional(),
   })
