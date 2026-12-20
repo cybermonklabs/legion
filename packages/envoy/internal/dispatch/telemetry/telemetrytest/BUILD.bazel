@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cases.go",
         "github_rate.go",
+        "github_use.go",
         "reader.go",
         "store.go",
         "storeimage.go",
