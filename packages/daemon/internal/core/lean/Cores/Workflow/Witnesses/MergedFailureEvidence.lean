@@ -10,7 +10,8 @@ import Cores.Workflow.EntryZeroRuns
 # Witnesses and controls of `MergedFailureStands` (R7)
 
 Each theorem kernel-checks one trace of the copy's `step`. Controls of the guarantee's clauses: `newer_evidence_kept`
-(newer evidence is kept, as `putAttestation` keeps it), `stale_join_control`, `moved_marker_control`,
+(newer evidence is kept, as `putAttestation` keeps it), `stale_join_control` and `moved_join_control` (a rejoin reads
+the join as the move on left it, as after a pass), `moved_marker_control`,
 `old_later_row_keeps_marker` and `mixed_next_failure_recovers` (the defect marker's life), `missing_source_run_taken` and
 `started_run_ends_no_run_marker` (the no-run case), `held_failure_has_no_end` (a task already held at its gate emits no
 second end), `gate_opened_failure_ends_failed` (the settle that opens that gate ends the held run failed).
@@ -94,6 +95,37 @@ theorem stale_join_control :
     (rowAt staleOut.1.rows "t" 1 Tester).record = staleFailure.record ∧
     (rowAt staleOut.1.rows "t" 1 Tester).report = staleFailure.body ∧
     (rowAt staleOut.1.rows "t" 1 Tester).mainFailureRecorded = true := by
+  decide +kernel
+
+/-- `t` of `staleState`, its join current at the report: `a` covered by its joined inputs, `c` by its joined head. -/
+def movedJoinState : State :=
+  let s := staleState
+  { s with tasks := [s.tasks.getD 0 default, s.tasks.getD 1 default, s.tasks.getD 2 default,
+    { s.tasks.getD 3 default with joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }] }] }
+
+def movedJoinOut : State × List Effect := step movedJoinState (NewReport 200 staleFailure)
+def movedJoinPassOut : State × List Effect := step movedJoinState (NewReport 200 stalePass)
+
+/-- The join current at the report, made stale by the move's own write: the failure's move on, as a pass's, writes
+`t`'s joined head at its last step (`passAttested`), so `c` is no longer covered and the settle rejoins `t`, as it
+rejoins the pass of that step. So clause (c) reads the join as the move left it, not as the report found it: the
+report's join is current, the rejoined task's is not, and the pass gives the identical task. The failure's report and
+mark stay. -/
+theorem moved_join_control :
+    Taken movedJoinState staleFailure ∧ Current movedJoinState staleFailure ∧
+    Case.late movedJoinState staleFailure = false ∧
+    MergedNeverBack.reportedFailureNames movedJoinState staleFailure = ["t"] ∧
+    onMain (taskOf movedJoinState.tasks "t").1 = true ∧
+    implements (Case.task movedJoinState staleFailure) = false ∧
+    joinedCurrent movedJoinState.tasks (Case.task movedJoinState staleFailure) = true ∧
+    joinedCurrent movedJoinState.tasks (taskOf movedJoinOut.1.tasks "t").1 = false ∧
+    (taskOf movedJoinOut.1.tasks "t").1 = (taskOf movedJoinPassOut.1.tasks "t").1 ∧
+    (taskOf movedJoinOut.1.tasks "t").1.pass = (Case.task movedJoinState staleFailure).pass + 1 ∧
+    (taskOf movedJoinOut.1.tasks "t").1.wait = WaitJoin ∧
+    (rowAt movedJoinOut.1.rows "t" 1 Tester).verdict = VerdictFail ∧
+    (rowAt movedJoinOut.1.rows "t" 1 Tester).record = staleFailure.record ∧
+    (rowAt movedJoinOut.1.rows "t" 1 Tester).report = staleFailure.body ∧
+    (rowAt movedJoinOut.1.rows "t" 1 Tester).mainFailureRecorded = true := by
   decide +kernel
 
 def nextStep : LineStep :=
@@ -399,6 +431,9 @@ info: 'Workflow.Witnesses.MergedFailureEvidence.moved_marker_control' depends on
 
 /-- info: 'Workflow.Witnesses.MergedFailureEvidence.stale_join_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_join_control
+
+/-- info: 'Workflow.Witnesses.MergedFailureEvidence.moved_join_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moved_join_control
 
 /--
 info: 'Workflow.Witnesses.MergedFailureEvidence.stale_join_clears_report' depends on axioms: [propext,

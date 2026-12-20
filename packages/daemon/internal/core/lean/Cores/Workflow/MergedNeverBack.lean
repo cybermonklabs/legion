@@ -187,9 +187,11 @@ whose source is the step's run: its entry where `entryRun` finds a run of the st
 marked `noRun` and its words saying no run of the step was open (`Witnesses/MergedFailureEvidence`'s
 `missing_source_run_taken`);
 (c) the step's task goes on as after a pass (`GoesOnAsPass`): no return counted, no earlier place, past its step or
-waiting for its attestation at it; or, where it implements nothing and its join was no longer current at the report,
-the settle's rejoin of the task so moved, as it rejoins a pass of that step (`Witnesses/MergedFailureEvidence`'s
-`stale_join_control`); and the end of its run, where the step emits one, failed and returning nowhere. -/
+waiting for its attestation at it; or, where it implements nothing, the settle's rejoin of the task as that move left
+it (`M`), for a join that, as the move left it, is no longer current against the report's tasks, as the settle rejoins
+a pass of that step (`Witnesses/MergedFailureEvidence`'s `stale_join_control` and `moved_join_control`, where the move's
+own joined head makes the join stale and a pass gives the same task). Where the move leaves the join current, the first
+disjunct is the whole of clause (c). And the end of its run, where the step emits one, failed and returning nowhere. -/
 def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : Prop :=
   e.kind = EventReport → Workflow.Taken s e.report → Workflow.Current s e.report → Case.late s e.report = false →
     SortedUniqueRows s → SortedUniqueEvidence s →
@@ -214,7 +216,7 @@ def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : P
         f.defect.why = mergedDefectWords s.issue T.id T.«at» r.role id r.summary r.record
           !(entryRun s.runs T.id T.«at» r.role).2) ∧
     ((GoesOnAsPass T T' ∨
-        implements T = false ∧ joinedCurrent s.tasks T = false ∧ ∃ M, GoesOnAsPass T M ∧ T' = rejoinedTask M) ∧
+        implements T = false ∧ ∃ M, GoesOnAsPass T M ∧ joinedCurrent s.tasks M = false ∧ T' = rejoinedTask M) ∧
       ∀ f ∈ out.2, f.kind = EffectEndStep → f.step.task = T.id → f.step.place = T.«at» →
         f.step.result = ResultFailed ∧ f.step.returnedTo = 0)
 

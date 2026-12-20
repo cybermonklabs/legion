@@ -6228,6 +6228,11 @@
       "test": "TestLean_Witnesses_MergedFailureEvidence_stale_join_control"
     },
     {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.moved_join_control",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_moved_join_control"
+    },
+    {
       "name": "Workflow.Witnesses.MergedFailureEvidence.moved_marker_control",
       "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
       "test": "TestLean_Witnesses_MergedFailureEvidence_moved_marker_control"
