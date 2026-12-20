@@ -474,3 +474,41 @@ func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
 		t.Errorf("outcome lines = %q, want %q", got, want)
 	}
 }
+
+// With the CI lane off, as after P6, a workflow_job whose copy is stored logs effect="published",
+// and a job that targets an environment names its deployment's updated_at as the third part of
+// change_key on its identity line and on its copy's github published line.
+func TestAWorkflowJobCopyIsItsPublishWithTheCILaneOff(t *testing.T) {
+	logged := captureLog(t)
+	rig := newCILaneRig(t, nil, WithCILane(nil, nil))
+	delivery := uuid.NewString()
+	body := bodyVariant(t, recordedJob(t, "completed"), func(b map[string]any) {
+		b["deployment"] = map[string]any{"updated_at": "2026-12-20T09:00:00Z"}
+	})
+	if rec := rig.postFrom(t, contracts.GithubWorkflowJob, delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	const topic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
+	identity := linesStarting(logged.String(), "github delivery identity ")
+	var copied []string
+	for _, line := range linesStarting(logged.String(), "github published ") {
+		if slices.Contains(logFields(line), "topic="+topic) {
+			copied = append(copied, line)
+		}
+	}
+	for _, lines := range [][]string{identity, copied} {
+		if len(lines) != 1 {
+			t.Fatalf("lines = %q, want one", lines)
+		}
+		fields := logFields(lines[0])
+		for _, want := range []string{`object_id="1000001"`, `change_key="completed:success:2026-12-20T09:00:00Z"`} {
+			if !slices.Contains(fields, want) {
+				t.Errorf("the line %q has no field %s", lines[0], want)
+			}
+		}
+	}
+	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "published")
+	if got := linesStarting(logged.String(), "github delivery outcome "); !slices.Equal(got, []string{want}) {
+		t.Errorf("outcome lines = %q, want %q", got, want)
+	}
+}

@@ -484,6 +484,16 @@ See the configuration reference for what Dispatch does with these settings.
 
 The Dispatch signing material is a named volume; the database is external.
 
+### Dispatch's grant for its delivery durable comes first
+
+Dispatch at this release creates its delivery durable `delivery-events` with several filter
+subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
+subject before Dispatch runs this release: move the hub's `envoy-infra` pin (the static
+`dispatch` user) and the NATS auth service's image to a release that holds this change, and apply
+both, before Dispatch's image moves. Under an older grant, Dispatch's first take-over deletes
+`delivery-events` and cannot create it again, and Dispatch gets no GitHub event until the grant
+changes. A Dispatch rollback below this release keeps the new durable, so keep the grant.
+
 ## Dispatch's identity at the Envoy listener
 
 The listener takes the source `dispatch`, which every Dispatch send carries, and the role a send is

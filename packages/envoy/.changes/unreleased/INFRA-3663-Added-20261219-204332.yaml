@@ -14,6 +14,14 @@ body: |-
   `ENVOY_CI_LANE` is on. Dispatch's delivery intake no longer receives the copies: its durable
   `delivery-events` now filters on each other GitHub kind (consumer generation 3), and Dispatch's
   NATS grant allows the create of that durable with no filter in its subject.
+
+  Dispatch at this release creates its delivery durable `delivery-events` with several filter
+  subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
+  subject before Dispatch runs this release: move the hub's `envoy-infra` pin (the static
+  `dispatch` user) and the NATS auth service's image to a release that holds this change, and
+  apply both, before Dispatch's image moves. Under an older grant, Dispatch's first take-over
+  deletes `delivery-events` and cannot create it again, and Dispatch gets no GitHub event until the
+  grant changes. A Dispatch rollback below this release keeps the new durable, so keep the grant.
 time: 2026-12-19T20:43:32Z
 custom:
   Issue: INFRA-3663
