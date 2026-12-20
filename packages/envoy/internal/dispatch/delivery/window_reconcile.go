@@ -1385,8 +1385,11 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 				// reviews unread. Only reads, which this lease runs one at a time, mark or clear the
 				// reviews, so the mark read here is the one the fence branch saw.
 				var marked bool
-				if err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
-					answered.full, pull.Number, mergewindow.UnreadReviews).Scan(&marked); err == nil && marked {
+				err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
+					answered.full, pull.Number, mergewindow.UnreadReviews).Scan(&marked)
+				if err != nil {
+					err = fmt.Errorf("read whether #%d's reviews are marked unread: %w", pull.Number, err)
+				} else if marked {
 					continue
 				}
 			}
