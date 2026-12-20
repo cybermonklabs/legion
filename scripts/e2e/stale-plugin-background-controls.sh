@@ -176,7 +176,8 @@ entry_changes=$(git -C "$root" diff --name-only --diff-filter=A "$base_sha" HEAD
 entries=()
 while IFS= read -r path; do
   [[ "${path##*/}" =~ $entry_name ]] || continue
-  fixture=$fixture_dir/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}.json
+  fixture=${path##*/contract_}
+  fixture=$fixture_dir/${fixture%.go}.json
   git -C "$root" cat-file -e "HEAD:$fixture" 2>/dev/null || fail "HEAD's contract entry $path has no fixture $fixture"
   entries+=("$path" "$fixture")
 done <<<"$entry_changes"

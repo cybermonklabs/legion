@@ -2224,27 +2224,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "stale-plugin-background-controls.sh:172-177 reads added contract-entry paths from git diff and matches entry_name (:101) to construct each fixture from its timestamp and slug captures (:174). entries holds only those entry and fixture paths (:176), used by diagnostics and git archive (:179, :198-199); the same global name reaches lib/model-gateway-unserved.sh:190, whose own entries is ls output used to reject a nonempty evidence directory (:186-192). judge_arm's local name is the check-name capture of a checks.txt line (:237-241), compared with the driver's order and the arm's expected check (:242, :253, :262, :270). The reader shares globals, so the timestamp and slug captures reach entries through fixture; these sites carry paths, directory-listing diagnostics and check names, not secret settings. The shared namespace also propagates fixture's captures from stale-plugin-background-controls.sh:176 to shared-review-kind.sh, whose own fixture is the directory assigned at :19 and used for verify.py at :211 and :213 and tar input at :363 and :447.",
+        why: "judge_arm in stale-plugin-background-controls.sh takes its local name from the check-name capture of a checks.txt line (:248-253) and compares it with the driver's order and the arm's expected check (:254, :265, :291, :299); it names a check, not a credential.",
         refused: [
-          'scripts/e2e/stale-plugin-background-controls.sh:175: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/shared-review-kind.sh:211: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/shared-review-kind.sh:213: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/shared-review-kind.sh:363: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/shared-review-kind.sh:447: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          ...[242, 253, 262, 270].map(
+          ...[254, 265, 291, 299].map(
             (line) =>
               "scripts/e2e/stale-plugin-background-controls.sh:" +
               line +
               ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}"'
           ),
-          ...[179, 198, 199].map(
-            (line) =>
-              "scripts/e2e/stale-plugin-background-controls.sh:" +
-              line +
-              ': "${entries[*]}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/stale-plugin-background-controls.sh:198: "${entries[@]}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/lib/model-gateway-unserved.sh:190: "$entries": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
         ],
       },
       {

@@ -560,9 +560,9 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
 }
 
-// closedUnproven says whether issue, at done, closed (closedHistory) with no proof in its record
-// that its work merged: its merge history is not ANSWERED, or its known merge lacks what a read of
-// its pull request could not confirm (unconfirmedMerge). A move of such an issue out of the
+// closedUnproven says whether issue, at done, closed (record.ClosedHistory) with no proof in its
+// record that its work merged: its merge history is not ANSWERED, or its known merge lacks what a
+// read of its pull request could not confirm (unconfirmedMerge). A move of such an issue out of the
 // workflow that is not done leaves it only where it is a person's backlog, which confirms that the
 // work never merged; every other move keeps it closed and stops no claim of it (closedHistoryMove,
 // LeaveKeeps). pending is the merge read that stands for issue, read before a move ends it, and

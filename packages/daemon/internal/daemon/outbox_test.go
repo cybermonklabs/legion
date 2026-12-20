@@ -4774,7 +4774,7 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if stored.PodReplacement.Matches(c.Locator) {
 		c.PodReplacement = stored.PodReplacement
 	}
-	// The four activity columns are the narrow write's alone (PutClaimActivity), as the store
+	// The five activity columns are the narrow write's alone (PutClaimActivity), as the store
 	// keeps them (store's putClaim): a claim write leaves the row's report standing, a write that
 	// moves the generation is a launch and clears it, and a row's first write holds none.
 	held := stored
@@ -4783,6 +4783,7 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	}
 	c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 	c.ActivityKinds, c.ActivityNextReminderAt = held.ActivityKinds, held.ActivityNextReminderAt
+	c.ActivityBackgroundSince = held.ActivityBackgroundSince
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()
@@ -4792,10 +4793,14 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	return nil
 }
 
-// PutClaimActivity writes the four activity columns of token's claim and nothing else, by the
+// PutClaimActivity writes the five activity columns of token's claim and nothing else, by the
 // store's own rules (store.Store.PutClaimActivity): onto the row only while it records launch
 // generation, with the report's clock bounded to its receipt, and never over a newer report than
-// this one. It answers whether the row was at generation, which a report dropped as older is too.
+// this one. A report of running work keeps the start of the stretch the recorded report is in,
+// or starts one where the recorded report said nothing runs. A dropped report that says nothing
+// runs, from inside the recorded stretch, moves the stretch's start to the recorded report's
+// moment and nothing else. It answers whether the row was at generation, which a report dropped
+// as older is too.
 func (s *outboxClaimStore) PutClaimActivity(_ context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
 	at := a.At.UTC()
 	if received := time.Now().UTC(); at.After(received) {
@@ -4808,9 +4813,24 @@ func (s *outboxClaimStore) PutClaimActivity(_ context.Context, token claim.Token
 		return false, nil
 	}
 	if !c.ActivityAt.IsZero() && c.ActivityAt.After(at) {
+		if !a.BackgroundWork.Running && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(at) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
 		return true, nil
 	}
+	since := time.Time{}
+	if a.BackgroundWork.Running {
+		since = at
+		if c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() {
+			since = c.ActivityBackgroundSince
+		} else if c.ActivityBackground {
+			since = c.ActivityAt
+		}
+	}
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = at, a.BackgroundWork.Running, nil
+	c.ActivityBackgroundSince = since
 	if kinds := a.BackgroundWork.KnownKinds(); len(kinds) > 0 {
 		c.ActivityKinds = kinds
 	}
@@ -4832,7 +4852,8 @@ func (s *outboxClaimStore) ClaimActivity(_ context.Context, token claim.Token, g
 	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
 		return supervise.ActivityReport{}, false, nil
 	}
-	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
+	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, BackgroundSince: c.ActivityBackgroundSince,
+		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
 func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {

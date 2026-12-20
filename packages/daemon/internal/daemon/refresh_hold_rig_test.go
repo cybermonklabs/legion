@@ -466,7 +466,7 @@ func (f heldFaultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 
 func (f heldFaultTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if f.faults.holdRead && strings.Contains(sql, "select held_since, told_at from stale_refresh_holds") ||
-		f.faults.claimRead && strings.Contains(sql, "select activity_at, activity_background, activity_kinds from claims") {
+		f.faults.claimRead && strings.Contains(sql, "select activity_at, activity_background, activity_background_since, activity_kinds from claims") {
 		if f.faults.readErr != nil {
 			return heldFaultRow{err: f.faults.readErr}
 		}

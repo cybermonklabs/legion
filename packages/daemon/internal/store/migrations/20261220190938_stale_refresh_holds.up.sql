@@ -17,7 +17,7 @@
 -- begin;
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('refresh-held', 'refresh-held-alert');
 -- drop table if exists stale_refresh_holds;
--- delete from schema_version where version = 20261215225818;
+-- delete from schema_version where version = 20261220190938;
 -- commit;
 create table stale_refresh_holds (
   claim_token text not null,

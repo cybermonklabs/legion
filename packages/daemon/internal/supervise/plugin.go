@@ -858,7 +858,7 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 // recordActivity is the RequestActivity row: the activity report of a process whose plugin this
 // daemon does not speak, which internal/api hands the machine rather than the store, so that the
 // report is written in the order of the machine's own decisions and fenced by its launch and its
-// session (fence). It writes the four activity columns alone (Deps.PutClaimActivity, the store's
+// session (fence). It writes the five activity columns alone (Deps.PutClaimActivity, the store's
 // PutClaimActivity), onto the launch the request's secret authenticated; a report older than the
 // one held is dropped by the store and answered as recorded. It records the report and nothing
 // else: internal/api raises the claim's refresh after a settled one answers (internal/daemon's

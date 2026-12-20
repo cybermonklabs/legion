@@ -1843,7 +1843,7 @@ type Deps struct {
 	// records that the daemon has none.
 	ClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
 	// PutClaimActivity writes the activity report of launch generation of the claim token (the
-	// store's PutClaimActivity: the four activity columns alone, onto that launch alone, a report
+	// store's PutClaimActivity: the five activity columns alone, onto that launch alone, a report
 	// older than the one held dropped), and answers whether the store holds the claim at that
 	// launch. It is what the machine writes the report of a process whose plugin this daemon does
 	// not speak through (RequestActivity, recordActivity), which internal/api hands the machine

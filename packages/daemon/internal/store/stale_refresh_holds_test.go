@@ -14,7 +14,7 @@ import (
 )
 
 // staleRefreshHoldsVersion is the version of the migration that adds stale_refresh_holds.
-const staleRefreshHoldsVersion = 20261215225818
+const staleRefreshHoldsVersion = 20261220190938
 
 // heldClaim is the claim whose refresh the tests hold.
 const heldClaim claim.Token = "legion-legion-legion-209-implementer"
@@ -287,7 +287,7 @@ func TestTheStaleRefreshHoldsMigrationAndItsWayBack(t *testing.T) {
 	if got := rowsAsText(t, st, table); !reflect.DeepEqual(got, []string{"none"}) {
 		t.Fatalf("the store after the way back holds %v, want no stale_refresh_holds", got)
 	}
-	const version = `select count(*)::text from schema_version where version = 20261215225818`
+	const version = `select count(*)::text from schema_version where version = 20261220190938`
 	if got := rowsAsText(t, st, version); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the migration's version rows after the way back = %v, want none", got)
 	}
