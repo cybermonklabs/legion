@@ -54,7 +54,7 @@ when main's entry is gone.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
-Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
+Such a run must restore the go-* entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
 Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets.
 The Bazel jobs carry `inputs.only != 'dispatch-builds'`.
@@ -591,7 +591,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra and the two Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -606,9 +606,8 @@ seven to ten minutes a leg.
 
 ## The entries that are no Go family
 
-The entries ci-caches.yaml fills outside the Go families include the elan home the test-arm64 legs
-restore, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
-release-comparison targets use, each keyed on a release commit and the build script's hash.
+The entries ci-caches.yaml fills outside the Go families include the earlier Dispatch builds that
+the release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder (`prepush-strace`) is described in [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).
 
@@ -752,21 +751,6 @@ architecture, the script's 64-hex hash, the 40-hex commit), from which the job's
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
 same reasons (cache-superseded.sh).
-
-## The elan home
-
-One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
-ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
-key to the restore and to the elan job.
-The key includes the runner's architecture because elan and the toolchain are its binaries.
-The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
-`lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
-
-The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
-nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a
-toolchain the pin moved off: GitHub evicts it once no run has read it for 7 days.
 
 ## The zsh packages
 

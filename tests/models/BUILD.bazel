@@ -1,18 +1,29 @@
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer.
-_MANIFEST_READS = [
-    ":tree",
-    "//.github/actions/install-model-tools:all_files",
-    "//:go_work",
-    "//packages/envoy/internal/cipher/proxyrules:tree",
-    "//packages/envoy/internal/fold:all_files",
-    "//packages/envoy/modelreplay/fixturelock:tree",
-    "//packages/envoy/scripts:airlock-lean-axioms.sh",
-    "//tools/models/cmd/models",
-]
+# The files the models command reads beside this package's own to find the root, validate and
+# select the models: the root's markers (tools/go.mod, in //:go_work, and the tool manifest), each
+# model's code and model directory, its fault patches, the airlock axioms script, and the tool
+# installer and helper the scratch trees copy. The formal-model targets that run the models command
+# from a tree of their declared files hold it.
+filegroup(
+    name = "manifest_reads",
+    srcs = [
+        ":tree",
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:go_work",
+        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/modelreplay/fixturelock:tree",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tools/models/cmd/models",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
 
 # Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
 # the command by its runfiles path, which checkout.sh expands.
@@ -23,7 +34,7 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
-    data = _MANIFEST_READS,
+    data = [":manifest_reads"],
     tags = ["no-sandbox"],
 )
 
@@ -42,7 +53,10 @@ step_test(
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    data = [
+        "matrix-leg.sh",
+        ":manifest_reads",
+    ],
     tags = ["no-sandbox"],
 )
 

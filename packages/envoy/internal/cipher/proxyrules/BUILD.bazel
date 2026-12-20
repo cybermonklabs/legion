@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 go_library(
     name = "proxyrules",
@@ -63,17 +64,21 @@ go_test_part(
 )
 
 # The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/), as a target, which the two Go targets above hold: it runs from the checkout, outside the
-# sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
-# lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
-# REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean. It is in :formal_model_airlock's data, which builds the model and
-# prints its theorems' axioms through the models command (`models run airlock`).
+# lean/), as a target, which the two Go targets above hold. The tool wrapper puts the pinned Lean
+# toolchain's lean and lake first on PATH (the lean tool, the release lean-toolchain names) and
+# copies the declared files into a tree of the test's own (source_tree), where the build writes its
+# .lake; it runs in the sandbox and reads no network. Its data are the Lean project: the sources,
+# lakefile.toml, lean-toolchain, and Axioms.lean. It is in :formal_model_airlock's data, which
+# builds the model and prints its theorems' axioms through the models command (`models run
+# airlock`).
 # keep
-step_test(
+with_tools_test(
     name = "airlock_model",
     timeout = "long",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy/internal/cipher/proxyrules/lean",
+        "--",
         "bash",
         "-c",
         "lake build && test -x .lake/build/bin/airlock-model",
@@ -82,10 +87,10 @@ step_test(
         ["lean/**"],
         exclude = ["lean/lake-manifest.json"],
     ),
-    directory = "packages/envoy/internal/cipher/proxyrules/lean",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "lean",
+        "source_tree",
     ],
 )
 
@@ -93,9 +98,10 @@ step_test(
 # --depth ci --enforce-limit` with the settings `models select` gives, from the root: the Lean
 # build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
 # comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
-# copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
-# comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
+# copies of the tree. With no lake on PATH, the models command installs elan into the test's own
+# MODELS_TOOLS_DIR (.github/actions/install-elan/install.sh), and lake the toolchain. Its data are
+# the comparison rows, the fuzz and the model's build, this package's tree (the Lean project and
+# the mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
 # deadline.
 # keep
 step_test(
