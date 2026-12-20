@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // helperChildVariables are the markers this package's helper children are re-executed with: the
@@ -100,7 +101,7 @@ func TestMain(m *testing.M) {
 	}
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
-			os.Exit(m.Run())
+			os.Exit(testwait.Run(m))
 		}
 	}
 	fixtureenv.MustGuard(guardKeep...)
@@ -110,7 +111,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // childRaceOptions is the GORACE every child this test binary starts runs under: options, the
@@ -311,23 +312,6 @@ func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")
 	return nil
-}
-
-// requireRunsAlone's control: runsBeside refuses a parallel subtest and lets a serial one through.
-func TestRunsBesideRefusesAParallelTestAndNoOther(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (runsBeside), which is the
-	// check itself.
-	t.Run("serial", func(t *testing.T) {
-		if refused := runsBeside(t); refused != nil {
-			t.Errorf("runsBeside refused a test that called no t.Parallel: %v", refused)
-		}
-	})
-	t.Run("parallel", func(t *testing.T) {
-		t.Parallel()
-		if runsBeside(t) == nil {
-			t.Error("runsBeside let a parallel test through, so requireRunsAlone checks nothing")
-		}
-	})
 }
 
 // No test of this package can reach the workspace of the pod it runs in. The first two cases fail

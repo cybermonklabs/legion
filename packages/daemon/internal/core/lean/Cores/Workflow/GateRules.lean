@@ -201,7 +201,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -227,9 +227,6 @@ def settleAt (st : Stepping) (j : Nat) : Stepping :=
 /-- doc.go line 652: its join is ready, each input it joins passed at a recorded head. -/
 def JoinReady (s : State) (t : Task) : Prop := (joinInputs s.tasks t).2 = true
 
-/-- The row of `t`'s step where it stands. -/
-def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
-
 /-- attest.go:851's guard before LEGION's `81211bb4`: a reviewer's step whose row is not completed stands only on the
 reviewer's own approval, and any other step stands. `Witnesses/WorkStandsGap.lean` records where it differed from
 doc.go:653. -/
@@ -251,15 +248,15 @@ def WorkRejected (s : State) (t : Task) : Prop :=
 Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
-/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
+/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, or of a head from which only
+merges of main lead to it (`carriedTo`: each pass carries across a merge of main), and on a person's approval only
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
-completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
-11:30:16Z). -/
+approval (doc.go:824-825), unless the task's own pull request merged to main: such a task stands as on main and its
+gate opens on its own merge. The rejoin keeps of its step's report only the completion's time and verdict
+(`rejoinedRow`), so a report from before it passes nothing. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
+    (stepRow s t).decision.state = DecisionApproved ∧ carriedTo t (stepRow s t).decision.head = true ∧
       ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
