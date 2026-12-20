@@ -186,11 +186,11 @@ role_proof_architecture() {
   # Named files build whatever their go:build ignore line says, which keeps Gazelle off them. With
   # -trimpath the same sources and toolchain give the same program in any scratch directory, which
   # names the program's files under --base-cache.
-  role_proof_logged inventory-build env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -trimpath -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
+  role_proof_logged inventory-build env GOWORK=off GOFLAGS= CGO_ENABLED=1 GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -race -trimpath -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
     role_proof_setup_failed "the inventory program did not build (logs/inventory-build.err)"
 
   local rc=0
-  role_proof_logged inventory env GOTOOLCHAIN="$head_go" "$role_proof_work/bin/role-proof-inventory" \
+  role_proof_logged inventory env GORACE=halt_on_error=1 GOTOOLCHAIN="$head_go" "$role_proof_work/bin/role-proof-inventory" \
     -base "$base" -head "$head" \
     -head-tree "$role_proof_work/head" -base-tree "$role_proof_work/base" \
     -base-tree-id "$(cat "$role_proof_out/logs/base-tree.out")" \
