@@ -25,6 +25,7 @@ go_library(
         "names.go",
         "observe.go",
         "operatorpod.go",
+        "origin_held.go",
         "plugins.go",
         "podcontract.go",
         "podimage.go",
