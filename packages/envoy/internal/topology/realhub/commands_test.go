@@ -1,7 +1,6 @@
 package realhub_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -274,17 +273,17 @@ func stepRevisions(t *testing.T, h *hub) {
 	seen := make(chan *nats.Msg, 64)
 	_, err := listener.conn.ChanSubscribe("_INBOX.>", seen)
 	require.NoError(t, err)
-	require.NoError(t, listener.conn.Flush())
+	require.NoError(t, listener.conn.FlushWithContext(testnats.Context(t)))
 	admin := h.open(t, user("admin"))
 	admin.publish(t, "_INBOX.realhub-ready", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-ready", testwait.Receive(t, "listener's opening marker", seen).Subject)
 
 	inbox := revisionsInbox + ".pull"
 	sub, err := writer.conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
 	for range 10 {
 		msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -298,14 +297,14 @@ func stepRevisions(t *testing.T, h *hub) {
 		writer.publish(t, msg.Reply, nil, "")
 	}
 	require.Empty(t, subjects)
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	h.awaitCount(t, 0)
 	pending, _, err := sub.Pending()
 	require.NoError(t, err)
 	require.Zero(t, pending, "exactly ten revisions must be delivered")
 
 	admin.publish(t, "_INBOX.realhub-done", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-done", testwait.Receive(t, "listener's closing marker", seen).Subject,
 		"the listener must receive no reply or revision between the markers")
 	require.Empty(t, seen)
@@ -425,12 +424,11 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	admin := h.open(t, user("admin"))
 	seq := admin.publishRevision(t, revisionSubject("direct"), payload)
 	// A copy subscribes the direct-get subject only once it has applied the update.
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
 		data := body(t, map[string]any{"seq": seq})
 		t.Logf("$ NATS request as admin: %s %s", directSubject, data)
-		msg, err := admin.conn.RequestWithContext(ctx, directSubject, data)
+		msg, err := h.request(reads, admin.conn, directSubject, data)
 		if err != nil {
 			t.Logf("direct get error: %v", err)
 			return err.Error(), false
