@@ -1235,7 +1235,9 @@ marked() {
 #   deadline  the stalling stand-in, and no signal from outside: the step's own deadline alone;
 #   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then, only once it
 #             logs that as its second, SIGTERM: three events, of which the step may forward two.
-#             Without that acknowledgement by `ends_by` no SIGTERM goes, and the case fails.
+#             Without that acknowledgement by `ends_by` no SIGTERM goes, and the case fails. With
+#             $STUB_HOLD the stand-in stays until the harness releases it, just after the SIGTERM
+#             goes, so the step cannot end, and miss the SIGTERM, before then.
 # A case's `ends_by` is how many seconds after the step's launch it may take to end (25 by
 # default), and its `deadline_at`, where it holds the step to ci-leg.sh's deadline, is where that
 # deadline falls. In such a case the poll for the stand-in's start runs to 90 s and the poll for
@@ -1246,27 +1248,32 @@ marked() {
 # hold it to.
 # In a case with `deadline_at`, a deadline whose SIGINT has not reached the stand-in 10 s after the
 # deadline, or after the stand-in started where that is later, is probed with one SIGINT from
-# outside ($probed): the stand-in cancels on it, the run ends, and ci-leg.sh's status names the
-# events in the order its trap took them, which deadline_step reads with the stand-in's start
-# time. A probed run gets none of <how>'s signals.
+# outside ($probed): the stand-in cancels on it (released from any hold first), the run ends, and
+# ci-leg.sh's status names the events in the order its trap took them, which deadline_step reads
+# with the stand-in's start time. A probed run gets none of <how>'s signals.
+# Every `kill -INT` the step's shells run is recorded with its target, by a `kill` function that
+# BASH_ENV defines in each of them and that then runs the builtin: $forwards counts those whose
+# target is the stand-in, so a forward is counted whether or not the client still runs to log it.
 # Then it reads which processes the step started are left before it kills them one by one. It
 # sets $status (the step's exit, or `running`), $ready (yes where the stalling stand-in wrote its
-# pid), $started_after (the seconds the harness polled from the launch until it saw that pid file;
-# the stand-in started no later), $sigint_after (the seconds until it saw the stand-in log its
-# first SIGINT, where it did before any probe), $probed (yes where it sent the probe; ended where
-# the step ended before its Bazel wrote its pid), $term_alive (in a cap run, yes where the
-# stand-in still ran when its hold ended, 10 s after the SIGTERM), $outlasted (in a case with
-# `deadline_at`, why the run shows nothing of the deadline: here, a stand-in that never started
-# while the step still ran;
-# deadline_step sets it too), $signals (what the stand-in logged), $seen (1 when the marker is
-# found on the running stand-in; a plain step can end before any read, so the stall cases show the
-# scan sees the step's processes) and $left.
+# pid), $started_after and $sigint_after (the seconds from the launch to the stand-in's start and
+# to its first SIGINT before any probe, from the times the stand-in itself wrote, `ready_at` and
+# `sigint_at`, or, where one is missing, from when the harness saw that event), $probed (yes where
+# it sent the probe; ended where the step ended before its Bazel wrote its pid), $forwards, $outlasted
+# (in a case with `deadline_at`, why the run shows nothing of the deadline: here, a stand-in that
+# never started while the step still ran; deadline_step sets it too), $signals (what the stand-in
+# logged), $seen (1 when the marker is found on the running stand-in; a plain step can end before
+# any read, so the stall cases show the scan sees the step's processes) and $left.
 run_step() {
   local at=$1 how=$3 shell pid stall='' gap=${CI_LEG_TEST_GAP_SECONDS:-0.4} launched end_by ready_by
   local want_by
   mark=$RANDOM$RANDOM$RANDOM seen=0 outlasted='' started_after='' sigint_after='' probed='' ready=''
-  term_alive=''
+  forwards=''
   printf '%s\n' "$2" > "$temp/step.sh"
+  # The recorder: bash reads BASH_ENV as each non-interactive shell starts, and a function shadows
+  # the builtin of its name, so ci-leg.sh's forward_cut runs this kill, unchanged.
+  printf '%s\n' 'kill() { [ "${1:-}" != -INT ] || printf "%s\n" "${2:-}" >> "${CI_LEG_TEST_KILLS:-/dev/null}"; builtin kill "$@"; }' \
+    > "$temp/kill-recorder.sh"
   rm -rf "$temp/stall"
   mkdir -p "$temp/stall"
   [ "$how" = plain ] || stall=$temp/stall
@@ -1281,6 +1288,7 @@ run_step() {
     STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
     STUB_SCRIPT_LOG="$temp/scripts.log" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     STUB_ORDINARY_STALL="$stall" CI_LEG_MACHINE_SECONDS=1 CI_LEG_TEST_MARK="$mark" \
+    BASH_ENV="$temp/kill-recorder.sh" CI_LEG_TEST_KILLS="$temp/stall/kills" \
     bash -e "$temp/step.sh") > "$work/out" 2> "$work/err" &
   shell=$!
   launched=$SECONDS
@@ -1321,6 +1329,9 @@ run_step() {
         sigint_after=$((SECONDS - launched))
         [ ! -s "$temp/stall/sigint_at" ] || sigint_after=$(since_launch "$(< "$temp/stall/sigint_at")")
       else
+        # Released first: a held stand-in cancels on the probe but cannot end, and ci-leg.sh writes
+        # its status only after its client ends.
+        [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
         kill -INT "$shell" 2> /dev/null || true
         probed=yes
         # The probed run is given 30 s to end and write ci-leg.sh's status.
@@ -1339,20 +1350,18 @@ run_step() {
     cap)
       # The deadline's SIGINT has reached the stand-in (above). The runner's SIGINT, and its SIGTERM
       # only once the stand-in has logged that SIGINT as its second, so the two cannot arrive
-      # together. With $STUB_HOLD the stand-in stays until the harness writes that file, 10 s after
-      # the SIGTERM, so it still runs to log a third forward wherever ci-leg.sh's trap takes that
-      # SIGTERM within 10 s; $term_alive records that it still ran when the hold ended.
+      # together. A held stand-in is released just after the SIGTERM goes: the step cannot have
+      # ended before it, so its trap takes it, and the recorder counts a third forward whenever the
+      # trap makes it, before or after the client ends. With no second SIGINT by `ends_by`, no
+      # SIGTERM goes and the stand-in is released, so the failed run ends and writes its status.
       kill -INT "$shell" 2> /dev/null || true
       until grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$end_by" ]; do
         sleep 0.1
       done
       if grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null; then
         kill -TERM "$shell" 2> /dev/null || true
-        [ -z "${STUB_HOLD:-}" ] || sleep 10
-        pid=$(cat "$temp/stall/pid" 2> /dev/null || true)
-        { [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; } && term_alive=yes || term_alive=no
-        [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
       fi
+      [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
       ;;
   esac
   while kill -0 "$shell" 2> /dev/null && [ "$SECONDS" -lt "$end_by" ]; do
@@ -1377,14 +1386,17 @@ run_step() {
   for pid in $left; do kill -KILL "$pid" 2> /dev/null || true; done
   [ "$status" != running ] || wait "$shell" 2> /dev/null || true
   signals=$(cat "$temp/stall/signals" 2> /dev/null || true)
+  pid=$(cat "$temp/stall/pid" 2> /dev/null || true)
+  forwards=$( { [ -z "$pid" ] || grep -cx -- "$pid" "$temp/stall/kills" 2> /dev/null; } || true)
+  forwards=${forwards:-0}
   out=$(< "$work/out")
   err=$(< "$work/err")
 }
 
 # since_launch <EPOCHREALTIME>: the whole seconds from run_step's launch ($launch_t) to that time,
-# rounded down.
+# rounded down. EPOCHREALTIME writes the locale's decimal point; a comma is read as a point.
 since_launch() {
-  awk -v a="$1" -v b="$launch_t" 'BEGIN { printf "%d\n", a - b }'
+  awk -v a="${1/,/.}" -v b="${launch_t/,/.}" 'BEGIN { printf "%d\n", a - b }'
 }
 
 # deadline_step <checkout> <step text> <how>: run_step for a case that holds the step to ci-leg.sh's
@@ -1545,11 +1557,13 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_m
 leg service test-arm64 1
 # Times: the deadline's SIGINT by 10 s (this case reads no wall time, so its deadline is the short
 # one), the harness's SIGINT as soon as the stand-in logs it, its SIGTERM once the stand-in logs
-# that as its second. The client stays until the harness writes $STUB_HOLD, 10 s after the
-# SIGTERM, so it still runs when ci-leg.sh's trap takes that SIGTERM and could log a third forward;
-# the step ends well inside the 40 s after the launch that `ends_by` allows, which holds the
-# deadline too. Where the deadline fired during the setup, deadline_step runs the step again with
-# both later.
+# that as its second. The client stays until the harness writes $STUB_HOLD, just after the
+# SIGTERM, so the step is still running when that SIGTERM reaches it. Its trap's forwards are
+# counted where it sends them ($forwards), so a third is caught whether or not the client still
+# runs to log it; the status naming the SIGTERM shows the trap took it before the step ended. The
+# step ends well inside the 40 s after the launch that `ends_by` allows, which holds the deadline
+# too. Where the deadline fired during the setup, deadline_step runs the step again with both
+# later.
 export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=6 STUB_HOLD="$temp/stall/release"
 deadline_at=10 ends_by=40 deadline_step "$root" "$step_text" cap
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
@@ -1557,8 +1571,8 @@ check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a r
 check "the stand-in Bazel got two SIGINTs, never the third that kills its server" \
   "$(is "${outlasted:-$signals}" $'SIGINT 1\nSIGINT 2')"
 check "the step ends 1" "$(is "${outlasted:-$status}" 1)"
-check "the stand-in Bazel still ran when the SIGTERM went, so a third forward would have reached it" \
-  "$(is "${outlasted:-$term_alive}" yes)"
+check "the step sent the client two SIGINTs, never a third, counted where it sends them" \
+  "$(is "${outlasted:-$forwards}" 2)"
 check "ordinary/status names all three events" \
   "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, $CI_LEG_DEADLINE_MARGIN_SECONDS s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
 check "no process the step started is left" "$(is "$left" '')"
