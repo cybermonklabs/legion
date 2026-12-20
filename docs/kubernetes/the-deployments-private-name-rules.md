@@ -140,11 +140,13 @@ The files go through the same `git cat-file --batch` reader, text rule and 32 Mi
 A text file above the bound, the merge's own, or a parent's file it is compared with where the merge's file still has a line that no parent's file read before it holds, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the merge, the path, the size and the bound.
 A merge's records come in the same order as a commit's, its listing being its diff against its first parent.
 
-The guard's read of a push is stopped once it has gone 2 minutes with no progress: no git of the read wrote its output or exited, no record reached the rules, and no pack arriving in the repository or just arrived was written, in that time.
+The guard's read of a push is stopped once it has gone 2 minutes with no progress: no git of the read wrote its output or exited, no record reached the rules, and no pack arriving in the repository (`objects/pack/tmp_pack_*`) was written or finished, in that time.
 The push is then refused as a setup failure, and `legion leak-check pre-push` exits 2.
 In a partial clone, such as a blobless clone, git fetches each object the clone lacks from the clone's promisor remote as the read asks for it, and that fetch has no bound of its own, so a promisor that takes the fetch and never answers would hold the push until a signal.
 There the message names the promisor remote, the command that shows whether it answers, and the read that waited, such as ``this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for 120 s; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: the parent of commit 1a2b3c4's file notes.md could not be read: git cat-file ran 120 s and was stopped after 120 s with no answer``; with several promisor remotes it names them in the order git asks them and ends `the push can be made again once they answer`, and in a full clone it begins `no git of the read answered for 120 s`.
-A fetch still receiving its pack is progress, and so is a pack that has just arrived while the git that asked for it compares what it fetched, so a slow promisor is not stopped, and neither is a read that keeps getting answers, however long the whole push takes to read.
+A fetch still receiving its pack is progress, so a slow promisor is not stopped, and neither is a read that keeps getting answers, however long the whole push takes to read.
+A pack that finishes starts the 2 minutes again, since the git that asked for it may compare what it fetched before it prints.
+In an object store several worktrees share, another worktree's fetch writes its own `tmp_pack_*` there, and can delay a stop for as long as that fetch runs.
 A git that works for 2 minutes and prints nothing and receives no pack in that time, such as `git rev-list --reverse` over a very long history, is stopped as well.
 A shared public leak check runs before this read and reads the same push, and the guard gives it no such bound.
 

@@ -301,36 +301,70 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	}
 }
 
-// A pack that has just arrived is progress, as one arriving is (packsArriving): once index-pack
-// has a whole pack it renames it to pack-<hash>.pack and writes its .idx and .promisor beside it,
-// and the git that asked for it can still be comparing what it fetched. A pack directory that
-// cannot be read, or holds no pack but other files, answers the zero time, and one that holds only
-// a pack-x.promisor written now answers that file's time.
-func TestAPackJustArrivedIsProgress(t *testing.T) {
+// A pack that finishes between two of the watch's checks, while the git that asked for it is still
+// silent, is progress (packWatch.arriving): index-pack renames a whole pack from tmp_pack_* to
+// pack-<hash>.pack, and a git that compares what it fetched answers later, so the check that finds
+// the pack gone starts the bound again. Each row runs a watch of 2 s over a pack directory of its
+// own, read from disk as a push's is (packsArriving), and a fetch that writes tmp_pack_x every
+// 300 ms for 2.7 s, then renames it at 2.8 s or leaves it. The first check, at 2 s, finds the pack
+// arriving; the next, a bound after the write it found, finds it gone. A git that answers 1.5 s
+// after the pack is whole, after that check, keeps the read; the controls are stopped: a pack that
+// stops growing, and a whole pack nothing answers after.
+func TestAPackThatFinishesBetweenTwoChecksIsProgress(t *testing.T) {
 	t.Parallel()
-	packs := filepath.Join(t.TempDir(), "pack")
-	arriving := packsArriving(packs)
-	if at := arriving(); !at.IsZero() {
-		t.Fatalf("a pack directory that does not exist answered %s, want the zero time", at)
+	const bound, write, writes = 2 * time.Second, 300 * time.Millisecond, 9
+	for _, row := range []struct {
+		name            string
+		renamed, answer bool
+	}{
+		{"a whole pack, then an answer 1.5 s later", true, true},
+		{"a pack that stops growing", false, false},
+		{"a whole pack nothing answers after", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			packs := t.TempDir()
+			read, stop := watchProgress(context.Background(), bound, packsArriving(packs, bound))
+			defer stop()
+			arriving := filepath.Join(packs, "tmp_pack_x")
+			for range writes {
+				time.Sleep(write)
+				appendBytes(t, arriving, 1024)
+			}
+			time.Sleep(write / 3)
+			if row.renamed {
+				if err := os.Rename(arriving, filepath.Join(packs, "pack-x.pack")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.answer {
+				time.Sleep(1500 * time.Millisecond)
+				if read.Err() != nil {
+					t.Fatalf("the watch ended the read after the pack was whole, before the git that asked for it answered: %v", context.Cause(read))
+				}
+				watchOf(read).progressed()
+				return
+			}
+			testwait.Receive(t, "the watch to end the read of a pack nothing answers after", read.Done())
+			if got := stalledBy(read); got != bound {
+				t.Errorf("the read's end names the bound %s, want %s (cause %v)", got, bound, context.Cause(read))
+			}
+		})
 	}
-	if err := os.Mkdir(packs, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packs, "multi-pack-index"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if at := arriving(); !at.IsZero() {
-		t.Fatalf("a pack directory that holds no pack answered %s, want the zero time", at)
-	}
-	promisor := filepath.Join(packs, "pack-x.promisor")
-	if err := os.WriteFile(promisor, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	written, err := os.Stat(promisor)
+}
+
+// appendBytes adds n bytes to the file at path, made where it is not there.
+func appendBytes(t *testing.T, path string, n int) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at := arriving(); !at.Equal(written.ModTime()) {
-		t.Errorf("a pack directory holding only pack-x.promisor, written at %s, answered %s, want that time", written.ModTime(), at)
+	_, err = file.Write(make([]byte, n))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

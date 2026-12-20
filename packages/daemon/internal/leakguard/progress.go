@@ -17,7 +17,7 @@ import (
 // pushReadStallBound is how long the read of what a push adds (Guard.pushRecords) goes on with no
 // progress before it is stopped and the push refused as a setup failure (Guard.readPush). Progress
 // is a git of the read writing to its standard output or exiting, a record reaching the rules, or a
-// write of a pack arriving in the repository or just arrived (watchProgress). In a partial clone a
+// pack arriving in the repository being written or finishing (watchProgress). In a partial clone a
 // git of the read fetches each object the clone lacks from the clone's promisor remote, and that
 // fetch has no bound of its own over a file or ssh transport, nor over HTTPS unless
 // http.lowSpeedLimit is set: a promisor that takes the connection and never answers would hold the
@@ -52,14 +52,15 @@ type watchKey struct{}
 // watchProgress is ctx under a watch that ends it, with a *stallError as its cause, once the read
 // made under it has made no progress for bound: no git of the read has written to its standard
 // output or exited (Guard.run, Guard.readOutput), nothing has called progressed with it, no record
-// has been with the rules, and arriving, where it is not nil, answers no later time, for bound. For
-// a push arriving answers when a pack arriving in the repository or just arrived was last written
-// (packsArriving). The end stops every git of the read through its process group, a lazy fetch and
-// its transport among them. The read waits on one git at a time, so the time since the last
-// progress is how long the git it waits on has gone unanswered. arriving is asked only once the
-// rest has been quiet for bound. The stop it answers ends the watch, and the caller calls it once
-// the read is over.
-func watchProgress(ctx context.Context, bound time.Duration, arriving func() time.Time) (context.Context, func()) {
+// has been with the rules, and arriving, where it is not nil, answers no later time, for bound.
+// arriving is told when the read last made progress of its own, and for a push answers when a pack
+// arriving in the repository was last written, or the time of the ask where one has finished since
+// the last ask with no progress between (packsArriving). The end stops every git of the read
+// through its process group, a lazy fetch and its transport among them. The read waits on one git
+// at a time, so the time since the last progress is how long the git it waits on has gone
+// unanswered. arriving is asked only once the rest has been quiet for bound. The stop it answers
+// ends the watch, and the caller calls it once the read is over.
+func watchProgress(ctx context.Context, bound time.Duration, arriving func(progressed time.Time) time.Time) (context.Context, func()) {
 	watched, cancel := context.WithCancelCause(ctx)
 	w := &watch{start: time.Now()}
 	watched = context.WithValue(watched, watchKey{}, w)
@@ -76,7 +77,7 @@ func watchProgress(ctx context.Context, bound time.Duration, arriving func() tim
 			}
 			idle := w.idle()
 			if idle >= bound && arriving != nil {
-				if at := arriving(); !at.IsZero() {
+				if at := arriving(w.start.Add(time.Duration(w.at.Load()))); !at.IsZero() {
 					idle = max(0, min(idle, time.Since(at)))
 				}
 			}
@@ -188,19 +189,23 @@ func stalledFor(err error) time.Duration {
 }
 
 // readPush is Guard.pushRecords under a watch (watchProgress) of pushReadStallBound, the packs
-// arriving in the repository or just arrived counted as progress (packsArriving), and the time a
-// record is with the rules never counted as a stall (watch.busyWith). The repository's pack
-// directory is read once, before the watch starts, under ctx alone. A read the watch ended fails
-// with what its failure says, after the stall said (stallWhy), whatever that failure is: a git the
-// watch stopped, or one started after the stop, which exec refuses to start. Any other failure, a
-// stop by the caller's deadline among them, is answered as it is.
+// arriving in the repository counted as progress (packsArriving), and the time a record is with
+// the rules never counted as a stall (watch.busyWith). The repository's pack directory is read
+// once, before the watch starts, under ctx alone; a push of deletions alone reads nothing of the
+// repository, so it runs no git there and no watch. A read the watch ended fails with what its
+// failure says, after the stall said (stallWhy), whatever that failure is: a git the watch
+// stopped, or one started after the stop, which exec refuses to start. Any other failure, a stop
+// by the caller's deadline among them, is answered as it is.
 func (g *Guard) readPush(ctx context.Context, req PushRequest, not string, objects []string, parent parentHistory, emit func(Record) error) error {
+	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
+		return g.pushRecords(ctx, req, not, objects, parent, emit)
+	}
 	packs, err := g.git(ctx, req.Dir, "rev-parse", "--path-format=absolute", "--git-path", "objects/pack")
 	if err != nil {
-		return fmt.Errorf("the repository's pack directory could not be read: %w", err)
+		return err
 	}
 	bound := ownBound(g.pushReadStallBound, &pushReadStallBound)
-	read, stop := watchProgress(ctx, bound, packsArriving(strings.TrimSuffix(packs, "\n")))
+	read, stop := watchProgress(ctx, bound, packsArriving(strings.TrimSuffix(packs, "\n"), bound))
 	w := watchOf(read)
 	err = g.pushRecords(read, req, not, objects, parent, func(record Record) error {
 		return w.busyWith(func() error { return emit(record) })
@@ -212,32 +217,85 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, not string, objec
 	return err
 }
 
-// packsArriving is, for the watch over the read of a push, the time a pack arriving in the pack
-// directory packs or just arrived was last written, and the zero time where packs holds no pack or
-// cannot be read: the fetch of an object a partial clone lacks writes the pack it receives to
-// tmp_pack_* there as it arrives (git index-pack), and once it is whole renames it to
-// pack-<hash>.pack and writes its .idx and .promisor beside it. The git that asked for the object
-// answers nothing until then, and one that compares what it fetched, as the rename detection of a
-// listing does (Guard.fileLines), answers later still, so a pack arriving or just arrived is
-// progress until the bound has passed since its last write. A pack older than the read is older
-// than the read's last progress, so it shortens no wait. Only the watch's goroutine asks.
-func packsArriving(packs string) func() time.Time {
-	return func() time.Time {
+// packsArriving is, for the watch over the read of a push, packWatch.arriving over the pack
+// directory packs, read at each ask: its tmp_pack_* files, the packs git is receiving there (git
+// index-pack writes the pack a fetch receives to tmp_pack_* as it arrives), and when each was last
+// written. A directory that cannot be read answers the zero time. Only the watch's goroutine asks.
+func packsArriving(packs string, bound time.Duration) func(progressed time.Time) time.Time {
+	remembered := &packWatch{bound: bound}
+	return func(progressed time.Time) time.Time {
 		entries, err := os.ReadDir(packs)
 		if err != nil {
 			return time.Time{}
 		}
-		var newest time.Time
+		written := map[string]time.Time{}
 		for _, entry := range entries {
-			if name := entry.Name(); !strings.HasPrefix(name, "tmp_pack_") && !strings.HasPrefix(name, "pack-") {
+			if !strings.HasPrefix(entry.Name(), "tmp_pack_") {
 				continue
 			}
-			if info, err := entry.Info(); err == nil && info.ModTime().After(newest) {
-				newest = info.ModTime()
+			// A file whose time cannot be read counts as there, written at no time.
+			var at time.Time
+			if info, err := entry.Info(); err == nil {
+				at = info.ModTime()
 			}
+			written[entry.Name()] = at
 		}
-		return newest
+		return remembered.arriving(time.Now(), progressed, written)
 	}
+}
+
+// packWatch is what the watch over a read remembers of the packs arriving between its asks: the
+// tmp_pack_* files the last ask found written within bound, and the read's last progress at that
+// ask.
+type packWatch struct {
+	bound      time.Duration
+	recent     map[string]bool
+	progressed time.Time
+}
+
+// arriving is, at now, given progressed, when the read last made progress of its own, and written,
+// the tmp_pack_* files of the pack directory and when each was last written, the time a pack
+// arriving there was last written; or now, where a file the last ask found written within the
+// bound is gone, and the read has made no progress since that ask. A fetch still receiving is
+// progress, though the git that asked for the object answers nothing until the pack is whole; once
+// it is, index-pack renames it to pack-<hash>.pack, and a git that compares what it fetched, as the
+// rename detection of a listing does (Guard.fileLines), can still print nothing for a while, so the
+// ask that finds the pack gone starts the bound again. Progress since the last ask ends the quiet
+// stretch that ask's files belonged to, so they are forgotten. A finished pack, pack-*, is not
+// read: in an object store several worktrees share, some other fetch writes one every few seconds,
+// and the watch would never stop. Another worktree's fetch into a shared store still writes its
+// own tmp_pack_*, and so delays a stop for as long as that fetch runs, and a bound: a delay, not a
+// hang. A time ahead of now says nothing, so a file written with a clock ahead of this one holds
+// nothing up.
+func (p *packWatch) arriving(now, progressed time.Time, written map[string]time.Time) time.Time {
+	if !progressed.Equal(p.progressed) {
+		p.recent = nil
+	}
+	var newest time.Time
+	recent := map[string]bool{}
+	for name, at := range written {
+		if at.After(now) {
+			continue
+		}
+		if at.After(newest) {
+			newest = at
+		}
+		if now.Sub(at) < p.bound {
+			recent[name] = true
+		}
+	}
+	finished := false
+	for name := range p.recent {
+		if _, there := written[name]; !there {
+			finished = true
+			break
+		}
+	}
+	p.recent, p.progressed = recent, progressed
+	if finished {
+		return now
+	}
+	return newest
 }
 
 // stallWhy is what a read of a push that its watch stopped says first (Guard.readPush): in a

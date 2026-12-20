@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -31,7 +33,7 @@ func TestTheWatchEndsAReadItsBoundAfterItsLastProgress(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var arrived atomic.Int64
-				arriving := func() time.Time {
+				arriving := func(time.Time) time.Time {
 					if at := arrived.Load(); at != 0 {
 						return time.Unix(0, at)
 					}
@@ -101,4 +103,179 @@ func TestTheWatchsStopNamesNoStall(t *testing.T) {
 			t.Errorf("the stopped read's cause is %v, want context.Canceled and no stall", cause)
 		}
 	})
+}
+
+// A pack that finishes between two of the watch's checks is progress at the check that finds it
+// gone (packWatch.arriving), on the fake clock of a synctest bubble, over a pack directory the row
+// keeps. Each row's fetch writes tmp_pack_x every 7 s up to 5 min 29 s, so no write lands on an
+// instant the watch checks: a check comes a bound after a write it found, and 7 s does not divide
+// the bound. The checks fall at 2 min, 3 min 59 s and 5 min 58 s, and the pack is whole at
+// 5 min 30 s. A git that answers a minute after the pack is whole keeps the read, which then ends
+// a bound after that answer. A whole pack nothing answers after ends the read a bound after the
+// check that found it gone, more than a bound after the pack was whole; a pack that stops growing
+// ends it a bound after its last write.
+func TestTheWatchCountsAPackThatFinishedBetweenTwoChecks(t *testing.T) {
+	t.Parallel()
+	const bound, write, fetch = 2 * time.Minute, 7 * time.Second, 5*time.Minute + 30*time.Second
+	for _, row := range []struct {
+		name    string
+		renamed bool
+		// answer is how long after the pack is whole the git that asked for it answers, and 0
+		// where it never does.
+		answer time.Duration
+	}{
+		{"a whole pack, then an answer a minute later", true, time.Minute},
+		{"a whole pack nothing answers after", true, 0},
+		{"a pack that stops growing", false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				packs := &fakePacks{written: map[string]time.Time{}}
+				read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
+				defer stop()
+				began := time.Now()
+				var lastWrite time.Time
+				for time.Since(began)+write <= fetch {
+					time.Sleep(write)
+					if read.Err() != nil {
+						t.Fatalf("the watch ended the read %s after it began, while its pack still arrived", time.Since(began))
+					}
+					lastWrite = time.Now()
+					packs.write("tmp_pack_x", lastWrite)
+				}
+				time.Sleep(fetch - time.Since(began))
+				whole := time.Now()
+				if row.renamed {
+					packs.remove("tmp_pack_x")
+				}
+				switch {
+				case row.answer > 0:
+					time.Sleep(row.answer)
+					if read.Err() != nil {
+						t.Fatalf("the watch ended the read %s after the pack was whole, before the git that asked for it answered %s after", time.Since(whole), row.answer)
+					}
+					watchOf(read).progressed()
+					answered := time.Now()
+					<-read.Done()
+					if quiet := time.Since(answered); quiet != bound {
+						t.Errorf("the watch ended the read %s after the answer, want its bound, %s", quiet, bound)
+					}
+				case row.renamed:
+					<-read.Done()
+					if ended := time.Since(whole); ended <= bound {
+						t.Errorf("the watch ended the read %s after the pack was whole, want more than its bound, %s: the check that finds the pack gone starts the bound again", ended, bound)
+					}
+				default:
+					<-read.Done()
+					if quiet := time.Since(lastWrite); quiet != bound {
+						t.Errorf("the watch ended the read %s after the pack's last write, want its bound, %s", quiet, bound)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A pack whose time is ahead of the clock says nothing (packWatch.arriving): a file written on a
+// machine whose clock runs ahead of this one's would otherwise hold the watch until that time.
+func TestAPackWrittenAheadOfTheClockIsNoProgress(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	remembered := &packWatch{bound: time.Minute}
+	if at := remembered.arriving(now, now, map[string]time.Time{"tmp_pack_x": now.Add(time.Hour)}); !at.IsZero() {
+		t.Errorf("a pack written an hour ahead of the clock answered %s, want the zero time", at)
+	}
+}
+
+// A pack that stays without growing is no progress (packWatch.arriving): an ask after it answers
+// its last write, not the ask's own time, though the ask before found it written within the bound.
+func TestAPackThatStaysWithoutGrowingIsNoProgress(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Minute
+	began := time.Now()
+	written := map[string]time.Time{"tmp_pack_x": began.Add(-10 * time.Second)}
+	remembered := &packWatch{bound: bound}
+	remembered.arriving(began, began, written)
+	if at := remembered.arriving(began.Add(bound), began, written); !at.Equal(written["tmp_pack_x"]) {
+		t.Errorf("a pack last written at %s and still there answered %s, want its last write", written["tmp_pack_x"], at)
+	}
+}
+
+// A read whose pack directory holds only tmp_pack_* files written before it began, packs an
+// earlier fetch left, ends its bound after it began: an old pack holds nothing up.
+func TestTheWatchEndsAReadWhosePacksAreOld(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 2 * time.Minute
+		packs := &fakePacks{written: map[string]time.Time{}}
+		packs.write("tmp_pack_left", time.Now().Add(-time.Hour))
+		began := time.Now()
+		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
+		defer stop()
+		<-read.Done()
+		if quiet := time.Since(began); quiet != bound {
+			t.Errorf("the watch ended the read %s after it began, want its bound, %s", quiet, bound)
+		}
+	})
+}
+
+// The packs an ask found arriving are forgotten once the read makes progress of its own
+// (packWatch.arriving): a pack gone after that progress finished in the stretch the progress
+// ended, and starts no bound again. The row's pack is written every 7 s up to 1 min 59 s; the ask
+// at 2 min finds it; at 2 min 30 s the read makes progress and the pack is gone; the read ends a
+// bound after that progress, not a bound after the next ask.
+func TestTheWatchForgetsAPackOnOtherProgress(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const bound, write = 2 * time.Minute, 7 * time.Second
+		packs := &fakePacks{written: map[string]time.Time{}}
+		began := time.Now()
+		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
+		defer stop()
+		for time.Since(began)+write < bound {
+			time.Sleep(write)
+			packs.write("tmp_pack_x", time.Now())
+		}
+		time.Sleep(bound + 30*time.Second - time.Since(began))
+		if read.Err() != nil {
+			t.Fatalf("the watch ended the read %s after it began, while its pack arrived", time.Since(began))
+		}
+		watchOf(read).progressed()
+		progressed := time.Now()
+		packs.remove("tmp_pack_x")
+		<-read.Done()
+		if quiet := time.Since(progressed); quiet != bound {
+			t.Errorf("the watch ended the read %s after its progress, want its bound, %s", quiet, bound)
+		}
+	})
+}
+
+// fakePacks is a pack directory a synctest row keeps, its tmp_pack_* files and when each was last
+// written, which arriving reads through a packWatch as a push's directory is read (packsArriving).
+type fakePacks struct {
+	mu      sync.Mutex
+	written map[string]time.Time
+}
+
+func (f *fakePacks) write(name string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.written[name] = at
+}
+
+func (f *fakePacks) remove(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.written, name)
+}
+
+func (f *fakePacks) arriving(bound time.Duration) func(progressed time.Time) time.Time {
+	remembered := &packWatch{bound: bound}
+	return func(progressed time.Time) time.Time {
+		f.mu.Lock()
+		written := maps.Clone(f.written)
+		f.mu.Unlock()
+		return remembered.arriving(time.Now(), progressed, written)
+	}
 }

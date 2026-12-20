@@ -4,7 +4,7 @@ body: |-
     clone's promisor remote takes git's fetch and never answers. That read lets git fetch each
     object the clone lacks from the promisor, and the fetch has no bound of its own. The read is
     now stopped once, for 2 minutes, no git of it has written output or exited, no record has
-    reached the rules, and no pack arriving from the promisor or just arrived has been written; a
+    reached the rules, and no pack arriving from the promisor has been written or finished; a
     slow fetch that is still receiving is not stopped. The push is refused as a setup failure,
     exit 2, that names the promisor remote, the command that shows whether it answers, and the read
     that waited, for example ``this partial clone's promisor remote, origin, which git fetches each
