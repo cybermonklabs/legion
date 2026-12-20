@@ -2847,9 +2847,8 @@ export const LegionControllerSecretResponse = z.object({
 });
 
 /** `api.ControllerCredentialResponse`, the answer of `POST /legion/v1/controller/github-credential`:
- * the review App's read-only token for every GitHub owner that App is installed on that a
- * repository of the project's live issues is of, each naming those repositories, and for each
- * owner a configured rename moved such a repository away from, each rendered as the two
+ * the review App's read-only installation token for each installed owner, and any configured
+ * rename alias. Each token reaches every repository its installation holds, rendered as the two
  * files gh reads (`ghconfig.Rendered`) and keyed by lowercased owner, the owner whose directory
  * `GH_CONFIG_DIR` names, the soonest of the tokens' expiries, `renames`, the configured pairs the
  * bundle routes a moved repository by, each `<owner>/<name>` as GitHub spells it, which a project

@@ -22,22 +22,20 @@ func refusedProjectRepos() []ghrepo.Repository {
 	return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke"), ghrepo.MustParse("acme/widgets")}
 }
 
-// refusingOwnerTokens answers every lease of owner with the refusal GitHub gives a request its
-// installation cannot answer (422, appauth.ErrNarrowingRefused) while refuse holds, and an
-// ordinary lease for every other owner and once refuse is cleared. app, when set, is the one App
-// role that refuses, the other minting as readily as ever: two Apps' installations answer for
-// themselves.
+// refusingOwnerTokens refuses the permission set for owner with GitHub's 422 while refuse holds,
+// and answers an ordinary installation-wide lease for every other owner and once refuse is
+// cleared. app, when set, is the one App role that refuses.
 type refusingOwnerTokens struct {
 	refuse *atomic.Bool
 	owner  string
 	app    appauth.AppRole
 }
 
-func (t refusingOwnerTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t refusingOwnerTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return t.lease(role, owner, "write")
 }
 
-func (t refusingOwnerTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t refusingOwnerTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return t.lease(role, owner, "read")
 }
 
@@ -53,12 +51,12 @@ func (t refusingOwnerTokens) lease(role appauth.AppRole, owner, kind string) (ap
 // one entry per App role of appauth.Roles, a role it held none for minting nothing.
 type eachAppsTokens map[appauth.AppRole]refusingOwnerTokens
 
-func (e eachAppsTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return e[role].Token(ctx, role, owner, []string{"legion"})
+func (e eachAppsTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return e[role].Token(ctx, role, owner)
 }
 
-func (e eachAppsTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return e[role].ReadToken(ctx, role, owner, []string{"legion"})
+func (e eachAppsTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return e[role].ReadToken(ctx, role, owner)
 }
 
 // withRefusedOwner gives the rig the daemon's three gh answers over tokens that refuse every
@@ -88,10 +86,10 @@ func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, st
 		apps := sourceOf(tokens, installedOnServed{repos: refusedProjectRepos})
 		served := servesOneOf(refusedProjectRepos)
 		o.RoleApps.Plan = planned
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, claimsOfListed(refusedProjectRepos), o.Log)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, refusedProjectRepos, o.Log)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, o.Log)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, refusedProjectRepos, roles, repo)
+			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 		}
 	})
 }
@@ -125,18 +123,9 @@ func ghVolumeDrift(g *rig, loc runtime.Locator, role claim.Role) []string {
 	return named
 }
 
-// An owner whose every repository GitHub refuses a lease for is left out of every bundle, so no
-// pod projects a directory of that name — and the drift check must not ask for one. Were it
-// asked for, the daemon would read the pod as drifted at every sweep, open an update round, task
-// every worker in the pod with the steps of its update message (supervise.UpdateTask), replace the
-// pod, and mint the pod that replaces it a bundle lacking that directory again: a pod replaced for
-// ever over an owner no mint can produce. The record the mints write and the directory set reads
-// is what keeps the two answers one (appauth.LeftOut).
-//
-// acme is an owner of a further repository of the claim, not of the pod's own repository, and the
-// drift check names the directories of the pod's own repository alone (appauth.GitHubDirs), one
-// way: once GitHub answers for acme again, the pod lacking acme's directory is still no pod to
-// replace, and acme reaches the issue's roles at its next pod.
+// An owner whose permission set GitHub refuses is left out of every bundle, so the pod projects
+// no directory for it and is not repeatedly replaced. Once its installation mints again, a
+// refresh fills the Secret and the drift check detects that the fixed projection lacks the owner.
 func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) {
 	t.Parallel()
 	var refuse atomic.Bool
@@ -145,7 +134,7 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 	loc := g.spawn(workerSpec(t))
 
 	if held := ghItems(t, g.pod(loc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor("sjawhar")) {
-		t.Fatalf("the tester's gh volume projects %+v, want sjawhar's two files alone: acme answered for no repository", held)
+		t.Fatalf("the tester's gh volume projects %+v, want sjawhar's two files alone: acme refused its permission set", held)
 	}
 	for _, evaluation := range []string{"first", "second"} {
 		if named := ghDriftReasons(t, g, loc, claim.RoleTester); len(named) != 0 {
@@ -155,8 +144,11 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 
 	refuse.Store(false)
 	g.r.refreshGitHubCredentials(g.ctx)
-	if named := ghDriftReasons(t, g, loc, claim.RoleTester); len(named) != 0 {
-		t.Errorf("PodDrift names %q once acme answers again, want none: the drift check names the pod's own repository's directories alone", named)
+	if named := ghDriftReasons(t, g, loc, claim.RoleTester); len(named) != 1 || !strings.Contains(named[0], "acme") {
+		t.Errorf("PodDrift names %q once acme answers again, want one reason naming the newly available owner", named)
+	}
+	if _, held := g.secret(roleSecretName(loc.Sandbox.Name, claim.RoleTester)).Data[GitHubHostsKey("acme")]; !held {
+		t.Error("the refreshed tester Secret has no acme credential")
 	}
 }
 
@@ -172,7 +164,7 @@ func TestEachRoleProjectsTheGhDirectoriesOfItsOwnBundle(t *testing.T) {
 	tokens := refusingOwnerTokens{refuse: &refuse, owner: "acme", app: appauth.Review}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.GitHubBundles = appauth.GitHubBundles(sourceOf(tokens, installedOnServed{repos: refusedProjectRepos}),
-			servesOneOf(refusedProjectRepos), ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, claimsOfListed(refusedProjectRepos),
+			servesOneOf(refusedProjectRepos), ghrepo.Renames{}, nil, nil, appauth.RoleApps{},
 			o.Log)
 	}))
 
@@ -194,39 +186,33 @@ func TestEachRoleProjectsTheGhDirectoriesOfItsOwnBundle(t *testing.T) {
 	}
 }
 
-// treeClaims is the daemon's reader of a claim's repositories over one tree: an architect's claim
-// works the whole tree, root and child, and a phase role's claim works its issue's repository.
-func treeClaims(root, child ghrepo.Repository) appauth.ClaimRepositories {
-	return func(_ context.Context, _ string, role claim.Role) ([]ghrepo.Repository, error) {
-		if role == claim.RoleArchitect {
-			return []ghrepo.Repository{root, child}, nil
-		}
-		return []ghrepo.Repository{root}, nil
-	}
-}
-
-// The live shape of a tree across two owners: its root issue is on one account and a child issue
-// on another. The architect shares the root issue's pod with the phase roles, and its gh reaches
-// both owners, since its task is the whole tree; a phase role of the root's issue reaches its own
-// issue's owner alone. Neither loses an owner the other lacks.
-func TestAnArchitectsGhReachesEveryOwnerOfItsTree(t *testing.T) {
+// Every role receives each installed owner's token, even when the project serves no repository
+// of that owner. Tokens retain their App identity and the issue's owner remains the default.
+func TestEveryRoleProjectsEveryInstalledOwnersCredential(t *testing.T) {
 	t.Parallel()
-	root, child := ghrepo.MustParse("sjawhar/legion-smoke"), ghrepo.MustParse("acme/widgets")
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.GitHubBundles(sourceOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, installedOnServed{repos: refusedProjectRepos}),
-			servesOneOf(refusedProjectRepos), ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, treeClaims(root, child), o.Log)
+		served := servesOneOf(func() []ghrepo.Repository {
+			return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")}
+		})
+		apps := sourceOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, installedOnOwners{"acme", "sjawhar"})
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, nil, nil, o.RoleApps, o.Log)
 	}))
-
 	loc := g.spawn(rootSpec(t))
 	pod := g.pod(loc.Sandbox.Name)
-	if held := ghItems(t, pod, claim.RoleArchitect); !slices.Equal(held, ghItemsFor("acme", "sjawhar")) {
-		t.Errorf("the architect's gh volume projects %+v, want acme's and sjawhar's files: its tree's child is on acme", held)
-	}
-	if _, held := g.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)).Data[GitHubHostsKey("acme")]; !held {
-		t.Error("the architect's Secret holds no acme files, which its gh volume projects")
-	}
-	if held := ghItems(t, pod, claim.RoleImplementer); !slices.Equal(held, ghItemsFor("sjawhar")) {
-		t.Errorf("the implementer's gh volume projects %+v, want sjawhar's files alone: its issue is the root's", held)
+	for _, role := range claim.Roles {
+		if held := ghItems(t, pod, role); !slices.Equal(held, ghItemsFor("acme", "sjawhar")) {
+			t.Errorf("%s's gh volume projects %+v, want both installed owners", role, held)
+		}
+		secret := g.secret(roleSecretName(loc.Sandbox.Name, role))
+		if got := string(secret.Data[GitHubDefaultKey]); got != "sjawhar" {
+			t.Errorf("%s's default is %q, want sjawhar", role, got)
+		}
+		for _, owner := range []string{"acme", "sjawhar"} {
+			want := "ghs_" + string(appOf(t, role)) + "_" + owner + "_write"
+			if got, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || got != want {
+				t.Errorf("%s's credential for %s = %q, %v; want %q", role, owner, got, err, want)
+			}
+		}
 	}
 }
 

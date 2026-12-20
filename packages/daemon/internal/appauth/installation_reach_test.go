@@ -27,7 +27,7 @@ func TestRoleCredentialReachesTheWholeInstallation(t *testing.T) {
 		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, named...)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
-	credential := GitHubCredential(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, RoleApps{}, nil, quietBundleLog())
+	credential := GitHubCredential(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())
 
 	bundle, err := credential(context.Background(), "BET-2132", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
 	if err != nil {

@@ -649,9 +649,8 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	return facets
 }
 
-// movedGhDirs is the owner directories of the pod's own repository (for the controller, of the
-// project's live repositories) that a pod created now would project (r.gitHubDirs,
-// appauth.GitHubDirs) and role's gh volume of the pod projects none of; ok is whether it lacks
+// movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
+// appauth.GitHubDirs) and role's gh volume of the pod projects none of; ok says whether it lacks
 // any. That volume is one Secret projection whose items are fixed when the pod is created
 // (volumes), one pair of keys per directory of the launch, while the role Secret those keys come
 // from gains a directory's pair the moment the daemon serves it (refreshGitHubCredentials). So a
@@ -680,8 +679,8 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 // the bundle's repositories of that owner (appauth.GitHubCredential, INFRA-2543). A pod holding a
 // `<owner>/<repo>` directory was launched before that change and has drifted on that alone — the
 // names ghOwnerDirs drops are the second reason below, which names the directory — since its gh
-// holds a token of that one repository where the bundle of a pod created now holds its owner's
-// directory, whose lease names each of the claim's repositories of that owner.
+// holds a token of that one repository where a new bundle holds the owner's installation-wide
+// token.
 // An owner's own directory is the first reason: a pod without it holds no token of that owner
 // at all.
 //
@@ -731,9 +730,8 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	slices.Sort(held)
 	owned := ghOwnerDirs(held)
 	// A `<owner>/<repo>` directory is no bundle of this daemon's: the pod was launched by one
-	// that still cut a directory per repository, and its token reaches that repository where
-	// the owner's own directory of a bundle built now names each of the claim's repositories of
-	// that owner. The names ghOwnerDirs drops are exactly those.
+	// that still cut a directory per repository, while a bundle built now uses installation-wide
+	// owner directories. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
 			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true

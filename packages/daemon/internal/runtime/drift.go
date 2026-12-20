@@ -119,8 +119,7 @@ var driftDeclarations = []DriftDeclaration{
 		"which the kubelet refreshes in place, and a directory the pod holds that the daemon no longer " +
 		"serves costs nothing."},
 	{Kind: DriftGhRepositoryDir, Reason: "A repository directory in the gh volume is the layout from before " +
-		"contract 152 (version.go's entry 152): its token reaches that one repository where an owner's " +
-		"directory names each of the claim's repositories of that owner, so the pod's pushes to the rest fail."},
+		"contract 152; the current layout uses installation-wide owner directories."},
 	{Kind: DriftGhNoPairs, Reason: "A gh Secret projection with no pairs file is the layout from before " +
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +

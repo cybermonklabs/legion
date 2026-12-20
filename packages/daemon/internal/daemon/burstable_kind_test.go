@@ -243,7 +243,7 @@ func serveLiveLeakCheck(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner(), []string{"legion"})
+	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner())
 	if err != nil {
 		t.Fatal(err)
 	}

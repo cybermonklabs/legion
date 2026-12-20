@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Role and daemon GitHub App tokens again reach every repository their installation holds, at
+  their existing permissions. Bundles include the App's installed owners even when the claim
+  names no repository of that owner. Token commands are no longer given repository targets.
+time: 2026-12-20T18:02:02Z
+custom:
+  Issue: INFRA-4192
