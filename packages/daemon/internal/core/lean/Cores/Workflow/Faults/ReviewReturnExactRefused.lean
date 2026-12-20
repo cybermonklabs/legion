@@ -5,7 +5,8 @@ import Cores.Workflow.Faults.ReviewReturnSol
 # Two returns that meet the statement before the exact list, refused by `ReturnWhole`
 
 Each is the copy's `returnWork` with one wrong change that `ReturnExactR3`, the statement before `ReturnExact`'s
-exact list, does not see, and each meets it (`*_meets_r3`):
+exact list, does not see, and each meets it (`*_meets_r3`). Where the task's work is on main, which every statement
+names whole, each is the copy's output; elsewhere:
 
 - `strayMoot`: the return also withdraws, before its entry, each obligation Owed holds for another task;
 - `childrenInstead`: each `owe_task` the return adds is an `await_children` instead, its open kept.
@@ -23,11 +24,12 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A return that adds `f m` where the copy adds `m` -/
 
-/-- The copy's return, adding `f st T m` where the copy adds `m`. -/
+/-- The copy's return, adding `f st T m` where the copy adds `m`; the copy's output where the task's work is on main. -/
 def withAdded (f : Stepping → Task → List Effect → List Effect) : ReturnFn :=
   fun st ti rt c reason ended worked =>
     let out := returnWork st ti rt c reason ended worked
-    { out with effects := st.effects ++ f st (st.s.tasks.getD ti default) (out.effects.drop st.effects.length) }
+    if onMain (st.s.tasks.getD ti default) then out
+    else { out with effects := st.effects ++ f st (st.s.tasks.getD ti default) (out.effects.drop st.effects.length) }
 
 /-- `withAdded f` meets `ReturnExactR3` where `f` keeps the count of each task's starts, adds no start that does not
 carry the spec, and keeps the opens. -/
@@ -38,8 +40,11 @@ theorem meets_r3_of (f : Stepping → Task → List Effect → List Effect)
     ReturnExactR3 (withAdded f) := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have h' := returnExact_r3 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only [withAdded]
   simp only [] at h' ⊢
+  rcases h' with ⟨hmn, hout⟩ | ⟨hmn, h'⟩
+  · exact Or.inl ⟨hmn, (ite_eq_left hmn).trans hout⟩
+  refine Or.inr ⟨hmn, ?_⟩
+  simp only [withAdded, hmn, Bool.false_eq_true, ↓reduceIte]
   generalize returnWork st ti rt c reason ended worked = out at h' ⊢
   generalize st.s.tasks.getD ti default = T at h' hN ⊢
   obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
@@ -202,9 +207,9 @@ theorem no_left {st : Stepping} {T : Task} {d : Int64} {M : List Effect} (hM : L
 /-- The withdrawal of `a`'s obligation is no withdrawal the entry of `b` may emit. -/
 theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
   intro h
-  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 owedOther 0 0 default "" default default (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2
+  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (offMain (h.2 owedOther 0 0 default "" default default (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide)
+    (by unfold Working; decide) (fun h => absurd h (by decide))) (by decide)).2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
@@ -214,9 +219,9 @@ theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
 /-- The `await_children` where no children hold the start. -/
 theorem childrenInstead_refused : ¬ ReturnWhole childrenInstead := by
   intro h
-  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2
+  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (offMain (h.2 fixing 0 0 default "" default default (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide)
+    (by unfold Working; decide) (fun h => absurd h (by decide))) (by decide)).2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_

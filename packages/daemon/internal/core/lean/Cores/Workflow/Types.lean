@@ -286,6 +286,11 @@ structure Row where
   reason : String
   reviewedHead : String
   reviews : List ReviewRead
+  reportKey : String := ""
+  mainFailureRecorded : Bool := false
+  mainFailureEntry : Int64 := 0
+  mainFailureAttempt : Int64 := 0
+  mainFailureNoRun : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Applied where
@@ -595,6 +600,9 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
+/-- Go's `EffectRecordDefect`: the runner records `defect` as a defect of the issue, which its next change carries (R22):
+the failure of a step that names a task whose work is already on main, which no return can take back (R7). -/
+def EffectRecordDefect : EffectKind := "record_defect"
 
 structure PullRequestKey where
   repo : String
@@ -690,6 +698,22 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Defect` (`types.go`): the task the failure names whose work is on main, the failed step's role, the commit
+its report names, and the defect's text. -/
+structure Defect where
+  task : String
+  role : String
+  head : String
+  why : String
+  sourceTask : String := ""
+  sourcePlace : Int64 := 0
+  sourceEntry : Int64 := 0
+  sourceAttempt : Int64 := 0
+  reportKey : String := ""
+  allOnMain : Bool := false
+  noRun : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -708,6 +732,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  defect : Defect := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

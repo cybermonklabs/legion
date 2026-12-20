@@ -1001,7 +1001,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   induction h with
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
-  | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
+  | returnWork rt c reason n w _ hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb

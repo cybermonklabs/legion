@@ -629,6 +629,11 @@ func PutRow(w *leancodec.Writer, o workflow.Row) {
 	w.String(o.Reason)
 	w.String(o.ReviewedHead)
 	leancodec.List(w, o.Reviews, PutReviewRead)
+	w.String(o.ReportKey)
+	w.Bool(o.MainFailureRecorded)
+	w.Int64(o.MainFailureEntry)
+	w.Int64(o.MainFailureAttempt)
+	w.Bool(o.MainFailureNoRun)
 }
 
 func GetRow(r *leancodec.Reader) workflow.Row {
@@ -636,7 +641,9 @@ func GetRow(r *leancodec.Reader) workflow.Row {
 		Commit: r.String(), Verdict: r.String(), Summary: r.String(), Record: r.String(), Version: r.Int64(),
 		Report: r.String(), Session: r.String(), Completed: core.Time(r.Int64()),
 		FailedTasks: leancodec.ReadList(r, (*leancodec.Reader).String), Decision: GetReviewDecision(r),
-		Rating: r.Int64(), Reason: r.String(), ReviewedHead: r.String(), Reviews: leancodec.ReadList(r, GetReviewRead)}
+		Rating: r.Int64(), Reason: r.String(), ReviewedHead: r.String(), Reviews: leancodec.ReadList(r, GetReviewRead),
+		ReportKey: r.String(), MainFailureRecorded: r.Bool(), MainFailureEntry: r.Int64(), MainFailureAttempt: r.Int64(),
+		MainFailureNoRun: r.Bool()}
 }
 
 func MarkRow(at int64, o workflow.Row) workflow.Row {
@@ -650,7 +657,10 @@ func MarkRow(at int64, o workflow.Row) workflow.Row {
 		FailedTasks: leancodec.MarkList(at+13, o.FailedTasks, leancodec.MarkString),
 		Decision:    MarkReviewDecision(at+14, o.Decision), Rating: leancodec.MarkInt64(at+15, o.Rating),
 		Reason: leancodec.MarkString(at+16, o.Reason), ReviewedHead: leancodec.MarkString(at+17, o.ReviewedHead),
-		Reviews: leancodec.MarkList(at+18, o.Reviews, MarkReviewRead)}
+		Reviews: leancodec.MarkList(at+18, o.Reviews, MarkReviewRead), ReportKey: leancodec.MarkString(at+19, o.ReportKey),
+		MainFailureRecorded: leancodec.MarkBool(at+20, o.MainFailureRecorded),
+		MainFailureEntry: leancodec.MarkInt64(at+21, o.MainFailureEntry), MainFailureAttempt: leancodec.MarkInt64(at+22, o.MainFailureAttempt),
+		MainFailureNoRun: leancodec.MarkBool(at+23, o.MainFailureNoRun)}
 }
 
 func PutReviewRead(w *leancodec.Writer, v workflow.ReviewRead) {
@@ -857,13 +867,15 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
+	PutDefect(w, e.Defect)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
 	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r)}
+		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
+		Defect: GetDefect(r)}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -875,7 +887,37 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
-		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message)}
+		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
+		Defect: MarkDefect(at+18, e.Defect)}
+}
+
+func PutDefect(w *leancodec.Writer, d workflow.Defect) {
+	w.String(d.Task)
+	w.String(d.Role)
+	w.String(d.Head)
+	w.String(d.Why)
+	w.String(d.SourceTask)
+	w.Int64(d.SourcePlace)
+	w.Int64(d.SourceEntry)
+	w.Int64(d.SourceAttempt)
+	w.String(d.ReportKey)
+	w.Bool(d.AllOnMain)
+	w.Bool(d.NoRun)
+}
+
+func GetDefect(r *leancodec.Reader) workflow.Defect {
+	return workflow.Defect{Task: r.String(), Role: r.String(), Head: r.String(), Why: r.String(),
+		SourceTask: r.String(), SourcePlace: r.Int64(), SourceEntry: r.Int64(), SourceAttempt: r.Int64(),
+		ReportKey: r.String(), AllOnMain: r.Bool(), NoRun: r.Bool()}
+}
+
+func MarkDefect(at int64, d workflow.Defect) workflow.Defect {
+	return workflow.Defect{Task: leancodec.MarkString(at+1, d.Task), Role: leancodec.MarkString(at+2, d.Role),
+		Head: leancodec.MarkString(at+3, d.Head), Why: leancodec.MarkString(at+4, d.Why),
+		SourceTask: leancodec.MarkString(at+5, d.SourceTask), SourcePlace: leancodec.MarkInt64(at+6, d.SourcePlace),
+		SourceEntry: leancodec.MarkInt64(at+7, d.SourceEntry), SourceAttempt: leancodec.MarkInt64(at+8, d.SourceAttempt),
+		ReportKey: leancodec.MarkString(at+9, d.ReportKey), AllOnMain: leancodec.MarkBool(at+10, d.AllOnMain),
+		NoRun: leancodec.MarkBool(at+11, d.NoRun)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {

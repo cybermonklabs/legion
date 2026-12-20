@@ -61,8 +61,8 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : Pre s t r st → ReachAt s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Pre s t r st →
       ReachAt s t r (moveOn st (Case.index s r) c n w)
-  | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-      Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
+  | returnWork {st : Stepping} (rt : Int64) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+      (rt = r.returnTo ∨ rt = 0) → Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) rt c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
@@ -95,6 +95,40 @@ theorem Pre.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f :
 theorem ReachAt.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : ReachAt s t r st) (hq : Quiet f) : ReachAt s t r (emit st f).2 := ReachAt.plain f hq h
 
+theorem Pre.defect {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (task : Task) (failed role head summary record key : String) (allOnMain : Bool) (h : Pre s t r st) :
+    Pre s t r (recordDefect st task failed role head summary record key allOnMain) := by
+  unfold recordDefect
+  apply Pre.plain _ (by
+    simp [Quiet, EffectRecordDefect, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
+      EffectOweEntry, EffectAwaitAgent]) h
+
+theorem Pre.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (task : Task) (row : Row) (report : Report) (h : Pre s t r st) :
+    Pre s t r (recordMergedDefects st task row report).2 := by
+  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Pre s t r x →
+      Pre s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
+        x) := by
+    intro ids
+    induction ids with
+    | nil => intro x k b hx; exact hx
+    | cons id ids ih =>
+      intro x k b hx
+      simp only [List.foldl_cons]
+      exact ih _ _ _ (Pre.defect task id report.role report.commit row.summary row.record k b hx)
+  unfold recordMergedDefects
+  dsimp only
+  generalize onMainFailure st.s (namedFailed st.s task row) = b
+  generalize (namedFailed st.s task row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
+  have hx := hf ids st (if b = true then report.key else "") b h
+  cases b
+  · exact hx
+  · exact Pre.rows _ hx
+
+theorem ReachAt.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (c : Handoff) (n : Notice) (w : StepRecord) (h : Pre s t r st) :
+    ReachAt s t r (goesOnFailed st (Case.index s r) c n w) := ReachAt.moveOn c n _ h
+
 open Lean Elab Tactic Meta in
 /-- One step of `ReachAt` or `Pre` by the head of the stepping the goal names. -/
 elab "reach_at_step" : tactic => do
@@ -108,15 +142,21 @@ elab "reach_at_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
-    let f ← Term.exprToSyntax inner.appArg!
-    if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
-    else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
+    if inner.getAppFn.constName? == some ``Workflow.recordMergedDefects then
+      if pre then `(tactic| apply Pre.mergedDefects)
+      else `(tactic| (apply ReachAt.pre; apply Pre.mergedDefects))
+    else
+      let f ← Term.exprToSyntax inner.appArg!
+      if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
+      else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
   let ctor ← (match n, pre with
     | some ``ite, true => `(tactic| apply Pre.ite)
     | some ``ite, false => `(tactic| apply ReachAt.ite)
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
-    | some ``Workflow.returnWork, false => `(tactic| apply ReachAt.returnWork)
+    | some ``Workflow.goesOnFailed, false => `(tactic| apply ReachAt.goesOnFailed)
+    | some ``Workflow.returnWork, false =>
+      `(tactic| (apply ReachAt.returnWork <;> first | exact Or.inl rfl | exact Or.inr rfl | skip))
     | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
@@ -156,6 +196,8 @@ set_option hygiene false in
 /-- The id of a task written from `l`'s at `i`. -/
 macro "id_same" : tactic => `(tactic| rfl)
 
+attribute [local irreducible] recordMergedDefects goesOnFailed
+
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
 set_option maxHeartbeats 1000000 in
 /-- `report_takenAt` where the report is of the task's current run. -/
@@ -172,7 +214,7 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (with_reducible apply finishesAt_ite)
@@ -711,6 +753,8 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals repeat' (first
+      | (unfold goesOnFailed; apply waits_moveOn <;>
+          first | simpa [recordDefect, emit] using h | simpa [SrcAt, recordDefect, emit] using hs)
       | with_reducible exact h
       | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
       | with_reducible refine forIn_keep' (fun q : Stepping => Waits s r q.s.tasks) ?_ ?_
@@ -883,6 +927,10 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals repeat' (first
+      | (unfold goesOnFailed
+         rw [ids_moveOn _ _ _ _ _ (by simpa [recordDefect, emit] using hN)
+           (by simpa [recordDefect, emit] using hti)]
+         rfl)
       | with_reducible rfl
       | with_reducible refine forIn_keep' (fun q : Stepping => ids q.s.tasks = ids P.s.tasks) ?_ ?_
       | (intro _ _ q hq; exact hq)
@@ -936,7 +984,7 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w _ hp =>
     have hk := hp.kept
     refine ⟨waits_returnWork hk.waits hk.srcAt, fun hd => (ids_returnWork _ _ _ _ _ _ _ ?_ ?_).trans hk.ids⟩
     · show (List.map _ _).Nodup

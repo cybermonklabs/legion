@@ -224,12 +224,15 @@ theorem forIn_bad {α : Type} [Inhabited α] (l : List α) (bad : α → Bool) :
     have := hp.2 j hj
     simpa [List.getD_eq_getElem?_getD, hj] using this
 
-/-- What `attesterCovered`'s inner loop refuses an input for. -/
-def coverBad (s : State) (X : Task) (p : Int64) (id : String) : Bool :=
+/-- What `attesterCovered`'s inner loop, read for the task `task`, refuses an input for: a pass covers it, and so does a
+fail of an input other than `task` whose work is already on main. -/
+def coverBad (s : State) (X : Task) (task : String) (p : Int64) (id : String) : Bool :=
   !(evidenceOf s.evidence id X.id p).snd || (taskOf s.tasks id).fst.passedHead == "" ||
     id != X.id && !stepsPassed (taskOf s.tasks id).fst ||
     (evidenceOf s.evidence id X.id p).fst.sourceHead != (taskOf s.tasks id).fst.passedHead ||
-    (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass ||
+    !((evidenceOf s.evidence id X.id p).fst.verdict == VerdictPass ||
+      (evidenceOf s.evidence id X.id p).fst.verdict == VerdictFail && id != task &&
+        onMain (taskOf s.tasks id).fst) ||
     (evidenceOf s.evidence id X.id p).fst.readHead == ""
 
 theorem ofNat_succ' (k : Nat) : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := by
@@ -244,9 +247,9 @@ theorem ne_of_eq_none {o : Option Bool} (h : o = none) : o ≠ some false := by
 
 /-- What `attesterCovered` answers, at each place its loop reads: at the place `k + 1` of a step, the gate refuses
 no input the step attests. -/
-theorem attesterCovered_spec {s : State} {X : Task} (h : attesterCovered s X = true) :
+theorem attesterCovered_spec {s : State} {X : Task} {task : String} (h : attesterCovered s X task = true) :
     ∀ k < X.line.length, isStepPlace X (Int64.ofNat (k + 1)) = true →
-      ∀ id ∈ attestedInputs s X (Int64.ofNat (k + 1)), coverBad s X (Int64.ofNat (k + 1)) id = false := by
+      ∀ id ∈ attestedInputs s X (Int64.ofNat (k + 1)), coverBad s X task (Int64.ofNat (k + 1)) id = false := by
   unfold attesterCovered at h
   simp only [Id.run_bind] at h
   split at h <;>
@@ -265,14 +268,14 @@ theorem attesterCovered_spec {s : State} {X : Task} (h : attesterCovered s X = t
     intro hne
     refine (forIn_early_ne (fun n b => b = (none, Int64.ofNat (n + 1)) ∧ ∀ k < n,
         isStepPlace X (Int64.ofNat (k + 1)) = true →
-        ∀ id ∈ attestedInputs s X (Int64.ofNat (k + 1)), coverBad s X (Int64.ofNat (k + 1)) id = false)
+        ∀ id ∈ attestedInputs s X (Int64.ofNat (k + 1)), coverBad s X task (Int64.ofNat (k + 1)) id = false)
       hne ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩ ?_).2
     intro n hn b hb
     obtain ⟨rfl, hgood⟩ := hb
     dsimp only
     by_cases hp : isStepPlace X (Int64.ofNat (n + 1)) = true
     · simp only [hp, ↓reduceIte]
-      have hb := forIn_bad (attestedInputs s X (Int64.ofNat (n + 1))) (coverBad s X (Int64.ofNat (n + 1)))
+      have hb := forIn_bad (attestedInputs s X (Int64.ofNat (n + 1))) (coverBad s X task (Int64.ofNat (n + 1)))
       simp only [Id.run, coverBad] at hb
       rcases hb with hq | ⟨hn', hall⟩
       · refine Or.inr ⟨(some false, Int64.ofNat (n + 1)), ?_, rfl⟩
@@ -341,21 +344,21 @@ theorem any_contains_mono {l r1 r2 : List String} (h : l.any (fun id => r1.conta
   exact ⟨y, hy, hs y hr⟩
 
 /-- What `attestedPass` answers where it answers: every attester that reads an id required at its start is
-covered. -/
-theorem attestedPass_covered {s : State} {required : List String} {x : List String × Bool}
-    (h : attestedPass s required = some x) :
+covered for the task it is read for. -/
+theorem attestedPass_covered {s : State} {task : String} {required : List String} {x : List String × Bool}
+    (h : attestedPass s task required = some x) :
     ∀ X ∈ s.tasks, X.line.any (fun step => step.attests) = true →
-      (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
+      (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X task = true := by
   unfold attestedPass at h
   simp only [Id.run_bind] at h
   let P : Nat → Option (Option (List String × Bool)) × List String × Bool → Prop := fun n b =>
     b.1 = none ∧ (∀ y ∈ required, y ∈ b.2.1) ∧ ∀ j < n,
       (s.tasks.getD j default).line.any (fun step => step.attests) = true →
       (readsOf s (s.tasks.getD j default)).any (fun id => required.contains id) = true →
-      attesterCovered s (s.tasks.getD j default) = true
+      attesterCovered s (s.tasks.getD j default) task = true
   have hfin : ∀ b : Option (Option (List String × Bool)) × List String × Bool, P s.tasks.length b →
       ∀ X ∈ s.tasks, X.line.any (fun step => step.attests) = true →
-        (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
+        (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X task = true := by
     intro b hb X hX
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hX
     have := hb.2.2 j hj
@@ -383,7 +386,7 @@ theorem attestedPass_covered {s : State} {required : List String} {x : List Stri
     have hP : ∀ (req' : List String) (g : Bool), (∀ y ∈ required, y ∈ req') →
         ((s.tasks.getD n default).line.any (fun step => step.attests) = true →
           (readsOf s (s.tasks.getD n default)).any (fun id => required.contains id) = true →
-          attesterCovered s (s.tasks.getD n default) = true) → P (n + 1) (none, req', g) := by
+          attesterCovered s (s.tasks.getD n default) task = true) → P (n + 1) (none, req', g) := by
       intro req' g hs' hA'
       refine ⟨rfl, hs', fun j hj => ?_⟩
       rcases Nat.lt_succ_iff_lt_or_eq.mp hj with hj | rfl
@@ -394,7 +397,7 @@ theorem attestedPass_covered {s : State} {required : List String} {x : List Stri
     by_cases hat : (A.line.any fun step => step.attests) = true
     · by_cases himp : implements A = true
       · by_cases hany : ([A.id].any fun id => req.contains id) = true
-        · by_cases hcov : attesterCovered s A = true
+        · by_cases hcov : attesterCovered s A task = true
           · refine Or.inl ⟨(none, (growReq [A.id] req grew).1, (growReq [A.id] req grew).2), ?_,
               hP _ _ (fun y hy => growReq_keeps _ _ _ y (hsub y hy)) (fun _ _ => hcov)⟩
             simp only [hat, himp, hany, hcov, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -409,7 +412,7 @@ theorem attestedPass_covered {s : State} {required : List String} {x : List Stri
             exact absurd (any_contains_mono hr hsub) hany
       · simp only [Bool.not_eq_true] at himp
         by_cases hany : ((implementationInputs s.tasks A).any fun id => req.contains id) = true
-        · by_cases hcov : attesterCovered s A = true
+        · by_cases hcov : attesterCovered s A task = true
           · refine Or.inl ⟨(none, (growReq (implementationInputs s.tasks A) req grew).1,
               (growReq (implementationInputs s.tasks A) req grew).2), ?_,
               hP _ _ (fun y hy => growReq_keeps _ _ _ y (hsub y hy)) (fun _ _ => hcov)⟩
@@ -466,8 +469,9 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
         simpa [himp] using h
 
 /-- The gate of the settle gives a pass from every attester that reads the task, at the task's passed head and read at
-a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered` refuses an evidence row
-whose `sourceHead` is not the input's `passedHead`, or whose `readHead` is empty). -/
+a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered`, read for the task,
+refuses an evidence row whose `sourceHead` is not the input's `passedHead`, or whose `readHead` is empty, and takes a
+fail only of an input other than the task). -/
 theorem attested_of_taskAttested {s : State} {id : String} (h : taskAttested s id = true) : AttestedByAll s id := by
   unfold taskAttested at h
   simp only [growAttested] at h
@@ -479,7 +483,8 @@ theorem attested_of_taskAttested {s : State} {id : String} (h : taskAttested s i
     have hcov := attestedPass_covered heq X hX hany
       (List.any_eq_true.mpr ⟨id, hr, by simp⟩)
     have hb := attesterCovered_spec hcov k hk hp id hin
-    simp only [coverBad, Bool.or_eq_false_iff, Bool.not_eq_false', bne_eq_false_iff_eq] at hb
+    simp only [coverBad, bne_self_eq_false, Bool.and_false, Bool.false_and, Bool.or_false, Bool.or_eq_false_iff,
+      Bool.not_eq_false', bne_eq_false_iff_eq, beq_iff_eq] at hb
     obtain ⟨⟨⟨⟨⟨hfound, -⟩, -⟩, hsrc⟩, hv⟩, hread⟩ := hb
     obtain ⟨he, h1, h2, h3⟩ := evidenceOf_found hfound
     exact ⟨_, he, h1, h2, h3, hv, hsrc, beq_eq_false_iff_ne.mp hread⟩

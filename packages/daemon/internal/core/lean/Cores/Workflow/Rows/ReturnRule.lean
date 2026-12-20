@@ -3,7 +3,8 @@ import Cores.Workflow.Rows.InputsOf
 /-!
 # R7's return, whole: every failed step of a task that implements returns as R7 says
 
-`ReturnRule` states the return of a failed step of a task that implements, a fix or not:
+`ReturnRule` states the return of a failed step of a task that implements, a fix or not. Where its work is
+already on main, it records the task's defect and goes on as after a pass; otherwise:
 
 - the work goes where R7 says (`ReturnsTo`): to the step the report names; else to the first step of the type
   implementation before the failed one; else to the failed step itself, which runs again; its count of returns rises
@@ -53,11 +54,13 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
-    ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
+    (onMain T = true ∧ out = goesOnFailed
+      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+    (onMain T = false ∧ ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
     (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
     EndsFailed out.effects T'.«at» ∧
     (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id))))
 
 /-! ## Effects kept and added -/
 
@@ -264,13 +267,24 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
       exact ⟨(hsteps _ (mem_of_getD_implements himp) himp).1, hre, hme⟩
     · rw [h3 hr hex]; exact hw
 
+attribute [local irreducible] returnWork goesOnFailed recordDefect
+
 theorem return_rule : ReturnRule returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  by_cases hm : onMain T = true
+  · left
+    refine ⟨hm, ?_⟩
+    simpa only [hTdef] using returnWork_onMain st ti rt c reason ended worked
+      (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hm)
+  have hm' : onMain T = false := Bool.eq_false_iff.mpr hm
+  right
+  refine ⟨hm', ?_⟩
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hm')
+    (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =

@@ -753,7 +753,7 @@ var wfRules = []string{
 	"work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
 	"pull request event whose open makes its entry",
-	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"a failure that names only work on main stands", "a merged input stands", "the merged gate takes the merge",
 }
 
 // wfStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
@@ -765,8 +765,8 @@ func wfStandingOnMain(t workflow.Task) bool {
 
 // wfOnMainReached marks the rules of work on main that a core event of one issue reaches, from the
 // issue's state before and after it and the core's effects: a failure that names only work on main
-// refused; an input whose work stands on main kept where one whose work does not would move, a taken
-// failure naming it and leaving it as it was (revocable), or a task at its merge's gate moving on past
+// standing and recording defects; an input whose work stands on main kept where one whose work does
+// not would move; or a task at its merge's gate moving on past
 // it while it stands undone (inputDone); and the merge already made taken at the merge's gate.
 func wfOnMainReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State,
 	effects []workflow.Effect) {
@@ -782,8 +782,19 @@ func wfOnMainReached(seen map[string]bool, before workflow.State, e workflow.Eve
 			}
 		}
 	}
-	if refused == "FAILED_INPUTS_ON_MAIN" {
-		seen["a failure that names only work on main is refused"] = true
+	if e.Kind == workflow.EventReport && refused == "" && len(e.Report.FailedTasks) > 0 &&
+		!slices.ContainsFunc(e.Report.FailedTasks, func(id string) bool {
+			i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == id })
+			if i < 0 {
+				return true
+			}
+			task := before.Tasks[i]
+			onMain := task.PassedHeadOnMain || task.PullState == workflow.PullRequestMerged && !task.PullMergedIntoIssueBase
+			return !onMain || !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectRecordDefect && f.Defect.Task == id
+			})
+		}) {
+		seen["a failure that names only work on main stands"] = true
 	}
 	if len(after.Tasks) != len(before.Tasks) {
 		return
@@ -801,6 +812,37 @@ func wfOnMainReached(seen map[string]bool, before workflow.State, e workflow.Eve
 				seen["a merged input stands"] = true
 			}
 		}
+	}
+}
+
+func TestWorkflowStepAgreesWithLean_MainCoverageControl(t *testing.T) {
+	t.Parallel()
+	const rule = "a failure that names only work on main stands"
+	event := workflow.NewReport(1, workflow.Report{FailedTasks: []string{"a", "c"}})
+	defect := func(id string) workflow.Effect {
+		return workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: id}}
+	}
+	for _, tc := range []struct {
+		name    string
+		cOnMain bool
+		effects []workflow.Effect
+		want    bool
+	}{
+		{"mixed failure is not only on main", false, []workflow.Effect{defect("a")}, false},
+		{"both defects on main", true, []workflow.Effect{defect("a"), defect("c")}, true},
+		{"missing defect is not covered", true, []workflow.Effect{defect("a")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := workflow.State{Tasks: []workflow.Task{
+				{ID: "a", PullState: workflow.PullRequestMerged},
+				{ID: "c", PassedHeadOnMain: tc.cOnMain},
+			}}
+			seen := map[string]bool{}
+			wfOnMainReached(seen, before, event, before, tc.effects)
+			if seen[rule] != tc.want {
+				t.Fatalf("coverage %q = %v, want %v", rule, seen[rule], tc.want)
+			}
+		})
 	}
 }
 
@@ -958,6 +1000,7 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		"the planted faults' run": wfFaultRun, "a fail with no step before it runs again": wfRunAgainRun,
 		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
 		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
+		"own tester fails a task already on main": wfOwnFailureOnMain,
 	} {
 		l, start, evs := run()
 		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
@@ -1059,6 +1102,29 @@ func wfRunAgainRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEven
 		Entry: 1}}, issue.Owed...)
 	return l, wfOpened(l, issue), []daemon.WorkflowEvent{
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000, wfReport("auditor", workflow.VerdictFail, ""))),
+	}
+}
+
+func wfOwnFailureOnMain() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+	l := daemon.DefaultLimits()
+	line := wfLine()
+	line[1].Attests = true
+	issue := wfAt(2, line)
+	issue.Attests = true
+	issue.Tasks[0].PassedHead = "h2"
+	issue.Tasks[0].PassedHeadOnMain = true
+	issue.Tasks[0].JoinedHead = "h2"
+	issue.Tasks[0].JoinedInputs = []workflow.Input{{Key: "head:a", Head: "h2"}}
+	issue.Tasks[0].ReadComparedKnown = true
+	issue.Tasks[0].PullState = workflow.PullRequestOpen
+	issue.Tasks[0].PullHead = "h2"
+	issue.Runs = append(issue.Runs, workflow.Run{Task: "a", Place: 1, Role: workflow.Implementer,
+		Claim: wfClaim(workflow.Implementer), Entry: 1, Given: true})
+	issue.Rows = []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Commit: "h2", Completed: 50}}
+	report := wfReport(workflow.Tester, workflow.VerdictFail, `{"verdict":"fail"}`)
+	report.FailedTasks = []string{"a"}
+	return l, wfOpened(l, issue), []daemon.WorkflowEvent{
+		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000, report)),
 	}
 }
 

@@ -332,9 +332,12 @@ def tFails : Report :=
 
 def mergedInputOut : State × List Effect := step (integration PullRequestMerged) (NewReport 200 tFails)
 
+/-- `a`'s work is on main and `c`'s is not: `a`'s defect is recorded, naming `a` and holding the tester's report, `a` stays,
+`c` goes back, and `d`, which needs `a`, is told nothing (INFRA-3570's spec v129, R7). -/
 theorem merged_input_told_to_nobody :
-    mergedInputOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    (mergedInputOut.2.getD 0 default).owe.task = "c" ∧
+    mergedInputOut.2.map (·.kind) = [EffectRecordDefect, EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (mergedInputOut.2.getD 0 default).defect.task = "a" ∧ (mergedInputOut.2.getD 0 default).defect.role = Tester ∧
+    (mergedInputOut.2.getD 1 default).owe.task = "c" ∧
     mergedInputOut.1.tasks.getD 0 default = (integration PullRequestMerged).tasks.getD 0 default ∧
     (mergedInputOut.1.tasks.getD 1 default).state = TaskRunning := by
   decide +kernel

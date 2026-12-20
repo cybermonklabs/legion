@@ -5,13 +5,14 @@ import Cores.Workflow.Rows.Inputs
 /-!
 # Work that merged to main is never sent back: what one step must keep
 
-INFRA-3570's spec at v107, R7: "A done task returns when a step that attests it fails and names it (R24). A task whose
-work is already on main does not return: it merged by itself (R12), or a person merged it outside Legion's merge. Where
-each task that a failure names is such a task, Legion refuses the failure". R24: "A task whose work is already on main,
-because it merged by itself (R12) or a person merged it outside Legion's merge, does not return (R7)", and "A merge into
-another issue's branch is no merge of the task's work". R17: "The record of a step that attests names each task that it
-attested and each task that it failed". R13: "The retro moves no work back", and "A forward merge of main after that
-step moves no work back".
+INFRA-3570's spec at v129, R7 (line 72): a done task returns when a step that attests it fails and names it (R24). A
+task whose work is already on main does not return: it merged by itself (R12), or a person merged it outside Legion's
+merge. A current tester or reviewer failure, not late, that names such a task stands: the record and the step's report
+keep it, the issue records a defect naming each such task and holding the report, and where every task it names is on
+main, the step's own task goes on as after a pass. A failure that also names work not on main returns that work. R24:
+"A task whose work is already on main ... does not return (R7)", and "A merge into another issue's branch is no merge of
+the task's work". R17: "The record of a step that attests names each task that it attested and each task that it
+failed". R13: "The retro moves no work back", and "A forward merge of main after that step moves no work back".
 
 The copy reads "its work is already on main" as `onMain` (`Attest.lean`, LEGION's decisions of 2026-12-17 23:45Z and
 2026-12-18 00:51Z): its own pull request merged, and not into another issue's branch (`onMainByOwnPullRequest`), or its
@@ -46,9 +47,11 @@ keeps its id, its own pull request's merge (`pullState`, `pullMergedIntoIssueBas
 nothing, as not sent back from its rejoin (`RejoinedNotBack`); a task on main that implements anything keeps its count,
 place and pass as before.
 
-`MergedFailureRefused` is R7's refusal: a current report the copy judges, whose failure names only tasks whose work is
-on main (`failureNames`, the names rule 14c reads), is refused (`Refusal`): nothing changes but the effect allocator,
-and the report's key where the refusal spends it.
+`MergedFailureStands` is R7's taking of a failure of work on main: a current report the copy takes, not a late review,
+whose failure names only tasks whose work is on main (`reportedFailureNames`, the names `report` reads), stands: its
+key applied, its row and evidence holding the fail, one defect of each named task, and the step's task gone on as
+after a pass. It reads two loader contracts, rows and evidence sorted and unique by key (`SortedUniqueRows`,
+`SortedUniqueEvidence`), without which the report cannot read back what it wrote.
 
 `StepMergedNeverBack` holds both over every event, from every state whose tasks meet the rows' contract
 (`Rows.Contract`: distinct ids, implementing steps at step places, lines shorter than `2 ^ 62` steps), the one input
@@ -102,35 +105,112 @@ def NoneSentBack (s : State) (out : State × List Effect) : Prop :=
 instance (s : State) (out : State × List Effect) : Decidable (NoneSentBack s out) := by
   unfold NoneSentBack; infer_instance
 
-/-- The tasks a report's failure names (R24: "its report names each task that it attests and that failed"), as rule 14c
-reads them (`AttestRules.Names`, the spec form of `attestationOf`'s `attestationReport`): at a step place of a plan that
-attests, the tasks the report names failed, or its step's one input where it names none and fails; none elsewhere. -/
-def failureNames (s : State) (r : Report) : List String :=
-  if !s.attests || !isStepPlace (Case.task s r) (Case.task s r).«at» then []
-  else AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r
+/-- The loader's row ordering and unique key contract: rows are strictly ordered by task, place and role. The report
+inserts by binary search and reads the first matching key, so both properties are needed to read the row it wrote. -/
+def SortedUniqueRows (s : State) : Prop :=
+  s.rows.Pairwise fun a b =>
+    ((compare a.task b.task).then ((compare a.place b.place).then (compare a.role b.role))) = .lt
 
-/-- A step that refused the report `r`: nothing changed but the effect allocator, and the report's key where the
-refusal spends it, and its one effect is the refusal. -/
-def Refusal (s : State) (r : Report) (out : State × List Effect) : Prop :=
-  (out.1 = { s with lastEffect := s.lastEffect + 1 } ∨
-    out.1 = { s with applied := putApplied s.applied { key := r.key, report := r.body },
-                     lastEffect := s.lastEffect + 1 }) ∧
-  ∃ f, out.2 = [f] ∧ f.kind = EffectRefuse
+instance (s : State) : Decidable (SortedUniqueRows s) := by
+  unfold SortedUniqueRows
+  infer_instance
 
-/-- R7's refusal: a current report the copy judges, which is not a late review (`Case.late`), whose failure names tasks
-each with its work on main (`onMain`), is refused. A LATE report is outside it, by LEGION's decision of 2026-12-18
-17:14Z: the cutover changes nothing main does, and main takes a late report, which keeps no evidence
-(`workflow/attestation.go:43-45` at main 689380f4) where the refusal reads it (`:510-529`, `:182-188`). The guarantee
-itself is untouched: a late report sends no merged work back either, because `revocable` is false for work on main
-(`NoneSentBack`, the other half of `MergedNeverBack`). -/
-def MergedFailureRefused (s : State) (e : Event) (out : State × List Effect) : Prop :=
-  e.kind = EventReport → Workflow.Judged s e.report → Workflow.Current s e.report → Case.late s e.report = false →
-    failureNames s e.report ≠ [] →
-    (∀ id ∈ failureNames s e.report, onMain (taskOf s.tasks id).1 = true) → Refusal s e.report out
+/-- The loader supplies attestation rows strictly ordered and unique by task, attester and position. -/
+def SortedUniqueEvidence (s : State) : Prop :=
+  s.evidence.Pairwise fun a b =>
+    ((compare a.task b.task).then ((compare a.attester b.attester).then (compare a.position b.position))) = .lt
+
+instance (s : State) : Decidable (SortedUniqueEvidence s) := by
+  unfold SortedUniqueEvidence
+  infer_instance
+
+/-- The completed row as `namedFailed` reads it: the row of the report's role at its place, with the report's verdict
+and failed tasks. -/
+def reportedFailureRow (s : State) (r : Report) : Row :=
+  { Case.row s r with verdict := r.verdict, failedTasks := r.failedTasks }
+
+/-- The tasks the report's failure names, as `report` reads them: `namedFailed` of the step's task and the completed
+row, in the two branches that read it (a test or step that fails, and a review). Unlike rule 14c's `failureNames`, it
+names the step's own task where its step attests no inputs. -/
+def reportedFailureNames (s : State) (r : Report) : List String :=
+  if ((Case.stands s r == Testing || Case.stands s r == StepPhase) && r.verdict == VerdictFail ||
+      Case.stands s r == Reviewing) = true then
+    namedFailed s (Case.task s r) (reportedFailureRow s r)
+  else []
+
+/-- The row payload and deferred-review write do not change what `namedFailed` reads. -/
+theorem namedFailed_writtenRow (s : State) (t : Task) (row : Row) (r : Report) (at_ : Core.Time)
+    (reviews : List ReviewRead) (deferred : DeferredStuck) :
+    namedFailed s t { row with
+      claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary, record := r.record,
+      version := r.version, report := r.body, session := r.session, completed := at_, failedTasks := r.failedTasks,
+      reviews, decision.deferred := deferred, reportKey := "", mainFailureRecorded := false,
+      mainFailureNoRun := false, mainFailureEntry := 0, mainFailureAttempt := 0 } =
+    namedFailed s t { row with verdict := r.verdict, failedTasks := r.failedTasks } := by
+  rfl
+
+/-- info: 'Workflow.MergedNeverBack.namedFailed_writtenRow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms namedFailed_writtenRow
+
+/-- The evidence of the named task `id` once the report stands: on a step that attests `id`, the fail the report keeps,
+unless the input held a newer attempt or entry of that attester's evidence there, which `putAttestation` keeps. -/
+def FailEvidenceKept (s : State) (r : Report) (out : State) (id : String) : Prop :=
+  let T := Case.task s r
+  id ∈ attestedInputs s T T.«at» →
+    let old := evidenceOf s.evidence id T.id T.«at»
+    (old.2 = true ∧ ((compare T.joinAttempt old.1.attempt).then (compare (Case.entry s r).entry old.1.entry)) = .lt →
+      evidenceOf out.evidence id T.id T.«at» = old) ∧
+    (¬ (old.2 = true ∧ ((compare T.joinAttempt old.1.attempt).then (compare (Case.entry s r).entry old.1.entry)) = .lt) →
+      (evidenceOf out.evidence id T.id T.«at»).2 = true ∧
+      (evidenceOf out.evidence id T.id T.«at»).1.verdict = VerdictFail ∧
+      (evidenceOf out.evidence id T.id T.«at»).1.readHead = r.commit ∧
+      (evidenceOf out.evidence id T.id T.«at»).1.report = r.record)
+
+/-- R7 at INFRA-3570's spec v129 (line 72): a current report the copy takes, which is not a late review, whose failure
+names tasks (`reportedFailureNames`, what `report` reads: the inputs an attesting step fails, or the step's own task
+where its step attests nothing) each of whose work is already on main (`onMain`), stands. It applies to a report that is
+otherwise admissible (`Taken`); a report refused by another rule is outside it. It reads two loader contracts the report
+needs to read back what it wrote: rows and evidence sorted and unique by key (`SortedUniqueRows`,
+`SortedUniqueEvidence`). Then:
+(a) the failure stands: no refusal, the report's key applied, its row holding its verdict, record and report, and the
+fail of each attested named task in the evidence (`FailEvidenceKept`);
+(b) each named task has exactly one defect recorded, of the report's role, at its commit, holding the report's words,
+whose source is the step's run: its entry where `entryRun` finds a run of the step, and otherwise entry 0, the defect
+marked `noRun` and its words saying no run of the step was open (`Witnesses/MergedFailureEvidence`'s
+`missing_source_run_taken`);
+(c) the step's task goes on as after a pass: no return counted, no earlier place, past its step or waiting for its
+attestation at it, and the end of its run, where the step emits one, failed and returning nowhere. -/
+def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : Prop :=
+  e.kind = EventReport → Workflow.Taken s e.report → Workflow.Current s e.report → Case.late s e.report = false →
+    SortedUniqueRows s → SortedUniqueEvidence s →
+    reportedFailureNames s e.report ≠ [] →
+    (∀ id ∈ reportedFailureNames s e.report, onMain (taskOf s.tasks id).1 = true) →
+    let r := e.report
+    let T := Case.task s r
+    let T' := out.1.tasks.getD (Case.index s r) default
+    let row := rowAt out.1.rows T.id (Case.place s r) r.role
+    ((∀ f ∈ out.2, f.kind ≠ EffectRefuse) ∧
+      out.1.applied = putApplied s.applied { key := r.key, report := r.body } ∧
+      row.verdict = r.verdict ∧ row.record = r.record ∧ row.report = r.body ∧
+      ∀ id ∈ reportedFailureNames s r, FailEvidenceKept s r out.1 id) ∧
+    (∀ id ∈ reportedFailureNames s r,
+      (out.2.filter fun f => f.kind == EffectRecordDefect && f.defect.task == id).length = 1 ∧
+      ∀ f ∈ out.2, f.kind = EffectRecordDefect → f.defect.task = id →
+        f.defect.role = r.role ∧ f.defect.head = r.commit ∧ f.defect.sourceTask = T.id ∧
+        f.defect.sourcePlace = T.«at» ∧ f.defect.sourceAttempt = T.joinAttempt ∧
+        f.defect.noRun = !(entryRun s.runs T.id T.«at» r.role).2 ∧
+        f.defect.sourceEntry =
+          (if (entryRun s.runs T.id T.«at» r.role).2 = true then (entryRun s.runs T.id T.«at» r.role).1.entry else 0) ∧
+        f.defect.why = mergedDefectWords s.issue T.id T.«at» r.role id r.summary r.record
+          !(entryRun s.runs T.id T.«at» r.role).2) ∧
+    (T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧
+      (T.«at» < T'.«at» ∨ T'.wait = WaitAttestation ∨ stepsPassed T' = true) ∧
+      ∀ f ∈ out.2, f.kind = EffectEndStep → f.step.task = T.id → f.step.place = T.«at» →
+        f.step.result = ResultFailed ∧ f.step.returnedTo = 0)
 
 /-- The guarantee at one step. -/
 def MergedNeverBack (s : State) (e : Event) (out : State × List Effect) : Prop :=
-  NoneSentBack s out ∧ MergedFailureRefused s e out
+  NoneSentBack s out ∧ MergedFailureStands s e out
 
 /-- Over every event, from every state whose tasks meet the rows' contract. -/
 def StepMergedNeverBack (f : State → Event → State × List Effect) : Prop :=

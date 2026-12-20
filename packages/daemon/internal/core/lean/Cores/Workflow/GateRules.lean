@@ -31,12 +31,13 @@ def view (u : Task) : String × List String × List LineStep × String × String
 /-! ## A task whose attestation is complete -/
 
 /-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
-attester of it and of each input they co-read covered its inputs, its join holds the head at which each input was
+attester of it and of each input they co-read covered its inputs for it (an input passed, or, where it is not the task
+the cover is read for and its work is on main, failed: `attesterCovered`), its join holds the head at which each input was
 attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
 now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
-    attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
+    attesterCovered s t t.id = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
 
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
@@ -366,22 +367,22 @@ def DoneInv (st x : Stepping) : Prop :=
 
 /-! ## The copy's gate reads `GateOpensAt` -/
 
-theorem growAttested_lastEffect (s : State) (L : Core.EffectID) :
-    ∀ (fuel : Nat) (r : List String), growAttested { s with lastEffect := L } fuel r = growAttested s fuel r
+theorem growAttested_lastEffect (s : State) (L : Core.EffectID) (task : String) :
+    ∀ (fuel : Nat) (r : List String), growAttested { s with lastEffect := L } task fuel r = growAttested s task fuel r
   | 0, _ => rfl
   | fuel + 1, r => by
-    rw [growAttested, growAttested, show attestedPass { s with lastEffect := L } r = attestedPass s r from rfl]
-    cases attestedPass s r with
+    rw [growAttested, growAttested, show attestedPass { s with lastEffect := L } task r = attestedPass s task r from rfl]
+    cases attestedPass s task r with
     | none => rfl
     | some p =>
       obtain ⟨r', g⟩ := p
       dsimp only
-      rw [growAttested_lastEffect s L fuel r']
+      rw [growAttested_lastEffect s L task fuel r']
 
 theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
     AttestationComplete { s with lastEffect := L } t ↔ AttestationComplete s t := by
   unfold AttestationComplete
-  have h1 : taskAttested { s with lastEffect := L } t.id = taskAttested s t.id := growAttested_lastEffect s L _ _
+  have h1 : taskAttested { s with lastEffect := L } t.id = taskAttested s t.id := growAttested_lastEffect s L _ _ _
   rw [h1]
   exact Iff.rfl
 
@@ -471,7 +472,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
     have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
+        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t t.id && containsAttestationHeads q t)) = true ↔
         (onMain t = true ∨ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete

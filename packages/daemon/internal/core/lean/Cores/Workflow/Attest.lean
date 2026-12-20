@@ -271,21 +271,19 @@ def inputHeadWords (input issue verdict head source task : String) : String :=
   s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++
     "Your step and session are unchanged. Decide when to take this head. Preserve your own commits."
 
-def onMainWords (task : String) (failed : List String) : String :=
-  s!"task {task} fails only implementation inputs {fmtStrings failed}, and the own pull request of each is merged, so its work is already on main: " ++
-    "the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded."
-
-/-- The words of a refused failure that would send back `task`, whose own pull request merged to main (`ownOnMainFailure`,
-LEGION 2026-12-17 22:52Z). -/
-def ownOnMainWords (task : String) : String :=
-  s!"task {task}'s own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. " ++
-    "Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded."
+/-- Go's `mergedDefectWords`: the text of the defect `recordMergedDefects` records where step `place` (`role`) of `task`
+failed `failed`, whose work is already on main: it names that task and holds the step's report, its record and summary,
+and says where no run of the step was open (`noRun`). -/
+def mergedDefectWords (issue task : String) (place : Int64) (role failed summary record : String) (noRun : Bool) :
+    String :=
+  let source := if noRun then s!"record {record}, no run of the step was open" else s!"record {record}"
+  s!"Step {place} ({role}) of task {task} of {issue} failed task {failed}, whose work is already on main, so no return can take it back. Its report ({source}): {summary}"
 
 /-- The words told the reviewer of `task` where a review of the pull request `pull` at `head` requested changes and every
 task the review fails, `failed`, is on main by its own pull request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)). -/
 def failureOnMainWords (pull head task : String) (failed : List String) : String :=
   s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task that step fails, {fmtStrings failed}, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " ++
-    "Approve the pull request, then pass this step, and tell the architect what fails on main."
+    "Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
 
 /-- The words told the reviewer of `task` where a review of the linked pull request `pull` at `head` requested changes and
 `task`'s own pull request holds no decision of the round, so the request names no task (LEGION 2026-12-17 22:48Z, (iv)). -/
@@ -422,37 +420,81 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
                        sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
   return kept
 
-/-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
-tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
-pull request (`onMain`), an implementing task failed by its own tester or reviewer included. Such a
-failure is main's: no return can take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording
-nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): a current failure that names only merged work is
-refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). A LATE report is
-outside it, by LEGION's decision of 2026-12-18 17:14Z: the cutover changes nothing main does, and main takes a late
-report, because a late attestation report keeps no evidence (`workflow/attestation.go:43-45` at main 689380f4,
-`completionAttestations` returning `nil, nil` for `intake.LateAttestationReport`) and `onMainFailure` reads the
-evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:182-188`). `attestationOf` reads
-`late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
-shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
+/-- Go's `onMainFailure`: the failure names at least one task (`failed`) and every task it names is on main (`onMain`), an
+implementing task failed by its own tester or reviewer included. Such a failure holds no task (R7 at INFRA-3570's spec
+v129, line 72): no change of that work can answer it, so the defect the issue records of it carries it to the next change
+(`recordMergedDefects`). -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
-reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
-def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
-  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail ||
+/-- Go's `rowSendsBack`: `row`, the completion of `t`'s step at its place, would send `t` back: a test or step that
+failed, or, where `t` stands at its review, the reviewer's row requests changes on `t`'s own pull request, which rejects
+the round (`pullRound`). -/
+def rowSendsBack (t : Task) (row : Row) : Bool :=
+  (standing t == Testing || standing t == StepPhase) && row.verdict == VerdictFail ||
     standing t == Reviewing && row.decision.state == DecisionChangesRequested
 
-/-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
-of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
-a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names.
-LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
-their work is on main through the merged task's head, so R7's refusal applies as written. It holds for a late report
-too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that names merged INPUTS (`onMainFailure`),
-and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
-work off every way back (`MergedNeverBackReport`). -/
-def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
-  onMain t && returnsTask t row r
+/-- Go's `namedFailed`: each task the completion `row` of `t`'s step at its place fails (R24: "its report names each task
+that it attests and that failed"): at a step place of a plan that attests, whose step attests inputs, the inputs `row`
+names, or its one input where it names none and fails, as `attestationOf` settles them (`attestationReport`); at a step
+that attests nothing, `t` itself where `row` would send it back (`rowSendsBack`). -/
+def namedFailed (s : State) (t : Task) (row : Row) : List String :=
+  let inputs := attestedInputs s t t.«at»
+  if !isStepPlace t t.«at» || inputs.length == 0 then
+    if rowSendsBack t row then [t.id] else []
+  else
+    let fails := row.verdict == VerdictFail ||
+      row.role == Reviewer && (row.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+    let report := attestationReport t.id inputs row.failedTasks fails
+    if report.2.1 != "" then [] else report.1
+
+/-- The current run's failure was recorded as defects: the marker belongs to this row's latest run and this join
+attempt. Later ancestry facts alone cannot turn an older failure into a recorded one. A failure recorded with no run of
+its step (`mainFailureNoRun`, a held claim's completion) stands only while the step still has no run: a run started
+there is no longer that failure's run. -/
+def mergedFailure (s : State) (t : Task) (row : Row) : Bool :=
+  let (entry, ok) := entryRun s.runs t.id row.place row.role
+  row.mainFailureRecorded && row.mainFailureNoRun == !ok && row.mainFailureEntry == entry.entry &&
+    row.mainFailureAttempt == t.joinAttempt
+
+/-- A recorded all-on-main failure suppresses a rejoin for its source run and join attempt. The reported place may
+precede the task's current place after the report moves it on; rows at other places do not supersede it. -/
+def mayRejoinAttester (s : State) (t : Task) : Bool :=
+  !(s.rows.any fun row => row.task == t.id && row.place <= t.«at» && mergedFailure s t row)
+
+/-- Go's `recordDefect`: record a defect of the issue that names `failed`, a task whose work is already on main that step
+`t.at` (`role`) of `t` failed at `head`, holding the step's report, its record and summary; the issue's next change
+carries it (R22). Its source is the run of the finding: entry 0 and `noRun` where the step has no run, which the
+defect's words say. `key` is the report's key where the failure names only work on main (`allOnMain`), else empty. -/
+def recordDefect (st : Stepping) (t : Task) (failed role head summary record key : String) (allOnMain : Bool) :
+    Stepping :=
+  let (entry, ok) := entryRun st.s.runs t.id t.«at» role
+  (emit st { (default : Effect) with
+    kind := EffectRecordDefect
+    defect := {
+      task := failed, role, head, why := mergedDefectWords st.s.issue t.id t.«at» role failed summary record !ok,
+      sourceTask := t.id, sourcePlace := t.«at», sourceEntry := entry.entry, sourceAttempt := t.joinAttempt,
+      reportKey := key, allOnMain, noRun := !ok } }).2
+
+/-- Go's `recordMergedDefects`: record each named task on main, and mark this run's failure only where all named tasks
+are on main: the marked row keeps the report's key, by which the runner ties the mark to the defect it recorded for
+that report. No other row keeps a key. -/
+def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report) : Bool × Stepping :=
+  let named := namedFailed st.s t row
+  let merged := onMainFailure st.s named
+  let key := if merged then r.key else ""
+  let ids := named.filter fun id => onMain (taskOf st.s.tasks id).1
+  let st := ids.foldl (fun st id => recordDefect st t id r.role r.commit row.summary row.record key merged) st
+  let st := if merged then
+    -- The row the report wrote, with any head a step wrote after it (`reviewedHead`), gets the marker.
+    let row := rowAt st.s.rows row.task row.place row.role
+    let (entry, ok) := entryRun st.s.runs t.id row.place row.role
+    let row := { row with
+      reportKey := key, mainFailureRecorded := true, mainFailureNoRun := !ok, mainFailureEntry := entry.entry,
+      mainFailureAttempt := t.joinAttempt }
+    { st with s.rows := putRow st.s.rows row }
+  else st
+  (merged, st)
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
 it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
@@ -483,10 +525,12 @@ def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String 
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
+/-- Go's `attestationOf` (rules 14b and 14c): the evidence a report's taking keeps, and the code and words of its refusal,
+"" where none. Before every other clause, a current completion of an implementation whose own pull request is closed
+without merging, or merged at another head, is refused (`implementsOnSettledPullRequest`). A failure that names work
+already on main is taken as any other: it stands (`recordMergedDefects`). -/
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
-  if current && ownOnMainFailure t row r then
-    return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
   if current && implementsOnSettledPullRequest s t r then
     return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
@@ -501,8 +545,6 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if !late && onMainFailure s failed then
-    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
   else if t.wait != "" then
@@ -670,22 +712,27 @@ pull request merged at that head proves where the branch stood, not what it hold
 def ownHeadCovered (t : Task) : Bool :=
   t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
-def attesterCovered (s : State) (t : Task) : Bool := Id.run do
+/-- Go's `attesterCovered`: every input every attesting step of `t` reads is covered at its input's passed head, read at
+a head of `t`'s: passed there, or, for an input other than `task` whose work is already on main (`onMain`), failed there,
+since such a fail holds no task but the one it fails (R7). `task` is the task the cover is read for: `t` at its own gate
+and finish, the attested task at its finish (`taskAttested`), so a fail never lets on the task it fails. -/
+def attesterCovered (s : State) (t : Task) (task : String) : Bool := Id.run do
   let mut p : Int64 := 1
   for _ in t.line do
     if isStepPlace t p then
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
         let (a, ok) := evidenceOf s.evidence id t.id p
+        let covers := a.verdict == VerdictPass || a.verdict == VerdictFail && id != task && onMain input
         if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
-            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+            a.sourceHead != input.passedHead || !covers || a.readHead == "" then
           return false
     p := p + 1
   return true
 
-/-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
-covered, else the ids required gains and whether it grew. -/
-def attestedPass (s : State) (required : List String) : Option (List String × Bool) := Id.run do
+/-- One pass of Go's `for grew` loop in `taskAttested` of `task`: `none` where an attester it reaches is not
+covered for `task`, else the ids required gains and whether it grew. -/
+def attestedPass (s : State) (task : String) (required : List String) : Option (List String × Bool) := Id.run do
   let mut required := required
   let mut grew := false
   for attester in s.tasks do
@@ -696,7 +743,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
       inputs := implementationInputs s.tasks attester
     if !inputs.any (fun id => required.contains id) then
       continue
-    if !attesterCovered s attester then
+    if !attesterCovered s attester task then
       return none
     for id in inputs do
       if !required.contains id then
@@ -704,15 +751,15 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
         grew := true
   return some (required, grew)
 
-def growAttested (s : State) : Nat → List String → Bool
+def growAttested (s : State) (task : String) : Nat → List String → Bool
   | 0, _ => true
   | fuel + 1, required =>
-    match attestedPass s required with
+    match attestedPass s task required with
     | none => false
-    | some (required, grew) => if grew then growAttested s fuel required else true
+    | some (required, grew) => if grew then growAttested s task fuel required else true
 
 def taskAttested (s : State) (task : String) : Bool :=
-  growAttested s (s.tasks.length + 1) [task]
+  growAttested s task (s.tasks.length + 1) [task]
 
 /-- Go's `visit` of `reads`, over the ids seen. -/
 def visitReads (tasks : List Task) («to» : String) : Nat → String → List String → Bool × List String
@@ -855,7 +902,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
       continue
     st := queueAttestationRead st round t
     if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
+        !attesterCovered round t t.id || !containsAttestationHeads round t || !passedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -897,7 +944,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     if u.id != t.id && !inputDone u then
       return (false, st)
   return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+    taskAttested st.s t.id && attesterCovered st.s t t.id && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a

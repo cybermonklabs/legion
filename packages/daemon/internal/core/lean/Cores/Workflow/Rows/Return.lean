@@ -221,10 +221,12 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
-/-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
+/-- `returnWork` past a return of inputs that does not apply, of a task whose work is not on main, with a place to
+return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
     (hret : returnAttested st ti c = (false, st))
+    (hm : onMain (st.s.tasks.getD ti default) = false)
     (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
@@ -233,7 +235,19 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
         { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_bind, hret, hm, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+
+/-- `returnWork` past a return of inputs that does not apply, of a task whose work is on main: its own defect recorded,
+it goes on as after a pass (`goesOnFailed`). -/
+theorem returnWork_onMain (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord)
+    (hret : returnAttested st ti c = (false, st))
+    (hm : onMain (st.s.tasks.getD ti default) = true) :
+    returnWork st ti rt c reason ended worked =
+      goesOnFailed (recordDefect st (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).id worked.role c.head c.summary
+        worked.record "" false) ti c ended worked := by
+  unfold returnWork
+  simp only [Id.run_bind, hret, hm, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

@@ -897,22 +897,22 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
 
 /-! ## The rounds that make tasks done -/
 
-theorem growAttested_told (s : State) (T : List Told) :
-    ∀ (fuel : Nat) (r : List String), growAttested { s with told := T } fuel r = growAttested s fuel r
+theorem growAttested_told (s : State) (T : List Told) (task : String) :
+    ∀ (fuel : Nat) (r : List String), growAttested { s with told := T } task fuel r = growAttested s task fuel r
   | 0, _ => rfl
   | fuel + 1, r => by
-    rw [growAttested, growAttested, show attestedPass { s with told := T } r = attestedPass s r from rfl]
-    cases attestedPass s r with
+    rw [growAttested, growAttested, show attestedPass { s with told := T } task r = attestedPass s task r from rfl]
+    cases attestedPass s task r with
     | none => rfl
     | some p =>
       obtain ⟨r', g⟩ := p
       dsimp only
-      rw [growAttested_told s T fuel r']
+      rw [growAttested_told s T task fuel r']
 
 theorem complete_told (s : State) (T : List Told) (t : Task) :
     AttestationComplete { s with told := T } t ↔ AttestationComplete s t := by
   unfold AttestationComplete
-  have h1 : taskAttested { s with told := T } t.id = taskAttested s t.id := growAttested_told s T _ _
+  have h1 : taskAttested { s with told := T } t.id = taskAttested s t.id := growAttested_told s T _ _ _
   rw [h1]
   exact Iff.rfl
 

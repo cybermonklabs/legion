@@ -99,27 +99,19 @@ instance (pr : PullRequest) (r : Report) : Decidable (Settled pr r) := by unfold
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
-Of the two codes FAILED_INPUTS_ON_MAIN, the first is LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes
-a task whose own pull request merged to main except to close it, so a report that would send it back is refused,
-first and whether or not the plan attests, also for an integration task whose failure names inputs not merged, their
-work being on main through its merged head (confirmed 2026-12-18 00:00Z). The second is the refusal of a failure that
-names only work on main (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the no-input case, so
-whatever evidence it would keep; it does NOT refuse a LATE report, which is taken as main takes it (LEGION 2026-12-18
-17:14Z; main 689380f4 `workflow/attestation.go:43-45` keeps no evidence for a late report, and `:510-529` with
-`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its
-progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull request can change no more
-and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in implementing; one with no
-pull request known yet is held, as on main, and not refused. Each records nothing. -/
+A failure that names work already on main is no refusal (INFRA-3570's spec v129, R7 line 72): it stands, and the step
+records a defect of each such task (`recordMergedDefects`). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18
+09:36Z and 15:40Z on its progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull
+request can change no more and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in
+implementing; one with no pull request known yet is held, as on main, and not refused. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
-  if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
+  if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
@@ -419,11 +411,6 @@ theorem report_names {task : String} {inputs : List String} {row : Row} {r : Rep
         simp [hF, hFl]
       · simp [hF]
 
-theorem ownOnMainFailure_iff (t : Task) (row : Row) (r : Report) :
-    ownOnMainFailure t row r = true ↔ OwnOnMain t row r := by
-  unfold ownOnMainFailure returnsTask OwnOnMain
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
-
 theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s failed = true ↔ AllOnMain s failed := by
   unfold onMainFailure AllOnMain
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
@@ -438,16 +425,6 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     (attestationOf s t row entry r current late).2.1 = attestCode s t row entry r current late := by
   unfold attestationOf attestCode
   simp only [Id.run, pure, bind_id]
-  by_cases hO : current = true ∧ OwnOnMain t row r
-  · have hb : (current && ownOnMainFailure t row r) = true := by
-      simp only [Bool.and_eq_true]
-      exact ⟨hO.1, (ownOnMainFailure_iff t row r).mpr hO.2⟩
-    rw [ite_t hb, ite_t hO]
-  have hb : ¬ ((current && ownOnMainFailure t row r) = true) := by
-    intro h
-    simp only [Bool.and_eq_true] at h
-    exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
-  rw [ite_f hb, ite_f hO]
   by_cases hP : current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r
   · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
       simp only [Bool.and_eq_true]
@@ -488,15 +465,6 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
       row.decision.state = DecisionApproved
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
-  have hnames : failed = Names (attestedInputs s t t.«at») row r := report_names heq (fails_iff row r) hc0
-  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r)
-  · rw [ite_t (show (!late && onMainFailure s failed) = true by
-      simp only [Bool.and_eq_true, Bool.not_eq_true']
-      exact ⟨hM.1, by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM.2⟩), ite_t hM]
-  rw [ite_f (show ¬ ((!late && onMainFailure s failed) = true) by
-    intro h
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    exact hM ⟨h.1, by rw [hnames] at h; exact (onMainFailure_iff _ _).mp h.2⟩), ite_f hM]
   have hT : ((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements || late) = true ↔
       (attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true) := by
     simp [List.length_eq_zero_iff]

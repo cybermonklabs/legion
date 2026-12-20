@@ -292,13 +292,10 @@ def RunStarted (s s' : State) : Prop :=
       t' = { t with line := t'.line } ∧ (t'.line = t.line ∨ RetroBesideLine t.line t'.line)) ∧
     s' = { s with attests := true, tasks := s'.tasks }
 
-/-- The engine's ancestry read: `passedHeadOnMain`, whether the task's last passed head is an ancestor of the head of the
-issue's base branch (LEGION 2026-12-18 00:51Z). At #10082's head 0d2156a2 no Go outside `core/workflow` sets it, so it
-always loads false and this write never happens (`corerun/workflowcore/loader_premises_test.go`
-`TestLoadReadsNoPassedHeadOnMain`, `infra-6532/g1-loader-tests`); the read lands with INFRA-3570's first after-cutover
-PR ("the on-main read", `ghbranch.Holds` into `plan_tasks.passed_head_on_base`; LEGION 2026-12-19 00:43Z). The model
-then: a person's merge outside Legion's merge sets it; the base branch only moves forward, so a head on main stays on
-main. Nothing else of a task changes. -/
+/-- The engine's ancestry read: `passedHeadOnMain` records whether the task's last passed head is an ancestor of the
+issue's base-branch head. The loader reads the stored fact at that passed head; it may remain false until a queued
+ancestry read lands. This write models the read's positive result: the base branch moves forward, so a head on main
+stays on main. Nothing else of a task changes. -/
 def AncestryWrite (s : State) (tasks : List Task) : Prop :=
   tasks.length = s.tasks.length ∧
     ∀ k, k < tasks.length →

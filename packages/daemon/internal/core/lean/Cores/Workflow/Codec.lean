@@ -283,7 +283,8 @@ instance : Wire Row where
     Wire.put x.commit <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.record <|
     Wire.put x.version <| Wire.put x.report <| Wire.put x.session <| Wire.put x.completed <|
     Wire.put x.failedTasks <| Wire.put x.decision <| Wire.put x.rating <| Wire.put x.reason <|
-    Wire.put x.reviewedHead <| Wire.put x.reviews rest
+    Wire.put x.reviewedHead <| Wire.put x.reviews <| Wire.put x.reportKey <| Wire.put x.mainFailureRecorded <|
+    Wire.put x.mainFailureEntry <| Wire.put x.mainFailureAttempt <| Wire.put x.mainFailureNoRun rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -303,8 +304,14 @@ instance : Wire Row where
     let (reason, bs) ← Wire.get (α := String) bs
     let (reviewedHead, bs) ← Wire.get (α := String) bs
     let (reviews, bs) ← Wire.get (α := List ReviewRead) bs
+    let (reportKey, bs) ← Wire.get (α := String) bs
+    let (mainFailureRecorded, bs) ← Wire.get (α := Bool) bs
+    let (mainFailureEntry, bs) ← Wire.get (α := Int64) bs
+    let (mainFailureAttempt, bs) ← Wire.get (α := Int64) bs
+    let (mainFailureNoRun, bs) ← Wire.get (α := Bool) bs
     pure (⟨task, place, role, claim, commit, verdict, summary, record, version, report, session,
-      completed, failedTasks, decision, rating, reason, reviewedHead, reviews⟩, bs)
+      completed, failedTasks, decision, rating, reason, reviewedHead, reviews, reportKey, mainFailureRecorded,
+      mainFailureEntry, mainFailureAttempt, mainFailureNoRun⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Applied where
@@ -676,6 +683,26 @@ instance : Wire Message where
     pure (⟨to, role, body⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire Defect where
+  put x rest := Wire.put x.task <| Wire.put x.role <| Wire.put x.head <| Wire.put x.why <|
+    Wire.put x.sourceTask <| Wire.put x.sourcePlace <| Wire.put x.sourceEntry <| Wire.put x.sourceAttempt <|
+    Wire.put x.reportKey <| Wire.put x.allOnMain <| Wire.put x.noRun rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (role, bs) ← Wire.get (α := String) bs
+    let (head, bs) ← Wire.get (α := String) bs
+    let (why, bs) ← Wire.get (α := String) bs
+    let (sourceTask, bs) ← Wire.get (α := String) bs
+    let (sourcePlace, bs) ← Wire.get (α := Int64) bs
+    let (sourceEntry, bs) ← Wire.get (α := Int64) bs
+    let (sourceAttempt, bs) ← Wire.get (α := Int64) bs
+    let (reportKey, bs) ← Wire.get (α := String) bs
+    let (allOnMain, bs) ← Wire.get (α := Bool) bs
+    let (noRun, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, role, head, why, sourceTask, sourcePlace, sourceEntry, sourceAttempt, reportKey, allOnMain, noRun⟩,
+      bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 
 instance : Wire Notice where
   put x rest := Wire.put x.to <| Wire.put x.kind <| Wire.put x.task <| Wire.put x.place <|
@@ -708,7 +735,7 @@ instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|
     Wire.put x.step <| Wire.put x.read <| Wire.put x.merge <| Wire.put x.tell <| Wire.put x.late <|
-    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message rest
+    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message <| Wire.put x.defect rest
   get bs := do
     let (id, bs) ← Wire.get (α := Core.EffectID) bs
     let (kind, bs) ← Wire.get (α := EffectKind) bs
@@ -727,8 +754,9 @@ instance : Wire Effect where
     let (join, bs) ← Wire.get (α := Join) bs
     let (agentWait, bs) ← Wire.get (α := AgentWaitIdentity) bs
     let (message, bs) ← Wire.get (α := Message) bs
+    let (defect, bs) ← Wire.get (α := Defect) bs
     pure (⟨id, kind, owe, notice, refuse, o, close, moot, step, read, merge, tell, late, inputs, join,
-      agentWait, message⟩, bs)
+      agentWait, message, defect⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Each instance's law, by name -/
@@ -935,7 +963,10 @@ instance : Mark Row where
     Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.record, Mark.mark (p + 9) x.version,
     Mark.mark (p + 10) x.report, Mark.mark (p + 11) x.session, Mark.mark (p + 12) x.completed,
     Mark.mark (p + 13) x.failedTasks, Mark.mark (p + 14) x.decision, Mark.mark (p + 15) x.rating,
-    Mark.mark (p + 16) x.reason, Mark.mark (p + 17) x.reviewedHead, Mark.mark (p + 18) x.reviews⟩
+    Mark.mark (p + 16) x.reason, Mark.mark (p + 17) x.reviewedHead, Mark.mark (p + 18) x.reviews,
+    Mark.mark (p + 19) x.reportKey, Mark.mark (p + 20) x.mainFailureRecorded,
+    Mark.mark (p + 21) x.mainFailureEntry, Mark.mark (p + 22) x.mainFailureAttempt,
+    Mark.mark (p + 23) x.mainFailureNoRun⟩
 
 instance : Mark Applied where
   mark p x := ⟨Mark.mark (p + 1) x.key, Mark.mark (p + 2) x.report⟩
@@ -1055,6 +1086,12 @@ instance : Mark Join where
 instance : Mark Message where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.body⟩
 
+instance : Mark Defect where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.head,
+    Mark.mark (p + 4) x.why, Mark.mark (p + 5) x.sourceTask, Mark.mark (p + 6) x.sourcePlace,
+    Mark.mark (p + 7) x.sourceEntry, Mark.mark (p + 8) x.sourceAttempt, Mark.mark (p + 9) x.reportKey,
+    Mark.mark (p + 10) x.allOnMain, Mark.mark (p + 11) x.noRun⟩
+
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.task,
     Mark.mark (p + 4) x.place, Mark.mark (p + 5) x.why, Mark.mark (p + 6) x.role,
@@ -1070,7 +1107,7 @@ instance : Mark Effect where
     Mark.mark (p + 7) x.close, Mark.mark (p + 8) x.moot, Mark.mark (p + 9) x.step,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.merge, Mark.mark (p + 12) x.tell,
     Mark.mark (p + 13) x.late, Mark.mark (p + 14) x.inputs, Mark.mark (p + 15) x.join,
-    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message⟩
+    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message, Mark.mark (p + 18) x.defect⟩
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
