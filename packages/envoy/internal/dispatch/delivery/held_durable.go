@@ -583,7 +583,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	if err != nil {
 		d.unsettled.Record(err)
 		if ctx.Err() == nil {
-			d.tuning.log.Log(ctx, duty.TakeErrorLevel(err), "dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
+			d.tuning.log.Error("dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
 		}
 		return 0
 	}
