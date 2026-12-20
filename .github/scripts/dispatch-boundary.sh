@@ -93,7 +93,7 @@ cd "$root/packages/envoy"
 
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this check reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-pinned=$(<"$runfiles/${LEGION_GOLANGCI_MODULE_VERSION:?the target names the module's golangci-lint release in LEGION_GOLANGCI_MODULE_VERSION}") || true
+pinned=$(<"$runfiles/${LEGION_GOLANGCI_MODULE_VERSION:?the target names the golangci-lint release of the pinned module in LEGION_GOLANGCI_MODULE_VERSION}") || true
 [ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
 golangci=$runfiles/${LEGION_GOLANGCI_LINT:?the target names the golangci-lint it built in LEGION_GOLANGCI_LINT}
 [ -x "$golangci" ] || fail "no golangci-lint at $golangci"

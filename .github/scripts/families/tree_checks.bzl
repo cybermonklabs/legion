@@ -446,6 +446,9 @@ def tree_checks_targets():
             "CI_COMPARISON_KIND",
             "GITHUB_EVENT_NAME",
         ],
+        # In a network namespace of its own where the sandbox gives one: no go command, git or
+        # golangci-lint reaches past the declared module tree.
+        tags = ["block-network"],
         tools = [
             "cc",
             "git",
