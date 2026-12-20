@@ -53,6 +53,10 @@ For each name, it reports the worst result among packages that emitted an event:
 A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
+A `fail` or `missing` name fails the verdict.
+A `skip` name is a test that skipped itself, as the module's tests do where a prerequisite is missing (a real Oh My Pi, Docker, sudo): it is never a pass and never a failure.
+Before its `RESULT` line the client prints `<name> skipped here: <reason>`, the reason the test printed, read from its step's log.
+The verdict is `pass` when no name failed and at least one passed, and `unknown` when every name skipped.
 
 A test that reaches the NATS image helper starts a nats-server container through Docker, which the Job has none of.
 When `LEGION_TEST_NATS_IMAGE_HELPER` is unset or empty, and the step's module holds `internal/testnats/cmd/imagehelpertests`, the runner runs that command in the module over the step's packages.
@@ -70,4 +74,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 when no test failed but some are unknown.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 when no test failed but some are unknown or every test skipped.

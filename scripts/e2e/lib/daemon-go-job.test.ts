@@ -944,7 +944,7 @@ esac
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
   expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
+  for (const verdict of ["FAIL", "MISSING"]) {
     writeFileSync(
       join(fixture, "verdict.tsv"),
       `1\tTestArtifact\t${verdict}\t${verdict === "MISSING" ? "none" : "./internal/intake"}`
@@ -992,6 +992,71 @@ esac
   expect(unknown.stdout.toString()).toContain("TestArtifact not run here: needs the Docker image helper; CI runs it");
   expect(unknown.stdout.toString()).toContain("RESULT TestArtifact unknown");
   expect(unknown.stdout.toString()).toContain("VERDICT unknown");
+  // A chunk with a skip and no failure: the skip is named with the test's own reason, its RESULT
+  // stays a skip, never a pass, and the verdict is a pass. The control: the same skip beside a real
+  // failure still fails the verdict. A chunk whose every test skipped verified nothing: unknown.
+  writeFileSync(
+    join(fixture, "step-1.log"),
+    [
+      { Action: "run", Package: "example.test/daemon/internal/intake", Test: "TestSkipped" },
+      {
+        Action: "output",
+        Package: "example.test/daemon/internal/intake",
+        Test: "TestSkipped",
+        Output: "=== RUN   TestSkipped\n",
+      },
+      {
+        Action: "output",
+        Package: "example.test/daemon/internal/intake",
+        Test: "TestSkipped",
+        Output: "    skip_test.go:9: needs a real Oh My Pi: LEGION_TEST_OMP names no binary\n",
+      },
+      {
+        Action: "output",
+        Package: "example.test/daemon/internal/intake",
+        Test: "TestSkipped",
+        Output: "--- SKIP: TestSkipped (0.00s)\n",
+      },
+      { Action: "skip", Package: "example.test/daemon/internal/intake", Test: "TestSkipped" },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join("\n") + "\n"
+  );
+  const skipLine =
+    "TestSkipped skipped here: skip_test.go:9: needs a real Oh My Pi: LEGION_TEST_OMP names no binary\n";
+  for (const [name, rows, code, verdict] of [
+    ["skip-and-pass", "TestArtifact\tPASS", 0, "VERDICT pass"],
+    ["skip-and-fail", "TestArtifact\tFAIL", 1, "VERDICT fail"],
+    ["skip-alone", "TestArtifact\tSKIP", 4, "VERDICT unknown"],
+  ] as const) {
+    writeFileSync(
+      join(fixture, "verdict.tsv"),
+      `1\t${rows}\t./internal/intake\n1\tTestSkipped\tSKIP\t./internal/intake\n`
+    );
+    const chunk = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestArtifact,TestSkipped",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, name),
+      ],
+      { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
+    );
+    const stdout = chunk.stdout.toString();
+    expect({ name, code: chunk.exitCode }).toEqual({ name, code });
+    expect(stdout).toContain(skipLine);
+    expect(stdout).toContain("RESULT TestSkipped skip packages=./internal/intake\n");
+    expect(stdout).not.toContain("RESULT TestSkipped pass");
+    expect(stdout.trimEnd().split("\n").at(-1)).toBe(verdict);
+  }
+  writeFileSync(join(fixture, "step-1.log"), "completed\n");
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
   const broken = client(
