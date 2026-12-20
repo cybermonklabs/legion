@@ -73,7 +73,7 @@ import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { declineRefusal } from "../ask-body/DeclineControl";
-import { useHeldDecline } from "../ask-body/decline-write";
+import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
@@ -656,6 +656,7 @@ function AskShortRow({
   const answer = answers.of(ask.id);
   const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
   const declineHeld = useHeldDecline(ask.id);
+  const declineOut = useDeclineOut(ask.id);
   const clarifications = useInboxWrites(AskClarificationWritesContext);
   const clarification = clarifications.of(ask.id);
   // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
@@ -765,7 +766,7 @@ function AskShortRow({
             }
           />
           <RowWriteNote
-            out={decline.isPending ? "Declining…" : undefined}
+            out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
             refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
           />
           <RowWriteNote

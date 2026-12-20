@@ -49,7 +49,7 @@ import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
-import { declineSubject, useHeldDecline } from "./decline-write";
+import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
 
 /**
  * The colours of Decline to answer's dialog by the palette the ask body's host hands
@@ -357,8 +357,9 @@ function OwnDeclineControl({
 
 /** The refusal of a decline the card did not draw the dialog for, and the dialog that Decline to
  *  answer opens, drawn from `write` - the Inbox's decline of the ask, or the control's own - and
- *  from the decline the store holds refused (`useHeldDecline`). While the decline is out the
- *  dialog's controls are held (`heldPress`), never disabled. */
+ *  from the declines of the ask the store holds (`useHeldDecline`, `useDeclineOut`). While a
+ *  decline of the ask is out, whichever press sent it, the dialog opens on its note and its
+ *  controls are held (`heldPress`), never disabled. */
 function DeclineView({
   ask,
   marks,
@@ -372,6 +373,7 @@ function DeclineView({
   // (`questionWords`): this is the component that draws them, so it reads them.
   const question = useQuestionLabel(ask);
   const held = useHeldDecline(ask.id);
+  const out = useDeclineOut(ask.id);
   return (
     <>
       {question.reads}
@@ -385,7 +387,7 @@ function DeclineView({
       {open ? (
         <DeclineDialog
           error={held?.refusal ?? null}
-          initialNote={held?.note ?? ""}
+          initialNote={held?.note ?? out?.note ?? ""}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
           onClose={() => {
@@ -405,7 +407,7 @@ function DeclineView({
           }
           palette={palette}
           project={ask.anchor_artifact?.project}
-          saving={write.isPending}
+          saving={write.isPending || out !== undefined}
         />
       ) : null}
     </>
