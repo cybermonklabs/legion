@@ -5,7 +5,8 @@ body: |-
   `test.log` its build events name), named in the result by its SHA-256, with each target's input
   key. `POST /v1/archives/{digest}/url` signs a URL of a second, public listener that serves
   `GET /a/{digest}` alone; `DELETE /v1/archives/{digest}` drops an acknowledged archive; a start
-  answers `503 spool_full` above `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB`. The runner publishes its
+  answers `503 spool_full` above `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB`, and at startup the runner
+  removes a stopped run's partial archive so it counts toward no limit. The runner publishes its
   `started`, `finished`, `unavailable` and `published` events from its run records until the
   stream stores them, and a cancel or stall interrupts Bazel's whole process group.
 time: 2026-12-20T06:01:45Z

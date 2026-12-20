@@ -74,6 +74,7 @@ go_test(
     name = "runner_test",
     srcs = [
         "api_test.go",
+        "events_test.go",
         "history_test.go",
         "origin_test.go",
         "outputs_test.go",
@@ -90,10 +91,18 @@ go_test(
     ],  # keep
     embed = [":runner"],
     deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
         "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:execution",
         "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_google_cloud_go_longrunning//autogen/longrunningpb",
         "@org_golang_google_genproto_googleapis_rpc//status",
         "@org_golang_google_grpc//:grpc",

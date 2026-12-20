@@ -311,7 +311,7 @@ Its API, which the deployment admits Dispatch's pods alone to:
 - `GET /v1/health` answers the runner's architecture, the tags it leaves out, and, for each property set its checkout owes, the state of one probe after at most 20 seconds: `executing`, `executed`, `queued`, `refused`, `failed`, `auth_failed` or `unreachable`.
 - `POST /v1/archives/{digest}/url` answers a URL of the public archive listener for that archive, signed with the runner's URL key over its digest and an expiry 30 minutes ahead.
 - `DELETE /v1/archives/{digest}` drops an archive the bot has acknowledged; nothing else drops one, whatever its age.
-- A start answers `503 spool_full` while the spool holds more than its limit; the bot reads it as `unavailable: spool_full`.
+- A start answers `503 spool_full` while the spool holds more than its limit; the bot reads it as `unavailable: spool_full`. At startup the runner removes what a run it stopped in left in the spool (a partial archive, and a header whose archive is not there), so a leftover never counts toward the limit.
 
 The public archive listener, on its own port, serves `GET /a/{digest}?expires=<unix time>&sig=<HMAC>` and nothing else: an unsigned request, a missing field, an expired URL, or a changed digest or expiry answers `403`; every other method and path, each route of the API included, answers `404` or `405`.
 A download that names its workflow run and artifact outside the signature (`&run=<GITHUB_RUN_ID>&artifact=<name>`), served whole, records the run's `published` event; the bot checks both against GitHub's own event.

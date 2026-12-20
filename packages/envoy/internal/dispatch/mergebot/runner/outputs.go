@@ -62,7 +62,8 @@ func (r *Runner) archivePath(digest string) string {
 
 func (r *Runner) headerPath(digest string) string { return filepath.Join(r.spoolDir(), digest+".json") }
 
-// spoolBytes is what the spool holds, every archive and partial archive in it.
+// spoolBytes is what the spool holds: every archive and header in it, and the partial archive of
+// a run in flight. Open removes what a stopped run left, so no leftover counts.
 func (r *Runner) spoolBytes() (int64, error) {
 	var total int64
 	entries, err := os.ReadDir(r.spoolDir())
@@ -80,6 +81,36 @@ func (r *Runner) spoolBytes() (int64, error) {
 		total += info.Size()
 	}
 	return total, nil
+}
+
+// removeLeftovers removes from the spool what a run the process stopped in left there: its
+// partial archive (.archive-*), and the header outputs writes before it renames the archive into
+// place, or that DropArchive's removal of the archive left behind. Open runs it before any run,
+// so it removes nothing a run of this process is writing.
+func (r *Runner) removeLeftovers() error {
+	entries, err := os.ReadDir(r.spoolDir())
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		leftover := strings.HasPrefix(name, ".archive-")
+		if digest, ok := strings.CutSuffix(name, ".json"); ok {
+			_, err := os.Stat(r.archivePath(digest))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			leftover = err != nil
+		}
+		if !leftover {
+			continue
+		}
+		if err := os.Remove(filepath.Join(r.spoolDir(), name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		slog.Warn("merge bot runner: a stopped run's leftover is removed from the spool", "file", name)
+	}
+	return nil
 }
 
 // reapiDigest is a file's REAPI digest, "<sha256 hex>/<size>".

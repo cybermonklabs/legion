@@ -144,6 +144,9 @@ func Open(s Settings) (*Runner, error) {
 			return nil, err
 		}
 	}
+	if err := r.removeLeftovers(); err != nil {
+		return nil, err
+	}
 	wrapper := fmt.Sprintf("#!/bin/sh\nexec '%s' %s \"$@\"\n", s.Bazel, strings.Join(quoteAll(r.startup()), " "))
 	if err := programfile.Write(filepath.Join(r.archDir("bin"), "bazel"), os.O_TRUNC, 0o755, strings.NewReader(wrapper)); err != nil {
 		return nil, err

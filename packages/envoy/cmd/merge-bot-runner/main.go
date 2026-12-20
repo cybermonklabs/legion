@@ -170,8 +170,8 @@ func run() error {
 	errs := make(chan error, len(servers))
 	var running []*http.Server
 	for _, srv := range servers {
-		listener, err := net.Listen("tcp", srv.addr)
-		if err != nil {
+		var listener net.Listener
+		if listener, err = net.Listen("tcp", srv.addr); err != nil {
 			stop()
 			break
 		}

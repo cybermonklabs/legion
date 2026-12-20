@@ -177,6 +177,54 @@ func TestTheSpoolRefusesRunsAboveItsLimitUntilAnArchiveIsDropped(t *testing.T) {
 	r.wait("second")
 }
 
+// What a run the process stopped in left in the spool, its partial archive and the header written
+// before that archive's rename, is gone once the runner opens again, and counts toward no limit:
+// with the limit at exactly what the spool's one whole archive and its header hold, a start is
+// taken. The whole archive and its header stay.
+func TestOpeningTheRunnerRemovesWhatAStoppedRunLeftInTheSpool(t *testing.T) {
+	f := newRunFixture(t)
+	s := testSettings(t, f.origin, f.bazel)
+	s.Arch, s.Path, s.Bazelrc = "arm64", f.path, filepath.Join(f.rec, "operator.bazelrc")
+	spool := filepath.Join(s.Workdir, "spool")
+	if err := os.MkdirAll(spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	whole := []byte("a whole archive")
+	sum := sha256.Sum256(whole)
+	digest, orphan := hex.EncodeToString(sum[:]), strings.Repeat("f", 64)
+	kept := map[string][]byte{digest + ".tar.zst": whole, digest + ".json": []byte(`{"digest":"` + digest + `"}`)}
+	left := map[string][]byte{".archive-1234": make([]byte, 4096), orphan + ".json": []byte(`{"digest":"` + orphan + `"}`)}
+	s.SpoolLimit = 0
+	for name, data := range kept {
+		s.SpoolLimit += int64(len(data))
+		if err := os.WriteFile(filepath.Join(spool, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range left {
+		if err := os.WriteFile(filepath.Join(spool, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := openRunner(t, s)
+	for name := range left {
+		if _, err := os.Stat(filepath.Join(spool, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the spool still holds the stopped run's %s: %v", name, err)
+		}
+	}
+	for name := range kept {
+		if _, err := os.Stat(filepath.Join(spool, name)); err != nil {
+			t.Errorf("opening removed the spool's %s: %v", name, err)
+		}
+	}
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	if _, _, err := r.Start(testRequest("first", "automation/merge-bot-run", stagingA, 1, staged, main)); err != nil {
+		t.Fatalf("a start with the spool at its limit once the leftovers are gone answered %v", err)
+	}
+	r.wait("first")
+}
+
 // The run publishes started once its selection is made, then its finished event; each event goes
 // to the stream again after a try the stream did not acknowledge, and a restarted runner publishes
 // what the stream still owes.

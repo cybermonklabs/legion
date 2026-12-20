@@ -115,10 +115,18 @@ func OpenPublisher(s EventSettings) (Publisher, io.Closer, error) {
 	if s.Proxy != "" {
 		environment["ENVOY_NATS_SOCKS5_PROXY"] = s.Proxy
 	}
-	conn, err := bus.Dial("envoy-merge-bot-runner", s.URLs, func(name string) (string, bool) {
+	return dialPublisher(s.URLs, s.ProjectToken, func(name string) (string, bool) {
 		value, ok := environment[name]
 		return value, ok
-	}, bus.WithInboxPrefix(natsgrant.MergeBotRunnerInbox), bus.WithConnectInBackground())
+	})
+}
+
+// dialPublisher connects to urls with the connect environment lookup (its credential and its
+// proxy), on the runner's own inbox prefix (natsgrant.MergeBotRunnerInbox), where the stream's
+// acknowledgements come back, and answers the publisher of project's run events over that
+// connection, and the connection's closer.
+func dialPublisher(urls []string, project string, lookup func(string) (string, bool)) (Publisher, io.Closer, error) {
+	conn, err := bus.Dial("envoy-merge-bot-runner", urls, lookup, bus.WithInboxPrefix(natsgrant.MergeBotRunnerInbox), bus.WithConnectInBackground())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,7 +135,7 @@ func OpenPublisher(s EventSettings) (Publisher, io.Closer, error) {
 		conn.Close()
 		return nil, nil, err
 	}
-	return &publisher{stream: stream, project: s.ProjectToken}, closerFunc(conn.Close), nil
+	return &publisher{stream: stream, project: project}, closerFunc(conn.Close), nil
 }
 
 type closerFunc func()

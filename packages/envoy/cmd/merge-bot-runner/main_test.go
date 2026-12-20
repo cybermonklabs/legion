@@ -112,6 +112,10 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "names a remote executor (.bazelrc line 2)"},
+		// The API's listener opens first; the public one's error is the one the refusal names.
+		"with a public address it cannot listen on": {func(env map[string]string, _ string) {
+			env["MERGE_BOT_RUNNER_PUBLIC_LISTEN"] = "127.0.0.1:-1"
+		}, "listen on 127.0.0.1:-1: listen tcp: address -1: invalid port"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env, workdir := environment(t)
