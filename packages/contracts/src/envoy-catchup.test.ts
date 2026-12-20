@@ -6,6 +6,7 @@ import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
   CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+  CATCHUP_AUTHORITY_VALIDATION_HEADER,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
@@ -44,12 +45,15 @@ import {
   type CatchupAuthorityIndex,
   type CatchupBudgetEntry,
   type CatchupBudgetRecord,
+  type CatchupChainedTypeName,
   type CatchupContextHead,
   type CatchupDispatchUnfollowRequest,
+  type CatchupPassRecord,
   type CatchupRefusal,
   type CatchupRepositoryAuthorityRecord,
   decodeCatchup,
   decodeCatchupAuthorityParts,
+  decodeCatchupChained,
   decodeCatchupTopicText,
   encodeCatchup,
   encodeCatchupAuthorityParts,
@@ -76,7 +80,10 @@ import {
   encodeEnvoyContextManifest,
   encodeEnvoyContextPartRequest,
 } from "./envoy-native-context-records";
+import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
+  formatSequence,
+  headerBlockBytes,
   JSON_SEQUENCE_MAX,
   NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   STREAM_ID_MAX_BYTES,
@@ -1032,13 +1039,18 @@ function sharedKeyNames(n: number): string[] {
 
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
 // 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
-// The largest legal record, 16 repositories of one key with owner and name at their longest, each
-// with 256 projects of ten characters, encodes below that floor, and the largest legal index, 400
-// keys of 140 bytes with sequences of 16 digits, in 69,623 bytes; one repository, project or key
-// more is refused, and so are repositories of two keys.
+// The largest legal record, a predecessor at JSON_SEQUENCE_MAX and 16 repositories of one key with
+// owner and name at their longest, 256 projects of ten characters among them, encodes in 6,194
+// bytes, below that floor, and the largest legal index, 400 keys of 140 bytes with sequences of 16
+// digits, in 69,623 bytes; one repository, project or key more is refused, and so are repositories
+// of two keys. A pass record with both sequences at JSON_SEQUENCE_MAX encodes in 102 bytes with no
+// project, and each longest project line adds 104 bytes and a comma between lines; the pass states
+// no count of projects, so no largest pass exists to measure. A validation record's header line at
+// the largest sequence it can name, one below the largest sequence, is 50 bytes.
 test("the largest authority record and authority index encode below ENVOY_NOTIFICATIONS' floor", () => {
   const owner = "o".repeat(39);
   const record = (repositories: number, projects: number): CatchupRepositoryAuthorityRecord => ({
+    predecessor_seq: JSON_SEQUENCE_MAX,
     repositories: sharedKeyNames(repositories).map((repo) => ({
       owner,
       repo,
@@ -1050,7 +1062,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
     "CatchupRepositoryAuthorityRecord",
     record(CATCHUP_AUTHORITY_REPOSITORIES_MAX, perRepository)
   );
-  expect(largest.length).toBe(6159);
+  expect(largest.length).toBe(6194);
   expect(largest.length).toBeLessThan(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
   expect(decodeCatchup("CatchupRepositoryAuthorityRecord", largest)).toEqual(
     record(CATCHUP_AUTHORITY_REPOSITORIES_MAX, perRepository)
@@ -1067,6 +1079,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
   const [first = "", second = ""] = sharedKeyNames(2);
   expect(() =>
     encodeCatchup("CatchupRepositoryAuthorityRecord", {
+      predecessor_seq: 0,
       repositories: [
         { owner, repo: first, projects: longestProjects(129) },
         { owner, repo: second, projects: longestProjects(128) },
@@ -1075,6 +1088,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
   ).toThrow();
   expect(() =>
     encodeCatchup("CatchupRepositoryAuthorityRecord", {
+      predecessor_seq: 0,
       repositories: [
         { owner: "acme", repo: "site_io", projects: ["INFRA"] },
         { owner: "acme", repo: "web", projects: ["INFRA"] },
@@ -1104,4 +1118,72 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
     CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
     NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   ]).toEqual([16, 256, 400, 87762]);
+
+  const pass = (n: number): CatchupPassRecord => ({
+    predecessor_seq: JSON_SEQUENCE_MAX,
+    authority_index_seq: JSON_SEQUENCE_MAX,
+    projects: longestProjects(n).map((project) => ({
+      project,
+      outcome: "failed",
+      last_succeeded_seq: JSON_SEQUENCE_MAX,
+      visibility: "private",
+    })),
+  });
+  for (const [n, size] of [
+    [0, 102],
+    [1, 206],
+    [2, 311],
+  ] as const) {
+    const value = pass(n);
+    const encoded = encodeCatchup("CatchupPassRecord", value);
+    expect(encoded.length).toBe(size);
+    expect(decodeCatchup("CatchupPassRecord", encoded)).toEqual(value);
+  }
+
+  const validationLine =
+    headerBlockBytes([[CATCHUP_AUTHORITY_VALIDATION_HEADER, formatSequence(SEQUENCE_MAX - 1n)]]) -
+    headerBlockBytes([]);
+  expect(validationLine).toBe(50);
+});
+
+interface AuthorityChainRow {
+  name: string;
+  type: CatchupChainedTypeName;
+  seq: number;
+  validation: string[];
+  body: string;
+  want: { validation: boolean; names: number } | null;
+}
+
+// The committed messages of an authority subject and of the pass subject,
+// testdata/catchup/CatchupAuthorityChain.json, which listenerwire/catchup_live_test.go runs too:
+// each valid one is a validation record or a record, as its row says, and names the sequence its
+// row gives, a record the one decodeCatchup reads from its body; each refused one is refused.
+test("every committed authority chain message names its row's sequence, and each refused one is refused", () => {
+  const file = JSON.parse(
+    readFileSync(
+      path.join(
+        import.meta.dir,
+        "../../envoy/listenerwire/testdata/catchup/CatchupAuthorityChain.json"
+      ),
+      "utf8"
+    )
+  ) as { type: string; rows: AuthorityChainRow[] };
+  expect(file.type).toBe("CatchupAuthorityChain");
+  expect(file.rows.some((row) => row.want === null)).toBe(true);
+  expect(file.rows.some((row) => row.want !== null)).toBe(true);
+  for (const { name, type, seq, validation, body, want } of file.rows) {
+    const decode = () => decodeCatchupChained(type, BigInt(seq), validation, body);
+    if (want === null) {
+      expect(decode, name).toThrow();
+      continue;
+    }
+    const link = decode();
+    expect({ name, validation: link.validation, names: link.names }).toEqual({
+      name,
+      validation: want.validation,
+      names: BigInt(want.names),
+    });
+    if (!link.validation) expect(link.record).toEqual(decodeCatchup(type, body));
+  }
 });

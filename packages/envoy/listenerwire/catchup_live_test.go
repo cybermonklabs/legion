@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1212,16 +1213,21 @@ func sharedKeyNames(n int) []string {
 
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
 // 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
-// The largest legal record, CatchupAuthorityRepositoriesMax repositories of one key with owner and
-// name at their longest, CatchupAuthorityProjectsMax projects of ten characters among them, and the
-// largest legal index, CatchupAuthorityIndexKeysMax keys of 140 bytes with sequences at
-// native.JSONSequenceMax, each encode below that floor and are read back; one repository, project
-// or key more is refused, and so are repositories of two keys.
+// The largest legal record, a predecessor at native.JSONSequenceMax and
+// CatchupAuthorityRepositoriesMax repositories of one key with owner and name at their longest,
+// CatchupAuthorityProjectsMax projects of ten characters among them, encodes in 6,194 bytes, and
+// the largest legal index, CatchupAuthorityIndexKeysMax keys of 140 bytes with sequences at
+// native.JSONSequenceMax, in 69,623, each below that floor, and each is read back; one repository,
+// project or key more is refused, and so are repositories of two keys. A pass record with both
+// sequences at native.JSONSequenceMax encodes in 102 bytes with no project, and each longest
+// project line adds 104 bytes and a comma between lines; the pass states no count of projects, so
+// no largest pass exists to measure. A validation record's header line at the largest sequence it
+// can name, one below the largest sequence, is 50 bytes.
 func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *testing.T) {
 	t.Parallel()
 	owner := strings.Repeat("o", 39)
 	record := func(repositories, projects int) listenerwire.CatchupRepositoryAuthorityRecord {
-		r := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{}}
+		r := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: maximalSeq, Repositories: []listenerwire.CatchupAuthorityRepository{}}
 		for _, repo := range sharedKeyNames(repositories) {
 			r.Repositories = append(r.Repositories, listenerwire.CatchupAuthorityRepository{Owner: owner, Repo: repo, Projects: longestProjects(projects)})
 		}
@@ -1234,6 +1240,9 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 	raw, err := listenerwire.EncodeCatchup(largest)
 	if err != nil {
 		t.Fatalf("EncodeCatchup(the largest authority record): %v", err)
+	}
+	if len(raw) != 6194 {
+		t.Errorf("the largest authority record encodes to %d bytes, want its measured 6,194", len(raw))
 	}
 	if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](raw); err != nil || !reflect.DeepEqual(decoded, largest) {
 		t.Errorf("the largest authority record reads back equal to itself %t (%v), want it read back", reflect.DeepEqual(decoded, largest), err)
@@ -1278,6 +1287,110 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 	if listenerwire.CatchupAuthorityRepositoriesMax != 16 || listenerwire.CatchupAuthorityProjectsMax != 256 || listenerwire.CatchupAuthorityIndexKeysMax != 400 || native.NotificationsSourceLimitMinBytes != 87762 {
 		t.Errorf("the bounds are %d repositories, %d projects, %d keys and a floor of %d bytes, want 16, 256, 400 and 87,762",
 			listenerwire.CatchupAuthorityRepositoriesMax, listenerwire.CatchupAuthorityProjectsMax, listenerwire.CatchupAuthorityIndexKeysMax, native.NotificationsSourceLimitMinBytes)
+	}
+	pass := func(n int) listenerwire.CatchupPassRecord {
+		r := listenerwire.CatchupPassRecord{PredecessorSeq: maximalSeq, AuthorityIndexSeq: maximalSeq, Projects: []listenerwire.CatchupPassProject{}}
+		for _, project := range longestProjects(n) {
+			r.Projects = append(r.Projects, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &maximalSeq, Visibility: native.ProjectVisibilityPrivate})
+		}
+		return r
+	}
+	for _, row := range []struct{ n, bytes int }{{0, 102}, {1, 206}, {2, 311}} {
+		value := pass(row.n)
+		encoded, err := listenerwire.EncodeCatchup(value)
+		if err != nil {
+			t.Fatalf("encode the pass with %d longest project lines: %v", row.n, err)
+		}
+		if len(encoded) != row.bytes {
+			t.Errorf("the pass with %d longest project lines encodes to %d bytes, want %d", row.n, len(encoded), row.bytes)
+		}
+		if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](encoded); err != nil || !reflect.DeepEqual(decoded, value) {
+			t.Errorf("the pass with %d longest project lines reads back as %+v, %v; want %+v", row.n, decoded, err, value)
+		}
+		t.Logf("pass framing with %d longest project lines: %d bytes", row.n, len(encoded))
+	}
+	if line := listenerwire.CatchupAuthorityValidationHeader + ": " + native.FormatSequence(math.MaxUint64-1) + "\r\n"; len(line) != 50 {
+		t.Errorf("a validation record's header line %q at the largest sequence it can name is %d bytes, want 50", line, len(line))
+	}
+}
+
+// decodeCatchupChainRow is what DecodeCatchupChained reads of one message of a T's subject: whether
+// it is a validation record and the sequence it names. It refuses a validation record that holds a
+// record, and a record other than the one DecodeCatchup reads from body.
+func decodeCatchupChainRow[T listenerwire.CatchupChainedRecord](seq uint64, validation []string, body []byte) (bool, uint64, error) {
+	link, err := listenerwire.DecodeCatchupChained[T](seq, validation, body)
+	switch {
+	case err != nil:
+		return false, 0, err
+	case link.Validation:
+		if !reflect.ValueOf(link.Record).IsZero() {
+			return false, 0, fmt.Errorf("a validation record holds the record %+v", link.Record)
+		}
+		return true, link.Names, nil
+	}
+	record, err := listenerwire.DecodeCatchup[T](body)
+	if err != nil || !reflect.DeepEqual(record, link.Record) {
+		return false, 0, fmt.Errorf("the record read is %+v, but DecodeCatchup reads %+v, %v", link.Record, record, err)
+	}
+	return false, link.Names, nil
+}
+
+// Each committed message of an authority subject or the pass subject is a validation record or a
+// record as its row says and names the sequence its row gives, and each refused message is refused.
+// src/envoy-catchup.test.ts runs the same file.
+func TestEveryCatchupAuthorityChainVectorNamesItsRowsSequence(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "catchup", "CatchupAuthorityChain.json"))
+	if err != nil {
+		t.Fatalf("CatchupAuthorityChain has no committed vector: %v", err)
+	}
+	var file struct {
+		Type string `json:"type"`
+		Rows []struct {
+			Name       string   `json:"name"`
+			Type       string   `json:"type"`
+			Seq        uint64   `json:"seq"`
+			Validation []string `json:"validation"`
+			Body       string   `json:"body"`
+			Want       *struct {
+				Validation bool   `json:"validation"`
+				Names      uint64 `json:"names"`
+			} `json:"want"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode testdata/catchup/CatchupAuthorityChain.json: %v", err)
+	}
+	decoders := map[string]func(uint64, []string, []byte) (bool, uint64, error){
+		"CatchupRepositoryAuthorityRecord": decodeCatchupChainRow[listenerwire.CatchupRepositoryAuthorityRecord],
+		"CatchupPassRecord":                decodeCatchupChainRow[listenerwire.CatchupPassRecord],
+	}
+	valid, refused := 0, 0
+	for _, row := range file.Rows {
+		decode, ok := decoders[row.Type]
+		if !ok {
+			t.Errorf("%q names the type %q, which no subject of the chain holds", row.Name, row.Type)
+			continue
+		}
+		validation, names, err := decode(row.Seq, row.Validation, []byte(row.Body))
+		switch {
+		case row.Want == nil:
+			refused++
+			if err == nil {
+				t.Errorf("refused %q decodes as a validation record %t naming %d", row.Name, validation, names)
+			}
+		case err != nil:
+			valid++
+			t.Errorf("valid %q: %v", row.Name, err)
+		default:
+			valid++
+			if validation != row.Want.Validation || names != row.Want.Names {
+				t.Errorf("valid %q decodes as a validation record %t naming %d, want %t naming %d", row.Name, validation, names, row.Want.Validation, row.Want.Names)
+			}
+		}
+	}
+	if file.Type != "CatchupAuthorityChain" || valid == 0 || refused == 0 {
+		t.Errorf("testdata/catchup/CatchupAuthorityChain.json names type %q with %d valid and %d refused rows; want CatchupAuthorityChain with at least one of each", file.Type, valid, refused)
 	}
 }
 

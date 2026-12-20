@@ -72,6 +72,7 @@ import {
   encodeEnvoyContextChallenge,
   encodeEnvoyContextCommitAnswer,
 } from "./envoy-native-context-records";
+import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
   type CatchupGap,
   decodeCatchupGap,
@@ -82,6 +83,7 @@ import {
   JSON_SEQUENCE_MAX,
   parseCanonicalTime,
   parseNatsTimeStamp,
+  parseSequence,
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
   type StoredReadItem,
@@ -124,7 +126,9 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * decoder from the member's own text, as the Go twin's json.RawMessage holds it, so the piece keeps
  * its byte bound and its refusal of a member named twice. Two values of a context's records are
  * bytes rather than JSON, and have codecs of their own here: a topic text
- * (`decodeCatchupTopicText`) and the authority parts (`decodeCatchupAuthorityParts`).
+ * (`decodeCatchupTopicText`) and the authority parts (`decodeCatchupAuthorityParts`). A message of
+ * an authority subject or of the pass subject, a record or a validation record, is read with its
+ * sequence and header by `decodeCatchupChained`.
  */
 
 /** A refusal: its code and the fields its code carries. */
@@ -363,6 +367,7 @@ export interface CatchupAuthorityRepository {
 }
 
 export interface CatchupRepositoryAuthorityRecord {
+  readonly predecessor_seq: number;
   readonly repositories: readonly CatchupAuthorityRepository[];
 }
 
@@ -374,6 +379,7 @@ export interface CatchupPassProject {
 }
 
 export interface CatchupPassRecord {
+  readonly predecessor_seq: number;
   readonly authority_index_seq: number;
   readonly projects: readonly CatchupPassProject[];
 }
@@ -1356,6 +1362,52 @@ export function encodeCatchup<K extends CatchupWireTypeName>(
   const text = encodeShape(type, value);
   decodeCatchup(type, text);
   return text;
+}
+
+/** The records fan-out's owner of partition 0 chains on their subjects, each naming the message
+ *  stored just before it as its `predecessor_seq`. */
+export type CatchupChainedTypeName = "CatchupRepositoryAuthorityRecord" | "CatchupPassRecord";
+
+/** A message of an authority subject or of the pass subject as `decodeCatchupChained` reads it: a
+ *  validation record or a record, and the sequence of the message it names. */
+export type CatchupChainLink<K extends CatchupChainedTypeName> =
+  | { readonly validation: true; readonly names: bigint }
+  | { readonly validation: false; readonly record: CatchupWireTypes[K]; readonly names: bigint };
+
+/**
+ * The message stored at `seq` in ENVOY_NOTIFICATIONS on a subject whose records are of type
+ * `type`, a repository key's authority subject or the pass subject, with the values of its
+ * CATCHUP_AUTHORITY_VALIDATION_HEADER, `validation`, and its body. A message with a value of that
+ * header is a validation record: it holds exactly one value, in `formatSequence`'s form, and an
+ * empty body, and names the sequence that value is. A message with none is a record `decodeCatchup`
+ * reads from its body, and names its `predecessor_seq`. Throws for anything else, and for a message
+ * at sequence 0 or naming a sequence not below its own. It reads no other message: a reader or a
+ * walk that reaches a validation record reads the message at the sequence it names in its place,
+ * none where it names 0. The Go twin is listenerwire.DecodeCatchupChained, and both run
+ * testdata/catchup/CatchupAuthorityChain.json.
+ */
+export function decodeCatchupChained<K extends CatchupChainedTypeName>(
+  type: K,
+  seq: bigint,
+  validation: readonly string[],
+  body: string
+): CatchupChainLink<K> {
+  if (seq < 1n || seq > SEQUENCE_MAX) fail(type, `${seq} is no sequence of a stored message`);
+  if (validation.length > 0) {
+    const [value = ""] = validation;
+    const names = parseSequence(value);
+    if (validation.length !== 1) fail(type, `a validation record of ${validation.length} values`);
+    if (body !== "") fail(type, "a validation record with a body");
+    if (names === undefined) {
+      fail(type, `a validation value ${JSON.stringify(value)} not in formatSequence's form`);
+    }
+    if (names >= seq) fail(type, `a validation record at ${seq} naming ${names}, not below it`);
+    return { validation: true, names };
+  }
+  const record = decodeCatchup(type, body);
+  const names = BigInt(record.predecessor_seq);
+  if (names >= seq) fail(type, `a record at ${seq} whose predecessor_seq ${names} is not below it`);
+  return { validation: false, record, names };
 }
 
 /** Decode one metadata entry for its stream. The key must name the record's destination.

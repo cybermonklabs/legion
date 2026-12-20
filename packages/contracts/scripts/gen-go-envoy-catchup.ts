@@ -4,6 +4,7 @@ import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
   CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+  CATCHUP_AUTHORITY_VALIDATION_HEADER,
   CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
@@ -628,6 +629,14 @@ const (
 // CatchupReplayHeader is the header each replay frame carries beside the frame headers, whose
 // value is the operator identity the replay subject names. Generated from CATCHUP_REPLAY_HEADER.
 const CatchupReplayHeader = ${JSON.stringify(CATCHUP_REPLAY_HEADER)}
+
+// CatchupAuthorityValidationHeader is the header of a validation record, a message with an empty
+// body on a repository key's authority subject or on the pass subject that fan-out's owner of
+// partition 0 stores in each owner term before its first record there: its one value is the
+// subject's last sequence the owner read and expected, as native.FormatSequence writes it, 0 where
+// the subject held no message. DecodeCatchupChained reads it. Generated from
+// CATCHUP_AUTHORITY_VALIDATION_HEADER, whose comment gives the record whole.
+const CatchupAuthorityValidationHeader = ${JSON.stringify(CATCHUP_AUTHORITY_VALIDATION_HEADER)}
 
 // CatchupDeadLetterNoticeSource is the envelope source of a dead letter's notice to its sender,
 // and CatchupDeadLetterDedupePrefix the prefix of its dedupe key (CatchupDeadLetterDedupeKey).
