@@ -52,6 +52,9 @@ type codeOwnersGitHub struct {
 	noCommit          bool
 	slow              func()
 	slowFiles         func(number int)
+	// slowQuery, when set, runs as each GraphQL query arrives, with its repository and its text,
+	// outside the fake's lock, as slow does.
+	slowQuery func(repo, query string)
 }
 
 // codeOwnersRule is a pull_request rule of the branch with parameters.
@@ -86,6 +89,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
+		}
+		g.mu.Lock()
+		slowQuery := g.slowQuery
+		g.mu.Unlock()
+		if slowQuery != nil {
+			slowQuery(fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]), body.Query)
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -556,8 +565,9 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if err := r.readPassFiles(ctx, "acme/widgets", &windowPassCost{}); err == nil {
-		t.Fatal("the file reads whose time ended in #8's list answered no error; want the end of their time")
+	var cost windowPassCost
+	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
+		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)
 	requireSlowFilesRead(t, r, "the file reads cut at #8", "acme/widgets", []int{7}, []int{8})

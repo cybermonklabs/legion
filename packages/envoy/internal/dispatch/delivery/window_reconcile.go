@@ -231,13 +231,15 @@ type windowPassCost struct {
 	// it closed or merged, and linkedHeadsRead the rows read for an issue link (readLinkedHeads).
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
 	headsWritten, headsRepaired, linkedHeadsRead int
-	// filesRead is the pull requests whose changed files a file read recorded (readHeadsFiles),
-	// filesUnread those whose read was tried and left them unread, its bound or the end of the
-	// reads cutting it short among them, and filesLeft those chosen and not reached once a rate
-	// limit or the end of the reads stopped them.
-	filesRead, filesUnread, filesLeft int
-	github, wait                      time.Duration
-	requests                          githubapp.RequestCounter
+	// filesRead is the pull requests whose changed files a file read recorded whole
+	// (readHeadsFiles), filesCapped those it recorded unread because GitHub lists its most files or
+	// a page passes the bound, so their code owners stay unread, filesFailed those whose read failed
+	// on its own, its bound among the reasons, and filesLeft those chosen and not read once a rate
+	// limit or the end of the reads stopped them, the one they cut and those of a repository they
+	// never reached among them. None of them is the `unread` of a pull request's facts.
+	filesRead, filesCapped, filesFailed, filesLeft int
+	github, wait                                   time.Duration
+	requests                                       githubapp.RequestCounter
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
@@ -284,6 +286,13 @@ const (
 	windowPassTimeout = 4 * time.Minute
 	// Leave the rest of the pass or refresh for repository and event reads.
 	windowMergeableTimeout = time.Minute
+	// windowFileReadsTimeout is the least time a complete pass's file reads have (readPassFiles):
+	// they run until the later of the pass's deadline and windowFileReadsTimeout after they start,
+	// so the repositories' reads, which on 2026-12-20 took every pass's four minutes, cannot leave
+	// them none. It is below WindowReconcileInterval less windowPassTimeout, so a pass still ends
+	// before the next is due; the lease is a session advisory lock with no expiry
+	// (duty.Exclusive), so the longer pass overlaps no other process's.
+	windowFileReadsTimeout = 45 * time.Second
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
 	windowWakeGap = 2 * time.Second
@@ -499,7 +508,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
-			"files_read", cost.filesRead, "files_unread", cost.filesUnread, "files_left", cost.filesLeft, "requests", requests)
+			"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -664,23 +673,26 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads each repository, then repairs stale mergeability with what time is left, then reads
-// the changed files of each repository it read completely (readPassFiles) with what time is left
-// after that, within one windowPassTimeout, so the first repository of a pass has the whole budget
-// and no backlog of file lists keeps a later repository from its read; the repair also runs at
-// each refresh. It gives the first turn to the repository whose last first turn was longest ago,
-// from a shared record, so a repository started near a deadline still gets a full first turn after
-// a lease handoff; the file reads take the same order. An attempt is recorded before its read
-// starts and is not a complete read. Where the order cannot be read, the repositories are read in
-// configuration order. The reads remain sequential and share one GraphQL pace. A failure does not
-// stop another unless the deadline ends; a repository the deadline left unstarted is a failure of
-// the pass, logged as not started, while file reads the deadline left undone are none. Each
-// repository logs its result and failed stage; every call is counted under the window caller.
+// Pass reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. Then it reads the changed files of each repository it read completely
+// (readPassFiles), with time of their own past that deadline, so no backlog of file lists keeps a
+// later repository from its read and no repository read leaves the file reads no time. It gives
+// the first turn to the repository whose last first turn was longest ago, from a shared record, so
+// a repository started near a deadline still gets a full first turn after a lease handoff; the file
+// reads take the same order. An attempt is recorded before its read starts and is not a complete
+// read. Where the order cannot be read, the repositories are read in configuration order. The reads
+// remain sequential and share one GraphQL pace. A failure does not stop another unless the deadline
+// ends; a repository the deadline left unstarted is a failure of the pass, logged as not started,
+// while file reads their end left undone are none. Each repository logs its result and failed
+// stage; the pass's line counts the repositories read completely (complete); every call is counted
+// under the window caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+	outer := githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
+	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
 	var cost windowPassCost
@@ -716,20 +728,13 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	for _, full := range read {
-		if ctx.Err() != nil {
-			break
-		}
-		if err := r.readPassFiles(ctx, full, &cost); err != nil && ctx.Err() == nil {
-			errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
-		}
-	}
+	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), read, &cost)...)
 	r.logUnread(&cost)
-	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
+	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "complete", len(read), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
-		"files_read", cost.filesRead, "files_unread", cost.filesUnread, "files_left", cost.filesLeft,
+		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
@@ -820,6 +825,10 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one.
+	stage = "prune files"
+	if err := r.pruneWindowFiles(ctx, repo); err != nil {
+		return err
+	}
 	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_checks c
