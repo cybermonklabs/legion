@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -630,4 +631,79 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 		t.Errorf("the second delivery changed the rows of %q, want no table changed", changed)
 	}
 	assertProcessedEvent(t, w.h, id)
+}
+
+func TestAPlanVersionOfAClosedChildDoesNotStartWorkWhileClosingIt(t *testing.T) {
+	const key, tree = "LEGION-209", "LEGION-208"
+	w := newPlanWorld(t, true)
+	w.taken(t, w.root, 1, "the first plan")
+	ctx := context.Background()
+	if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		issue.Status = "done"
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Done)
+		return err
+	}); err != nil {
+		t.Fatalf("close the child on its first plan: %v", err)
+	}
+	worker := newLiveClaimIn(t, w.h, tree, key, claim.RoleImplementer)
+	at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+	if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
+			return err
+		}
+		if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+			return err
+		}
+		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+			record.RunStart{Claim: worker.token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &at}
+			}})
+		return err
+	}); err != nil {
+		t.Fatalf("open the closed child's retro: %v", err)
+	}
+	if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
+		t.Fatalf("the child before its new plan = %+v, want it closed", issue)
+	}
+	if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		lingers, err := record.TreeLingers(ctx, record.NewStore(), tx, tree)
+		if err == nil && lingers {
+			t.Fatal("the parent tree lingers, so its refusal would not answer this case")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("read whether the parent tree lingers: %v", err)
+	}
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+	answer := registerPlan(w.h, w.root.grant(t), key, childDoc, 2)
+	if answer.Code != http.StatusOK {
+		if answer.Code != http.StatusConflict {
+			t.Fatalf("the closed child's plan version = %d %s, want a plan refusal or a safe take:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
+		}
+		t.Logf("the closed child's plan version was refused: %s", answer.Body)
+		return
+	}
+	var state string
+	if err := w.h.store.Pool().QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state); err != nil {
+		t.Fatalf("read the new task after the plan: %v", err)
+	}
+	var stops int
+	if err := w.h.store.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and
+		(kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'issue_close')`, key).Scan(&stops); err != nil {
+		t.Fatalf("read the child's queued stops: %v", err)
+	}
+	issue := recordedChild(t, w.h, key)
+	t.Logf("the version was taken: issue phase %s, new task %s, queued stops %d", issue.Phase, state, stops)
+	if state == string(record.TaskRunning) && stops > 0 {
+		t.Fatalf("a closed child started task b while %d stops were queued", stops)
+	}
 }
