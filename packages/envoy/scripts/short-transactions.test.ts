@@ -21813,6 +21813,23 @@ test("RS4 cold: a cold reset evicts every shared buffer again after its page-cac
     later
   );
   expect(duringWalk).toMatchObject({ applied: true, qualified: true, ...tries([]) });
+  // Bun.spawnSync refuses a timeout that is not a whole number of milliseconds, and the bound
+  // comes from performance.now(), which is fractional.
+  const asked: number[] = [];
+  const timed = server((step) => step === "evicted");
+  await coldReset(
+    {
+      ...timed,
+      hint: (namedOnly, timeoutMs) => {
+        asked.push(timeoutMs);
+        return timed.hint(namedOnly, timeoutMs);
+      },
+    },
+    relations,
+    later
+  );
+  expect(asked.length).toBeGreaterThan(1);
+  expect(asked.filter((ms) => !Number.isInteger(ms))).toEqual([]);
   // The undo control: one eviction before the walk and the buffers read after it keep the pages
   // that backend read.
   const before = server((step) => step === "walk");

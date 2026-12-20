@@ -32429,8 +32429,9 @@ export async function coldReset(
   relations: Omit<ColdTarget, "buffers_left" | "page_cache">[],
   byMs: number
 ): Promise<ColdReset> {
-  // Each hint gets at least a second, so the try begun as byMs passes can still answer.
-  const remainingMs = () => Math.max(byMs - performance.now(), 1000);
+  // Each hint gets at least a second, so the try begun as byMs passes can still answer, in whole
+  // milliseconds, the only timeout Bun.spawnSync takes.
+  const remainingMs = () => Math.max(Math.floor(byMs - performance.now()), 1000);
   const evicted = await steps.evict();
   const walk = await steps.hint(false, remainingMs());
   const tries: ColdTry[] = [];
