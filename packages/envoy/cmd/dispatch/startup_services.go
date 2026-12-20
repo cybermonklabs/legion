@@ -103,7 +103,14 @@ func (startup *startupState) configureRuntime() {
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
 	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
 	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
+	// hedge is where a query embedding's second call goes (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT),
+	// nil for embedder itself: the API alone is given it, never the embedding queue, which gets
+	// embedder (startEmbeddingQueue). keepWarm is the client the keep-warm calls
+	// (DISPATCH_EMBED_KEEP_WARM_*), nil where it does not run: prepareServer starts it
+	// (startKeepWarm), and the API is given its interval and the identity of its deployment alone,
+	// which the search pipeline's version names.
+	var embedder, hedge embed.Embedder
+	var keepWarm *embed.AzureClient
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
 	} else {
@@ -113,6 +120,8 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		embedder = client
+		hedge = newQueryHedge(boot.Embedder, client)
+		keepWarm = newKeepWarmTarget(boot.Embedder, client)
 	}
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
@@ -176,6 +185,7 @@ func (startup *startupState) configureRuntime() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		HedgeEmbedder:  hedge,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
@@ -186,6 +196,9 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+	}
+	if keepWarm != nil {
+		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -234,6 +247,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
