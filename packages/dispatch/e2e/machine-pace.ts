@@ -60,7 +60,10 @@ export async function openWithin(
   const started = performance.now();
   const outcome = await settlesWithin(opening, deadline.ms);
   if (outcome.state === "finished") return outcome.value;
-  void opening.then((late) => settlesWithin(late.close(), deadline.ms), () => undefined);
+  void opening.then(
+    (late) => settlesWithin(late.close(), deadline.ms),
+    () => undefined
+  );
   expect(
     outcome.state,
     `${what} took ${Math.round(performance.now() - started)} ms with no answer, past its deadline of ${Math.round(deadline.ms)} ms, sized as ${deadline.sizedFor}`
