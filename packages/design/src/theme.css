@@ -1,0 +1,13 @@
+/* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
+   layers are plain custom properties. */
+:root {
+  --layer-popup: 400;
+  --layer-modal: 500;
+  --layer-popup-in-modal: 600;
+  --layer-notice: 700;
+}
+
+@theme {
+  --leading-prose: 22px;
+  --spacing-indent: 28px;
+}

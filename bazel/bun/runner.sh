@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:

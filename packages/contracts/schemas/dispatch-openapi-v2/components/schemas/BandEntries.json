@@ -3,11 +3,6 @@
   "properties": {
     "band": {
       "enum": [
-        "P0",
-        "P1",
-        "P2",
-        "P3",
-        "none",
         "all"
       ],
       "type": "string"
