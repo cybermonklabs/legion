@@ -31,3 +31,4 @@ drop function ci_suite_newest_attempt(bigint);
 alter table ci_check_runs drop constraint ci_check_runs_whole, drop column stub;
 alter table ci_check_suites drop constraint ci_check_suites_whole, drop column stub;
 alter table ci_workflow_runs drop constraint ci_workflow_runs_whole, drop column stub, drop column gone;
+alter table ci_commit_status_by_creator drop column unknown_since;

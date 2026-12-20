@@ -72,6 +72,16 @@ alter table ci_workflow_runs
     add column stub boolean not null default false,
     add column gone boolean not null default false;
 
+-- unknown_since: the read time of a status list read that its bound or a failed later page cut,
+-- and that did not see this creator's status of the context: the row's status is kept as history,
+-- and the record serves the creator as unknown, neither its status as current nor an absence
+-- (cievents.Head.UnknownStatusCreators; INFRA-6722's architect's condition 1,
+-- dispatch://INFRA-7179/comment/f2cce799-4bb1-488c-8d80-d2cf6c6a55e6). A newer status of the
+-- creator, a list read that saw it, or a list read to its end, begun at or after that time, clears
+-- it. Null otherwise. The release before this one has no unknown mark and serves every row as
+-- current.
+alter table ci_commit_status_by_creator add column unknown_since timestamptz;
+
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
 alter table ci_check_runs

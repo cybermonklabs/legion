@@ -67,20 +67,35 @@ type Gap struct {
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
 // Facts, the record's further facts of each of its runs by check-run id; Statuses, the newest
 // status of each context the record holds a status of, in any state, with its creator, by context;
-// StatusesByCreator, the newest status of each known creator of each context, by context and then
-// creator id, which INFRA-4843's verification repair reads (plan D17); Known, whether the record
-// holds any row of the head; Missing, its gaps; and Generation, the stream sequence of the newest
-// stream position among its rows, epoch first.
+// StatusesByCreator, the current newest status of each known creator of each context, by context
+// and then creator id, which INFRA-4843's verification repair reads (plan D17);
+// UnknownStatusCreators, each known creator of a context that a cut status list read did not see,
+// whose earlier status the record keeps as history and serves neither as current nor as an absence
+// (UnknownStatusCreator); Known, whether the record holds any row of the head; Missing, its gaps;
+// and Generation, the stream sequence of the newest stream position among its rows, epoch first.
 type Head struct {
-	Runs              []cievidence.CheckRun
-	Facts             map[int64]RunFacts
-	Suites            []Suite
-	Placed            map[int64]int
-	Statuses          []cievidence.Status
-	StatusesByCreator []cievidence.Status
-	Known             bool
-	Missing           []Gap
-	Generation        uint64
+	Runs                  []cievidence.CheckRun
+	Facts                 map[int64]RunFacts
+	Suites                []Suite
+	Placed                map[int64]int
+	Statuses              []cievidence.Status
+	StatusesByCreator     []cievidence.Status
+	UnknownStatusCreators []UnknownStatusCreator
+	Known                 bool
+	Missing               []Gap
+	Generation            uint64
+}
+
+// UnknownStatusCreator is a creator of a status context whose current status the record does not
+// know: a status list read that its 10-page bound or a failed later page cut did not see the
+// creator's status, so the read proves neither that the creator's earlier status is still its
+// newest nor that it has none (INFRA-6722's architect's condition 1,
+// dispatch://INFRA-7179/comment/f2cce799-4bb1-488c-8d80-d2cf6c6a55e6). A newer status of the
+// creator, or a later list read that sees it or reads the list to its end, makes it known again.
+type UnknownStatusCreator struct {
+	Context      string
+	CreatorID    int64
+	CreatorLogin string
 }
 
 // RunFacts are a run's facts the record keeps beside its cievidence state: GitHub's external_id
