@@ -222,7 +222,7 @@ theorem planted_passes_rejected :
         (later out).effects = A.effects := fun out h => by
     obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     have hAc : A = settleAttestations gateBase := by
-      obtain ⟨-, -, -, -, -, -, -, -, hr⟩ := hA
+      obtain ⟨_, -, -, -, _, _, -, -, hr⟩ := hA
       exact chain_is_the_copy (by decide +kernel) rfl rfl (hr rfl rfl).2
     rw [SignOffRules.signOffs_none hA' (by rw [hAc]; decide +kernel)] at hB
     rw [settleWith_patched_at gateBase out rfl] at hS
