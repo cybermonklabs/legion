@@ -2475,7 +2475,7 @@ def passedM : Task :=
 /-- An attesting plan of the two tasks, `m`'s pull request open at `m1`. -/
 def before : State :=
   { (default : State) with
-    attests := true, runningAgentsKnown := true, tasks := [inputA, passedM],
+    generation := 1, attests := true, runningAgentsKnown := true, tasks := [inputA, passedM],
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "m1", task := "m" } }
 
 /-- The reviewer's own request for changes of `m`'s pull request at `a1`, fresh, deciding, not refused. -/
@@ -2519,7 +2519,7 @@ def approvedRow : Row :=
 /-- A plan that does not attest, its own pull request merged at `h1`. -/
 def oddBefore : State :=
   { (default : State) with
-    runningAgentsKnown := true, tasks := [odd], rows := [approvedRow],
+    generation := 1, runningAgentsKnown := true, tasks := [odd], rows := [approvedRow],
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h1", task := "o" } }
 
 /-- The fact still owes `o`'s start at its review: `o` is exempt from `Ledger`'s history. -/
@@ -2572,10 +2572,11 @@ def mApproved : Row :=
 /-- A plan that does not attest, `m`'s own pull request merged at `h1` into the issue's base. -/
 def handBefore : State :=
   { (default : State) with
-    runningAgentsKnown := true, tasks := [handM], rows := [mApproved],
+    generation := 1, runningAgentsKnown := true, tasks := [handM], rows := [mApproved],
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "h1", task := "m", mergedIntoIssueBase := true },
-    openRuns := [{ (default : OpenRun) with task := "m", place := 1, role := Reviewer, claim := "rev" }],
+    openRuns :=
+      [{ (default : OpenRun) with generation := 1, task := "m", place := 1, role := Reviewer, claim := "rev" }],
     runningAgents := [{ (default : AgentOccupant) with task := "m" }] }
 
 def handAfter : State := (roundSettle handBefore 100 "m" default "" true).1
@@ -2618,7 +2619,7 @@ def mergingM : Task := { (default : Task) with id := "m", line := [mergeStep], �
 carries (M7, `IdleCarried`). -/
 def ghBefore : State :=
   { (default : State) with
-    runningAgentsKnown := true, tasks := [mergingM],
+    generation := 1, runningAgentsKnown := true, tasks := [mergingM],
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "h1", task := "m", mergedIntoIssueBase := true } }
 
@@ -2644,16 +2645,16 @@ theorem gitHub_route_refused : ¬ KeepsBranchMerge ghBefore ghAfter := by
     (by decide +kernel)
   exact absurd hm.1 (by decide +kernel)
 
-/-- `r` runs idle at a retro before its merge, the retro's run open (M3). -/
+/-- `r` runs idle at a retro before its merge, the retro's start owed (M1). -/
 def retroR : Task :=
   { (default : Task) with id := "r", line := [retroStep, mergeStep], «at» := 1, state := TaskRunning }
 
 /-- A plan that does not attest, `r`'s pull request merged to main, the close not held. -/
 def rsBefore : State :=
   { (default : State) with
-    runningAgentsKnown := true, tasks := [retroR],
+    generation := 1, runningAgentsKnown := true, tasks := [retroR],
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h1", task := "r" },
-    openRuns := [{ (default : OpenRun) with task := "r", place := 1, role := Implementer, claim := "ret" }] }
+    owed := [{ (default : Owed) with task := "r", place := 1, role := Implementer, claim := "ret" }] }
 
 /-- The run's start recorded: `r`'s line walks the retro beside its merge (`besideMerge`). -/
 def rsTasks : List Task := [{ retroR with line := besideMerge retroR.line }]
@@ -2692,7 +2693,8 @@ theorem runStarted_route_refused :
 /-- `p` implements; passed at its line's end, on a plan that attests. -/
 def passedP : Task := { (default : Task) with id := "p", line := [implStep], «at» := 1, state := TaskPassed }
 
-def rpBefore : State := { (default : State) with attests := true, runningAgentsKnown := true, tasks := [passedP] }
+def rpBefore : State :=
+  { (default : State) with generation := 1, attests := true, runningAgentsKnown := true, tasks := [passedP] }
 
 /-- A version of the plan: `p`'s line gains a merge, as `replan` admits for a started task. -/
 def rpTasks : List Task := [{ passedP with line := [implStep, mergeStep] }]

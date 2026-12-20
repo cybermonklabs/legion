@@ -461,20 +461,31 @@ theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
   rw [hst, hw, Rows.stepAt_congr hl, hat]
   exact hidle
 
+/-- The run clauses of the contract (`RunsCurrent.lean`): they read the open runs, the runs, the generation and the
+tasks' ids and lines. -/
+def RunsContract (s : State) : Prop :=
+  RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s
+
 /-- The parts of `Contract0`. -/
 theorem Contract0.parts {s : State} (h : Contract0 s) :
     TasksContract s ∧ s.runningAgentsKnown = true ∧ (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧
       EntriesBelow s ∧ RunsApart s := by
   unfold Contract0 Contract at h
-  obtain ⟨h1, h2, -, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  obtain ⟨h1, h2, -, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
   exact ⟨⟨h1, h4, h5, h10⟩, h2, h6, h7, h8, h9⟩
 
+/-- The run clauses of `Contract0`. -/
+theorem Contract0.runs {s : State} (h : Contract0 s) : RunsContract s := by
+  unfold Contract0 Contract at h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, h11⟩ := h
+  exact h11
+
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
-    (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s) :
-    Contract0 s := by
+    (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
+    (hR : RunsContract s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, h5, h6, h7, h8, h9, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, h5, h6, h7, h8, h9, h10, hR⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -482,18 +493,78 @@ theorem Contract0.apart {s : State} (h : Contract0 s) : OwesApart s := h.parts.2
 theorem Contract0.below {s : State} (h : Contract0 s) : EntriesBelow s := h.parts.2.2.2.2.1
 theorem Contract0.runsApart {s : State} (h : Contract0 s) : RunsApart s := h.parts.2.2.2.2.2
 
+/-- I1 in `b` from `a`'s, where `b`'s tasks have `a`'s ids and lines, each open run of `b` is one of `a`'s and the
+generation stays. -/
+theorem runRolesAtSteps_of {a b : State} (h : RunRolesAtSteps a) (ht : b.tasks.map key3 = a.tasks.map key3)
+    (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation) : RunRolesAtSteps b := by
+  intro o ho hgo t htb hid hst
+  obtain ⟨u, hu, huid, hul, -⟩ := mem_of_key ht htb
+  have hs : stepAt t o.place = stepAt u o.place := Rows.stepAt_congr hul.symm o.place
+  rw [hs] at hst ⊢
+  exact h o (hr o ho) (hgo.trans hg) u hu (huid.trans hid) hst
+
+/-- One open run of a task, place and role in the generation, where the open runs only shrink. -/
+theorem openRunsApart_of {a b : State} (h : OpenRunsApart a) (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns)
+    (hg : b.generation = a.generation) : OpenRunsApart b := fun u hu v hv hgu hgv =>
+  h u (hr u hu) v (hr v hv) (hgu.trans hg) (hgv.trans hg)
+
+theorem entriesApart_of {a b : State} (h : EntriesApart a) (hu : b.runs = a.runs) : EntriesApart b := by
+  unfold EntriesApart at h ⊢
+  rw [hu]
+  exact h
+
+/-- A plan's tasks stay named where the tasks keep their ids. -/
+theorem namedTasks_of {a b : State} (h : NamedTasks a) (ht : b.tasks.map key3 = a.tasks.map key3) : NamedTasks b := by
+  rcases h with ⟨hl, h0⟩ | hne
+  · refine Or.inl ⟨?_, fun t htb => ?_⟩
+    · have := congrArg List.length ht
+      simp only [List.length_map] at this
+      rw [this]; exact hl
+    · obtain ⟨u, hu, huid, -⟩ := mem_of_key ht htb
+      rw [← huid]; exact h0 u hu
+  · refine Or.inr fun t htb => ?_
+    obtain ⟨u, hu, huid, -⟩ := mem_of_key ht htb
+    rw [← huid]; exact hne u hu
+
+/-- Each run's stored phase stays its step's where the tasks keep their ids and lines and each run of `b` is one of
+`a`'s or holds no phase. -/
+theorem runPhases_of {a b : State} (h : RunPhases a) (ht : b.tasks.map key3 = a.tasks.map key3)
+    (hu : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") : RunPhases b := by
+  intro x hx hp t htb hid hst
+  rcases hu x hx with hx | h0
+  · obtain ⟨u, hu', huid, hul, -⟩ := mem_of_key ht htb
+    have hs : stepAt t x.place = stepAt u x.place := Rows.stepAt_congr hul.symm x.place
+    rw [hs] at hst ⊢
+    exact h x hx hp u hu' (huid.trans hid) hst
+  · exact absurd h0 hp
+
+/-- The run clauses in `b` from `a`'s, where `b`'s tasks have `a`'s ids and lines, the open runs only shrink, the
+generation stays, each run of `b` is one of `a`'s or holds no phase, and `b`'s runs keep a role's positive entries
+apart. -/
+theorem runsContract_of {a b : State} (h : RunsContract a) (ht : b.tasks.map key3 = a.tasks.map key3)
+    (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation)
+    (hu : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") (he : EntriesApart b) : RunsContract b :=
+  ⟨runRolesAtSteps_of h.1 ht hr hg, he, by unfold GenerationAbove; rw [hg]; exact h.2.2.1,
+    openRunsApart_of h.2.2.2.1 hr hg, namedTasks_of h.2.2.2.2.1 ht, runPhases_of h.2.2.2.2.2 ht hu⟩
+
+/-- The run clauses in `b` from `a`'s, where the runs stay too. -/
+theorem runsContract_eq {a b : State} (h : RunsContract a) (ht : b.tasks.map key3 = a.tasks.map key3)
+    (hr : ∀ o ∈ b.openRuns, o ∈ a.openRuns) (hg : b.generation = a.generation) (hu : b.runs = a.runs) :
+    RunsContract b :=
+  runsContract_of h ht hr hg (fun x hx => Or.inl (by rw [← hu]; exact hx)) (entriesApart_of h.2.1 hu)
+
 /-- `Contract0` in `b` from `a`'s, where the tasks' ids, lines and needs and the running steps' flag stay: the
 contract's other parts are given. -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) : Contract0 b := by
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hR : RunsContract b) : Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
-  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9
+  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 hR
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) : Contract0 b :=
-  contract0_key h (key_of_view ht) hk h6 h7 h8 h9
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hR : RunsContract b) : Contract0 b :=
+  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 hR
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
@@ -503,6 +574,7 @@ theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.
     (he : b.entries = a.entries) : Contract0 b := by
   obtain ⟨-, -, h6, h7, h8, h9⟩ := h.parts
   refine contract0_tasks h ht hk (hw ▸ h6) ?_ ?_ ?_
+    (runsContract_eq h.runs (key_of_view ht) (fun o ho => by rw [← hr]; exact ho) hg hu)
   · unfold OwesApart at h7 ⊢; rw [ho, hr, hg]; exact h7
   · unfold EntriesBelow at h8 ⊢; rw [ho, hr, hu, he]; exact h8
   · unfold RunsApart at h9 ⊢; rw [hr, hu, hg]; exact h9
@@ -613,7 +685,8 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have e2 : b.runs = a.runs := hS.runs
   have e3 : b.generation = a.generation := hS.generation
   have e4 : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_, ?_, ?_, ?_⟩
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_
+    (runsContract_eq h.contract.runs (key_of_view ht) (fun o ho => by rw [← e1]; exact ho) e3 e2), ?_, ?_, ?_⟩
   · intro o ho r hr h1 h2 h3 h4
     rw [e1] at hr
     rw [e3]
@@ -772,6 +845,21 @@ theorem mem_put_cases {α : Type} [Inhabited α] {l : List α} {v y : α} {cmp :
   · simp only [↓reduceIte] at h
     exact List.mem_or_eq_of_mem_set h
 
+/-- A run put with an entry no run of its role holds, where it is above 0, keeps a role's positive entries apart. -/
+theorem entriesApart_putRun {runs : List Run}
+    (h : ∀ u ∈ runs, ∀ v ∈ runs, u.role = v.role → u.entry = v.entry → 0 < u.entry → u = v) (run : Run)
+    (hf : ∀ x ∈ runs, x.role = run.role → x.entry = run.entry → 0 < run.entry → False) :
+    ∀ u ∈ putRun runs run, ∀ v ∈ putRun runs run, u.role = v.role → u.entry = v.entry → 0 < u.entry → u = v := by
+  intro u hu v hv h1 h2 h3
+  unfold putRun at hu hv
+  rcases mem_put_cases hu with hu' | hu' <;> rcases mem_put_cases hv with hv' | hv'
+  · exact h u hu' v hv' h1 h2 h3
+  · rw [hv'] at h1 h2
+    exact (hf u hu' h1 h2 (h2 ▸ h3)).elim
+  · rw [hu'] at h1 h2 h3
+    exact (hf v hv' h1.symm h2.symm h3).elim
+  · rw [hu', hv']
+
 /-! ## The running steps -/
 
 /-- A change of the running steps alone, to steps that meet `Occupants`. -/
@@ -909,7 +997,9 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eg : b.generation = a.generation := hS.generation
   have ea : b.ownArchitect = a.ownArchitect := hS.architect
-  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_, ?_, ?_, ?_⟩
+  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_
+    (runsContract_eq h.contract.runs (key_of_view ht)
+      (fun o ho => by rw [← show b.openRuns = a.openRuns from hS.openRuns]; exact ho) eg hS.runs), ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
   · have := h8; unfold EntriesBelow at this ⊢
@@ -1103,15 +1193,18 @@ theorem i64_max_mono {a b c : Int64} (h : a ≤ c) : max a b ≤ max c b := by
   rw [Int64.le_iff_toInt_le] at h
   split <;> split <;> simp_all [Int64.le_iff_toInt_le] <;> omega
 
-/-- A change of the runs alone: each role's highest entry does not fall, and the open runs stand apart from the runs. -/
+/-- A change of the runs alone: each role's highest entry does not fall, the open runs stand apart from the runs, a
+role's positive entries stay apart, and each new run holds no phase. -/
 theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS : Same a { b with runs := a.runs })
-    (hmono : ∀ role, highestEntry a.runs role ≤ highestEntry b.runs role) (ha : RunsApart b) : Core P b := by
+    (hmono : ∀ role, highestEntry a.runs role ≤ highestEntry b.runs role) (ha : RunsApart b) (hE : EntriesApart b)
+    (hph : ∀ x ∈ b.runs, x ∈ a.runs ∨ x.phase = "") : Core P b := by
   obtain ⟨-, -, h6, h7, h8, -⟩ := h.contract.parts
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eo : b.owed = a.owed := hS.owed
   have er : b.openRuns = a.openRuns := hS.openRuns
   have ee : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha,
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
+      (runsContract_of h.contract.runs (key_of_view ht) (fun o ho => by rw [← er]; exact ho) hS.generation hph hE),
     noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect⟩ h.ledger,
@@ -1127,10 +1220,12 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
       exact Int64.le_trans (h8.2 o ho) (i64_max_mono (hmono o.role))
 
 /-- `putRun` keeps the invariant where each open run of the new run's task, role and entry above 0 stands at its place
-in the generation (`RunsApart`). -/
+in the generation (`RunsApart`), no run of its role holds its entry where that is above 0 (`EntriesApart`), and the run
+holds no phase (`RunPhases`). -/
 theorem putRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (run : Run)
     (ha : ∀ r ∈ st.s.openRuns, r.task = run.task → r.role = run.role → r.entry = run.entry → 0 < r.entry →
-      r.place = run.place ∧ r.generation = st.s.generation) :
+      r.place = run.place ∧ r.generation = st.s.generation)
+    (hE : ∀ x ∈ st.s.runs, x.role = run.role → x.entry = run.entry → 0 < run.entry → False) (hP : run.phase = "") :
     Keeps P { st with s.runs := putRun st.s.runs run } := by
   refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
   have hc := (invAt_iff.mp hi).1
@@ -1138,12 +1233,18 @@ theorem putRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P s
   have hmono : ∀ role, highestEntry st.s.runs role ≤ highestEntry (putRun st.s.runs run) role :=
     highestEntry_mono (putRun_keeps_entries st.s.runs run)
   refine core_runs (b := { st.s with runs := putRun st.s.runs run }) hc (by same_rfl) hmono ?_
-  intro r hr u hu h1 h2 h3 h4
-  have hu' : u ∈ putRun st.s.runs run := hu
-  unfold putRun at hu'
-  rcases mem_put_cases hu' with hu | rfl
-  · exact h9 r hr u hu h1 h2 h3 h4
-  · exact ha r hr h1 h2 h3 h4
+    (entriesApart_putRun hc.contract.runs.2.1 run hE) fun x hx => ?_
+  · intro r hr u hu h1 h2 h3 h4
+    have hu' : u ∈ putRun st.s.runs run := hu
+    unfold putRun at hu'
+    rcases mem_put_cases hu' with hu | rfl
+    · exact h9 r hr u hu h1 h2 h3 h4
+    · exact ha r hr h1 h2 h3 h4
+  · have hx' : x ∈ putRun st.s.runs run := hx
+    unfold putRun at hx'
+    rcases mem_put_cases hx' with hx | rfl
+    · exact Or.inl hx
+    · exact Or.inr hP
 
 theorem grows_putRun (st : Stepping) (run : Run) : Grows st { st with s.runs := putRun st.s.runs run } :=
   grows_of_eq rfl rfl
@@ -1227,7 +1328,9 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       exact hne (by rw [← hjv, ← getD_of_lt hj, hid])
     rw [ht]
     simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij]
-  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_, ?_, ?_, ?_⟩
+  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_
+    (runsContract_eq h.contract.runs hkey (fun o ho => by rw [← show b.openRuns = a.openRuns from hS.openRuns]; exact ho)
+      eg hS.runs), ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
   · have := h8; unfold EntriesBelow at this ⊢
@@ -1564,6 +1667,18 @@ theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) 
     rcases mem_put_cases hu' with hu | rfl
     · exact hRA r hr u hu e1 e2 e3 e4
     · exact (fresh_open hEB step.role r hr e2 e3 e4).elim)
+    (entriesApart_putRun h.contract.runs.2.1 _ fun x hx hr he hp => by
+      have hr' : x.role = step.role := hr
+      have hle : x.entry ≤ max (highestEntry a.runs step.role) (roleEntry a.entries step.role) := by
+        rw [← hr']; exact fresh_le hx
+      have he' : x.entry = max (highestEntry a.runs step.role) (roleEntry a.entries step.role) + 1 := he
+      exact succ_not_le (by rw [he]; exact hp) hle he')
+    (fun x hx => by
+      have hx' : x ∈ putRun a.runs (readyRun a t step claim mb) := hx
+      unfold putRun at hx'
+      rcases mem_put_cases hx' with hx | rfl
+      · exact Or.inl hx
+      · exact Or.inr rfl)
   have h2 := core_same (b := { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked })
     (by same_rfl) h1
   have h3 := core_owed (b := { a with

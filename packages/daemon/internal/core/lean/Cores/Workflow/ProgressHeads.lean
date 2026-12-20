@@ -6415,7 +6415,7 @@ def mergeState (pull : String) : State :=
     runs := [{ (default : Run) with
                task := "m", place := 1, role := Tester, claim := "LEG-7/tester", entry := 1, given := true },
              { (default : Run) with
-               task := "w", place := 1, role := Tester, claim := "LEG-7/tester2", entry := 1, given := true }] }
+               task := "w", place := 1, role := Tester, claim := "LEG-7/tester2", entry := 2, given := true }] }
 
 /-- The settle of the fact's close, from GitHub's write of `m`'s own pull request merged to main. -/
 def mergeSettle : Stepping := { s := mergeState PullRequestMerged, effects := [], «at» := 300 }
@@ -6833,8 +6833,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1 h2 h3} :
       HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2 h3)
-  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
-      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
+  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12} :
+      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12)
   | retroStart {s r run h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.retroStart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | retroRestart {s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
@@ -8288,7 +8288,7 @@ theorem write_keptOrEnded {s s' : State} {Q R : List (String × Int64)} (hw : En
     (h : HeadsKept s ∨ EndedState s) (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup)
     (hout : s.outOfWorkflow = false)
     (hr : RowsSorted s'.rows) (hC : Contract s') : (HeadsKept s' ∨ EndedState s') ∧ StartsKept s' := by
-  have hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n := hC.2.2.2.2.2.2.2.2.2
+  have hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n := hC.2.2.2.2.2.2.2.2.2.1
   rcases h with hk | he
   · rcases narrowed_or_endTasks hw with hn | ⟨ts, leave, hl, hkk, hm, rfl⟩
     · exact ⟨Or.inl (write_headsKept hw hn hk hS hN hr hC.1), write_startsKept hw hn hk hS hN⟩

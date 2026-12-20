@@ -441,6 +441,16 @@ def StartsStep (s : State) (r : OpenRun) : Prop :=
 
 instance (s : State) (r : OpenRun) : Decidable (StartsStep s r) := by unfold StartsStep; infer_instance
 
+/-- P1. A run's start opens no second run of its task, place and role in the issue's generation. Go holds one open
+run per place: the unique index `step_starts_open_run` on `(issue, task, kind, place) where run = 'open'`
+(`store/migrations/20261207052831_step_runs.up.sql:578`) refuses the insert of `insertRun`
+(`record/step_starts.go:581-630`) where an open run of the place stands, and a start first ends the place's run that
+is over (`StartRun`'s doc, `record/step_starts.go:556-561`). -/
+def StartRunApart (s : State) (r : OpenRun) : Prop :=
+  ∀ o ∈ s.openRuns, o.generation = s.generation → ¬ (o.task = r.task ∧ o.place = r.place ∧ o.role = r.role)
+
+instance (s : State) (r : OpenRun) : Decidable (StartRunApart s r) := by unfold StartRunApart; infer_instance
+
 /-- G21, R11. `MovePhaseToStep` (`record/store_phases.go:262-271`, from `stepRunRow`,
 `workflow/effects_handoffs.go:363-367`): one role's row of no step becomes the row of one step, so it stops standing
 for the role's other places (`load.go:462-473`). [INFERENCE: only legacy rows hold no step.] -/
@@ -747,8 +757,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`workflow/steps.go:112-117`: no plan hold, no wait, the place where the task stands), through `enter`
   (`effects_handoffs.go:263, 326`) and `startNamedStep` (`steps.go:710`), so the task stands at the run's place running
   at a step waiting for nothing (the witness; `insertRun` itself checks no place, `step_starts.go:581-630`); and the
-  run is of its step's role (`StartsStep`). The retro's starts, away from the task's step (`retro.go:300`,
-  `steps.go:1062`), are `retroStart` and `retroRestart`. -/
+  run is of its step's role (`StartsStep`), and no other run of its task, place and role stands open in the generation
+  (`StartRunApart`: the unique index `step_starts_open_run`). The retro's starts, away from the task's step
+  (`retro.go:300`, `steps.go:1062`), are `retroStart` and `retroRestart`. -/
   | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
@@ -757,7 +768,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r →
-      (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") → StartRunApart s r →
       EngineWrite s (startWrite s r run rows) [] [(r.task, r.place)]
   /-- G16a. The engine's start of a merging task's retro (`openRetroOn`, `workflow/retro.go:282-300`, then
   `startStep`'s `record.StartRun`, `workflow/steps.go:369`, with `RunEntry{}`): (a) beside the merge, at the task's
@@ -1421,7 +1432,7 @@ inductive CloseAct : State → Act → Prop
             s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
-      StartRows s r rows → StartsStep s r → CloseAct s (.write (startWrite s r run rows))
+      StartRows s r rows → StartsStep s r → StartRunApart s r → CloseAct s (.write (startWrite s r run rows))
   /-- G16a. The start of a merging task's retro (`EngineWrite.retroStart`, its premises): beside the merge at the
   task's first move into merging (`startMove`, `workflow/engine_phase_start.go:180-184`), which the close's `Settle` can
   make (`EnterStep`, `core_doors.go:260`, from the owe_task carrier, `carry.go:272`). -/
@@ -1558,7 +1569,7 @@ inductive AvailAct : State → Act → Prop
             s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
-      StartRows s r rows → StartsStep s r → AvailAct s (.write (startWrite s r run rows))
+      StartRows s r rows → StartsStep s r → StartRunApart s r → AvailAct s (.write (startWrite s r run rows))
   /-- G16a. The start of a merging task's retro (`CloseAct.retroStart`), with its premises. -/
   | retroStart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.entry = 0 → r.retroOpen = false →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
@@ -1582,8 +1593,8 @@ inductive AvailAct : State → Act → Prop
 theorem AvailAct.closeAct {s : State} {a : Act} (h : AvailAct s a) : CloseAct s a := by
   cases h with
   | runEnd r => exact CloseAct.runEnd s r
-  | startRun r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =>
-    exact CloseAct.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+  | startRun r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 =>
+    exact CloseAct.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12
   | retroStart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact CloseAct.retroStart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9
   | retroRestart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 =>
     exact CloseAct.retroRestart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10

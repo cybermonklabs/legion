@@ -177,12 +177,13 @@ def cTask : Task :=
 def cRun : Run :=
   { (default : Run) with task := "c", place := 1, role := Implementer, claim := "impl-c", entry := 1, given := true }
 
-/-- Before the fact: `c` passed, no read of `head-c`, its run standing in generation 0. -/
+/-- Before the fact: `c` passed, no read of `head-c`, its run standing in generation 1. -/
 def before : State :=
-  { (default : State) with attests := true, runningAgentsKnown := true, tasks := [aTask, cTask], runs := [cRun] }
+  { (default : State) with
+    generation := 1, attests := true, runningAgentsKnown := true, tasks := [aTask, cTask], runs := [cRun] }
 
-/-- The re-admission into generation 1: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `noRun`). -/
-def readmitted : State := { before with generation := 1, runs := [] }
+/-- The re-admission into generation 2: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `noRun`). -/
+def readmitted : State := { before with generation := 2, runs := [] }
 
 /-- The re-admission is the engine's carried re-admission of an orphan (`EngineWrite.readmitCarried`): nothing lingers,
 the generation is new, each task stands as it stood, the rows are carried, the old generation has no open run or owe

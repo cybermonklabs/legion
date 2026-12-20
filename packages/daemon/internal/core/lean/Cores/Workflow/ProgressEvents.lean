@@ -49,7 +49,7 @@ theorem eventKeeps_delivered : EventKeeps step EventDelivered := by
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventDelivered]
   rw [hpend]
   exact (closeOwed_keeps_runs (ProgressEntry.Keeps.start (st := { s, effects := [], «at» := 0 }) h) _ _
-    fun o ho hm => hok.2.1 hk o ho (beq_iff_eq.mp hm)).invAt hid
+    fun o ho hm => (hok.2.1 hk o ho (beq_iff_eq.mp hm)).openRun).invAt hid
 
 /-! ## A hand-off -/
 
@@ -352,7 +352,8 @@ theorem core_openRuns {P : List (String × Int64)} {a b : State} (h : ProgressEn
   have e2 : b.runs = a.runs := hS.runs
   have e3 : b.generation = a.generation := hS.generation
   have e4 : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_, ?_, ?_, ?_⟩
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_
+    (runsContract_eq h.contract.runs (key_of_view ht) hsub e3 e2), ?_, ?_, ?_⟩
   · intro o ho r hr h1 h2 h3 h4
     rw [e3]
     exact h7 o (e0 ▸ ho) r (hsub r hr) h1 h2 h3 h4

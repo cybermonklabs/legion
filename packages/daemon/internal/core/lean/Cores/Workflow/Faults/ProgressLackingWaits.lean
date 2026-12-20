@@ -181,7 +181,7 @@ def cRun : Run :=
 /-- Before the fact: `c` passed, no read of `head-c`, its run standing. -/
 def before : State :=
   { (default : State) with
-    attests := true, runningAgentsKnown := true, tasks := [aTask, cTask carried], runs := [cRun] }
+    generation := 1, attests := true, runningAgentsKnown := true, tasks := [aTask, cTask carried], runs := [cRun] }
 
 /-- The engine's write of the read's answer, put over `c`'s joined inputs (`PullHeadRules.answered`), with the inputs
 the read compared (`readInputs`): `c`'s joined inputs hold its own head and `a` at `head-a` only, so the read, which

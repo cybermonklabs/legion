@@ -190,13 +190,14 @@ def tPass : Attestation :=
   { task := "a", attester := "t", position := 1, entry := 1, attempt := 0, sourceHead := "head-a",
     readHead := "head-t", verdict := VerdictPass, report := "rec-t" }
 
-/-- Before the fact: `t` passed, its test's pass of `a` kept, no read of `head-t`, its run standing in generation 0. -/
+/-- Before the fact: `t` passed, its test's pass of `a` kept, no read of `head-t`, its run standing in generation 1. -/
 def before : State :=
   { (default : State) with
-    attests := true, runningAgentsKnown := true, tasks := [aTask, tTask], runs := [tRun], evidence := [tPass] }
+    generation := 1, attests := true, runningAgentsKnown := true, tasks := [aTask, tTask], runs := [tRun],
+    evidence := [tPass] }
 
-/-- The re-admission into generation 1: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `attesterNoRun`). -/
-def readmitted : State := { before with generation := 1, runs := [] }
+/-- The re-admission into generation 2: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `attesterNoRun`). -/
+def readmitted : State := { before with generation := 2, runs := [] }
 
 /-- The re-admission is the engine's carried re-admission of an orphan (`EngineWrite.readmitCarried`): nothing lingers,
 the generation is new, each task stands as it stood, its evidence and the rows are carried, the old generation has no

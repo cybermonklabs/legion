@@ -106,7 +106,7 @@ def mergingM : Task := { (default : Task) with id := "m", line := [mergeStep], Â
 /-- `m`'s pull request merged into another issue's branch, which `m`, idle at its merge, carries (M7). -/
 def ghBefore : State :=
   { (default : State) with
-    runningAgentsKnown := true, tasks := [mergingM],
+    generation := 1, runningAgentsKnown := true, tasks := [mergingM],
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "h1", task := "m", mergedIntoIssueBase := true } }
 
@@ -261,7 +261,7 @@ theorem new_write : EngineWrite ghBefore ghBefore [("m", 1)] [] := by
 
 /-- The open run of `m`'s merger. -/
 def mergerOpen : OpenRun :=
-  { generation := 0, task := "m", place := 1, role := Merger, claim := "mer", entry := 1, retroOpen := false }
+  { generation := 1, task := "m", place := 1, role := Merger, claim := "mer", entry := 1, retroOpen := false }
 
 def mergerRun : Run := { (default : Run) with task := "m", place := 1, role := Merger, claim := "mer", entry := 1 }
 
@@ -271,7 +271,7 @@ def started : State := startWrite ghBefore mergerOpen mergerRun []
 theorem start_write : EngineWrite ghBefore started [] [("m", 1)] :=
   EngineWrite.startRun ghBefore mergerOpen mergerRun [] rfl (by decide +kernel) rfl rfl rfl rfl rfl
     (fun _ => by decide +kernel) (Or.inl (by decide +kernel)) (by unfold StartsStep; decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 def newActs : List Act := [.write ghBefore, .write started]
 

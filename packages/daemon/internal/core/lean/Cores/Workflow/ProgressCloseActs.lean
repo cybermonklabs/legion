@@ -141,7 +141,7 @@ theorem midU_acts : CloseActs step s1 midU :=
 theorem postU_acts : AvailAct y0 (.event settleA) ∧ AvailAct y1 (.write y2) :=
   ⟨AvailAct.settleStart y0 300 { task := "a", place := 2, entry := 1, role := Implementer },
     AvailAct.startRun y1 runA runOfA rowsA (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl
-      rfl (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel)⟩
+      rfl (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel)⟩
 
 /-- **The close meets its contract with these acts** (`CloseOK`): `u`'s start, owed to the fact from its move, is given
 by its hand-off before the `AgentAvailable`, where no start is owed; the start of `a`, which the release owes, is owed
@@ -157,7 +157,7 @@ theorem closeU_ok : CloseOK step 300 midU postU s0 :=
     postU_acts.1, by decide +kernel, by decide +kernel,
     postU_acts.2, [], [("a", 2)],
     EngineWrite.startRun y1 runA runOfA rowsA (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl
-      (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel),
+      (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel) (by decide +kernel),
     by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, trivial⟩
 
 /-- **With no acts the release starts `a`**: its wait ends and its start is owed. -/

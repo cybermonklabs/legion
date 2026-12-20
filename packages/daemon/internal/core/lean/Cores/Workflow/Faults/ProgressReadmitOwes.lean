@@ -102,15 +102,16 @@ the old re-admission. -/
 def ContractGo (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ RunsApart s ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
+    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s
 
 theorem contract_iff (s : State) : Contract s ↔ ContractGo s ∧ OwesApart s := by
   unfold Contract ContractGo
   constructor
-  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
-    exact ⟨⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩, h7⟩
-  · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩, h7⟩
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
+    exact ⟨⟨h1, h2, h3, h4, h5, h6, h8, h9, h10, h11⟩, h7⟩
+  · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h8, h9, h10, h11⟩, h7⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
 
 /-! ## The plant -/
 

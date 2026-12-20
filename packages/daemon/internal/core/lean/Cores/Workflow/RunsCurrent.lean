@@ -7,16 +7,22 @@ M3 (`Progress.NextMove.report`) counts an owed report only where the core's repo
 run can send (`Progress.ReportOpen`, LEGION 2026-12-20 11:08:59Z). That completion carries the run's own claim and entry
 (`Progress.RunSends`), so the core takes it only where the run is the one the core reads at the task's step: its worker
 (rule 7), its entry (rule 8), and the phase its claim's run gives (rule 9). The copy's invariant did not say so. LEGION
-took the six contracts below on 2026-12-20 (12:01:17Z: the two write premises and the bound M3; 12:05:09Z: the report
-premise, `RunRolesAtSteps`, `EntriesApart` and `GenerationAbove`), each backed by the Go cited at it, with an
-assumption-ledger row and a Go test that fails where it is broken:
+took six contracts on 2026-12-20 (12:01:17Z: the two write premises and the bound M3; 12:05:09Z: the report premise,
+`RunRolesAtSteps`, `EntriesApart` and `GenerationAbove`); ProgressSpecPath's design added `OpenRunsApart`, the write
+premise's form on the loaded state. Each is backed by the Go cited at it, with an assumption-ledger row and a Go test
+that fails where it is broken:
 
 - `StartRunApart` (`Fact.lean`, a premise of `EngineWrite.startRun`, `CloseAct.startRun` and `AvailAct.startRun`): the
   start opens no second run of its task, place and role in the generation.
 - `OweRunOpen` (`Progress.EventOK`'s delivered and report clauses): the owe a delivery or a report reads has its own
   entry's run open.
-- `RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent` (`Progress.Contract`): the loader's, kept by
-  every core event.
+- `RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunsApart` (`Progress.Contract`): the loader's, kept by
+  every core event (`ProgressEntry.runsContract_of`, through every event part of `EventKeeps`).
+- `NamedTasks`, `RunPhases` (`Progress.Contract`, pending LEGION): the plan's and the record's, kept by every core
+  event the same way.
+
+`OpenRunCurrent` is no clause of `Progress.Contract`: core events do not keep it, nor its task-independent forms
+(`RunsCurrentFindings.lean`, each kernel-checked).
 -/
 
 namespace Workflow
@@ -54,6 +60,37 @@ instance (s : State) : Decidable (EntriesApart s) := by unfold EntriesApart; inf
 def GenerationAbove (s : State) : Prop := 0 < s.generation
 
 instance (s : State) : Decidable (GenerationAbove s) := by unfold GenerationAbove; infer_instance
+
+/-- An open run of the issue's generation is the one open run of its task, place and role there. Go holds one open run
+per place: the unique index `step_starts_open_run` on `(issue, task, kind, place) where run = 'open'`
+(`store/migrations/20261207052831_step_runs.up.sql:578`) refuses a second (`insertRun`,
+`record/step_starts.go:581-630`). `StartRunApart` is this clause's write side; the core only drops open runs
+(`endOverRuns`, `endMergeRun`, `Step.lean:599-608, 973-992`). -/
+def OpenRunsApart (s : State) : Prop :=
+  ∀ u ∈ s.openRuns, ∀ v ∈ s.openRuns, u.generation = s.generation → v.generation = s.generation →
+    u.task = v.task → u.place = v.place → u.role = v.role → u = v
+
+instance (s : State) : Decidable (OpenRunsApart s) := by unfold OpenRunsApart; infer_instance
+
+/-- A plan's tasks are named: an issue with no plan rows holds one task, of ID "" (`CaseRules.NoPlanRows`,
+doc.go:90-91), and every task of a plan has an ID. Go refuses a plan block with no ID (`plan/blocks.go:63-65`; the rig's
+row "no-id" of `TestFromBlocksHoldsTheRigsPlanRefusals`, `plan/rig_refusals_test.go:25, 61`). Pending LEGION. -/
+def NamedTasks (s : State) : Prop := CaseRules.NoPlanRows s ∨ ∀ t ∈ s.tasks, t.id ≠ ""
+
+instance (s : State) : Decidable (NamedTasks s) := by unfold NamedTasks; infer_instance
+
+/-- A run's stored phase, where it holds one, is the phase of the step at its place on its task's line. The loader
+reads a run's phase from its start's row (`corerun/workflowcore/load.go:598-616`), and the engine refuses a version that
+changes the steps of a running, held or passed task or a role's type (`plan.RunningChange`, `plan/blocks.go:482-490`,
+called at `workflow/plan_given.go:338-341`). A task the stop sent back to waiting keeps its ended runs of the
+generation (`workflow/plan_stop.go:474-491`), and a later version may change its steps (`plan_given.go:333-336`), so a
+loaded state can break this for such an ended run; no Go test checks it. The core puts runs of no phase (`enterReady`,
+`Step.lean:250-251`, `275`). Pending LEGION. -/
+def RunPhases (s : State) : Prop :=
+  ∀ u ∈ s.runs, u.phase ≠ "" → ∀ t ∈ s.tasks, t.id = u.task → (stepAt t u.place).2 = true →
+    u.phase = (stepAt t u.place).1.phase
+
+instance (s : State) : Decidable (RunPhases s) := by unfold RunPhases; infer_instance
 
 /-- An open run of the issue's generation at the place its task stands idle at, where no start of that task and place
 is owed and the step does not accept, is of a positive entry and is the run the core reads there (`entryRun`): of its

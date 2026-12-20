@@ -1,4 +1,4 @@
-import Cores.Workflow.Fact
+import Cores.Workflow.RunsCurrent
 import Cores.Workflow.Rows.Inputs
 
 /-!
@@ -330,6 +330,17 @@ def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
 
+/-- Every recorded approval names its head: each row whose decision approves, and each linked pull request whose
+decision approves, holds a non-empty head (LEGION 2026-12-20 13:02:12Z). Go records a review's decision at the head
+`reviewHead` gives (`workflow/review.go:1175`): an app's submission head, else the review's `commit_id`
+(`:1323-1328`), which intake reads from the webhook unchecked (`intake/decode.go:1510`); the intake check that refuses
+an approval naming no head is pending the intake fix's PR. -/
+def ApprovalsHeaded (s : State) : Prop :=
+  (∀ w ∈ s.rows, w.decision.state = DecisionApproved → w.decision.head ≠ "") ∧
+    ∀ p ∈ s.linked, p.decision.state = DecisionApproved → p.decision.head ≠ ""
+
+instance (s : State) : Decidable (ApprovalsHeaded s) := by unfold ApprovalsHeaded; infer_instance
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
@@ -337,11 +348,16 @@ plan's needs acyclic and one merge, and every wait for an agent the core's own (
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
-word that names no task, `plan/validate.go:179, 240`). -/
+word that names no task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
+2026-12-20 12:05:09Z): each open run of the generation of its step's role (`RunRolesAtSteps`), a role's positive entry
+of one run (`EntriesApart`), the generation above 0 (`GenerationAbove`), one open run of a task, place and role in the
+generation (`OpenRunsApart`), every task of a plan named (`NamedTasks`) and each run's stored phase its step's
+(`RunPhases`), the last two pending LEGION. -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
+    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -421,6 +437,12 @@ def Occupants (s : State) : Prop :=
 /-- The invariant a fact keeps: the contract, no forbidden hold, every task's history, and the running steps. -/
 def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
 
+/-- The run clauses `Inv` gives (`RunsCurrent.lean`): what M3's report path reads of the runs and the plan, but
+`OpenRunCurrent`, which no core event keeps (`RunsCurrentFindings.lean`). -/
+theorem inv_runs {s : State} (h : Inv s) :
+    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s :=
+  h.1.2.2.2.2.2.2.2.2.2.2
+
 /-! ## The contract on a fact's events
 
 The engine's writes (`EngineWrite`), the acts, the close and the fact (`closeFact`, `factOf`, `runFacts`) are in the
@@ -441,9 +463,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
-transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery
-(`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery, and a report of
-a role, find the run of each task owed to it open. The completion route takes a tester's report, and a plan role's, only
+transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`, `record.StartRun` in
+the owe's transaction), before its delivery (`daemon/outbox.go:5026-5038`, a later transaction) and before any report of
+its worker; so a delivery, and a report of a role, find the run of each owe's own entry open (`OweRunOpen`, P2 and P3,
+LEGION 2026-12-20 12:01:17Z and 12:05:09Z). The completion route takes a tester's report, and a plan role's, only
 with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own
 pull request's event carries the pull request the record holds (the handler writes the row, then raises the event in the
 same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands at its merge, rule 2's answer
@@ -455,10 +478,8 @@ its merge outside `Carried` (a task at its merge step with its merge run open, a
 nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
-  (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
-    ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
-  (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
-    ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
+  (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect → OweRunOpen s o) ∧
+  (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role → OweRunOpen s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
@@ -474,6 +495,12 @@ set_option synthInstance.maxSize 1024 in
 /-- `EventOK` decides; its instance search is larger than the default bound, so it is stated once here. -/
 instance eventOK_decidable (s : State) (e : Event) : Decidable (EventOK s e) := by
   unfold EventOK StartMatches; infer_instance
+
+/-- The owe's own entry's run is an open run of its task and place in the generation. -/
+theorem OweRunOpen.openRun {s : State} {w : Owed} (h : OweRunOpen s w) :
+    ∃ r ∈ s.openRuns, r.task = w.task ∧ r.place = w.place ∧ r.generation = s.generation := by
+  obtain ⟨r, hr, h1, h2, h3, -⟩ := h
+  exact ⟨r, hr, h1, h2, h3⟩
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed: each act meets `guard` in the
 state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of `EngineWrite`'s, after

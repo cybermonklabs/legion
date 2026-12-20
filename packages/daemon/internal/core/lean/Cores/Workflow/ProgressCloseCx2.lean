@@ -115,7 +115,7 @@ def tM : Task := { (default : Task) with
 
 /-- `t` and `v` each attested `w` at `hw` passing. `v` read at `r`. -/
 def sM : State := { (default : State) with
-  attests := true, tasks := [wDone, vDone, tM], runningAgentsKnown := true,
+  generation := 1, attests := true, tasks := [wDone, vDone, tM], runningAgentsKnown := true,
   evidence := [{ (default : Attestation) with
                   task := "w", attester := "t", position := 1, entry := 1, sourceHead := "hw", readHead := "rt",
                   verdict := VerdictPass },
@@ -161,7 +161,8 @@ def tE : Task := { (default : Task) with
   id := "t", line := [implStep], «at» := 1, state := TaskPassed, needs := ["u"], passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }] }
 
-def sE : State := { (default : State) with attests := true, tasks := [uE, tE], runningAgentsKnown := true }
+def sE : State :=
+  { (default : State) with generation := 1, attests := true, tasks := [uE, tE], runningAgentsKnown := true }
 
 /-- The rank of the need `t → u`. -/
 def rankE (x : String) : Nat := if x = "t" then 1 else 0

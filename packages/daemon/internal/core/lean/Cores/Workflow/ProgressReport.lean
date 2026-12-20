@@ -262,7 +262,7 @@ theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = 
     ∀ o ∈ s.owed, o.role = e.report.role →
       ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧ x.generation = s.generation := by
   obtain ⟨-, -, h4, -⟩ := h
-  exact h4 hk
+  exact fun o ho hr => (h4 hk o ho hr).openRun
 
 /-- **`reportKeeps` from the lemmas of the functions a report calls.** -/
 theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
