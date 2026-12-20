@@ -35,7 +35,8 @@ function uuidOf(issue: string, which: number): string {
 }
 
 /** The plan of issue's first run: its owner's, of these tasks' steps, or the default one. Each task
- *  needs none, as this release's daemon writes a plan of one task. */
+ *  needs none and no step attests it, as this release's daemon writes a plan of one task whose
+ *  run takes no task attestations. */
 function planOf(issue: string, tasks?: string[][]): PlanRecord {
   const id = uuidOf(issue, 1);
   return tasks === undefined
@@ -46,7 +47,7 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
         source: "default",
         artifact_id: null,
         version: null,
-        tasks: [{ id: "default", needs: [], steps: defaultSteps }],
+        tasks: [{ id: "default", needs: [], attesters: [], steps: defaultSteps }],
       }
     : {
         id,
@@ -55,7 +56,12 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
         source: "owner",
         artifact_id: uuidOf(issue, 2),
         version: 2,
-        tasks: tasks.map((steps, place) => ({ id: `task-${place + 1}`, needs: [], steps })),
+        tasks: tasks.map((steps, place) => ({
+          id: `task-${place + 1}`,
+          needs: [],
+          attesters: [],
+          steps,
+        })),
       };
 }
 
