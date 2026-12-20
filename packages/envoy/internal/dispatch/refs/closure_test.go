@@ -253,15 +253,15 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 // A link whose source is a block of the issue's own content leaves that block out of the issue's
 // LinkedFrom, and the block's document with it, as every own node is left out. No writer stores
 // such a source today: every source the writers store is a document, an item or another node. The
-// in statement's anti-join reads only the own targets that are no block, and its test of a row of
-// a block kind against every own target is what leaves the block out (linksInQuery). Here a block
-// of the issue's spec links into the issue and into the spec, its own document, through refs, and
-// a document outside the issue links into the issue, which LinkedFrom lists, so the read is shown
-// to read the links into the issue at all.
+// in statement's hashed NOT IN reads only the own targets that are no block, and its test of a row
+// of a block kind by that block's own row (ownBlock) is what leaves the block out (linksInQuery).
+// Here a block of the issue's spec links into the issue and into the spec, its own document,
+// through refs, and a document outside the issue links into the issue, which LinkedFrom lists, so
+// the read is shown to read the links into the issue at all.
 //
-// Negative control: with the block-kind clause removed from the in statement's test, the anti-join
-// over the targets that are no block left alone, LinkedFrom lists the spec's block, and the test
-// fails naming it.
+// Negative control: with the block-kind clause, `f.node_kind not in <the block kinds> or not
+// ownBlock(...)`, removed from the in statement's final test, the NOT IN over the targets that are
+// no block left alone, LinkedFrom lists the spec's block, and the test fails naming it.
 func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

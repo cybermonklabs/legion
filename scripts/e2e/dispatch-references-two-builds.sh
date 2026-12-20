@@ -24,9 +24,9 @@
 # removed when the run passes, kept and printed when it fails.
 #
 # This script shares scripts/e2e/lib/two-builds.sh with dispatch-two-builds.sh,
-# dispatch-search-two-builds.sh and dispatch-historical-search-two-builds.sh. It reads --sample
-# itself and hands every other argument to lib/two-builds.sh's argument parser, which takes
-# --base-commit alone.
+# dispatch-search-two-builds.sh, dispatch-historical-search-two-builds.sh and
+# dispatch-cosine-retirement-two-releases.sh. It reads --sample itself and hands every other
+# argument to lib/two-builds.sh's argument parser, which takes --base-commit alone.
 #
 # Readers authenticated through the shared harness identity (`two_builds_identity`), in both modes,
 # where PRIV is the private project (in the sample mode, the one the run makes private):

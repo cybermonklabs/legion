@@ -33,27 +33,30 @@ import (
 // measure refs.BacklinkCounts against the release before this change, and under main's index of
 // targets.
 //
-// A pair is strict (Pair, PairSeries: the after median below the before median) only where this
-// change rewrites the statement it measures and its gain is beyond the run-to-run spread: the
-// references read, refs.Closure, whose in statement and loaders the change rewrote. Every other
-// pair measures a statement an earlier change made faster and this change leaves as it is, and is
-// bounded (PairWithin: the after median at most the before median times 1.10 plus 0.505 ms,
-// benchtime's withinBound), since what this change owes such a statement is no loss. A strict
-// gate on a statement whose gain is within the spread fails by chance: refs.BacklinkCounts over an
-// issue read its after text in 2.374 ms against 2.338 ms for its before text on the seed at
+// A pair is strict (Pair, PairSeries: the after median below the before median) where its after
+// text is faster beyond the run-to-run spread: the references read, refs.Closure, whose in
+// statement and loaders this change rewrote, and the statements earlier changes made many times
+// faster and this change leaves as they are (the asks' backlink count, five of refs.Edges' in
+// reads, the in read of the probe fixture's issue and Closure's out statement), so that a return
+// to their old cost fails. A pair is bounded (PairWithin: the after median at most the before
+// median times 1.10 plus 0.505 ms, benchtime's withinBound) where its two texts' medians differ
+// by less than their spread, since a strict gate there fails by chance: refs.BacklinkCounts over
+// an issue read its after text in 2.374 ms against 2.338 ms for its before text on the seed at
 // --scale 1 (run 20261219T020537Z-dcc3ad6e471d-c85f) and 2.516 against 2.365 ms before it, a
 // statement whose two texts differ by less than either's own spread there.
 //
 // Which protocol each measurement is under, and why:
 //
-//   - The two backlink counts are bounded protocol 1 pairs. The release before the change that
-//     made them count each node's own edges counted over the whole graph_edges view (refstest
-//     holds that read as ViewBacklinkCountSQL, with the arm over a counted item's own current
-//     blocks), and that text runs on this release's schema, so one database holds both sides.
-//     The before side is read with ask_followers_session_id present, the index migration
-//     20261101182419 adds for the followed_by arm, which only helps it. This change leaves both
-//     counts as they are.
-//   - Five of refs.Edges' in reads are bounded protocol 1 pairs (PairWithin): the seed's root
+//   - The two backlink counts are protocol 1 pairs: the issue's is bounded and the asks' is
+//     strict. The release before the change that made them count each node's own edges counted
+//     over the whole graph_edges view (refstest holds that read as ViewBacklinkCountSQL, with the
+//     arm over a counted item's own current blocks), and that text runs on this release's schema,
+//     so one database holds both sides. The before side is read with ask_followers_session_id
+//     present, the index migration 20261101182419 adds for the followed_by arm, which only helps
+//     it. This change leaves both counts as they are. The asks' count reads many times faster
+//     than its before text (60.96 times on the seed at --scale 1), so a strict pair holds it there;
+//     the issue's two texts are within their spread (above).
+//   - Five of refs.Edges' in reads are strict protocol 1 pairs (Pair): the seed's root
 //     message with the most replies, subjects.AnchoredDocument as the route reads it, the ask
 //     whose current parts most links end at, the same ask as its panel reads it, and the comment
 //     whose current blocks most links end at. The before side is main's statement for the same
@@ -61,10 +64,10 @@ import (
 //     arguments its comment names; the after side is the statement readEdgeRows sends at the
 //     head, recorded as it sent it, and it must bind the node, the ids and the lists main's binds,
 //     in its own order and with the acting credential (headArgs). Both texts run on this
-//     release's schema, so one database holds both sides. The change that wrote them read the head
-//     at least 8 times main's own spread below main's lowest median, the closest being the root
-//     message, 141.6 ms below 147.248 ms against a spread of 17.6 ms; this change leaves
-//     readEdgeRows as it is.
+//     release's schema, so one database holds both sides. Each is strict because the change that
+//     wrote them read the head at least 8 times main's own spread below main's lowest median, the
+//     closest being the root message, 141.6 ms below 147.248 ms against a spread of 17.6 ms; this
+//     change leaves readEdgeRows as it is.
 //   - The same document's in read as refs.ReferencedBy sends it (WholeDocuments, Kinds mentions)
 //     is a bounded pair (PairWithin), built the same way. It is bounded because the head's 4.715
 //     ms there was 0.482 ms below main's lowest median, 5.197 ms, while two runs of main's own
@@ -83,7 +86,7 @@ import (
 //     ms against 40.100 ms for the issue with the most links in, at --scale 1 with jit off. Its
 //     control: with mainClosureQuery put back in place of the in statement, the slower text in
 //     the place of the statement this change rewrote, the pair fails over both subjects.
-//   - The out statement alone is a bounded series pair against mainClosureQuery, the
+//   - The out statement alone is a strict series pair against mainClosureQuery, the
 //     like-for-like comparison, since main's statement names no node; it read 1.70 ms against
 //     main's 49.7 ms for subjects.Issue, and this change leaves it as it is. The in statement
 //     alone is an AfterSeries, one side that is held to no bound: it reads the links into the
@@ -119,10 +122,12 @@ import (
 //     list filled from a table, which no read passes, is no pair: on the comments filled that
 //     way main against itself read +14.6% in one round, beyond the bound.
 //   - The two index pairs on the probe fixture's issue, refs.BacklinkCounts over it and refs.Edges'
-//     in read of it, are bounded pairs whose text is the same on both sides and whose sides differ
-//     by their index of block_refs' targets alone. Each reads block_refs by to_kind and to_id,
+//     in read of it, are pairs whose text is the same on both sides and whose sides differ by
+//     their index of block_refs' targets alone. The count reads block_refs by to_kind and to_id,
 //     which block_refs_to keyed whole and the wider block_refs_to_source keys by its first two
-//     columns, so neither has a gain to show and each is held to no loss. Their subject is the
+//     columns, so it has no gain to show and is a bounded pair, held to no loss. The in read runs
+//     heldByABlock's probe for each of the 1,000 documents, which is many times faster under the
+//     head's index (below), so it is a strict pair (Pair). Their subject is the
 //     fixture's issue, which 1,000 documents mention, and not subjects.Issue: subjects.Issue is
 //     linked by children and blockers rather than mentioned by documents, so heldByABlock's probe
 //     never runs for it, no scan that runs reads either index of targets, and a pair over it would
@@ -184,9 +189,9 @@ func TestStatementTimings(t *testing.T) {
 	if !ok {
 		t.Fatal("backlinkArms declares no arm for an ask, so the ask page's count has no statement")
 	}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue's asks",
-		[]benchtime.Statement{{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}}},
-		[]benchtime.Statement{{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}}})
+	runner.Pair(t, "refs.BacklinkCounts over an issue's asks",
+		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
+		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
 
 	// The edges pairs' subjects, each with the count it was chosen by.
 	message := timingSubject(t, runner, "the root message with the most replies", "replies", `
@@ -237,7 +242,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	referencedByBefore, referencedByAfter := referencedBy.sides(t, runner)
 	for index, read := range edgesReads {
-		runner.PairWithin(t, read.name, []benchtime.Statement{edgesSides[index][0]}, []benchtime.Statement{edgesSides[index][1]})
+		runner.Pair(t, read.name, edgesSides[index][0], edgesSides[index][1])
 	}
 	runner.PairWithin(t, referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter})
 
@@ -288,9 +293,9 @@ func TestStatementTimings(t *testing.T) {
 	runner.PairWithin(t, "refs.BacklinkCounts over an issue 1,000 documents mention, under main's index of targets",
 		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
 		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
-	runner.PairWithin(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex}})
+	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
+		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
+		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
 }
 
 // askPageSubject is every ask of the issue that carries the most, the set the ask page counts
@@ -495,7 +500,7 @@ func (read closureRead) measure(t *testing.T, runner *benchtime.Runner) {
 	}
 	out, in := read.sent[0], read.sent[1]
 	runner.PairSeries(t, "refs.Closure over "+read.name, main, whole)
-	runner.PairWithin(t, "refs.Closure's out statement over "+read.name, []benchtime.Statement{main}, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
+	runner.PairSeries(t, "refs.Closure's out statement over "+read.name, main, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
 	runner.AfterSeries(t, "refs.Closure's in statement over "+read.name, []benchtime.Statement{{SQL: in.sql, Args: in.args}})
 }
 

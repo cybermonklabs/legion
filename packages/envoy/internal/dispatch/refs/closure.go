@@ -411,20 +411,22 @@ var linksOutQuery = sync.OnceValue(func() string {
 // own content, for any data. A row whose node is no block is left out by `(f.node_kind,
 // f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is
 // not null)`, which Postgres runs as a hashed subplan: it reads targets once into a hash table and
-// probes it for each row, whatever the planner estimates of either side, since it turns no NOT IN
-// into a join. The `not exists` over targets the statement held before was turned into an
-// anti-join, whose method the estimates chose: on a seeded issue of the shape of the issue with
-// the 2nd most 503s (cmd/dispatch-seed at --scale 0.01), the generic plan merged it on the kind
-// alone and filtered 20,050,770 pairs, 4.6 s of the statement's 6.0 s, where the hashed subplan
-// reads each row once. Its `own_node.id is not null` makes NOT IN answer what `not exists` did,
-// since a document's ref_key may be null and the node of a row of far is not (r.node_id is not
-// null); own_node is an alias no other relation of the statement takes, so a plan names that scan
-// by it. A row of a block kind is tested by ownBlock, `f.node_kind not in <the block kinds> or not
-// ownBlock(...)`, which the OR runs only for a row its first arm does not keep. The block kinds
-// are written as literals (blockNodeKinds), so a generic plan proves them as a custom plan does. A
-// row of far is the node a link's source counts as: a document by its ref_key, an item, or the
-// node a refs row's from_kind and from_id name. Every source the writers store is a document, an
-// item or another node, never a block, so ownBlock runs for no row the writers store.
+// probes it for each row. Postgres turns no NOT IN into a join, and it hashes the subplan when
+// the subquery's estimated rows fit in hash memory (subselect.c), as an issue's own nodes do; the
+// plan test holds that on the fixture. The `not exists` over targets the statement held before was
+// turned into an anti-join, whose method the estimates chose: on a seeded issue of the shape of
+// the issue with the 2nd most 503s (cmd/dispatch-seed at --scale 0.01), the generic plan merged it
+// on the kind alone and filtered 20,050,770 pairs, 4.6 s of the statement's 6.0 s, where the
+// hashed subplan reads each row once. Its `own_node.id is not null` makes NOT IN answer what `not
+// exists` did, since a document's ref_key may be null and the node of a row of far is not
+// (r.node_id is not null); own_node is an alias no other relation of the statement takes, so a
+// plan names that scan by it. A row of a block kind is tested by ownBlock, `f.node_kind not in
+// <the block kinds> or not ownBlock(...)`, which the OR runs only for a row its first arm does not
+// keep. The block kinds are written as literals (blockNodeKinds), so a generic plan proves them as
+// a custom plan does. A row of far is the node a link's source counts as: a document by its
+// ref_key, an item, or the node a refs row's from_kind and from_id name. Every source the writers
+// store is a document, an item or another node, never a block, so ownBlock runs for no row the
+// writers store.
 // TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt holds the exclusion to one read of
 // targets and to no join with it, under both plans, and
 // TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent holds a block of the issue's

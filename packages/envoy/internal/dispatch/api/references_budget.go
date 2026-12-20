@@ -92,10 +92,12 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 // generic plan from its sixth execution.
 //
 // A statement pgx sends under QueryExecModeDescribeExec, as the block loader's read of more than
-// blockNodesKeptPlan ids does (refs' blockNodesAddressed), is parsed as an unnamed statement, whose
-// plan Postgres makes once for the values it is bound to whatever plan_cache_mode says
-// (choose_custom_plan answers true for a one-shot plan before it reads the setting). So that read
-// keeps the plan made with its ids in hand.
+// blockNodesKeptPlan ids does (refs' blockNodesAddressed), is an unnamed statement, and
+// PostgreSQL plans it under plan_cache_mode like any other: under this setting it takes the
+// generic plan (an unnamed statement is a cached plan, not a one-shot one, so choose_custom_plan
+// reads the setting). The references read sends no such statement: Closure resolves a block node
+// only for a refs row whose source kind is block, and no writer stores one, so the read's block
+// targets come through the artifact loader.
 //
 // TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan holds the route's read to this
 // statement, and to a session that reads jit and plan_cache_mode as it did before the read.
