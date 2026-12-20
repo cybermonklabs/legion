@@ -108,8 +108,8 @@ var runtimeControls = map[string]runtimeControl{
 	//
 	// The gate's selection takes each run's App for the App of the run's name, so a run of any App
 	// counts, as the window's names counted at the base.
-	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "if _, ok := wanted[run.Name]; ok {",
-		"if _, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[run.Name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
+	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
+		"if name, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
 	// The gate's read at a head reads the map's default App and none of its entries.
 	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"ciSelectRecorded(recorded, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
