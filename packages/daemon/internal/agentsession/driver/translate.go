@@ -1,0 +1,299 @@
+package driver
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+)
+
+// translate is a log event as the core event Step takes, or nil for one the core does not read (a
+// document revision, a failed model attempt that ends no turn).
+func (s *session) translate(ev event.Event) (core.Event, error) {
+	switch ev.Kind {
+	case event.KindInput:
+		in, err := event.Decode[event.Input](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.Input{Seq: ev.Seq, Wake: in.Wake}, nil
+	case event.KindCancelRequested:
+		return core.CancelRequested{Seq: ev.Seq}, nil
+	case event.KindCompactRequested:
+		req, err := event.Decode[event.CompactRequested](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		method := req.Method
+		if method == "" {
+			method = compactOrder[0]
+		}
+		return core.ContextFull{Method: string(method)}, nil
+	case event.KindTurnStarted:
+		b, err := event.Decode[event.TurnStarted](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.TurnStarted{Seq: ev.Seq, Turn: int64(b.Turn)}, nil
+	case event.KindModelReply:
+		r, err := event.Decode[event.ModelReply](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		if r.Fault != nil {
+			fault, ok := s.terminal[ev.Seq]
+			if !ok {
+				return nil, nil
+			}
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
+		}
+		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
+	case event.KindToolPlanned:
+		b, err := event.Decode[event.ToolPlanned](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.ToolPlanned{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
+	case event.KindToolStarted:
+		b, err := event.Decode[event.ToolStarted](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.ToolStarted{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
+	case event.KindToolResult:
+		b, err := event.Decode[event.ToolResult](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.ToolResult{Seq: ev.Seq, Call: core.CallID(b.CallID), Status: resultStatus(b.Status)}, nil
+	case event.KindCancelApplied:
+		b, err := event.Decode[event.CancelApplied](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.CancelApplied{Seq: ev.Seq, Turn: int64(b.Turn)}, nil
+	case event.KindTurnEnded:
+		b, err := event.Decode[event.TurnEnded](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		code, err := coreCode(b.Code)
+		if err != nil {
+			return nil, err
+		}
+		return core.TurnEnded{Seq: ev.Seq, Turn: int64(b.Turn), Code: code}, nil
+	case event.KindCheckpoint:
+		b, err := event.Decode[event.Checkpoint](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.Checkpoint{Seq: ev.Seq, CoversTo: b.CoversToSeq}, nil
+	case event.KindSessionEnded:
+		b, err := event.Decode[event.SessionEnded](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		code, err := coreCode(b.Code)
+		if err != nil {
+			return nil, err
+		}
+		return core.SessionEnded{Seq: ev.Seq, Code: code}, nil
+	case event.KindChildEndPublished:
+		return core.ChildEndPublished{Seq: ev.Seq}, nil
+	}
+	return nil, nil
+}
+
+// replyToolCalls is the calls of a reply the driver plans: each function call the reply does not
+// answer itself, placed where its tool_planned placed it, or, before it is planned, where
+// tools.Plan places it, as PlanTool will record it.
+func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
+	answered := map[string]bool{}
+	for _, item := range items {
+		if item.Type == event.ItemFunctionCallOutput {
+			answered[item.CallID] = true
+		}
+	}
+	var calls []core.ToolCall
+	for _, item := range items {
+		if item.Type != event.ItemFunctionCall || item.CallID == "" || answered[item.CallID] {
+			continue
+		}
+		id := core.CallID(item.CallID)
+		planned, ok := s.planned[id]
+		if !ok {
+			planned, _ = tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+		}
+		s.replyCalls[id] = item
+		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})
+	}
+	return calls
+}
+
+// terminalReplies finds, in a resume's tail, each failed model attempt that ended its turn: one
+// that no later attempt of the same step follows and whose turn's turn_ended comes after it, with
+// that turn_ended's code. A failed attempt that neither follows is a call the driver died during,
+// which the resumed core calls again.
+func terminalReplies(tail []event.Event) map[int64]core.Fault {
+	out := map[int64]core.Fault{}
+	for i, ev := range tail {
+		if ev.Kind != event.KindModelReply {
+			continue
+		}
+		r, err := event.Decode[event.ModelReply](ev.Body)
+		if err != nil || r.Fault == nil {
+			continue
+		}
+	later:
+		for _, next := range tail[i+1:] {
+			switch next.Kind {
+			case event.KindModelReply:
+				n, err := event.Decode[event.ModelReply](next.Body)
+				if err == nil && n.Turn == r.Turn && n.Step == r.Step {
+					break later
+				}
+			case event.KindTurnEnded:
+				n, err := event.Decode[event.TurnEnded](next.Body)
+				if err == nil && n.Turn == r.Turn {
+					out[ev.Seq] = faultOf(n.Code)
+					break later
+				}
+			}
+		}
+	}
+	return out
+}
+
+// callIDChars is what the executor takes in a call id (executor.validCall), and Anthropic in a
+// tool_use id.
+var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// maxModelCallID leaves room in the executor's 128 characters for the turn and step prefix.
+const maxModelCallID = 96
+
+// sessionCallIDs gives each tool call of a reply an id unique in its session: the turn and step,
+// whose answered reply the session holds one of, then the model's own id cut to the characters the
+// executor takes. The model's ids can repeat across replies, and a session's call ids cannot. A
+// result block agentloop answered in the reply takes its call's new id.
+func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
+	out := slices.Clone(blocks)
+	renamed := map[string]string{}
+	used := map[string]bool{}
+	for i, b := range out {
+		if b.Kind != agentloop.ToolCallBlock {
+			continue
+		}
+		own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
+		if len(own) > maxModelCallID {
+			own = own[:maxModelCallID]
+		}
+		id := fmt.Sprintf("t%ds%d_%s", turn, step, own)
+		for n := 2; used[id]; n++ {
+			id = fmt.Sprintf("t%ds%d_%s_%d", turn, step, own, n)
+		}
+		used[id] = true
+		if _, ok := renamed[b.ToolCallID]; !ok {
+			renamed[b.ToolCallID] = id
+		}
+		out[i].ToolCallID = id
+	}
+	for i, b := range out {
+		if b.Kind == agentloop.ToolResultBlock {
+			if id, ok := renamed[b.ToolCallID]; ok {
+				out[i].ToolCallID = id
+			}
+		}
+	}
+	return out
+}
+
+func corePlacement(p event.Placement) core.Placement {
+	if p == event.PlacementDriver {
+		return core.PlaceDriver
+	}
+	return core.PlaceExecutor
+}
+
+func resultStatus(s event.ResultStatus) core.ResultStatus {
+	switch s {
+	case event.StatusError:
+		return core.ResultError
+	case event.StatusCancelled:
+		return core.ResultCancelled
+	case event.StatusTimeout:
+		return core.ResultTimeout
+	case event.StatusMayHaveRun:
+		return core.ResultMayHaveRun
+	}
+	return core.ResultOK
+}
+
+var turnCodes = []struct {
+	log  event.TurnCode
+	core core.TurnCode
+}{
+	{event.CodeDone, core.CodeDone},
+	{event.CodeCancelled, core.CodeCancelled},
+	{event.CodeBusy, core.CodeBusy},
+	{event.CodeCostLimit, core.CodeCostLimit},
+	{event.CodeContextOverflow, core.CodeContextOverflow},
+	{event.CodeModelRefused, core.CodeModelRefused},
+	{event.CodeProviderError, core.CodeProviderError},
+	{event.CodeRefusedLoop, core.CodeRefusedLoop},
+}
+
+func coreCode(c event.TurnCode) (core.TurnCode, error) {
+	for _, tc := range turnCodes {
+		if tc.log == c {
+			return tc.core, nil
+		}
+	}
+	return 0, fmt.Errorf("no turn code %q", c)
+}
+
+func logCode(c core.TurnCode) event.TurnCode {
+	for _, tc := range turnCodes {
+		if tc.core == c {
+			return tc.log
+		}
+	}
+	return event.CodeProviderError
+}
+
+// faultOf is the core's fault for the code a failed model call ends its turn with.
+func faultOf(c event.TurnCode) core.Fault {
+	switch c {
+	case event.CodeBusy:
+		return core.FaultBusy
+	case event.CodeCostLimit:
+		return core.FaultCostLimit
+	case event.CodeContextOverflow:
+		return core.FaultContextOverflow
+	case event.CodeModelRefused:
+		return core.FaultModelRefused
+	case event.CodeRefusedLoop:
+		return core.FaultRefusedLoop
+	}
+	return core.FaultProviderError
+}
+
+// text is the prose of items' assistant messages.
+func text(items []event.Item) string {
+	var b strings.Builder
+	for _, item := range items {
+		if item.Type != event.ItemMessage || item.Role != event.RoleAssistant {
+			continue
+		}
+		for _, p := range item.Content {
+			b.WriteString(p.Text + p.Refusal)
+		}
+	}
+	return b.String()
+}

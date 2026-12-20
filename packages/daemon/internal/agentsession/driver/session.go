@@ -1,0 +1,561 @@
+package driver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+)
+
+// releaseBound bounds the Release a leaving session sends, also when the driver shuts down.
+const releaseBound = 5 * time.Second
+
+// session is one session this driver holds the lease of: the core's State and what the driver
+// needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
+type session struct {
+	d     *Driver
+	id    uuid.UUID
+	lease *lease
+	head  sessionlog.Head
+
+	// From the agent definition. setupErr is why the session cannot call a model; each model
+	// call then records it as the turn's failure. bound is the tools the session's row limits it
+	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
+	// the tools its window's head offers, and only the driver-placed ones while it has no
+	// workspace.
+	routes    []modelcall.Route
+	reqHead   reqctx.Head
+	setupErr  error
+	bound     []string
+	base      []string
+	allowed   []string
+	depth     int
+	workspace *event.WorkspaceRef
+
+	state core.State
+	// fed is the newest seq the driver has fed to Step, or read up to.
+	fed    int64
+	window reqctx.Window
+	// snaps is the State after each event fed since the window's checkpoint, the first being
+	// the state the window opened with, for the core_state of the next checkpoint.
+	snaps []snap
+	// planned is each call's tool_planned body; replyCalls each call's function_call item;
+	// startedOn the executor that started each call.
+	planned    map[core.CallID]event.ToolPlanned
+	replyCalls map[core.CallID]event.Item
+	startedOn  map[core.CallID]string
+	// terminal is each failed model_reply that ends its turn, with the turn's fault: a failed
+	// attempt that another model followed is in the log but ends nothing.
+	terminal map[int64]core.Fault
+	queue    []core.Effect
+
+	model     *modelRun
+	modelDone chan modelResult
+	// callID is the call a driver-side tool runs for, while it runs.
+	callID string
+}
+
+type snap struct {
+	seq   int64
+	state core.State
+}
+
+// errLeaseLost ends a session's loop whose lease is gone.
+var errLeaseLost = errors.New("driver: the lease is lost")
+
+// runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
+// releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
+// error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
+func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
+	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
+	switch {
+	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
+		return nil
+	case err != nil:
+		return fmt.Errorf("acquire: %w", err)
+	}
+	l := d.hold(ctx, sid, epoch)
+	defer l.end()
+	s := &session{
+		d: d, id: sid, lease: l,
+		planned:    map[core.CallID]event.ToolPlanned{},
+		replyCalls: map[core.CallID]event.Item{},
+		startedOn:  map[core.CallID]string{},
+		terminal:   map[int64]core.Fault{},
+		modelDone:  make(chan modelResult, 1),
+	}
+	release := true
+	defer func() {
+		if !release || l.isLost() {
+			return
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
+		defer cancel()
+		if err := d.cfg.Log.Release(rctx, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
+			d.cfg.Logger.Warn("driver: release", "session", sid, "epoch", epoch, "error", err)
+		}
+	}()
+	stop := func(err error) error {
+		switch {
+		case errors.Is(err, errLeaseLost), s.isLost(err):
+			s.loseLease()
+			release = false
+			return nil
+		case ctx.Err() != nil:
+			return nil
+		}
+		release = false
+		return err
+	}
+	if err := s.resume(); err != nil {
+		return stop(err)
+	}
+	for {
+		if err := s.drain(); err != nil {
+			return stop(err)
+		}
+		if s.state.Lost {
+			return stop(errLeaseLost)
+		}
+		if s.idle() {
+			if d.leave(e) {
+				return nil
+			}
+			// leave took a kick that may name an event this loop has not read.
+			if err := s.catchUp(); err != nil {
+				return stop(err)
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-l.lost:
+			return stop(errLeaseLost)
+		case <-e.kick:
+			if err := s.catchUp(); err != nil {
+				return stop(err)
+			}
+		case r := <-s.modelDone:
+			if err := s.modelFinished(r); err != nil {
+				return stop(err)
+			}
+		}
+	}
+}
+
+// ctx is the lease's context: it ends when the lease is lost or let go.
+func (s *session) ctx() context.Context { return s.lease.ctx }
+
+func (s *session) log() sessionlog.Log { return s.d.cfg.Log }
+
+// isLost says whether err means the lease is gone: the log refused a fenced write, the executor
+// has seen a newer epoch, or the lease's context ended because the lease was lost.
+func (s *session) isLost(err error) bool {
+	return errors.Is(err, sessionlog.ErrFenced) || errors.Is(err, executor.ErrStale) ||
+		(s.lease.isLost() && errors.Is(err, context.Canceled))
+}
+
+// loseLease tells Step the lease is gone and stops everything under it.
+func (s *session) loseLease() {
+	s.apply(core.LeaseLost{})
+	s.queue = nil
+	s.lease.lose()
+}
+
+// resume rebuilds the session from its newest checkpoint and the events after it, feeding them
+// with their effects discarded, since each was carried out by an earlier holder or is still owed.
+// It then asks the executor where the unfinished calls stand, before it writes anything, and feeds
+// the answer as Recovered, whose effects are what is owed.
+func (s *session) resume() error {
+	loaded, err := s.log().Load(s.ctx(), s.id)
+	if err != nil {
+		return fmt.Errorf("load: %w", err)
+	}
+	s.head = loaded.Head
+	s.workspace = loaded.Head.Spec.Workspace
+	s.setup()
+	var floor int64
+	if loaded.Checkpoint != nil {
+		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
+		if err != nil {
+			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
+		}
+		if s.state, err = core.Init(cp.CoreState); err != nil {
+			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
+		}
+		floor = cp.CoversToSeq
+	} else {
+		parent := ""
+		if s.head.Spec.Parent != nil {
+			parent = s.head.Spec.Parent.String()
+		}
+		s.state = core.State{}
+		s.apply(core.Opened{Parent: parent})
+	}
+	if s.window, err = reqctx.Resume(loaded); err != nil {
+		return err
+	}
+	for i := range s.window.Events {
+		s.window.Events[i].Raw = nil
+	}
+	s.fed = floor
+	s.snaps = []snap{{seq: floor, state: s.state}}
+	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
+	// placement they were planned with.
+	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
+		s.index(ev)
+	}
+	s.refreshAllowed()
+	s.terminal = terminalReplies(loaded.Tail)
+	for _, ev := range loaded.Tail {
+		if err := s.feed(ev, false, true); err != nil {
+			return err
+		}
+	}
+	rec, err := s.reconcile()
+	if err != nil {
+		return err
+	}
+	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if loaded.Checkpoint == nil {
+		// The session's first decision: the checkpoint that opens its first window with the head
+		// every request of the window keeps.
+		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.snaps[0].state))
+		if err != nil {
+			return err
+		}
+		if err := s.writeEvent(open); err != nil {
+			return err
+		}
+	}
+	if s.head.State == sessionlog.StateEnded {
+		// A holder that died between session_ended and the children's close requests left them
+		// running; the requests are kept once each.
+		return s.closeChildren()
+	}
+	return nil
+}
+
+// setup reads the session's agent definition: its routes, the head of its requests, its tools and
+// its recursion limit. A child holds exactly the tools its row lists, within its definition's; a
+// root is bounded by its row's list only when it holds one. A root whose row holds no recursion
+// limit takes the driver's.
+func (s *session) setup() {
+	spec := s.head.Spec
+	if spec.Parent != nil || len(spec.Tools) > 0 {
+		s.bound = append([]string{}, spec.Tools...)
+	}
+	s.depth = spec.Depth
+	if spec.Parent == nil && s.depth == 0 {
+		s.depth = s.d.cfg.Depth
+	}
+	def, err := s.definition(spec.Agent, spec.AgentDigest)
+	if err != nil {
+		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
+		s.base = tools.Allowed([]string{}, s.bound)
+		return
+	}
+	s.base = tools.Allowed(def.Tools, s.bound)
+	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
+	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
+		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
+		return
+	}
+	if s.routes, err = modelcall.Routes(s.d.cfg.Deployment, def); err != nil {
+		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
+		return
+	}
+	if len(s.routes) == 0 {
+		s.setupErr = fmt.Errorf("agent %q resolves to no model", spec.Agent)
+	}
+}
+
+// definition is the agent definition the log stores under digest, or, with no digest, the one
+// the driver's definitions hold under name.
+func (s *session) definition(name, digest string) (agentdef.Definition, error) {
+	var body []byte
+	var err error
+	if digest != "" {
+		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
+	} else {
+		body, err = s.d.cfg.Agents(name)
+	}
+	if err != nil {
+		return agentdef.Definition{}, err
+	}
+	return agentdef.Parse(body)
+}
+
+// refreshAllowed sets the tools the session may call now, after its window or workspace changed.
+func (s *session) refreshAllowed() {
+	names := s.base
+	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil {
+		names = make([]string, len(cp.WindowHead.Tools))
+		for i, t := range cp.WindowHead.Tools {
+			names[i] = t.Name
+		}
+	}
+	s.allowed = s.placeable(names)
+}
+
+// placeable is the tools of names a call can run in now: every one in a workspace, the
+// driver-placed ones without one.
+func (s *session) placeable(names []string) []string {
+	if s.workspace != nil {
+		return names
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		t, ok := tools.Lookup(name)
+		return !ok || t.Placement != event.PlacementDriver
+	})
+}
+
+// newWindowHead is the head of a window that opens now: the system prompt and tools read afresh
+// from the agent definition, the skill files, the session's authority and its workspace. Within
+// the window every request keeps it, so a file changed mid-window leaves the prompt cache whole.
+// A definition that cannot be read now leaves the head read on acquire.
+func (s *session) newWindowHead() event.WindowHead {
+	head, base := s.reqHead, s.base
+	if def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest); err == nil {
+		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
+			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
+			base = tools.Allowed(def.Tools, s.bound)
+		}
+	}
+	return reqctx.WindowHead(head, tools.Specs(s.placeable(base)))
+}
+
+// reconcile asks each executor that holds an unfinished call where it stands: the one that
+// started it, else the workspace's. The workspace's executor is asked with no calls too: its
+// answer tells it the new epoch, after which it refuses every command of an older one. A started
+// call whose executor the log no longer knows is missing. Another failure is asked again.
+func (s *session) reconcile() (executor.Reconciliation, error) {
+	byExecutor := map[string][]string{}
+	if s.workspace != nil {
+		byExecutor[s.workspace.ExecutorID] = []string{}
+	}
+	for _, c := range s.state.Calls {
+		if c.Placement != core.PlaceExecutor || c.Status == core.Planning || c.Status == core.Done {
+			continue
+		}
+		id, ok := s.startedOn[c.ID]
+		if !ok {
+			if s.workspace == nil {
+				continue
+			}
+			id = s.workspace.ExecutorID
+		}
+		byExecutor[id] = append(byExecutor[id], string(c.ID))
+	}
+	var out executor.Reconciliation
+	for id, calls := range byExecutor {
+		rec, err := s.reconcileOn(id, calls)
+		if err != nil {
+			return out, err
+		}
+		out.Live = append(out.Live, rec.Live...)
+		out.Exited = append(out.Exited, rec.Exited...)
+		out.Missing = append(out.Missing, rec.Missing...)
+	}
+	return out, nil
+}
+
+func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliation, error) {
+	wait := 100 * time.Millisecond
+	for {
+		ex, err := s.d.cfg.Executor(s.ctx(), id)
+		if errors.Is(err, sessionlog.ErrNoExecutor) {
+			return executor.Reconciliation{Missing: calls}, nil
+		}
+		var rec executor.Reconciliation
+		if err == nil {
+			rec, err = ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+		}
+		if err == nil || s.isLost(err) || s.ctx().Err() != nil {
+			return rec, err
+		}
+		s.d.cfg.Logger.Warn("driver: reconcile failed; asking again", "session", s.id, "executor", id, "wait", wait, "error", err)
+		if err := s.d.cfg.Clock.Sleep(s.ctx(), wait); err != nil {
+			return rec, err
+		}
+		wait = min(2*wait, 5*time.Second)
+	}
+}
+
+// apply is the one call of Step: it moves the state and answers the effects.
+func (s *session) apply(e core.Event) []core.Effect {
+	if s.d.cfg.Stepped != nil {
+		s.d.cfg.Stepped(s.id, s.state, e)
+	}
+	var effects []core.Effect
+	s.state, effects = core.Step(s.state, e)
+	return effects
+}
+
+// step feeds one of the driver's own events and queues its effects.
+func (s *session) step(e core.Event) {
+	s.queue = append(s.queue, s.apply(e)...)
+}
+
+// feed applies one log event, read in seq order: to the window the next request is built from,
+// unless the window already holds it (a resume's tail, read with the head row that already holds
+// its newest workspace), and as a core event to Step, whose effects are queued when act is set.
+func (s *session) feed(ev event.Event, act, inWindow bool) error {
+	if ev.Seq <= s.fed {
+		return nil
+	}
+	s.fed = ev.Seq
+	if ev.Author == event.AuthorDriver && ev.Epoch == s.lease.epoch && ev.Kind != event.KindModelReply {
+		s.d.live.Committed(ev)
+	}
+	ev.Raw = nil
+	if !inWindow {
+		switch ev.Kind {
+		case event.KindCheckpoint:
+			w, err := reqctx.WindowOf(ev, s.window.Events)
+			if err != nil {
+				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
+			}
+			s.window = w
+			s.refreshAllowed()
+		case event.KindWorkspaceSet:
+			set, err := event.Decode[event.WorkspaceSet](ev.Body)
+			if err != nil {
+				return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
+			}
+			s.workspace = set.Workspace
+			s.refreshAllowed()
+			s.window.Events = append(s.window.Events, ev)
+		default:
+			s.window.Events = append(s.window.Events, ev)
+		}
+	}
+	s.index(ev)
+	ce, err := s.translate(ev)
+	if err != nil {
+		return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
+	}
+	if ce != nil {
+		effects := s.apply(ce)
+		if act {
+			s.queue = append(s.queue, effects...)
+		}
+	}
+	if cp, ok := ce.(core.Checkpoint); ok {
+		s.pruneSnaps(cp.CoversTo)
+	}
+	s.snaps = append(s.snaps, snap{seq: ev.Seq, state: s.state})
+	return nil
+}
+
+// index keeps each call's plan, and the executor that started it.
+func (s *session) index(ev event.Event) {
+	switch ev.Kind {
+	case event.KindToolPlanned:
+		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
+			s.planned[core.CallID(p.CallID)] = p
+		}
+	case event.KindToolStarted:
+		if st, err := event.Decode[event.ToolStarted](ev.Body); err == nil {
+			s.startedOn[core.CallID(st.CallID)] = st.ExecutorID
+		}
+	}
+}
+
+// stateAt is the State after the newest event at or before seq.
+func (s *session) stateAt(seq int64) core.State {
+	st := s.snaps[0].state
+	for _, sn := range s.snaps {
+		if sn.seq > seq {
+			break
+		}
+		st = sn.state
+	}
+	return st
+}
+
+// pruneSnaps keeps the states from the one a checkpoint covering up to coversTo opens with.
+func (s *session) pruneSnaps(coversTo int64) {
+	keep := 0
+	for i, sn := range s.snaps {
+		if sn.seq <= coversTo {
+			keep = i
+		}
+	}
+	s.snaps = append([]snap(nil), s.snaps[keep:]...)
+}
+
+// catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
+// runs it feeds nothing, and a cancel request it reads cancels the call.
+func (s *session) catchUp() error {
+	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+	if err != nil {
+		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+	}
+	if s.model != nil {
+		for _, ev := range evs {
+			if ev.Kind == event.KindCancelRequested {
+				s.model.stop()
+			}
+		}
+		return nil
+	}
+	for _, ev := range evs {
+		if err := s.feed(ev, true, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// drain carries out the queued effects in order, stopping at the first that fails.
+func (s *session) drain() error {
+	for len(s.queue) > 0 && !s.state.Lost {
+		eff := s.queue[0]
+		s.queue = s.queue[1:]
+		if err := s.do(eff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// idle says whether the session has nothing to do until a new event: no turn, no call, no
+// compaction or end on its way, and no model call running.
+func (s *session) idle() bool {
+	st := s.state
+	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
+		return false
+	}
+	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing {
+		return false
+	}
+	for _, c := range st.Calls {
+		if c.Status != core.Done {
+			return false
+		}
+	}
+	return true
+}
+
+func callIDs(ids []string) []core.CallID {
+	out := make([]core.CallID, len(ids))
+	for i, id := range ids {
+		out[i] = core.CallID(id)
+	}
+	return out
+}
