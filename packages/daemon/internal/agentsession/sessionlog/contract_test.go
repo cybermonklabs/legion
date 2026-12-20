@@ -1,0 +1,463 @@
+package sessionlog
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func mustAppend(t *testing.T, l *PG, sid uuid.UUID, ev event.Event, opts AppendOpts) (int64, bool) {
+	t.Helper()
+	seq, dup, err := l.AppendInput(testwait.Context(t), sid, ev, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq, dup
+}
+
+func mustWrite(t *testing.T, l *PG, sid uuid.UUID, epoch int64, evs ...event.Event) []int64 {
+	t.Helper()
+	seqs, err := l.Write(testwait.Context(t), sid, epoch, evs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seqs
+}
+
+func isPermissionDenied(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
+}
+
+func unfinished(t *testing.T, l *PG, sid uuid.UUID) bool {
+	t.Helper()
+	var u bool
+	err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, sid)).Scan(&u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// Each role's login does its part of one turn: the gateway creates the session, stores its
+// definition and appends the input; the executor registers itself and writes its start, chunk and
+// result; the driver takes the lease, reads the definition and the executor's token, and writes
+// the turn; the reader reads it all back. The reader cannot append and cannot read an executor's
+// token, and the gateway cannot take a lease.
+func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	admin, _ := openLogAt(t, dsn, time.Minute)
+	logins := map[string]*PG{}
+	for _, role := range []string{"driver", "gateway", "executor", "reader"} {
+		name := "agentsession_test_" + role + "_" + hex.EncodeToString(uuid.New().NodeID())
+		password := hex.EncodeToString(uuid.New().NodeID())
+		err := admin.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(fmt.Sprintf(`create role %s login password '%s' in role agentsession_%s`, name, password, role)))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			drop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = admin.pool.Write(drop, func(ctx context.Context, tx pg.Tx) error {
+				_, err := tx.Exec(ctx, pg.Write("drop role "+name))
+				return err
+			})
+		})
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User = url.UserPassword(name, password)
+		l, err := Open(ctx, u.String(), Config{Lease: time.Minute, Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		logins[role] = l
+	}
+	gw, drv, exe, rd := logins["gateway"], logins["driver"], logins["executor"], logins["reader"]
+	for role, l := range logins {
+		if err := l.CheckSchema(ctx); err != nil {
+			t.Fatalf("the %s login's schema check: %v", role, err)
+		}
+	}
+
+	definition := []byte("---\nmodel: m\n---\nthe role\x00")
+	digest, err := gw.PutAgentDefinition(ctx, "implementer", definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := gw.Create(ctx, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
+	if err := exe.RegisterExecutor(ctx, Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+
+	epoch := acquire(t, drv, sid, "driver")
+	if name, body, err := drv.AgentDefinition(ctx, digest); err != nil || name != "implementer" || !bytes.Equal(body, definition) {
+		t.Fatalf("the driver read the definition %q %q, %v", name, body, err)
+	}
+	if e, err := drv.ResolveExecutor(ctx, "exec-1"); err != nil || e.Token != "secret" {
+		t.Fatalf("the driver resolved the executor %+v, %v", e, err)
+	}
+	mustWrite(t, drv, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
+	mustWrite(t, exe, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1", ExecutorID: "exec-1"}))
+	chunk := mustEvent(t, event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "c1"})
+	chunk.Raw = []byte("out\x00")
+	result := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK, Result: event.TextResult("out", false)})
+	if _, err := exe.AppendResult(ctx, sid, chunk, result); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, drv, sid, epoch,
+		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 2, Model: "m"}),
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{1}}))
+
+	snap, err := rd.Load(ctx, sid)
+	if err != nil || snap.Head.HeadSeq != 7 || len(snap.Tail) != 7 || len(snap.Head.PendingInputs) != 0 {
+		t.Fatalf("the reader loaded seq %d with %d events, pending %v, %v", snap.Head.HeadSeq, len(snap.Tail), snap.Head.PendingInputs, err)
+	}
+	if out, err := rd.Chunks(ctx, sid, "c1", 0, 1); err != nil || string(out) != "out\x00" {
+		t.Fatalf("the reader read the chunks %q, %v", out, err)
+	}
+
+	if _, _, err := rd.AppendInput(ctx, sid, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
+		t.Fatalf("the reader's append: %v, want permission denied", err)
+	}
+	if _, err := gw.Acquire(ctx, sid, "gateway"); !isPermissionDenied(err) {
+		t.Fatalf("the gateway's acquire: %v, want permission denied", err)
+	}
+	if _, err := rd.ResolveExecutor(ctx, "exec-1"); !isPermissionDenied(err) {
+		t.Fatalf("the reader's read of an executor's token: %v, want permission denied", err)
+	}
+	var where string
+	err = rd.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select url from executors where id = 'exec-1'`)).Scan(&where)
+	})
+	if err != nil || where != "http://127.0.0.1:1" {
+		t.Fatalf("the reader's read of an executor's url: %q, %v", where, err)
+	}
+}
+
+// CheckSchema refuses a database that has not applied every embedded migration, an empty one or
+// one whose newest migration's record is gone, and passes a migrated one.
+func TestCheckSchemaRefusesAnOlderDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	if err := l.CheckSchema(ctx); !errors.Is(err, ErrSchemaOld) {
+		t.Fatalf("an empty database: %v, want ErrSchemaOld", err)
+	}
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.CheckSchema(ctx); err != nil {
+		t.Fatalf("a migrated database: %v", err)
+	}
+	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`delete from schema_version where version = (select max(version) from schema_version)`))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.CheckSchema(ctx); !errors.Is(err, ErrSchemaOld) {
+		t.Fatalf("a database missing its newest migration: %v, want ErrSchemaOld", err)
+	}
+}
+
+// The gateway's kinds keep their rules: a delivery id each, a repeat answered first whatever the
+// options say, IfIdle and IfBusy judged on the open turn and the waiting wake inputs, WakeWhenAllOf
+// judged on the delivery ids present, a workspace_set that sets the head's workspace, and a close
+// that marks the session. Children leaves out a detached child.
+func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+
+	mustAppend(t, l, sid, input(t, "quiet", false, "x"), AppendOpts{IfIdle: true})
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "b0", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
+		t.Fatalf("IfBusy on an idle session: %v, want ErrIdle", err)
+	}
+	wake, _ := mustAppend(t, l, sid, input(t, "w1", true, "x"), AppendOpts{})
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "w2", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("IfIdle with a wake input waiting: %v, want ErrBusy", err)
+	}
+	if seq, dup := mustAppend(t, l, sid, input(t, "w1", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != wake {
+		t.Fatalf("a repeat with IfIdle on a busy session answered %d, %v; want %d, true", seq, dup, wake)
+	}
+	mustAppend(t, l, sid, input(t, "b1", false, "x"), AppendOpts{IfBusy: true})
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{wake}}))
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "w3", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("IfIdle with a turn open: %v, want ErrBusy", err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{wake}}))
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "b2", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
+		t.Fatalf("IfBusy after the turn ended: %v, want ErrIdle", err)
+	}
+	mustAppend(t, l, sid, input(t, "w4", true, "x"), AppendOpts{IfIdle: true})
+
+	parent := newSession(t, l)
+	all := []string{"child-end:a", "child-end:b"}
+	first, _ := mustAppend(t, l, parent, input(t, "child-end:a", true, "a ended"), AppendOpts{WakeWhenAllOf: all})
+	last, _ := mustAppend(t, l, parent, input(t, "child-end:b", false, "b ended"), AppendOpts{WakeWhenAllOf: all})
+	evs, err := l.Range(ctx, parent, first, last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wakes []bool
+	for _, ev := range evs {
+		in, err := event.Decode[event.Input](ev.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wakes = append(wakes, in.Wake)
+	}
+	snap, err := l.Load(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wakes, []bool{false, true}) || !slices.Equal(snap.Head.PendingInputs, []int64{last}) {
+		t.Fatalf("child ends stored with wake %v and pending %v; want [false true] and [%d]", wakes, snap.Head.PendingInputs, last)
+	}
+
+	ref := &event.WorkspaceRef{ExecutorID: "exec-1", Dir: "/work/x"}
+	set := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-1", Workspace: ref, Reason: event.WorkspacePause})
+	closing := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-1", Reason: "done"})
+	for range 2 {
+		mustAppend(t, l, parent, set, AppendOpts{})
+		mustAppend(t, l, parent, closing, AppendOpts{})
+	}
+	snap, err = l.Load(ctx, parent)
+	if err != nil || snap.Head.HeadSeq != last+2 || snap.Head.Spec.Workspace == nil || *snap.Head.Spec.Workspace != *ref || !snap.Head.ClosePending {
+		t.Fatalf("after a workspace and a close sent twice: seq %d (want %d), workspace %+v, close %v, %v",
+			snap.Head.HeadSeq, last+2, snap.Head.Spec.Workspace, snap.Head.ClosePending, err)
+	}
+	mustAppend(t, l, parent, mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-2", Reason: event.WorkspaceRelease}), AppendOpts{})
+	if snap, err = l.Load(ctx, parent); err != nil || snap.Head.Spec.Workspace != nil {
+		t.Fatalf("after a release the workspace is %+v, %v", snap.Head.Spec.Workspace, err)
+	}
+	if _, _, err := l.AppendInput(ctx, parent, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{}), AppendOpts{}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("a cancel with no delivery id: %v, want ErrWriter", err)
+	}
+
+	var children []uuid.UUID
+	for i, detached := range []bool{false, true, false} {
+		child, err := l.Create(ctx, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Detached: detached, Agent: "a", AgentDigest: "d", Depth: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !detached {
+			children = append(children, child)
+		}
+	}
+	if got, err := l.Children(ctx, parent); err != nil || !slices.Equal(got, children) {
+		t.Fatalf("children %v, %v; want %v", got, err, children)
+	}
+}
+
+// IfBusy is judged under the session row's lock: while a turn ends at a random moment, every
+// IfBusy append either commits before the turn's end or is refused with ErrIdle. Control: take the
+// row without its lock and appends race the turn's end for one seq.
+func TestIfBusyRacesATurnEnd(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	const senders, each, rounds = 8, 6, 10
+	for round := 1; round <= rounds; round++ {
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: round}))
+		var (
+			mu       sync.Mutex
+			appended []int64
+			idle     int
+			wg       sync.WaitGroup
+		)
+		for g := range senders {
+			wg.Go(func() {
+				for i := range each {
+					seq, _, err := l.AppendInput(ctx, sid, input(t, fmt.Sprintf("r%d-g%d-%d", round, g, i), false, "x"), AppendOpts{IfBusy: true})
+					mu.Lock()
+					switch {
+					case err == nil:
+						appended = append(appended, seq)
+					case errors.Is(err, ErrIdle):
+						idle++
+					default:
+						t.Errorf("an IfBusy append: %v", err)
+					}
+					mu.Unlock()
+				}
+			})
+		}
+		time.Sleep(time.Duration(round) * time.Millisecond)
+		ended := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: round, Code: event.CodeDone}))[0]
+		wg.Wait()
+		for _, seq := range appended {
+			if seq > ended {
+				t.Fatalf("round %d: an IfBusy append took seq %d after the turn ended at %d", round, seq, ended)
+			}
+		}
+		if len(appended)+idle != senders*each {
+			t.Fatalf("round %d: %d appended and %d refused of %d", round, len(appended), idle, senders*each)
+		}
+	}
+}
+
+// Follow yields every commit's {session, seq}, a repeat commits none, and after its connection is
+// cut it yields uuid.Nil once and listens again.
+func TestFollowYieldsEveryCommit(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	follow, err := l.Follow(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(what string) Notice {
+		t.Helper()
+		select {
+		case n, open := <-follow:
+			if !open {
+				t.Fatalf("Follow's channel closed while waiting for %s", what)
+			}
+			return n
+		case <-ctx.Done():
+			t.Fatalf("gave up waiting for %s", what)
+		}
+		return Notice{}
+	}
+	sid := newSession(t, l)
+	mustAppend(t, l, sid, input(t, "q1", false, "x"), AppendOpts{})
+	mustAppend(t, l, sid, input(t, "q1", false, "x"), AppendOpts{})
+	mustAppend(t, l, sid, input(t, "q2", false, "x"), AppendOpts{})
+	if got := []Notice{next("the first commit"), next("the second commit")}; !slices.Equal(got, []Notice{{sid, 1}, {sid, 2}}) {
+		t.Fatalf("Follow yielded %v, want {%s 1} then {%s 2}", got, sid, sid)
+	}
+	var cut int
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
+			where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
+	})
+	if err != nil || cut != 1 {
+		t.Fatalf("cut Follow's connection: %d, %v", cut, err)
+	}
+	if n := next("the redial's marker"); n.Session != uuid.Nil {
+		t.Fatalf("after the cut Follow yielded %v, want the uuid.Nil marker", n)
+	}
+	mustAppend(t, l, sid, input(t, "q3", false, "x"), AppendOpts{})
+	if n := next("a commit after the redial"); n != (Notice{sid, 3}) {
+		t.Fatalf("after the redial Follow yielded %v, want {%s 3}", n, sid)
+	}
+}
+
+// A definition is stored once under the SHA-256 of its exact bytes, and an executor's record is
+// replaced by its next registration.
+func TestTheRegistriesKeepDefinitionsAndExecutors(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	body := []byte("---\nmodel: m\n---\nbody \xff\x00")
+	sum := sha256.Sum256(body)
+	first, err := l.PutAgentDefinition(ctx, "implementer", body)
+	if err != nil || first != "sha256:"+hex.EncodeToString(sum[:]) {
+		t.Fatalf("put: %q, %v", first, err)
+	}
+	if again, err := l.PutAgentDefinition(ctx, "renamed", body); err != nil || again != first {
+		t.Fatalf("put again: %q, %v; want %q", again, err, first)
+	}
+	if name, got, err := l.AgentDefinition(ctx, first); err != nil || name != "implementer" || !bytes.Equal(got, body) {
+		t.Fatalf("get: %q %q, %v", name, got, err)
+	}
+	if _, _, err := l.AgentDefinition(ctx, "sha256:none"); !errors.Is(err, ErrNoDefinition) {
+		t.Fatalf("get of an unknown digest: %v, want ErrNoDefinition", err)
+	}
+	for _, e := range []Executor{{"exec-1", "http://127.0.0.1:1", "one"}, {"exec-1", "http://127.0.0.1:2", "two"}} {
+		if err := l.RegisterExecutor(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := l.ResolveExecutor(ctx, e.ID); err != nil || got != e {
+			t.Fatalf("resolve after registering %+v: %+v, %v", e, got, err)
+		}
+	}
+	if _, err := l.ResolveExecutor(ctx, "none"); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("resolve of an unknown executor: %v, want ErrNoExecutor", err)
+	}
+}
+
+// A compaction request and a close request committed while no Wake listens are found by the first
+// sweep of a Wake started later, and a checkpoint, a compaction_failed and a session's end each
+// answer theirs.
+func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	compact, closing := newSession(t, l), newSession(t, l)
+	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
+	mustAppend(t, l, closing, mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
+	woken, err := l.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[uuid.UUID]bool{}
+	for !seen[compact] || !seen[closing] {
+		select {
+		case id := <-woken:
+			seen[id] = true
+		case <-ctx.Done():
+			t.Fatalf("the first sweep yielded %v; want the compacting and the closing sessions", seen)
+		}
+	}
+	epoch := acquire(t, l, compact, "driver")
+	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft}))
+	answered := unfinished(t, l, compact)
+	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
+	asked := unfinished(t, l, compact)
+	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver,
+		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
+	failed := unfinished(t, l, compact)
+	closeEpoch := acquire(t, l, closing, "driver")
+	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: "closed"}))
+	if answered || !asked || failed || unfinished(t, l, closing) {
+		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
+			answered, asked, failed, unfinished(t, l, closing))
+	}
+}

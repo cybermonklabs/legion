@@ -131,8 +131,31 @@ type OutputChunk struct {
 }
 
 // CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
-// the turn running when it reads it.
-type CancelRequested struct{}
+// the turn running when it reads it. Like an input, it is kept once per delivery id.
+type CancelRequested struct {
+	DeliveryID string `json:"delivery_id"`
+}
+
+// CompactionFailed is the body of KindCompactionFailed, written once when no method of Order
+// produced a checkpoint: each method's attempt, what they spent together, and why it ended.
+// Every compact_requested ends in a checkpoint or one of these.
+type CompactionFailed struct {
+	Order    []Method  `json:"order"`
+	Attempts []Attempt `json:"attempts"`
+	Usage    Usage     `json:"usage"`
+	Reason   string    `json:"reason"`
+}
+
+// ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
+// after the newest checkpoint.
+const ReasonNothingToCompact = "nothing_to_compact"
+
+// Attempt is one compaction method that fell through, why, and what it spent.
+type Attempt struct {
+	Method Method `json:"method"`
+	Reason string `json:"reason"`
+	Usage  Usage  `json:"usage"`
+}
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
 // empty for the agent definition's order. Like an input, it is kept once per delivery id.
@@ -215,6 +238,8 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
+	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	Attempts []Attempt `json:"attempts,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
