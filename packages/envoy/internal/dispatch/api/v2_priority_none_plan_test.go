@@ -57,6 +57,10 @@ type keySetRead struct {
 // (priorityKeySets, advancesKeySets), or of a term read from one, runs at most once, and so does
 // each node above it up to the subplan it runs under, that subplan's root included. A subplan that
 // is not hashed runs again for each issue it tests, and so does the inner side of a nested loop.
+// advances=none's stored text tests no key set (issueListAdvancesFilterV2Stored): each node that
+// runs builds no advancing, a reader whose chain is cut reads advances_tainted once, and a node that
+// reads priority_members once for each issue is a probe of its issue_key index
+// (storedNoneProbeFaults).
 //
 // The reads are those whose key sets are the largest, on Production's corpus, on both routes:
 // priority=none, every level and none at once, which keeps every issue, the four levels without
@@ -160,6 +164,12 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 					}
 					for _, plan := range keySetPlans(t, database, statement, stressed) {
 						what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
+						if phase.filled && strings.Contains(read.target, "advances=none") {
+							if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {
+								t.Errorf("%s does not probe the stored membership for each issue:\n%s\n%s", what, strings.Join(faults, "\n"), plan.outline)
+							}
+							continue
+						}
 						if keySetScans(plan.nodes, read.sets) == 0 {
 							t.Errorf("%s reads none of %v, so it proves nothing:\n%s", what, read.sets, plan.outline)
 						}
@@ -284,4 +294,44 @@ func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 		}
 	}
 	return repeated
+}
+
+// storedNoneProbeFaults names each node of nodes, explaintest.Nodes' answer for advances=none's
+// stored text, that does what that text must not: build advancing, every live membership of every
+// project, in a node that runs; read advances_tainted once for each issue, or not at all where cut
+// says the reader's chain is cut; or read priority_members once for each issue other than as a
+// probe of its issue_key index by the issue's key. A term's own plan runs once, as the statement's
+// init plan, so a scan inside one is no read for each issue.
+func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
+	var faults []string
+	for _, node := range nodes {
+		if node.CTE == "advancing" && node.Loops > 0 {
+			faults = append(faults, fmt.Sprintf("%s runs %.0f times: the text builds advancing", node, node.Loops))
+		}
+	}
+	if cut {
+		if keySetScans(nodes, []string{"advances_tainted"}) == 0 {
+			faults = append(faults, "it reads no advances_tainted, so it proves nothing")
+		}
+		faults = append(faults, keySetReadsPerIssue(nodes, []string{"advances_tainted"})...)
+	}
+	for at, node := range nodes {
+		if node.Relation != "priority_members" || node.Loops <= 1 || insideTerm(nodes, at) {
+			continue
+		}
+		if !strings.HasPrefix(node.Type, "Index") || !strings.Contains(node.IndexCond, "issue_key = i.key") {
+			faults = append(faults, fmt.Sprintf("%s runs %.0f times, not as a probe of its issue_key index", node, node.Loops))
+		}
+	}
+	return faults
+}
+
+// insideTerm reports whether the node at at of nodes runs inside a term's own plan (a CTE).
+func insideTerm(nodes []explaintest.Node, at int) bool {
+	for ; at >= 0; at = nodes[at].Parent {
+		if strings.HasPrefix(nodes[at].SubplanName, "CTE ") {
+			return true
+		}
+	}
+	return false
 }
