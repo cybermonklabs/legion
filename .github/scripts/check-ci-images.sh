@@ -471,6 +471,7 @@ REACH = (
     "packages/envoy/internal/tests3/seaweedfs.go",
     "packages/envoy/internal/eventstoreimage/main.go",
     "packages/envoy-client/test/nats-server.ts",
+    ".github/actions/pull-test-images/pull.sh",
     ".github/scripts/dispatch-browser-visual-suite.sh",
     ".github/scripts/dispatch-e2e-prepare.sh",
     "packages/dispatch/e2e/visual-run.sh",
@@ -492,7 +493,7 @@ REACH = (
 # Each key is (file, variable name or expression). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
-    (".github/actions/pull-test-images/action.yml", "image"): (
+    (".github/actions/pull-test-images/pull.sh", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
         "(packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "

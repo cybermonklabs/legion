@@ -187,6 +187,15 @@ On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph check
 A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
+## The checkout the legs take
+
+A leg checks out the commit `targets` checked out, from `targets`' own repository: `targets` packs its checkout's `.git` after its route check and its group-held stop, so a refused or released run uploads nothing, and before any step fetches into it; it keeps it as the `ci-source` artifact, and each leg downloads it, unpacks it and runs `git reset --hard`.
+The pack and the upload took 3 s of `targets` in run 50009761633, and every leg starts after `targets` ends.
+The legs once ran `actions/checkout` each, a fetch of the same commit at depth 1 from GitHub, about 150 MB.
+That fetch took 4 s or 23 s, about half the legs each, with no pattern in which: 34 legs of merge group run 49982771706 at 05:21Z on 2026-12-17 fetched in 3.3 s to 5.1 s (15 legs) or 18.6 s to 31.7 s (19 legs), and over 15 merge groups the checkout step's median was 24 s on test-arm64 and 26 s on test-x86_64.
+An artifact's download comes from GitHub's blob storage, at the rate the leg's cache restores get (about 130 MB/s).
+The repository is the same one `actions/checkout` would make: depth 1, no credentials kept, `origin` at this repository, and `HEAD` on the run's ref.
+
 ## Slow tests and placements
 
 The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
