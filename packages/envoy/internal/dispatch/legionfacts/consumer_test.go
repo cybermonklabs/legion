@@ -2,6 +2,7 @@ package legionfacts
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
@@ -1200,6 +1201,12 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 		from generate_series(1, 100) as n,
 			lateral (values ('phase', '"testing"'::jsonb), ('tree', to_jsonb($1 || '-' || (1000 + n)))) as observed (field, value)`,
 		project, run.at.Add(-47*time.Hour))
+	// Each issue in no tree carries Legion phase work, an event of its implementer's session, so it
+	// holds an open row: the rows a move of the admission block owes (openRows).
+	for n := 1; n <= 100; n++ {
+		key := fmt.Sprintf("%s-%d", project, 1000+n)
+		run.writeEvent(t, key, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-46*time.Hour))
+	}
 	treeA := slices.Sorted(maps.Keys(issuesBelow([]string{rootA}, projectLinks(t, run.database.Pool, project))))
 	if len(treeA) != 50 {
 		t.Fatalf("the first tree holds %d issues (%v), and the rig grew it to 50", len(treeA), treeA)
@@ -1253,11 +1260,13 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 		len(statements), walks, widest, projectIssues, currentRows)
 
 	// The other side of the choice (projectSize.readsWhole): a move of the admission block owes
-	// every open row, most of the project's 200 issues, past wholeReadFloor and past a
-	// wholeReadShare-th of the project's rows, so the pass reads the project's issues and the
-	// daemon's report whole, walks no tree for them, and writes what the whole computation answers.
+	// every open row, the 100 issues in no tree and the rig's own open issues, past wholeReadFloor
+	// and past a wholeReadShare-th of the project's rows, so the pass reads the project's issues and
+	// the daemon's report whole, walks no tree for them, and writes what the whole computation
+	// answers. The block's waiting line names two of the open issues, whose reasons it moves.
 	run.at = run.at.Add(time.Minute)
-	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{Waiting: []string{rootB, rootA}}, run.at.Add(-time.Second))
+	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{Waiting: []string{project + "-1002", project + "-1001"}},
+		run.at.Add(-time.Second))
 	statements, _ = tracedPass(t, run)
 	var wholeIssues, wholeCurrent, walked int
 	for _, statement := range statements {
