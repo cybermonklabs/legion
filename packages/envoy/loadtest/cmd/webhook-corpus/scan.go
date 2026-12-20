@@ -110,18 +110,27 @@ var tokenShapes = []struct {
 
 const testHost = "example.invalid"
 
-// hostExemptions are the file-name tokens that the bare-host rule would read as a host, each with
-// the committed payloads under scripts/fixtures/github/recorded/ that hold it and the field. A
-// file name whose extension is a country code, as README.md's .md is Moldova's, names no host.
-// A dotted name is exempt only when the whole of it equals a token here, as written and in its
-// letter case, so README.MD, docs.md and notes.md stay hosts; a new token takes a reviewed
-// change to this list.
+// hostExemptions are the tokens that the bare-host rule would read as a host, each with the
+// committed payloads under scripts/fixtures/github/recorded/ that hold it and the field: file names,
+// as README.md, whose extension is a country code (.md is Moldova's, .sh Saint Helena's), and
+// github.run, the GitHub Actions context of github.run_attempt in a job's name that GitHub posts as
+// the literal text of its name: expression (.run is a top-level domain). A dotted name is exempt
+// only when the whole of it equals a token here, as written and in its letter case, so README.MD,
+// docs.md and notes.md stay hosts; a new token takes a reviewed change to this list.
 var hostExemptions = map[string][]string{
 	"README.md": {
 		"check_suite-completed.json .check_suite.head_commit.message",
 		"merge_group-checks_requested.json .merge_group.head_commit.message",
 		"pull_request_review_comment-created.json .comment.path",
 	},
+	"github.run": {
+		"suite-full-rerun-136214116973.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-failed-rerun-136210303757.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-partial-rerun-136193127280.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-cancelled-skipped-136221886086.json .latest.check_runs[].name .all.check_runs[].name",
+	},
+	"host-go.test.sh": {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
+	"test-lib.sh":     {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
 }
 
 // bareHost answers the host that a name dottedNameRE matched holds, or "" when it holds none. A
