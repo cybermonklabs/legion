@@ -121,9 +121,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
@@ -131,7 +131,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",

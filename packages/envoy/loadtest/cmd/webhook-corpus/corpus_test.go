@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/webhooksig"
 )
 
 var (
@@ -451,7 +451,7 @@ func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
 		h := line.Headers
 		switch line.Route {
 		case "github":
-			if !verify.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) {
+			if !webhooksig.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) {
 				t.Errorf("delivery %d: its signature does not verify with the manifest's secret", line.Delivery)
 			}
 			if h["X-GitHub-Event"] != line.Event || h["Content-Type"] != "application/json" {
@@ -473,7 +473,7 @@ func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
 			if err != nil {
 				t.Fatalf("delivery %d: timestamp %q: %v", line.Delivery, ts, err)
 			}
-			if !verify.Slack(m.TestSecret, body, ts, h["X-Slack-Signature"], time.Unix(at, 0)) {
+			if !webhooksig.Slack(m.TestSecret, body, ts, h["X-Slack-Signature"], time.Unix(at, 0)) {
 				t.Errorf("delivery %d: its Slack signature does not verify with the manifest's secret", line.Delivery)
 			}
 		default:
@@ -488,7 +488,7 @@ func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines[0].Route == "github" && verify.Github(m.TestSecret+"-not", first, lines[0].Headers["X-Hub-Signature-256"]) {
+	if lines[0].Route == "github" && webhooksig.Github(m.TestSecret+"-not", first, lines[0].Headers["X-Hub-Signature-256"]) {
 		t.Error("the first delivery verifies with another secret too")
 	}
 }
@@ -582,8 +582,8 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 		if h["X-GitHub-Delivery"] == "" || h["X-Slack-Signature"] != "" || h["X-Hub-Signature"] != "" {
 			t.Errorf("delivery %d: wrong sender headers", line.Delivery)
 		}
-		if !verify.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) ||
-			verify.Github(m.TestSecret+"-not", body, h["X-Hub-Signature-256"]) {
+		if !webhooksig.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) ||
+			webhooksig.Github(m.TestSecret+"-not", body, h["X-Hub-Signature-256"]) {
 			t.Errorf("delivery %d: signature does not verify exclusively with the manifest's secret", line.Delivery)
 		}
 		if size <= 512*1024 {
