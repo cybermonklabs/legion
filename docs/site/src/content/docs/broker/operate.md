@@ -3946,11 +3946,13 @@ GitHub takes no idempotency key for a comment, a review, an issue, a rerun or a 
 write whose answer never reached gh cannot be told from one GitHub never took. So the proxy keys
 each write to `api.github.com`, and a gh run again after a lost answer writes once.
 
-The key is the SHA-256 of the enrollment, the session, the account the request names (as the
-GitHub account chooser reads it), the method, the target (the REST path, or `graphql:` and the
-mutation's fields) and the body the command sent. Each attempt is a row of `github_write_keys` in
-the broker's own Postgres, which every pod shares, admitted before anything is sent; a unique
-index holds one open attempt per key. While an attempt is open, an identical write joins it
+The key is the SHA-256 of the enrollment, the session the proxy user names (the grant's where it
+names none, so two sessions of one box never join each other's writes), the account the request
+names (as the GitHub account chooser reads it), the method, the target (the REST path, or
+`graphql:` and the mutation's fields) and the body the command sent. Each attempt is a row of
+`github_write_keys` in the broker's own Postgres, which every pod shares, admitted before
+anything is sent; a unique index holds one open attempt per key. While an attempt is open, an
+identical write joins it
 instead of being sent: it waits for an attempt being sent, at most two minutes, and gets the
 answer GitHub gave it; it gets the kept answer of an attempt GitHub answered whose answer never
 reached gh. Once GitHub's answer to an attempt has reached gh, the attempt is closed, and the same

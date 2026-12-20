@@ -8,9 +8,12 @@ import "github.com/sjawhar/envoy/cipheraddr"
 // proxyCaller is the caller a proxy credential's user names, as `agent-secrets gh` writes it for
 // each gh call (cipheraddr.AirlockProxyUserFor): the session it runs for, the machine it runs on
 // and the invocation, a word of its own per call. Each is "" where the user names none, which is
-// every user but that form. It is self-asserted and decides nothing: it is what the call's line
+// every user but that form. It is self-asserted and grants nothing: it is what the call's line
 // names, so an hour of calls is counted by session, machine and invocation, which the grant cannot
-// name, since every session of a box spends its enrollment's grant.
+// name, since every session of a box spends its enrollment's grant; and its session is part of a
+// GitHub write's key (github_keyed.go), so one session's write never joins another's identical
+// one. A session that names another's can at most join that session's identical write under the
+// same enrollment, which spends the same grant.
 type proxyCaller struct {
 	session, machine, invocation string
 }
