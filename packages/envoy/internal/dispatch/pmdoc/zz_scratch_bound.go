@@ -26,7 +26,7 @@ type ZZBoundReport struct {
 
 var zz struct {
 	on, started            bool
-	base                   int
+	base, mult             int
 	at                     time.Time
 	start, firstSum, limit uint64
 	seen                   map[*Node]bool
@@ -34,12 +34,32 @@ var zz struct {
 }
 
 // ZZBoundStart opens one write's budget over base, the whole document's first-choice bytes, which
-// the caller measures before the write. The environment variable ZZ_NO_BOUND turns the stop off
-// and keeps the count.
-func ZZBoundStart(base int) {
-	zz.on, zz.started, zz.base = true, false, base
+// the caller measures before the write: mult × base + 16 KiB. The environment variable ZZ_NO_BOUND
+// turns the stop off and keeps the count.
+func ZZBoundStart(base int) { ZZBoundStartMult(base, 112) }
+
+// ZZBoundStartMult is ZZBoundStart with the bound's multiplier given.
+func ZZBoundStartMult(base, mult int) {
+	zz.on, zz.started, zz.base, zz.mult = true, false, base, mult
 	zz.seen = map[*Node]bool{}
 	zz.report = ZZBoundReport{On: os.Getenv("ZZ_NO_BOUND") == ""}
+}
+
+// ZZMults are the multipliers of ZZ_MULTS, comma-separated, or of fallback.
+func ZZMults(fallback string) ([]int, error) {
+	spec := os.Getenv("ZZ_MULTS")
+	if spec == "" {
+		spec = fallback
+	}
+	var mults []int
+	for entry := range strings.SplitSeq(spec, ",") {
+		mult, err := strconv.Atoi(entry)
+		if err != nil || mult < 0 {
+			return nil, fmt.Errorf("multiplier %q: %v", entry, err)
+		}
+		mults = append(mults, mult)
+	}
+	return mults, nil
 }
 
 // ZZBoundEnd closes the write's budget and reports it.
@@ -81,7 +101,7 @@ func zzBegin() {
 	zz.at = time.Now()
 	zz.started = true
 	zz.start, zz.firstSum = zzWork(), 0
-	zz.limit = 112*uint64(zz.base) + 16*1024
+	zz.limit = uint64(zz.mult)*uint64(zz.base) + 16*1024
 	zz.report.Base, zz.report.Limit = uint64(zz.base), zz.limit
 }
 
