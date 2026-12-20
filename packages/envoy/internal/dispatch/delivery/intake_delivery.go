@@ -736,7 +736,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 	if err != nil || meta.NumDelivered != 1 || meta.Sequence.Stream <= d.lastStream {
 		return
 	}
-	if d.lastStream != 0 && meta.NumPending+1 < d.lastPending {
+	if d.lastStream != 0 && meta.NumPending+1 < d.lastPending && false { // PLANTED FAULT: a fall of NumPending is ignored
 		d.missed(d.lastPending-1-meta.NumPending, d.lastStream, meta.Sequence.Stream)
 	}
 	d.lastStream, d.lastPending = meta.Sequence.Stream, meta.NumPending
