@@ -157,13 +157,14 @@ follows, reading again on a later pass if the read fails. A resumed daemon-launc
 which unregisters every Slack topic an earlier session registered, keeps the role's by the same
 rule.
 
-A role name is read as the listener reads a claim's. Each topic must be one the notification
-stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
-with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
-listener's own; a value that is not such an object, two keys the listener reads as one role (the
-same key twice included) or a topic refused this way refuses the whole variable: no role follows
-any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
-it names: <why>`, and each session start says the same. Unset, no role follows anything.
+A role name is read as the listener reads a claim's. If both spellings of a role are configured,
+their topics are combined. Each topic must be one the notification stream stores and no subject
+private to one session, no longer than the listener's 4,032 bytes, with a wildcard only as a whole
+token and `>` only as the last one, a rule stricter than the listener's own. A value that is not
+such an object, a repeated role name after trimming whitespace, or a topic refused this way refuses
+the whole variable: no role follows any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is
+refused, so no role follows a topic it names: <why>`, and each session start says the same. Unset,
+no role follows anything.
 
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
