@@ -581,7 +581,7 @@ theorem FixRel.rows_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv :
 /-- The companion of `FixRel.rowAt` where no task of `Z` verifies. -/
 theorem FixRel.rowAt_unverified {Z : Stepping} {S : State} (h : FixRel Z S) (hv : aTaskVerifies Z.s.tasks = false)
     {j : Nat} (ha : Attesting (S.tasks.getD j default)) (p : Int64) (r : String) :
-    rowAt S.rows (S.tasks.getD j default).id p r = rowAt Z.s.rows (S.tasks.getD j default).id p r :=
+    Workflow.rowAt S.rows (S.tasks.getD j default).id p r = Workflow.rowAt Z.s.rows (S.tasks.getD j default).id p r :=
   h.rowAt ha (h.unverified hv j).2 p r
 
 /-- A task of `b` whose steps passed and that does not merge is `a`'s task of its id, but perhaps its wait (the last
@@ -1114,7 +1114,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hACZ : attesterCovered Z.s t = true := by
     cases hc : attesterCovered Z.s t
     · exfalso
-      obtain ⟨j, hj, hSj, hZj⟩ := hF.attesting ht ha
+      obtain ⟨j, hj, hSj, hZj⟩ := hF.attesting ht ha hwV
       have := covered_back hI hF (j := j) (by rw [hF.length]; exact hj) (by rw [hZj]; exact hc)
       rw [hSj] at this
       exact noCoverS this
