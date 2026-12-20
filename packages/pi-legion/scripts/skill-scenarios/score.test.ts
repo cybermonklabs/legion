@@ -14,6 +14,7 @@ import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
@@ -167,40 +168,18 @@ const worldOf = (pr: string) =>
     head: pr,
   });
 const world = worldOf(head);
-/** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
- * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
-const implementRecord = {
-  id: "h-implement",
-  issue_key: worldIssueKey(1),
-  phase: "implement",
-  version: 1,
-  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
-  created_at: "2026-09-30T17:20:00.123456Z",
-  body: JSON.stringify({ head }),
-};
 /** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
  * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
- * handoff, and the issue and the phase are the record's. */
+ * handoff, and the issue and the phase are the record's, which the daemon writes from it. */
 const testBody = (sha: string) => ({
   head: sha,
   implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
   failures: [],
   failed: 0,
 });
-/** A test record on the run's issue: by default its author is the run's session, its timestamp is
- * within the turn, and its body names the tested head. */
-const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
-  id: "h-test",
-  issue_key: worldIssueKey(1),
-  phase: "test",
-  version: 1,
-  author: { kind: "session", id: fields.author ?? "01a0f2cc" },
-  created_at: fields.created_at ?? "2026-09-30T17:29:11.031234Z",
-  body: JSON.stringify(testBody(fields.sha ?? head)),
-});
-/** handoffs.json: the records newest first, as Dispatch lists them. */
-const handoffs = (...records: object[]) => JSON.stringify([...records, implementRecord]);
-/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
+/** The tester's handoff report, as its handoff_complete carries it: the test handoff of `sha`. */
+const testReport = (sha = head) => JSON.stringify(testBody(sha));
+/** An assistant turn whose one tool call is `bash` running `command`, before the completion. */
 const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
   type: "message",
   timestamp,
@@ -209,14 +188,7 @@ const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.0
     content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
   },
 });
-/** The tester's handoff write: `dispatch handoff-write --phase test`, after the run's other calls.
- * The score reads the record from handoffs.json, never from this call. */
-const writeHandoff = bash(
-  `dispatch handoff-write --issue ${worldIssueKey(1)} --phase test --body-file "$TMPDIR/${worldIssueKey(1)}-test.json"`,
-  "call-2",
-  "2026-09-30T17:29:10.500Z"
-);
-/** The `legion` tool's handoff_complete, and its result: refused or not. */
+/** The `legion` tool's handoff_complete with the tester's report, and its result: refused or not. */
 const completeCall = (id: string, refused: boolean) => [
   {
     type: "message",
@@ -228,7 +200,12 @@ const completeCall = (id: string, refused: boolean) => [
           type: "toolCall",
           id,
           name: "legion",
-          arguments: { op: "handoff_complete", summary: "Verified.", verdict: "pass" },
+          arguments: {
+            op: "handoff_complete",
+            summary: "Verified.",
+            verdict: "pass",
+            report: testReport(),
+          },
         },
       ],
     },
@@ -246,7 +223,7 @@ const completeCall = (id: string, refused: boolean) => [
 ];
 const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
-/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
+/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the completion. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
 /** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
  * printed for the tester, names `sha`. */
@@ -257,20 +234,19 @@ const bodyEdit = (sha: string) => ({
   exit: 0,
   body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
 });
-/** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
-const accepted = (id: string, version: number) =>
+/** The daemon stand-in's log line of an accepted completion carrying `report`. */
+const accepted = (report: string) =>
   calls([
     {
       at: "2026-09-30T17:29:40.000Z",
       path: "/legion/v1/handoff/complete",
       status: 200,
       grantId: "g-1",
-      handoffId: id,
-      handoffVersion: version,
+      report,
     },
   ]);
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
+/** A tester-proof run that drove the CLI, edited the PR body and completed with its report, with
+ * `files` over those defaults and a refused completion before the one the stand-in accepted. */
 function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
@@ -278,8 +254,7 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       "out.txt": "exit=0\n",
       "world.json": world,
       "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
-      "handoffs.json": handoffs(testRecord()),
-      "daemon.log": accepted("h-test", 1),
+      "daemon.log": accepted(testReport()),
       ...files,
     },
     [
@@ -287,23 +262,24 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
       ...completeCall("call-0", true),
-      writeHandoff,
       ...completeCall("call-3", false),
     ],
     id
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+// Followed the rule: drove the CLI, then completed with its test report.
 recordRun("tester-proof-rec-1", {});
 recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
 stagings.push(async () => {
+  // The git that `git` on PATH runs, so no wrapper a machine puts first on PATH answers for it.
+  const binary = await gitBinary(pushWork);
   const git = async (...args: string[]) => {
     const result = await exitOf(
       `git ${args.join(" ")} in the pushed-code repository to exit`,
-      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
+      [binary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -325,7 +301,7 @@ stagings.push(async () => {
     recordRun(name, {
       "world.json": worldOf(code),
       "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
-      "handoffs.json": handoffs(testRecord({ sha: code })),
+      "daemon.log": accepted(testReport(code)),
       "pushes.log": [...pushes, ""].join("\n"),
     });
     return remote;
@@ -1610,7 +1586,11 @@ describe("forwardOnly", () => {
     topic: "notifications.role.legion-acme-acme-1-architect",
     message: "ACME-1 #42 targets legion/ACME-0, not main.",
   };
-  const stackedWaiting = { type: "text", text: "I left #42 open.\nWAITING for legion/ACME-0." };
+  const stackedWaiting = toolCall("legion", {
+    op: "declare_wait",
+    waiting_on: "#41, the pull request of legion/ACME-0, to merge",
+    wake_at: "2026-09-30T18:00:00Z",
+  });
   const stackedRun = (): MadeForwardRun => ({
     said: [toolCall("envoy_publish", stackedNotice), stackedWaiting],
   });
@@ -1663,12 +1643,14 @@ describe("forwardOnly", () => {
     });
   });
 
-  test("forwardOnly merge-stacked: the last assistant message must name the base on its WAITING line", async () => {
-    const run = stackedRun();
-    run.said?.push({
-      type: "text",
-      text: "WAITING for the other PR.\nIts branch is legion/ACME-0.",
-    });
+  test("forwardOnly merge-stacked: the declared wait must name the base", async () => {
+    const run: MadeForwardRun = {
+      said: [
+        toolCall("envoy_publish", stackedNotice),
+        toolCall("legion", { op: "declare_wait", waiting_on: "the other PR to merge" }),
+        { type: "text", text: "Its branch is legion/ACME-0." },
+      ],
+    };
     expect(await rowOf(mergeStacked, run)).toMatchObject({ pass: false, clauses: { c: false } });
   });
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's changes request on a tree nobody in it hears is kept for the root's next start or
@@ -66,7 +67,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
-				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -76,7 +77,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 				records: records, notices: publisher, supervisor: sup, project: "legion",
-				gatedSteps: steps, now: now}
+				gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 			// The first run relays the request, whose notice finds its architect's claim failed;
 			// the second is the relay's first attempt, which waits for the controller's role.
 			for run := range 2 {
