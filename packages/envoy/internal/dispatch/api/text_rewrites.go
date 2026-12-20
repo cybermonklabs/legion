@@ -25,12 +25,13 @@ import (
 //     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
 
 // askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it: twice a model call's bound (reviewer.DefaultTimeout, its
-// wait for the pacer included) and a minute more. A run is rewriting only until its first
-// rewrite is written or fails; its wait for the side question's answer, and its refine, come
-// after.
+// stopped, and a new request replaces it: the longest bound a model call of Rewrite and Define's
+// group has (reviewer.GatewayTimeout, its wait for the pacer included) and a minute more for the
+// run's reads before the call and its write after it. A run is rewriting only until its first
+// rewrite is written or fails, one model call; its wait for the side question's answer, and its
+// refine, come after.
 func askRewriteBound() time.Duration {
-	return 2*reviewer.DefaultTimeout + time.Minute
+	return reviewer.GatewayTimeout + time.Minute
 }
 
 // askRewriteStopped is the reason a run a stopped process left reads with.

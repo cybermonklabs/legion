@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A model call of Rewrite and Define through an `anthropic` model group, the kind through which
+  Dispatch reaches the operator's model gateway, may now take 300 s, its wait for the pacer
+  included, in place of 120 s. The gateway can hold a call through a rate limit's retry-after, up
+  to 60.75 s, and sends nothing meanwhile; the 300 s cover a minute's wait for the pacer, that hold
+  and two tries of the longest rewrite. A person's Rewrite shows Rewriting… for at most that long
+  before it is rewritten or fails. A Define's call keeps its 120 s on either kind, inside the 150 s
+  a Define ends in. A Rewrite run that a stopped process left reads as failed after 6 minutes, in
+  place of 5. An `azure` group's calls keep 120 s. The boot line `dispatch: Rewrite and Define are
+  on` names the bound as `call_bound`.
+time: 2026-12-20T19:29:19Z
+custom:
+  Issue: INFRA-9143

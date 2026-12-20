@@ -28,7 +28,7 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
 	}
 	slog.Info("dispatch: Rewrite and Define are on", "kind", group.Kind, "deployment", group.Deployment,
-		"stand_in", group.StandIn, "rules", cfg.ReviewerRules)
+		"stand_in", group.StandIn, "rules", cfg.ReviewerRules, "call_bound", model.Bound())
 	return api.NewRewriteDefine(api.RewriteDefineConfig{
 		Model: model,
 		Rules: cfg.ReviewerRules,
@@ -36,7 +36,9 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 }
 
 // reviewerModel is the model Rewrite and Define call for the group, with its share of its
-// deployment on pacer.
+// deployment on pacer. An anthropic group's calls are bounded by reviewer.GatewayTimeout: that kind
+// is how a deployment reaches the operator's model gateway, which can hold a call through a rate
+// limit's retry-after before it answers. An azure group's keep reviewer.DefaultTimeout.
 func (g modelGroup) reviewerModel(pacer *modelpace.Pacer) (reviewer.Model, error) {
 	model, err := g.agentloopModel()
 	if err != nil {
@@ -46,7 +48,11 @@ func (g modelGroup) reviewerModel(pacer *modelpace.Pacer) (reviewer.Model, error
 	if err != nil {
 		return reviewer.Model{}, err
 	}
-	return reviewer.Model{Model: model, Pace: pace}, nil
+	m := reviewer.Model{Model: model, Pace: pace}
+	if g.Kind == modelKindAnthropic {
+		m.Timeout = reviewer.GatewayTimeout
+	}
+	return m, nil
 }
 
 // newTestModels builds the models a test request may name in its Dispatch-Test-Model header

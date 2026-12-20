@@ -68,6 +68,14 @@ const (
 // it (Deps.DefineBound).
 const DefineBound = 150 * time.Second
 
+// defineCallBound bounds a Define's model call, its wait for the pacer included, whatever its
+// group's own bound (reviewer.Model.Bound): it ends the call 30 s inside DefineBound, so a call
+// that runs out of time still leaves the Define the time to record its failure and answer it.
+// A definition's reply is short: the most selections a Define takes, 20, took 23 s through the
+// operator's model gateway on claude-opus-5-5 over a record of 104,000 tokens, so the bound holds
+// one 60.75 s hold of the gateway's and that reply with 36 s to spare.
+const defineCallBound = DefineBound - 30*time.Second
+
 // defineBound is how long one of this server's Defines may run: Deps.DefineBound where a test
 // process set one, else DefineBound.
 func (s *server) defineBound() time.Duration {
@@ -221,6 +229,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	chosen.Timeout = min(chosen.Bound(), defineCallBound)
 	words, err := defineWords(input.Words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -26,6 +26,15 @@ const (
 	callTries = 3
 )
 
+// GatewayTimeout bounds one call of a model the operator's model gateway serves, its wait for the
+// pacer included. The gateway can hold a call through a rate limit's retry-after, at most 60 s and
+// 0.75 s of jitter, and sends nothing while it holds it. So the bound covers, one after the other,
+// a minute's wait for the pacer, that 60.75 s hold, and two tries of the longest rewrite, the second
+// asked again after a malformed reply or a broken stream, at 70 s each: an ask's whole 32,000
+// characters rewritten took 63 s and 69 s through the gateway on claude-opus-5-5. That is
+// 260.75 s, inside the bound with 39 s to spare.
+const GatewayTimeout = 300 * time.Second
+
 // The purposes of a model call, as Call.Purpose names them: each the name of the call's system
 // prompt (prompts/<purpose>.md).
 const (

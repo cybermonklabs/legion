@@ -1338,6 +1338,38 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	}
 }
 
+// A Define ends its model call at defineCallBound, 30 s inside its own bound, on a group whose
+// calls have the model gateway's longer bound (reviewer.GatewayTimeout): a call the model holds
+// past it ends there, and the Define answers 201 with that call's failure recorded. The model's
+// clock is a fake, which a front door to the stand-in moves past the Define's call bound, and
+// short of the group's, as the definition's request arrives.
+func TestADefineEndsItsModelCallInsideItsOwnBoundOnTheGatewaysGroup(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{
+		Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`,
+	}})
+	proxy := standInProxy(t, stand.URL)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.Advance(defineCallBound + time.Second)
+		proxy.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	listenerURL, listener := newRewriteListener(t)
+	group := standInModel(front.URL)
+	group.Timeout, group.Clock = reviewer.GatewayTimeout, fake
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
+		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second,
+	})
+	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
+	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
+	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion + " The store holds it."), "words": []string{"store"}})
+	if defined.Failure == "" || len(defined.Calls) != 1 || defined.Calls[0].Fault != string(agentloop.FaultTime) {
+		t.Fatalf("the Define answered %+v, want its call's failure at the Define's call bound of %s, inside the group's %s", defined, defineCallBound, group.Bound())
+	}
+}
+
 // A run a stopped process left reads as failed once it is older than askRewriteBound, with the
 // reason "the rewrite did not finish", and the next press starts a new run in its place.
 func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T) {
