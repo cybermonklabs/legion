@@ -557,9 +557,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
  * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
  * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window, both only for a
- * key that names its event (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key
- * does), and a recipient is protected by whichever of them sits between it and the bus:
+ * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
+ * listener's routes, whatever the key's form, and of every key that names its event
+ * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
+ * only a key that names its event. A recipient is protected by whichever of them sits between it
+ * and the bus:
  *
  * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
@@ -593,11 +596,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * one window when it was set, so a host reaches it only once traffic grows past that or a
  * producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery, so the
- * dashboard makes the promise only inside it, and names the restart
- * (`packages/dispatch/web/src/features/conversation/delivery.ts`). `scripts/gen-go.ts` emits this
- * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
- * duplicate window and its retention.
+ * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
+ * under a key of the caller's own form is recognised by the stream alone, so after this window it
+ * is stored and delivered again. The dashboard makes the promise only inside the window, and names
+ * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
+ * uses for both the stream's duplicate window and its retention.
  *
  * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
  * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
@@ -768,6 +772,15 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
  * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
+
+/**
+ * The code of a `403` when a delegated session token requests an operation, body or project
+ * outside its delegation policy. Dispatch permits session reads, text-only answer-loop writes
+ * in the token's project and authorized projectless delivery replies. The listener permits
+ * only a direct send from the subject session. Refused requests run no handler effect and
+ * claim or replay no idempotency key.
+ */
+export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -73,17 +74,23 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 }
 
 // claimRepositoriesOf is the daemon's one read of the repositories it records for a claim
-// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for,
-// in a read-only transaction of its own on st: the repositories of the claim's issues
-// (claimIssues) and of each of their recorded pull requests (record.Store.PullRequestSetsOf),
-// which can be of another repository than the issue's own where the issue links one. project is
-// the Dispatch project whose live records an architect's tree is read from. No store gives the nil
-// reader, which records none.
+// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for:
+// claimRepositoriesOnPool on st's pool. No store gives the nil reader, which records none.
 func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositories {
 	if st == nil {
 		return nil
 	}
-	pool, records := st.Pool(), record.NewStore()
+	return claimRepositoriesOnPool(st.Pool(), project)
+}
+
+// claimRepositoriesOnPool is claimRepositoriesOf's read, in a read-only transaction of its own on
+// pool: the repositories of the claim's issues (claimIssues), of each of their recorded pull
+// requests (record.Store.PullRequestSetsOf), which can be of another repository than the issue's
+// own where the issue links one, and of each issue of project they are blocked by
+// (claimBlockers). project is the Dispatch project whose live records an architect's tree is read
+// from.
+func claimRepositoriesOnPool(pool *store.Pool, project string) appauth.ClaimRepositories {
+	records := record.NewStore()
 	return func(ctx context.Context, issue string, role claim.Role) (named []ghrepo.Repository, err error) {
 		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			issues, err := claimIssues(ctx, tx, records, project, issue, role)
@@ -98,7 +105,11 @@ func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositor
 			if err != nil {
 				return fmt.Errorf("read the pull requests of %s: %w", strings.Join(keys, ", "), err)
 			}
-			named, err = claimRepositoriesFrom(issues, sets)
+			blockers, err := claimBlockers(ctx, tx, records, project, keys)
+			if err != nil {
+				return err
+			}
+			named, err = claimRepositoriesFrom(append(issues, blockers...), sets)
 			return err
 		})
 		return named, err
@@ -130,6 +141,33 @@ func claimIssues(ctx context.Context, tx pgx.Tx, records record.Store, project, 
 		}
 	}
 	return worked, nil
+}
+
+// claimBlockers is the record of each issue of project that one of keys is blocked by, as the
+// daemon's copy of Dispatch holds the links (record.DispatchIssueRow.Blockers), of any status: a
+// role reads the work its issue waits on, a finished blocker's merged change among it, in that
+// blocker's repository. A blocker of another project is left out, as is one the daemon holds no
+// record of: the secrets broker refuses a token that names a repository no issue of the
+// requesting project resolves to, and the daemon knows an issue's repository only from its record.
+// An issue that one of keys blocks, or that is related to it in any other way, is no blocker.
+func claimBlockers(ctx context.Context, tx pgx.Tx, records record.Store, project string, keys []string) ([]record.Issue, error) {
+	mirrored, err := records.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read what %s wait on: %w", strings.Join(keys, ", "), err)
+	}
+	var blockedBy []string
+	for _, row := range mirrored {
+		// The read also answers the rows of the blockers themselves, whose own links are no
+		// claim's.
+		if slices.Contains(keys, row.Key) {
+			blockedBy = append(blockedBy, row.Blockers...)
+		}
+	}
+	blockers, err := records.IssuesOf(ctx, tx, project, blockedBy)
+	if err != nil {
+		return nil, fmt.Errorf("read the records of the issues %s wait on: %w", strings.Join(keys, ", "), err)
+	}
+	return blockers, nil
 }
 
 // claimRepositoriesFrom is the repository each of issues keeps GitHub's spelling of

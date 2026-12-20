@@ -67,9 +67,9 @@ function snoozedUntil(rows: readonly InboxRow[] | undefined): (string | null)[] 
 }
 
 // A read of the Inbox asked while a snooze is out - an event's refresh, another surface - can
-// reach Dispatch before the snooze does, and its answer would bring the row back out of Later
+// reach Dispatch before the snooze does, and its answer would bring the row back out of Snoozed
 // while the control still says it is saving.
-test("a read of the Inbox asked while a snooze is out waits for its answer, and never brings the row back out of Later", async () => {
+test("a read of the Inbox asked while a snooze is out waits for its answer, and never brings the row back out of Snoozed", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
   const snooze = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
@@ -105,8 +105,8 @@ test("a read of the Inbox asked while a snooze is out waits for its answer, and 
   }
 });
 
-// A bulk snooze moves every marked row into Later at once and is out until the last of its asks
-// is decided: a read answered before then would bring back out of Later the rows Dispatch has not
+// A bulk snooze moves every marked row into Snoozed at once and is out until the last of its asks
+// is decided: a read answered before then would bring back out of Snoozed the rows Dispatch has not
 // taken yet.
 test("a read of the Inbox asked while a bulk snooze is out waits until the last of its asks is decided", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
@@ -180,7 +180,7 @@ function userStateEvent(login: string, changed: readonly string[]): DispatchEven
 // The Inbox lists the questions other people ask, so a read held until the snooze's answer,
 // however late, would keep back a question asked meanwhile that long. The snooze's own event -
 // alice's state, its snoozes moved - says Dispatch has taken it: the held read goes then, and draws
-// the row in Later beside the new question while the snooze's answer is still out. Bob's snooze,
+// the row in Snoozed beside the new question while the snooze's answer is still out. Bob's snooze,
 // or a change of alice's state that moves no snooze, leaves the read held.
 test("a read of the Inbox held behind a snooze goes on the snooze's own event, and shows a question asked meanwhile before its answer", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
@@ -242,7 +242,7 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
 
 // A bulk snooze's asks each publish a snooze event that names no ask, so its hold ends once as
 // many of them have come as it has asks: one alone may be the first ask's, with the second not
-// yet taken. The held read goes then, and draws both rows in Later beside the question asked
+// yet taken. The held read goes then, and draws both rows in Snoozed beside the question asked
 // meanwhile while the asks' answers are still out. A change that moves no snooze counts none.
 test("a read of the Inbox held behind a bulk snooze goes once as many snooze events as asks have come, and shows a question asked meanwhile before their answers", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
@@ -328,7 +328,7 @@ function heldSnoozeAnswers(): Map<string, (answer: AskSnooze) => void> {
 // A snooze's event names no ask: Dispatch replays it to every signed-in feed. So with two snoozes
 // out, one such event is one of the two, and says nothing of the other, which Dispatch may not
 // have taken yet: it ends one hold, and a read of the Inbox asked then still waits, since its
-// answer could bring the other row back out of Later. The second event ends the other hold.
+// answer could bring the other row back out of Snoozed. The second event ends the other hold.
 test("one snooze event ends the hold of one of two snoozes out, and a read of the Inbox waits for the other's", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = heldSnoozeAnswers();
@@ -697,7 +697,7 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
 // A refusal puts back the refused ask's own moment and nothing else. Another ask's snooze, pressed
 // after it and taken while it was out, keeps the moment Dispatch took, though the read of the
 // Inbox that would bring that moment is still to come: the cache as it stood at the refused press
-// would bring that ask back out of Later.
+// would bring that ask back out of Snoozed.
 test("a refused snooze puts back its own ask's moment alone, and keeps the moment of another ask Dispatch took while it was out", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const verdicts = heldSnoozeVerdicts();

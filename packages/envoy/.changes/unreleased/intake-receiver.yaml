@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Add a standalone GitHub and Slack webhook receiver that verifies raw signatures and stores each
+  delivery before answering, with bounded request memory and deadlines, private NATS permissions,
+  startup checks that preserve preprovisioned topology and consumers, and a receiver-only image for
+  amd64 and arm64.
+  Stored receipts retain the complete sender ID and GitHub hook target type. Large bodies use
+  per-attempt objects, and definitive refusals remove objects with two purges and no delete marker.
+  Slack objects without an exact-case nonempty string event_id retain an empty sender ID and use
+  a distinct fixed-width raw-body token. Signed malformed or non-object Slack JSON returns 400
+  bad_request, with its body token in refusal logs. Supplied-ID receipt bytes and storage caps
+  remain unchanged.
+  Slack decoding validates every JSON value without allocating a nested object tree.
+  A request line and headers above 48 KiB get 431 headers_too_large, counted and logged like every
+  other refusal, so every request the receiver reads fits the header block nats-server stores.
+  net/http's other answers before any handler runs (400, 417, 501, 505) are counted and logged as
+  malformed. A delivery whose stored message would pass 1 MiB gets 503 store_error before any
+  object is put. Store errors are classed by whether the store can hold the write: a refusal
+  before sending, the stream's own refusal and no stream answering delete the attempt's object;
+  any other error keeps it and is answered store_timeout.
+  Native image checks also reject a disposable receiver image containing the actual Bazel-built
+  listener, retaining normal and negative-control evidence separately for each native architecture
+  without publishing either image.

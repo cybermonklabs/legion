@@ -121,6 +121,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
 
+## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
+
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
 ## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
@@ -199,6 +201,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [lockout-generations.sh](docs/lockout-generations.md)
+
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
 
 ## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
@@ -247,6 +251,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
 
+## [left-issue-reads.sh](docs/left-issue-reads.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -258,6 +264,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
+
+## [pod-airlock.sh](docs/pod-airlock.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
@@ -325,8 +333,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)
@@ -378,6 +384,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
+
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 

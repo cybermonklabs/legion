@@ -83,31 +83,13 @@ func StripServerOwnedAttrs(doc *Node) {
 // the server chose itself, never names taken from a request (a caller's value under a name it
 // chose, such as an answer's text or an edit's urgency, is fine).
 func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {
-	if doc == nil || doc.Type != "doc" {
-		return nil, fmt.Errorf("%w: SetBlockAttributes wants a doc", ErrSchema)
-	}
-	if blockID == "" {
-		return nil, fmt.Errorf("%w: block id is required", ErrSchema)
-	}
-
-	var targetPath []int
-	walk(doc, func(node *Node, path []int, _, _ int) bool {
-		if id, held := node.Attrs.BlockID.Get(); !held || id != blockID {
-			return true
-		}
-		if _, typed := typedBlock(node.Type); !typed {
-			return true
-		}
-		targetPath = append([]int(nil), path...)
-		return false
-	})
-	if targetPath == nil {
-		return nil, fmt.Errorf("%w: typed block %q", ErrTargetNotFound, blockID)
+	targetPath, err := typedBlockPath(doc, blockID, "SetBlockAttributes")
+	if err != nil {
+		return nil, err
 	}
 
 	out := cloneNode(doc)
-	target := nodeAtPath(out, targetPath)
-	patchBlockValues(target, attributes)
+	patchBlockValues(nodeAtPath(out, targetPath), attributes)
 	if err := validateTransformed(out, doc); err != nil {
 		return nil, err
 	}
@@ -120,8 +102,27 @@ func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*
 // lose its id, the closer would stamp a fresh one, and a projection keyed by block id - an ask -
 // would be opened again as a new row and the original retracted as removed.
 func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any) (*Node, error) {
+	targetPath, err := typedBlockPath(doc, blockID, "SetBlockBody")
+	if err != nil {
+		return nil, err
+	}
+
+	out := cloneNode(doc)
+	target := nodeAtPath(out, targetPath)
+	target.Children = make([]*Node, len(children))
+	for i, child := range children {
+		target.Children[i] = cloneNode(child)
+	}
+	patchBlockValues(target, attributes)
+	if err := validateTransformed(out, doc); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func typedBlockPath(doc *Node, blockID, caller string) ([]int, error) {
 	if doc == nil || doc.Type != "doc" {
-		return nil, fmt.Errorf("%w: SetBlockBody wants a doc", ErrSchema)
+		return nil, fmt.Errorf("%w: %s wants a doc", ErrSchema, caller)
 	}
 	if blockID == "" {
 		return nil, fmt.Errorf("%w: block id is required", ErrSchema)
@@ -141,18 +142,7 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[st
 	if targetPath == nil {
 		return nil, fmt.Errorf("%w: typed block %q", ErrTargetNotFound, blockID)
 	}
-
-	out := cloneNode(doc)
-	target := nodeAtPath(out, targetPath)
-	target.Children = make([]*Node, 0, len(children))
-	for _, child := range children {
-		target.Children = append(target.Children, cloneNode(child))
-	}
-	patchBlockValues(target, attributes)
-	if err := validateTransformed(out, doc); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return targetPath, nil
 }
 
 func patchBlockValues(target *Node, attributes map[string]any) {
