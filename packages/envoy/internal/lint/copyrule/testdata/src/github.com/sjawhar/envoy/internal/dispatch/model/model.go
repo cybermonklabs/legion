@@ -10,10 +10,6 @@ const MentionCopyHolderSQL = `select k.id from events k
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id
 	from events k cross join lateral unnest(k.owed_keys) as owed(owed_key)` // allowed: the rule's own definition
 
-// MentionCopyRuleSQL is the rule as one statement, built of the two above.
-const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
-	select owed_key, id from (` + MentionCopyRolesSQL + `) roles` // allowed: the rule's own definition, which names the other two
-
 // MentionCopyHolder is the row the rule answers.
 type MentionCopyHolder struct{ ID int64 }
 
