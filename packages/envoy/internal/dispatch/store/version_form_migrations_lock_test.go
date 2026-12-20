@@ -22,9 +22,9 @@ import (
 // processes of the release before them still read and write artifact_versions and
 // server_processes.
 var versionFormMigrations = []string{
-	"20261203203220_artifact_versions_text_form.up.sql",
-	"20261203203221_artifact_version_text_functions.up.sql",
-	"20261203203222_server_processes_version_forms.up.sql",
+	"20261220000116_artifact_versions_text_form.up.sql",
+	"20261220000117_artifact_version_text_functions.up.sql",
+	"20261220000118_server_processes_version_forms.up.sql",
 }
 
 // heldTables are the tables the previous release's processes read and write while a deploy
@@ -70,7 +70,10 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 //
 // The controls show the test fails on a migration that waits: one that runs alter table
 // artifact_versions add column, and one that runs alter table server_processes add column, each
-// numbered below versionFormMigrations, so the runner meets it before any of them still pending.
+// numbered below versionFormMigrations, so the runner meets it before any of them still pending,
+// at the highest version below them that no embedded migration holds (freeVersionsBelow): the
+// runner refuses two migrations of one version, and the versions just below the set can be
+// another change's migrations.
 // The lock read names the control's ACCESS EXCLUSIVE lock on its table, and the runner, beside the
 // same held locks, queues behind them and gives up after its last attempt, naming the lock and
 // the sessions holding it. A control's store runs under production's Timeout on a fake clock, as
@@ -130,9 +133,10 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 	})
 
+	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(heldTables))
 	for i, table := range heldTables {
 		t.Run("control: alter table "+table+" add column", func(t *testing.T) {
-			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", migrations[0].Version-1-i, table)
+			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", controlVersions[i], table)
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
 			store.locking = threeAttempts
@@ -234,6 +238,26 @@ func versionFormSet(t *testing.T) []pgmigrate.Migration {
 		t.Fatalf("the embedded set holds %d of the version form migrations %v", len(set), versionFormMigrations)
 	}
 	return set
+}
+
+// freeVersionsBelow is the count highest versions below version that no embedded migration holds,
+// highest first.
+func freeVersionsBelow(t *testing.T, version, count int) []int {
+	t.Helper()
+	held := map[int]bool{}
+	for _, migration := range shippedMigrations(t) {
+		held[migration.Version] = true
+	}
+	var free []int
+	for candidate := version - 1; len(free) < count && candidate > 0; candidate-- {
+		if !held[candidate] {
+			free = append(free, candidate)
+		}
+	}
+	if len(free) < count {
+		t.Fatalf("no %d free migration versions below %d", count, version)
+	}
+	return free
 }
 
 // previousReleaseStore is a database of the test's own migrated by every embedded migration but
