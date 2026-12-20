@@ -113,7 +113,6 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 		}
 	}
 	notes = append(notes, fmt.Sprintf("label=%s is held by %d issues", label, labelCount), fmt.Sprintf("advances=%s: the corpus counts %d issues", advances.ID, advances.Issues))
-	_ = priority
 	labelQuery := "&label=" + url.QueryEscape(label)
 	// The window groups alone (INFRA-7641 measurement of the windowed form): each window, alone
 	// and with label=.
@@ -124,6 +123,8 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 		{"updated50-label", windows["updated50"] + labelQuery},
 		{"updated10", windows["updated10"]},
 		{"updated10-label", windows["updated10"] + labelQuery},
+		{"priority", "priority=" + priority},
+		{"priority-none", "priority=none"},
 	}
 	return forms, notes, nil
 }
