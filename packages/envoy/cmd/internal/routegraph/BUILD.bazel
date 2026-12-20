@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "routegraph",
+    srcs = ["routegraph.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/internal/routegraph",
+    visibility = ["//packages/envoy/cmd:__subpackages__"],
+    deps = [
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+    ],
+)

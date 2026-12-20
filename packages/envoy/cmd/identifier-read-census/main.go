@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -47,9 +46,11 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/sjawhar/envoy/cmd/internal/routegraph"
 )
 
-const modulePath = "github.com/sjawhar/envoy"
+const modulePath = routegraph.ModulePath
 
 var (
 	sqlVerb     = regexp.MustCompile(`(?i)\b(select|insert|update|delete)\b`)
@@ -326,11 +327,6 @@ func (r rebuild) drift(s statement) error {
 	return nil
 }
 
-type route struct {
-	method, pattern, versions string
-	roots                     []*ssa.Function
-}
-
 // statement is one SQL string expression: its position, its text as render reads it (which a
 // rebuild's template matches), its variants as the renderer reads it, the texts it can take, of
 // those the ones that parse, and its own texts, its variants read with every module call left
@@ -362,64 +358,20 @@ func main() {
 	fail(err)
 	columns, err := schemaColumns(filepath.Join(moduleDir, migrationsAt))
 	fail(err)
-
-	fset := token.NewFileSet()
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo,
-		Fset: fset,
-		ParseFile: func(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
-			f, err := parser.ParseFile(fset, filename, src, parser.ParseComments|parser.SkipObjectResolution)
-			if err != nil || strings.HasPrefix(filename, moduleDir+string(filepath.Separator)) {
-				return f, err
-			}
-			for _, decl := range f.Decls {
-				if fn, ok := decl.(*ast.FuncDecl); ok {
-					fn.Body = nil
-				}
-			}
-			return f, nil
-		},
-	}
-	pkgs, err := packages.Load(cfg, "./internal/...")
+	loaded, err := routegraph.Load(routegraph.LoadConfig{Dir: moduleDir, Errors: os.Stderr}, "./internal/...")
 	fail(err)
-	// Dependencies keep their declarations alone, so ssautil would count every module package
-	// ill-typed through them and build none: each module package is built from its own syntax, and
-	// every other package from its types.
-	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
-	infos := map[*types.Package]*types.Info{}
-	var modulePkgs []*packages.Package
-	var apiPkg *packages.Package
-	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		if p.Types == nil {
-			return
-		}
-		if strings.HasPrefix(p.PkgPath, modulePath) && p.TypesInfo != nil {
-			for _, e := range p.Errors {
-				fmt.Fprintf(os.Stderr, "load %s: %v\n", p.PkgPath, e)
-			}
-			prog.CreatePackage(p.Types, p.Syntax, p.TypesInfo, true)
-			infos[p.Types] = p.TypesInfo
-			modulePkgs = append(modulePkgs, p)
-			if p.PkgPath == modulePath+"/internal/dispatch/api" {
-				apiPkg = p
-			}
-			return
-		}
-		prog.CreatePackage(p.Types, nil, nil, true)
-	})
-	prog.Build()
+	prog, infos, modulePkgs, apiPkg := loaded.SSA, loaded.Infos, loaded.Packages, loaded.API
 	if apiPkg == nil {
 		fail(errors.New("package internal/dispatch/api not loaded"))
 	}
-	moduleTypes := collectModuleTypes(prog)
+	moduleTypes := routegraph.ModuleTypes(prog)
 	globals := renderGlobals(modulePkgs)
 	rend := &renderer{globals: globals, globalExprs: moduleGlobals(modulePkgs), funcs: moduleFuncs(modulePkgs)}
 	rend.walks = rend.walkStartParams()
-	routes := collectRoutes(prog, apiPkg)
+	routes := routegraph.Routes(prog, apiPkg)
 	handlers := map[*ssa.Function]bool{}
 	for _, r := range routes {
-		for _, f := range r.roots {
+		for _, f := range r.Roots {
 			handlers[f] = true
 		}
 	}
@@ -441,8 +393,8 @@ func main() {
 			}
 		}
 		for i := 0; i < len(order); i++ {
-			for _, next := range append(successors(prog, order[i], moduleTypes), initCallees(prog, order[i], rend.globalExprs)...) {
-				if seen[next] || handlers[next] && !slices.Contains(roots, next) || !walkable(next) {
+			for _, next := range append(routegraph.Successors(prog, order[i], moduleTypes), initCallees(prog, order[i], rend.globalExprs)...) {
+				if seen[next] || handlers[next] && !slices.Contains(roots, next) || !routegraph.Walkable(next) {
 					continue
 				}
 				seen[next] = true
@@ -464,7 +416,7 @@ func main() {
 
 	var layerRoots []*ssa.Function
 	for _, name := range []string{"routeLayers", "routeHandler", "ServeHTTP"} {
-		if f := serverMethod(prog, apiPkg, name); f != nil {
+		if f := routegraph.ServerMethod(prog, apiPkg, name); f != nil {
 			layerRoots = append(layerRoots, f)
 		}
 	}
@@ -501,11 +453,11 @@ func main() {
 	}
 	layerIDs := siteIDs(layers)
 	for _, r := range routes {
-		ids := append(siteIDs(statementsFrom(r.roots)), layerIDs...)
+		ids := append(siteIDs(statementsFrom(r.Roots)), layerIDs...)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-		for _, p := range fullPatterns(r) {
-			c.Routes[r.method+" "+p] = ids
+		for _, p := range r.FullPatterns() {
+			c.Routes[r.Method+" "+p] = ids
 		}
 	}
 	raw, err := json.MarshalIndent(c, "", " ")
@@ -523,52 +475,6 @@ func main() {
 		fail(f.Close())
 	}
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
-}
-
-func fullPatterns(r route) []string {
-	switch {
-	case strings.HasPrefix(r.pattern, "/api/"):
-		return []string{r.pattern}
-	case r.versions == "onlyV2":
-		return []string{"/api/v2" + r.pattern}
-	}
-	return []string{"/api/v1" + r.pattern, "/api/v2" + r.pattern}
-}
-
-func walkable(fn *ssa.Function) bool {
-	if fn.Synthetic != "" {
-		return true
-	}
-	p := fn.Pkg
-	if p == nil && fn.Origin() != nil {
-		p = fn.Origin().Pkg
-	}
-	return p != nil && strings.HasPrefix(p.Pkg.Path(), modulePath)
-}
-
-func successors(prog *ssa.Program, fn *ssa.Function, moduleTypes []types.Type) []*ssa.Function {
-	var next []*ssa.Function
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(ssa.CallInstruction); ok {
-				c := call.Common()
-				if callee := c.StaticCallee(); callee != nil {
-					next = append(next, callee)
-				} else if c.IsInvoke() {
-					next = append(next, implementations(prog, c, moduleTypes)...)
-				}
-			}
-			for _, op := range instr.Operands(nil) {
-				if op == nil || *op == nil {
-					continue
-				}
-				if f, ok := (*op).(*ssa.Function); ok {
-					next = append(next, f)
-				}
-			}
-		}
-	}
-	return append(next, fn.AnonFuncs...)
 }
 
 // initCallees is each module function called in the initializer of a module global fn reads: a
@@ -606,144 +512,6 @@ func initCallees(prog *ssa.Program, fn *ssa.Function, globals map[types.Object]g
 		}
 	}
 	return next
-}
-
-func implementations(prog *ssa.Program, c *ssa.CallCommon, moduleTypes []types.Type) []*ssa.Function {
-	named, ok := types.Unalias(c.Value.Type()).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || !strings.HasPrefix(named.Obj().Pkg().Path(), modulePath) {
-		return nil
-	}
-	iface, ok := named.Underlying().(*types.Interface)
-	if !ok {
-		return nil
-	}
-	var out []*ssa.Function
-	for _, t := range moduleTypes {
-		if !types.Implements(t, iface) {
-			continue
-		}
-		if sel := prog.MethodSets.MethodSet(t).Lookup(c.Method.Pkg(), c.Method.Name()); sel != nil {
-			if f := prog.MethodValue(sel); f != nil {
-				out = append(out, f)
-			}
-		}
-	}
-	return out
-}
-
-func collectModuleTypes(prog *ssa.Program) []types.Type {
-	var out []types.Type
-	for _, p := range prog.AllPackages() {
-		if !strings.HasPrefix(p.Pkg.Path(), modulePath) {
-			continue
-		}
-		for _, m := range p.Members {
-			t, ok := m.(*ssa.Type)
-			if !ok {
-				continue
-			}
-			named, ok := t.Type().(*types.Named)
-			if !ok || named.TypeParams().Len() > 0 {
-				continue
-			}
-			if _, isIface := named.Underlying().(*types.Interface); isIface {
-				continue
-			}
-			out = append(out, named, types.NewPointer(named))
-		}
-	}
-	return out
-}
-
-func serverMethod(prog *ssa.Program, apiPkg *packages.Package, name string) *ssa.Function {
-	obj := apiPkg.Types.Scope().Lookup("server")
-	if obj == nil {
-		return nil
-	}
-	if sel := prog.MethodSets.MethodSet(types.NewPointer(obj.Type())).Lookup(apiPkg.Types, name); sel != nil {
-		return prog.MethodValue(sel)
-	}
-	return nil
-}
-
-func collectRoutes(prog *ssa.Program, apiPkg *packages.Package) []route {
-	var out []route
-	info := apiPkg.TypesInfo
-	for i, f := range apiPkg.Syntax {
-		if !strings.HasPrefix(filepath.Base(apiPkg.CompiledGoFiles[i]), "route_") {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			lit, ok := n.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			named, ok := types.Unalias(info.TypeOf(lit)).(*types.Named)
-			if !ok || named.Obj().Name() != "routeDecl" && named.Obj().Name() != "routeRow" {
-				return true
-			}
-			var r route
-			for _, elt := range lit.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				key, ok := kv.Key.(*ast.Ident)
-				if !ok {
-					continue
-				}
-				switch key.Name {
-				case "Method":
-					r.method = constString(info, kv.Value)
-				case "Pattern":
-					r.pattern = constString(info, kv.Value)
-				case "Versions":
-					if id, ok := kv.Value.(*ast.Ident); ok {
-						r.versions = id.Name
-					}
-				case "Handler":
-					r.roots = handlerRoots(prog, info, kv.Value)
-				}
-			}
-			if r.method != "" && r.pattern != "" && len(r.roots) > 0 {
-				out = append(out, r)
-			}
-			return true
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].method+out[i].pattern < out[j].method+out[j].pattern })
-	return out
-}
-
-func constString(info *types.Info, e ast.Expr) string {
-	if tv, ok := info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-		return constant.StringVal(tv.Value)
-	}
-	return ""
-}
-
-func handlerRoots(prog *ssa.Program, info *types.Info, e ast.Expr) []*ssa.Function {
-	var obj types.Object
-	switch v := e.(type) {
-	case *ast.ParenExpr:
-		return handlerRoots(prog, info, v.X)
-	case *ast.CallExpr:
-		return handlerRoots(prog, info, v.Fun)
-	case *ast.SelectorExpr:
-		if sel, ok := info.Selections[v]; ok {
-			obj = sel.Obj()
-		} else {
-			obj = info.Uses[v.Sel]
-		}
-	case *ast.Ident:
-		obj = info.Uses[v]
-	}
-	if fn, ok := obj.(*types.Func); ok {
-		if f := prog.FuncValue(fn); f != nil {
-			return []*ssa.Function{f}
-		}
-	}
-	return nil
 }
 
 func renderGlobals(pkgs []*packages.Package) map[types.Object]string {
