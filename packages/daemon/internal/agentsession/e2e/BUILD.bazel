@@ -55,7 +55,8 @@ go_test(
     ],
 )
 
-# 1,050 model steps, each starting a tool under legion harness toolwrap: 2,300 s on a loaded pod.
+# 1,050 model steps, each starting a tool under legion-toolwrap, and a 200 MiB history fixture:
+# 508 s on a pod at load 10 on 4 CPUs.
 # keep
 go_test_part(
     name = "e2e_steps_test",
@@ -64,10 +65,11 @@ go_test_part(
         "-test.run",
         anchored(STEP_TESTS),
     ],
-    deadline = 4200,
+    deadline = 1800,
 )
 
-# 1,000 sessions and three history fixtures in each mode, the two modes at once.
+# 1,000 sessions, settled idle readings and three history fixtures in each mode, the two modes at
+# once: 669 s on a pod at load 10 on 4 CPUs.
 # keep
 go_test_part(
     name = "e2e_memory_test",
