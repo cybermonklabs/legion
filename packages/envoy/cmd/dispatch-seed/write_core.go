@@ -90,7 +90,7 @@ func (r *seedRun) writeProjects(ctx context.Context) error {
 // writeArchitecture writes one architecture source and one snapshot for each project, the
 // components of that snapshot, and the dependencies between them: the three tables the
 // `component` arms of graph_edges read. Each dependency carries its kind where component_depends
-// has the column (migration 20261219071504; hasColumn), and is written with three columns where it
+// has the column (migration 20261220210612; hasColumn), and is written with three columns where it
 // has not.
 func (r *seedRun) writeArchitecture(ctx context.Context) error {
 	hasKind, err := r.hasColumn(ctx, "component_depends", "kind")
