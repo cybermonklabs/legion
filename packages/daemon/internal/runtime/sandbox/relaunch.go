@@ -798,6 +798,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		l.gitHubCredential = credential
 	}
+	// The GitHub reach the prompt states is the owners the slot holds in the pod the role starts in,
+	// which is settled only now: a pod this launch kept projects what the slot was built with, and
+	// one it built the bundle it wrote (holdReach).
+	if err := l.holdReach(pod); err != nil {
+		return fail("compose its prompt for the pod's gh directories", err)
+	}
 	// The start sent carries what this launch learned from the cluster since prepare measured it,
 	// so it is measured again here: a frame no launcher reads is refused as the prompt it is, which
 	// supervise charges nothing, rather than failing in the writer as a charged launch failure.

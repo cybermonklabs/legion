@@ -855,6 +855,38 @@ func (r *Runtime) slotGhOwners(ctx context.Context, pod *corev1.Pod, uid types.U
 	return movedAddress{where: where, held: ghDirsName(owned), handed: ghDirsName(served)}, kind, true, nil
 }
 
+// holdReach narrows the GitHub reach l's prompt states (runtime.PromptParts.GitHubReach) to the
+// owners whose directories the launching slot's gh volume projects in pod, the pod the role starts
+// in, and composes the prompt again where that leaves any out. relaunch calls it once it has kept
+// or replaced the issue's pod, so it reads the pod the role actually runs in: a pod this launch
+// built projects the bundle it wrote for the slot (writeLauncherSecrets), every owner its App
+// reaches, while a pod it keeps projects what the slot was built with, for the pod's life, which
+// a slot re-roled onto the other App, a new installation and a pod made under
+// narrowed-github-credentials leave short of the App's owners. So the role is told no owner it
+// holds no token for, and every owner it holds one for. A spec that states no reach is left as it
+// is.
+func (l *launch) holdReach(pod *corev1.Pod) error {
+	reach := l.spec.Prompt.GitHubReach
+	if reach == nil {
+		return nil
+	}
+	var held []string
+	if projected, found := ghProjectionOf(pod, launcherOf(l.slot())); found {
+		held = ghOwnerDirs(projected.dirs)
+	}
+	owners := slices.DeleteFunc(slices.Clone(reach.Owners), func(owner string) bool { return !slices.Contains(held, owner) })
+	if slices.Equal(owners, reach.Owners) {
+		return nil
+	}
+	l.spec.Prompt.GitHubReach = &runtime.GitHubReach{Owners: owners}
+	prompt, err := runtime.ComposePrompt(l.spec.Prompt)
+	if err != nil {
+		return err
+	}
+	l.prompt = prompt
+	return nil
+}
+
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
 // fixed for the pod's life: dirs, the bundle directories they name (GitHubHostsDir), in the order
 // they come, pairs, whether they hold the bundle's pairs file (GitHubPairsKey), and secret,
