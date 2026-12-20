@@ -231,8 +231,13 @@ type windowPassCost struct {
 	// it closed or merged, and linkedHeadsRead the rows read for an issue link (readLinkedHeads).
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
 	headsWritten, headsRepaired, linkedHeadsRead int
-	github, wait                                 time.Duration
-	requests                                     githubapp.RequestCounter
+	// filesRead is the pull requests whose changed files a file read recorded (readHeadsFiles),
+	// filesUnread those whose read was tried and left them unread, its bound or the end of the
+	// reads cutting it short among them, and filesLeft those chosen and not reached once a rate
+	// limit or the end of the reads stopped them.
+	filesRead, filesUnread, filesLeft int
+	github, wait                      time.Duration
+	requests                          githubapp.RequestCounter
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
@@ -493,7 +498,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
-			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases, "requests", requests)
+			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
+			"files_read", cost.filesRead, "files_unread", cost.filesUnread, "files_left", cost.filesLeft, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -520,7 +526,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, direct, cost); err != nil && failed("approved pull requests' files", err) {
 			return errs
 		}
 	}
@@ -723,6 +729,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
+		"files_read", cost.filesRead, "files_unread", cost.filesUnread, "files_left", cost.filesLeft,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }

@@ -129,19 +129,21 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 		if pass == 2 && count < 3 {
 			t.Fatalf("after two passes only %d files of acme/other are recorded; want its turn", count)
 		}
-		if count == 6 {
+		if len(files) == 12 {
 			break
 		}
 		if pass == 4 {
-			t.Fatalf("after four passes only %d files of acme/other are recorded; want all six", count)
+			t.Fatalf("after four passes %d of the twelve file lists are recorded, %d of them acme/other's; want all twelve", len(files), count)
 		}
 	}
-	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/other", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range s.PullRequests {
-		requireOwners(t, "acme/other after the passes", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, sjawharOwns("skills/x/SKILL.md"), false)
+	for _, repo := range repos {
+		s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range s.PullRequests {
+			requireOwners(t, repo+" after the passes", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, sjawharOwns("skills/x/SKILL.md"), false)
+		}
 	}
 }
 
@@ -255,6 +257,50 @@ func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 	g.mu.Unlock()
 	if widgets7 != 1 {
 		t.Fatalf("acme/widgets' #7 was listed %d times over two passes; want once, at its head", widgets7)
+	}
+}
+
+// A pull request whose file read is cut short goes behind every pull request not yet tried at its
+// head, so lists GitHub never answers within the bound cannot hold the front of every pass. #7 to
+// #10 list 30 pages of five seconds each, longer than windowFileReadTimeout, and the first pass
+// spends its four minutes on them; #11 lists at once and is not reached. Fails at the commit before
+// this change: the second pass tries #7 to #10 again first, in number order, and #11 stays unread.
+func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 11, 5*time.Second, 7, 8, 9, 10)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass failed: %v; want the repository read, its file reads cut short", err)
+	}
+	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", nil, []int{7, 8, 9, 10, 11})
+	g.mu.Lock()
+	reached := g.fileReads[11]
+	g.mu.Unlock()
+	if reached != 0 {
+		t.Fatalf("#11's files were listed %d times in the first pass; want none, the four slow lists took the pass", reached)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the second pass failed: %v", err)
+	}
+	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{11}, []int{7, 8, 9, 10})
+}
+
+// A rate limit at a file read ends that repository's file reads and is a failure of the pass,
+// named for the repository's changed files, while every repository's read is still recorded and the
+// list read before it is kept. #8's list is answered with GitHub's exhausted rate limit.
+func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	r, g := newSlowFilesReconcile(t, repos, 9, 0)
+	g.mu.Lock()
+	g.filesLimited = map[int]bool{8: true}
+	g.mu.Unlock()
+	err := r.Pass(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "merge window acme/widgets: changed files: ") {
+		t.Fatalf("the pass whose file read met a rate limit answered %v; want a failure of acme/widgets' changed files", err)
+	}
+	requireSlowFilesRead(t, r, "the rate-limited pass", "acme/widgets", []int{7}, []int{8, 9})
+	if complete := windowReviewsRead(t, r, "acme/other"); !complete["acme/other"] {
+		t.Fatal("after the rate-limited pass acme/other has no complete read; want one, since file reads come after every repository's read")
 	}
 }
 
