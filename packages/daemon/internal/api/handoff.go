@@ -545,7 +545,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, entry, role); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
 		// A completion the route could not read GitHub for says so on its fact
