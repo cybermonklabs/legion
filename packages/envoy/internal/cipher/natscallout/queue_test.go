@@ -437,11 +437,9 @@ func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, time
 // (delivered): no request is delivered after that, so none adds to service.wait while the cleanup
 // waits on it. Once every answer is written it flushes the replica's connection: the hub reads an
 // answer in that connection's read loop (processReply, auth_callout.go:399, :507), so when the
-// flush's PONG returns it has read every answer written before the PING. The flush needs a deadline,
-// since nats.go refuses a context with none (ErrNoDeadlineContext): testwait's, or under -timeout 0,
-// where testwait's context has none, patientTimeout's day. A request still on its way after the
-// drain gets no answer, and the hub waits for it until the patient timeout. Close then finds the
-// subscription already drained, and goes on as after a drain of its own.
+// flush's PONG returns it has read every answer written before the PING. A request still on its
+// way after the drain gets no answer, and the hub waits for it until the patient timeout. Close
+// then finds the subscription already drained, and goes on as after a drain of its own.
 func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -460,13 +458,7 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 			close(answered)
 		}()
 		testwait.Receive(t, "the replica to write every answer it started", answered)
-		ctx := testwait.Context(t)
-		if _, bounded := ctx.Deadline(); !bounded {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, patientTimeout(t))
-			defer cancel()
-		}
-		if err := service.conn.FlushWithContext(ctx); err != nil {
+		if err := service.conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Errorf("the replica's connection did not flush its answers to the hub: %v", err)
 		}
 	})
