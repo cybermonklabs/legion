@@ -1299,22 +1299,27 @@ func TestAStagingPushIsReadAndItsExecutionsCountAtTheirKey(t *testing.T) {
 }
 
 // ci.yaml runs on a push of the merge bot's branches alone: a push run of any other branch, main
-// included, is outside the reading's population, and no file the job uploads names its branch.
+// included, is outside the reading's population, and no file the job uploads names its branch. A
+// branch that holds automation/merge-bot/ past its start is another branch.
 func TestAPushOfAnyOtherBranchIsNotRead(t *testing.T) {
 	t.Parallel()
-	const branch = "legion/ACME-2.secret-branch"
+	const branch, lookalike = "legion/ACME-2.secret-branch", "legion/automation/merge-bot/x"
 	f, client := newFake(t)
 	f.runs[1] = ghRun(1, "push", "main", onMain, "failure", cutoff.Add(-15*time.Hour))
 	f.runs[2] = ghRun(2, "push", branch, offMain, "failure", cutoff.Add(-14*time.Hour))
+	f.runs[3] = ghRun(3, "push", lookalike, offMain, "failure", cutoff.Add(-13*time.Hour))
 	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
 	f.report(502, 1, 2, cutoff.Add(-13*time.Hour), mk("//:t", keyA, "FAILED", 2))
+	f.report(503, 1, 3, cutoff.Add(-12*time.Hour), mk("//:t", keyA, "FAILED", 3))
 	iv, upload := readDay(t, client)
 	excluded := slices.DeleteFunc(slices.Clone(iv.Record.Runs), func(r resolvedRun) bool { return !r.Excluded })
-	if len(iv.Rows) != 0 || len(iv.Record.Reports) != 0 || len(excluded) != 2 || len(f.downloads()) != 0 {
-		t.Errorf("rows %+v, reports %+v, runs %+v, downloads %v; want both runs excluded and nothing of them read", iv.Rows, iv.Record.Reports, iv.Record.Runs, f.downloads())
+	if len(iv.Rows) != 0 || len(iv.Record.Reports) != 0 || len(excluded) != 3 || len(f.downloads()) != 0 {
+		t.Errorf("rows %+v, reports %+v, runs %+v, downloads %v; want the three runs excluded and nothing of them read", iv.Rows, iv.Record.Reports, iv.Record.Runs, f.downloads())
 	}
-	if got := holding(upload, "ACME-2"); len(got) != 0 {
-		t.Errorf("%v hold the push's branch", got)
+	for _, b := range []string{"ACME-2", lookalike} {
+		if got := holding(upload, b); len(got) != 0 {
+			t.Errorf("%v hold the push's branch %s", got, b)
+		}
 	}
 }
 
