@@ -8,13 +8,13 @@ body: |-
   `500 STORED_CLAIM_MALFORMED`, whichever claim it is but `introspectors`, and batch introspection
   gives that error at the token's position; a token whose `introspectors` claim does not read is
   `{"active":false}` to every listed caller, as a token bound to other callers is. A failed
-  dependency, such as the database, is still 503. Token issuance and
-  exchange answer a malformed claim the broker wrote `500 server_error`. The device grant's existing
-  `invalid_grant` refusals are unchanged. Each identity provider reads its verified tokens
-  through a typed reader of its own. Each API route's authentication now yields one principal,
-  which the answer's record names; a session's principal names the Envoy session its enrollment
-  recorded, apart from the enrollment's id, and a session's request is decided and audited under
-  the same person and service.
+  dependency, such as the database, is still 503. Token issuance and exchange answer a malformed
+  claim the broker wrote `500 server_error`. The device grant's existing `invalid_grant` refusals
+  are unchanged. Each identity provider reads its verified tokens through a typed reader of its
+  own. Each API route's authentication now yields one principal, which the answer's record names;
+  a session's principal names the Envoy session its enrollment recorded, apart from the
+  enrollment's id, and a session's request is decided and audited under the same person and
+  service.
 time: 2026-12-07T07:31:32Z
 custom:
     Issue: broker-token-validity

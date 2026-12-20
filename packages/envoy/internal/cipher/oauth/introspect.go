@@ -88,8 +88,9 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 // accounts its entry names alone (oauthwire.Claims.Introspectors): to a reader that is not one of
 // them it is answered not live, as a token the broker never issued is, before the hold is read,
 // so that reader learns nothing more of it, and the answer is logged at WARN naming the reader,
-// the accounts the token is bound to and its session, never the token. A token bound to none is
-// answered as Introspect answers it.
+// the accounts the token is bound to and its session, never the token. A token whose binding
+// claim does not read is answered not live to reader, and logged, the same way, where Introspect
+// answers it ErrStoredClaimMalformed. A token bound to none is answered as Introspect answers it.
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectFor(ctx, token, &reader)
 }

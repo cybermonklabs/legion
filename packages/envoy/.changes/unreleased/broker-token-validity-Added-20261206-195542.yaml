@@ -10,7 +10,9 @@ body: |-
   shared statement returns a whole-request `503 DATABASE_UNAVAILABLE` with no partial results.
   The JSON body is streamed under a 32 MiB bound. Invalid input and token 50,001 return
   `400 INVALID_REQUEST`, with an excess token refused before the remainder is read.
-  No result echoes a token, and the batch never tries refresh-token storage.
+  No result echoes a token, and the batch never tries refresh-token storage. A token that
+  `BROKER_EXCHANGE_INTROSPECTORS` binds to other callers is `{"active":false}` at its position, as
+  on the scalar route, and a call logs that refusal once, counting its positions so answered.
 time: 2026-12-06T19:55:42Z
 custom:
     Issue: broker-token-validity

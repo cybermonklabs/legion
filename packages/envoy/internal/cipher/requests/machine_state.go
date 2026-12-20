@@ -768,7 +768,7 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	// them: the decision is refused as unavailable, which the caller retries, rather than rest on
 	// two readings.
 	if e.roster.taken && deref(m.operatorOf(e)) != principal.Person {
-		return policy.Requester{}, fmt.Errorf("%w: this session's roster group moved between its authentication and this decision", podperson.ErrRosterUnavailable)
+		return policy.Requester{}, rosterMoved{}
 	}
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
 	if err != nil {
@@ -780,6 +780,19 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	}
 	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
 }
+
+// rosterMoved is a decision refused because its roster reading names another person than the
+// reading its authentication took (requesterFor). It is podperson.ErrRosterUnavailable, so the
+// call is answered 503 and sent again, but its text says only that the roster moved: the
+// decision's reading was fresh (a stale one is refused before it), and ErrRosterUnavailable's own
+// text says the group has no fresh read.
+type rosterMoved struct{}
+
+func (rosterMoved) Error() string {
+	return "this session's roster group moved between its authentication and this decision"
+}
+
+func (rosterMoved) Is(target error) bool { return target == podperson.ErrRosterUnavailable }
 
 // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
 // and the answer line of a github_app field names (logGitHubAppAnswer).

@@ -181,12 +181,12 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // sessionCaller, its renewal among them, and its requests and grants): such a group admits nobody,
 // and its answer says nothing about the person, so the pod sends the call again rather than
 // stopping; at a login, an enrolment or a proof the log line's reason names the group, the
-// namespace and the person. It is also a request whose
-// decision read a roster that names another person than the reading its authentication took
-// (requests.Machine.Create): the pod sends it again, its authentication reads the roster afresh,
-// and the request is decided on that one reading; the log line says the roster moved. Either way
-// the answer names the operation alone, as every unavailable answer does (answerUnavailable). Any
-// other err it leaves to the caller. op names the operation.
+// namespace and the person. It is also a request whose decision read a roster that names another
+// person than the reading its authentication took (requests.Machine.Create): the pod sends it
+// again, its authentication reads the roster afresh, and the request is decided on that one
+// reading; the log line says the roster moved. Either way the answer names the operation alone, as
+// every unavailable answer does (answerUnavailable). Any other err it leaves to the caller. op
+// names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false

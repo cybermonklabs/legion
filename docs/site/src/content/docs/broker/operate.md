@@ -323,13 +323,14 @@ A token of a bound entry reads back live to the accounts its entry names alone. 
 listed caller its introspection answers `{"active":false}`, at its position on the batch route as
 on the scalar one, as a token the broker never issued does, and so does a token whose binding claim
 does not read. The broker logs `broker: introspection answered a token bound to other accounts as
-not live` at WARN once for each call, naming the caller's account, the accounts the token is bound
-to and its session, never the token; for a batch call it names the first such position's and
-counts the positions so answered in `positions`, and where that position's binding claim did not
-read it says why in `malformed`. That is how two Dispatches that share one broker each read back
-only their own deployment's tokens: nothing else in a token names which Dispatch may take it, and
-its holder signs the URL its DPoP proof names. Name every resource server that reads the entry's
-tokens, since a Dispatch and the Envoy listener its sessions call each introspect them. An entry the setting does
+not live` at WARN once for each call, never naming the token: it names the caller's account, the
+accounts the token is bound to, its session and, in `positions`, how many of the call's positions
+it answered so; a batch call names its first such position's. Where that position's binding claim
+did not read, the accounts are empty and `malformed` says why, naming the type the claim holds and
+never its value. That is how two Dispatches that share one broker each read back only their own
+deployment's tokens: nothing else in a token names which Dispatch may take it, and its holder signs
+the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since a
+Dispatch and the Envoy listener its sessions call each introspect them. An entry the setting does
 not name mints tokens every listed caller reads back, as before, and the NATS auth service, which
 reads a token inside the broker, is held to no binding. A token records its binding when it is
 minted, so a change reaches the tokens minted after it, and a broker of an earlier build neither
