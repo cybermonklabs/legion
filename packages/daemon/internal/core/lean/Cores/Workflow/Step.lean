@@ -422,16 +422,18 @@ def workFromHandoff (s : State) (t : Task) : Handoff :=
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
 the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
 start's report, reason, failed input and the group's reports, as `agentAvailable` starts a free waiter of a step of
-its own. -/
+its own. A wait the record kept carries no report, so the start reads the report of the step whose work the group
+reads (`workFromHandoff`). -/
 def startMemberWait (st : Stepping) (ti : Nat) (i : Nat) : Stepping :=
   let w := st.s.agentWaiters.getD i default
   let t := st.s.tasks.getD ti default
   let step := (stepAt t w.place).1
+  let report := if w.start.report == (default : Handoff) then workFromHandoff st.s t else w.start.report
   let closed : Core.Close :=
     { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, outcome := Core.Started }
   let st := removeAgentWait (emit st { (default : Effect) with kind := EffectClose, close := closed }).2 i
   let st := enterReady { st with carry := w.start.groupReports } (memberView t w.place) step w.claim
-    w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    w.start.movedBack report w.start.reason default true w.start.failed
   { st with carry := [] }
 
 /-- Go's `startWaitingMembers` (`group.go`): each active member of the task at `ti`'s group whose start waits in the
