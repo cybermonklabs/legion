@@ -43,6 +43,8 @@ type head struct {
 	value    *listenerwire.CatchupContextHead
 	// body is the value's bytes as read, which a challenge's binding hashes.
 	body []byte
+	// anchor is positive source progress read under this head revision and recovery epoch.
+	anchor landingAnchor
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -286,9 +288,9 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 
 // firstRecordOf is the first record on subject at or after from that names the change change: its
 // own record, or a record that repeats it once the stream no longer holds that (ownRecordOf).
-func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
+func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
 	for attempt := 0; ; attempt++ {
-		r, found, stale, err := s.indexedRecordOf(ctx, conn, subject, change, from)
+		r, found, stale, err := s.indexedRecordOf(ctx, conn, h, subject, change, from)
 		if !stale || attempt > 0 {
 			return r, found, err
 		}
@@ -298,8 +300,8 @@ func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, 
 // ownRecordOf is change's own record on subject at or after from (ownRecord). Its own record comes
 // before every record that repeats it, so when the first record that names change is a repeat, the
 // stream no longer holds the record at which change took effect, and change has no record.
-func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
-	r, found, err := s.firstRecordOf(ctx, conn, subject, change, from)
+func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
+	r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
 	if err != nil || !found || !ownRecord(r.value, r.revision) {
 		return headRecord{}, false, err
 	}
@@ -310,7 +312,7 @@ func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, ch
 // longer holds as the index named it: the index of subject is dropped, and the caller searches again.
 // A hit that answers "no message" is passed over only once the stream's first sequence, read after
 // the miss under the same identity, is above it; otherwise the search fails.
-func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, bool, error) {
+func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, bool, error) {
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return headRecord{}, false, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
@@ -320,7 +322,7 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 	defer records.mu.Unlock()
 	records.prepare(status.FirstSequence, status.LastSequence)
 	prefix := sourcePrefix(status.Sources)
-	indexErr := s.indexRecords(ctx, conn, subject, records, prefix)
+	indexErr := s.indexRecords(ctx, conn, h, subject, records, prefix)
 	s.recordIndex.resize(subject, records, records.count())
 	for _, seq := range records.changes[change] {
 		if seq < from {

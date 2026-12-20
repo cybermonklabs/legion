@@ -106,6 +106,7 @@ type classification struct {
 	generation string
 	history    listenerwire.RecoveryChain
 	landed     landing
+	epoch      headEpoch
 	seen       time.Time
 	at         time.Time
 	class      Class
@@ -142,7 +143,7 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 		return classification{
 			head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
 			class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
-			failure: read.failure,
+			failure: read.failure, epoch: read.epoch,
 		}, nil
 	}
 }
@@ -236,6 +237,7 @@ type evidenceRead struct {
 	records contextstate.Records
 	history listenerwire.RecoveryChain
 	landed  landing
+	epoch   headEpoch
 	seen    time.Time
 	prefix  string
 	stale   bool
@@ -273,6 +275,7 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 	}
 	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
 	epoch, epochErr := headEpochOf(bucket, notifications)
+	read.epoch = epoch
 	if h.revision == 0 || h.marker {
 		// A key with no value has nothing to land, so it needs the epoch only for a record that a
 		// decision reads: after a restore of the bucket the epoch is unreadable until the source
@@ -292,11 +295,11 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 				return failed(err)
 			}
 			read.ev.Landed = err == nil
-		} else if read.ev.Landed, err = s.headLanded(ctx, conn, h, subject, epoch); err != nil {
+		} else if read.ev.Landed, read.landed, err = s.headLanded(ctx, conn, h, subject, epoch); err != nil {
 			return failed(err)
 		}
 	}
-	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, read: map[uint64]recordRead{}}
+	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}}
 	read.records, read.prefix = records, epoch.apiPrefix
 	unchanged := read.ev
 	unchanged.FirstSeqAgain = read.ev.FirstSeq
@@ -324,6 +327,15 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		return failed(err)
 	}
 	read.ev.Again.Generation = bucket.ID
+	if epochErr == nil {
+		after, err := headEpochOf(bucket, notifications)
+		if err != nil {
+			return failed(err)
+		}
+		if !epoch.same(after) {
+			return failed(errEpochChanged)
+		}
+	}
 	return read
 }
 
@@ -331,7 +343,8 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 // under the epoch the read began with; epochErr, where that epoch did not read, fails each record
 // read. The caller's decision runs twice, once to read the records and once after the reads again,
 // so each read is kept; once the reads have ended, a record the first run did not read fails, since
-// reading it then would follow the consistency check.
+// reading it then would follow the consistency check. The landing's last record bounds misses
+// without forcing the resolver to scan beyond its own decision point.
 type headRecords struct {
 	s        *Service
 	ctx      context.Context
@@ -339,6 +352,9 @@ type headRecords struct {
 	subject  string
 	epoch    headEpoch
 	epochErr error
+	last     uint64
+	anchor   landingAnchor
+	bounded  bool
 	read     map[uint64]recordRead
 	ended    bool
 	failure  error
@@ -374,22 +390,69 @@ func (r *headRecords) next(from uint64) recordRead {
 	if r.epochErr != nil {
 		return recordRead{err: r.epochErr}
 	}
+	if !r.bounded {
+		last, err := r.conn.LastBySubject(r.ctx, bus.Stream, r.subject)
+		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+			return recordRead{err: err}
+		}
+		r.last, r.bounded = last.Sequence, true
+	}
 	for {
-		h, found, err := r.s.nextRecord(r.ctx, r.conn, r.subject, from, r.epoch.apiPrefix)
+		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, r.subject, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			if from <= r.last {
+				return recordRead{err: fmt.Errorf("the evidence scan of %s read no message from %d below its known last record %d: %w", r.subject, from, r.last, err)}
+			}
+			return recordRead{err: r.proveEnd()}
+		}
+		if err != nil {
+			return recordRead{err: err}
+		}
+		h, sourced, err := headRecordOf(msg, r.epoch.apiPrefix)
 		var corrupt corruptHeadRecord
 		if errors.As(err, &corrupt) {
 			record := listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true}
 			return recordRead{record: contextstate.Record{CatchupResolutionRecord: record, Current: r.epoch.current(headRecord{epoch: corrupt.epoch})}, found: true}
 		}
-		if err != nil || !found {
+		if err != nil {
 			return recordRead{err: err}
 		}
-		if !h.marker {
+		if sourced && !h.marker {
 			record := listenerwire.CatchupResolutionRecord{Seq: h.seq, Revision: h.revision, Head: h.value}
 			return recordRead{record: contextstate.Record{CatchupResolutionRecord: record, Current: r.epoch.current(h)}, found: true}
 		}
-		from = h.seq + 1
+		from = msg.Sequence + 1
 	}
+}
+
+// proveEnd checks the stream's subject index at source progress already observed by this read.
+func (r *headRecords) proveEnd() error {
+	if r.anchor.seq == 0 {
+		return fmt.Errorf("the evidence scan of %s ended without a source-progress anchor", r.subject)
+	}
+	status, err := r.conn.StreamStatus(r.ctx, bus.Stream, r.subject)
+	if err != nil {
+		return err
+	}
+	if answer := r.s.hooks.evidenceStatus; answer != nil {
+		if status, err = answer(r.ctx, r.subject, status); err != nil {
+			return err
+		}
+	}
+	if status.ID != r.anchor.identity || status.LastSequence < r.anchor.seq {
+		return fmt.Errorf("the subject index for %s at %s/%d does not cover its landing anchor %s/%d", r.subject, status.ID, status.LastSequence, r.anchor.identity, r.anchor.seq)
+	}
+	epoch, named, err := sourceEpoch(status.Sources)
+	if err != nil {
+		return err
+	}
+	if epoch != r.epoch.source || named != r.epoch.sourceNamed {
+		return fmt.Errorf("the subject index for %s names another source epoch %d", r.subject, epoch)
+	}
+	if _, listed := status.Subjects[r.subject]; listed {
+		return fmt.Errorf("the evidence scan missed %s while its filtered index still lists it", r.subject)
+	}
+	return nil
 }
 
 // generationSeen is the stored time of generation's key (listenerwire.CatchupGenerationKey), the
@@ -413,21 +476,29 @@ func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generati
 	return msg.Time, nil
 }
 
-// headLanded is awaitLanding's proof by reads alone, under epoch: the head subject's record of h, a
-// restored value, or a last sourced revision at or above h's.
-func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subject string, epoch headEpoch) (bool, error) {
+// headLanded retains separate subject and source-progress evidence for later lazy scans.
+func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subject string, epoch headEpoch) (bool, landing, error) {
 	if h.revision == 0 || h.marker {
-		return true, nil
+		return true, landing{}, nil
 	}
 	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
-		return false, err
+		return false, landing{}, err
 	}
-	if held && epoch.current(last) && !last.marker && last.revision == h.revision || epoch.restoredValue(h, last, held) {
-		return true, nil
+	proof := landing{last: last.seq, origin: epoch.origin}
+	if held && epoch.current(last) && !last.marker && last.revision == h.revision {
+		proof.seq, proof.anchor = last.seq, landingAnchor{identity: epoch.notifications, seq: last.seq}
+		return true, proof, nil
 	}
-	through, sourced, err := epoch.lastSourced(ctx, conn)
-	return sourced && through >= h.revision, err
+	if epoch.restoredValue(h, last, held) {
+		return true, proof, nil
+	}
+	through, anchor, err := epoch.lastSourced(ctx, conn)
+	if err != nil || through < h.revision || anchor.seq == 0 {
+		return false, proof, err
+	}
+	proof.anchor = anchor
+	return true, proof, nil
 }
 
 // resolutionHistory is chain in the walk's order, newest restore first; records the walk does not

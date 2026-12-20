@@ -35,3 +35,23 @@ func WitnessHeadForTest(ctx context.Context, s *Service, sid, cid string, pair l
 	}
 	return *witnessed.value, nil
 }
+
+func SourcedLandingDecisionForTest(ctx context.Context, s *Service, kind string, revision uint64) (uint64, bool, error) {
+	switch kind {
+	case "admission":
+		return s.lastSourcedRevision(ctx, s.store)
+	case "collector":
+		pass := collectionPass{c: s.collector(), scanConn: s.store}
+		got, err := pass.sourcedThrough(ctx, revision)
+		return got, got >= revision, err
+	case "sync":
+		epoch, err := s.currentHeadEpoch(ctx, s.store)
+		if err != nil {
+			return 0, false, err
+		}
+		anchor, err := s.syncLanded(ctx, s.store, epoch, revision)
+		return revision, anchor.seq != 0, err
+	default:
+		panic("unknown landing decision")
+	}
+}

@@ -697,7 +697,7 @@ func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h 
 	if err != nil {
 		return false, err
 	}
-	landed, err := p.c.s.headLanded(ctx, conn, h, subject, epoch)
+	landed, _, err := p.c.s.headLanded(ctx, conn, h, subject, epoch)
 	if err != nil || !landed {
 		return false, err
 	}
@@ -1016,11 +1016,17 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 		return 0, err
 	}
 	read := func(ctx context.Context) (uint64, error) {
-		sourced, held, err := epoch.lastSourced(ctx, p.scanConn)
-		if !held {
-			sourced = 0
+		sourced, anchor, err := epoch.lastSourced(ctx, p.scanConn)
+		if err != nil {
+			return 0, err
 		}
-		return sourced, err
+		if anchor.seq == 0 {
+			return 0, nil
+		}
+		if _, err := s.unchangedEpoch(ctx, ctx, p.scanConn, epoch, landing{}); err != nil {
+			return 0, err
+		}
+		return sourced, nil
 	}
 	sourced, err := read(ctx)
 	if err != nil || sourced >= revision || p.timedOut {

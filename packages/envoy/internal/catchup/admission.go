@@ -283,7 +283,14 @@ func (s *Service) lastSourcedRevision(ctx context.Context, conn *bus.Client) (re
 	if err != nil {
 		return 0, false, err
 	}
-	return epoch.lastSourced(ctx, conn)
+	revision, anchor, err := epoch.lastSourced(ctx, conn)
+	if err != nil || anchor.seq == 0 {
+		return 0, false, err
+	}
+	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return 0, false, err
+	}
+	return revision, true, nil
 }
 
 // recordCharge is the stored size in ENVOY_NOTIFICATIONS of the record the bucket's source stores on

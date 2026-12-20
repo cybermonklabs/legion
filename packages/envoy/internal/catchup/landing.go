@@ -62,6 +62,8 @@ var errNoRegistrationInForce = errors.New("the head holds no registration in for
 // message reads none.
 type landing struct {
 	seq    uint64
+	last   uint64
+	anchor landingAnchor
 	stale  bool
 	origin string
 }
@@ -117,22 +119,23 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, pat
 		current := held && epoch.current(last)
 		switch {
 		case current && !last.marker && last.revision == h.revision:
-			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, origin: epoch.origin})
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})
 		case current && last.revision > h.revision:
-			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{stale: true})
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, stale: true})
 		case epoch.restoredValue(h, last, held):
-			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{origin: epoch.origin})
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, origin: epoch.origin})
 		}
 		if synced != 0 {
-			passed, err := s.syncLanded(wait, conn, epoch, synced)
+			anchor, err := s.syncLanded(wait, conn, epoch, synced)
 			if err != nil {
 				return landing{}, s.landingEnded(ctx, wait, err)
 			}
-			if passed {
+			if anchor.seq != 0 {
 				landed, err := s.landedAfterSync(wait, conn, epoch, subject, h)
 				if err != nil {
 					return landing{}, err
 				}
+				landed.anchor = anchor
 				return s.unchangedEpoch(ctx, wait, conn, epoch, landed)
 			}
 		} else if time.Since(started) >= landingGrace {
@@ -169,11 +172,11 @@ func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch h
 	held = held && epoch.current(last)
 	switch {
 	case held && !last.marker && last.revision == h.revision:
-		return landing{seq: last.seq, origin: epoch.origin}, nil
+		return landing{seq: last.seq, last: last.seq, origin: epoch.origin}, nil
 	case held && last.revision > h.revision:
-		return landing{stale: true}, nil
+		return landing{last: last.seq, stale: true}, nil
 	}
-	return landing{origin: epoch.origin}, nil
+	return landing{last: last.seq, origin: epoch.origin}, nil
 }
 
 // sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored. A put whose
@@ -210,25 +213,28 @@ func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 
 // syncLanded reports whether the newest sync record ENVOY_NOTIFICATIONS holds names revision or a
 // later one.
-func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEpoch, revision uint64) (bool, error) {
+func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEpoch, revision uint64) (landingAnchor, error) {
 	msg, err := conn.LastBySubject(ctx, bus.Stream, native.ContextSyncSubject)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return false, nil
+		return landingAnchor{}, nil
 	}
 	if err != nil {
-		return false, err
+		return landingAnchor{}, err
 	}
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return false, nil
+		return landingAnchor{}, nil
 	}
 	sourced, hash, valid := sourceOrigin(msg.Header, epoch.apiPrefix)
 	if !valid || sourced < revision || !epoch.current(headRecord{epoch: hash}) {
-		return false, nil
+		return landingAnchor{}, nil
 	}
 	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](msg.Data); err != nil {
-		return false, err
+		return landingAnchor{}, err
 	}
-	return true, nil
+	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return landingAnchor{}, err
+	}
+	return landingAnchor{identity: epoch.notifications, seq: msg.Sequence}, nil
 }
 
 // fallbackSync is a collection pass's one fallback sync, on conn, the pass's attempt for it: at most
@@ -254,7 +260,8 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 		return false, err
 	}
 	return s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
-		return s.syncLanded(wait, conn, epoch, revision)
+		anchor, err := s.syncLanded(wait, conn, epoch, revision)
+		return anchor.seq != 0, err
 	})
 }
 

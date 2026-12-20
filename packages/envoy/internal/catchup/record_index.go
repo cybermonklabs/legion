@@ -135,13 +135,21 @@ func (r *subjectRecords) count() int {
 }
 
 // indexRecords adds the records of subject stored after the last one this replica read. A record
-// that does not decode stops the read there, so the records before it can still be found.
-func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, subject string, records *subjectRecords, apiPrefix string) error {
+// that does not decode stops the read there, so the records before it can still be found. The last
+// message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound.
+func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, subject string, records *subjectRecords, apiPrefix string) error {
+	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
+	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+		return fmt.Errorf("read the last message of %s before indexing: %w", subject, err)
+	}
 	for {
 		from := records.scanned + 1
 		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if errors.Is(err, bus.ErrNoMessage) {
-			return nil
+			if from <= last.Sequence {
+				return fmt.Errorf("the index scan of %s read no message from %d below its known last message %d: %w", subject, from, last.Sequence, err)
+			}
+			return s.indexEnd(ctx, conn, h, subject, last.Sequence)
 		}
 		if err != nil {
 			return fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
@@ -155,4 +163,35 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, subject st
 		}
 		records.scanned = msg.Sequence
 	}
+}
+
+func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subject string, last uint64) error {
+	if last != 0 {
+		return nil
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return err
+	}
+	anchor := h.anchor
+	if anchor.seq == 0 {
+		if _, anchor, err = epoch.lastSourced(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return err
+	}
+	again, err := s.readHead(ctx, conn, h.sid, h.cid)
+	if err != nil {
+		return err
+	}
+	if again.revision != h.revision {
+		return errHeadMoved
+	}
+	if anchor.seq == 0 && h.value == nil {
+		return nil
+	}
+	evidence := headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, anchor: anchor}
+	return evidence.proveEnd()
 }

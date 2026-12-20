@@ -158,7 +158,7 @@ func (s *Service) heldChange(ctx context.Context, conn *bus.Client, h head, deri
 	if err != nil {
 		return listenerwire.CatchupHeadChange{}, false, err
 	}
-	record, found, err := s.firstRecordOf(ctx, conn, subject, derived, 1)
+	record, found, err := s.firstRecordOf(ctx, conn, h, subject, derived, 1)
 	if err != nil || !found {
 		return listenerwire.CatchupHeadChange{}, false, err
 	}

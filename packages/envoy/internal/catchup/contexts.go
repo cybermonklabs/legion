@@ -115,7 +115,7 @@ func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head, 
 	if err != nil {
 		return 0, err
 	}
-	record, found, err := s.ownRecordOf(ctx, conn, subject, h.value.Change.ID, recordSearchStart(h))
+	record, found, err := s.ownRecordOf(ctx, conn, h, subject, h.value.Change.ID, recordSearchStart(h))
 	if err != nil || !found {
 		return 0, err
 	}
@@ -387,6 +387,10 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			return listenerwire.CatchupRegisterResult{}, err
 		}
 		h := c.head
+		if err := s.registrationLookupEvidence(ctx, conn, &c, request.Acknowledges); err != nil {
+			return listenerwire.CatchupRegisterResult{}, err
+		}
+		h.anchor = c.landed.anchor
 		reg, found, err := s.registrationOfChange(ctx, conn, h, subject, request.Change)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
@@ -417,6 +421,11 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 		case c.class.Kind != ClassRegistered:
 			return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+		}
+		if replacing {
+			if err := s.registrationEvidenceUnchanged(ctx, conn, c); err != nil {
+				return listenerwire.CatchupRegisterResult{}, err
+			}
 		}
 		accepted := requested
 		if activated != nil {
@@ -761,6 +770,73 @@ func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h he
 	return s.writeHead(ctx, conn, h, value, softlimit.Ordinary, &g, reserve)
 }
 
+// registrationLookupEvidence obtains source progress only when an acknowledgement can authorize
+// replacement. A read-only recovery challenge does not depend on historical absence.
+func (s *Service) registrationLookupEvidence(ctx context.Context, conn *bus.Client, c *classification, acknowledgement *native.ContextBinding) error {
+	if c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
+		return nil
+	}
+	authorizes, err := c.accepts(acknowledgement)
+	if err != nil || !authorizes || c.landed.anchor.seq != 0 {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
+	defer cancel()
+	epoch, err := s.currentHeadEpoch(wait, conn)
+	if err != nil {
+		return err
+	}
+	revision, err := s.sync(wait, conn)
+	if err != nil {
+		return err
+	}
+	var anchor landingAnchor
+	landed, err := s.awaitLanded(wait, func(read context.Context) (bool, error) {
+		var err error
+		anchor, err = s.syncLanded(read, conn, epoch, revision)
+		return anchor.seq != 0, err
+	})
+	if err != nil {
+		return err
+	}
+	if !landed {
+		return errLandingWait
+	}
+	c.landed.anchor = anchor
+	return s.registrationEvidenceUnchanged(ctx, conn, *c)
+}
+
+func (s *Service) registrationEvidenceUnchanged(ctx context.Context, conn *bus.Client, c classification) error {
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return err
+	}
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return err
+	}
+	h, err := s.readHead(ctx, conn, c.head.sid, c.head.cid)
+	if err != nil {
+		return err
+	}
+	history, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
+	if err != nil {
+		return err
+	}
+	if h.revision != c.head.revision || bucket.ID != c.generation || notifications.ID != c.history.Identity || !slices.Equal(history.Links(), c.history.Links()) {
+		return errHeadMoved
+	}
+	epoch, err := headEpochOf(bucket, notifications)
+	if err != nil {
+		return err
+	}
+	if !c.epoch.same(epoch) {
+		return errEpochChanged
+	}
+	_, err = s.unchangedEpoch(ctx, ctx, conn, epoch, landing{})
+	return err
+}
+
 // registrationOfChange is the registration change committed on h's context, and whether one did:
 // the registration in force when its id is change, read from the head's descriptor whatever its
 // records have left; else the first record of change on the head subject with the position its
@@ -769,12 +845,12 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 	if h.value != nil && h.value.Registration.ID == change {
 		return h.value.Registration, true, nil
 	}
-	record, found, err := s.firstRecordOf(ctx, conn, subject, change, 1)
+	record, found, err := s.firstRecordOf(ctx, conn, h, subject, change, 1)
 	if err != nil || !found || record.value.Change.Kind != listenerwire.CatchupChangeRegistration {
 		return listenerwire.CatchupHeadRegistration{}, false, err
 	}
 	for from := record.seq; ; {
-		confirmation, found, err := s.firstRecordOf(ctx, conn, subject, change, from)
+		confirmation, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
 		if err != nil {
 			return listenerwire.CatchupHeadRegistration{}, false, err
 		}
@@ -1103,7 +1179,7 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
 	}
-	record, found, err := s.ownRecordOf(ctx, conn, subject, change, 1)
+	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
 	if err != nil || !found {
 		return native.ContextCommitAnswer{}, false, err
 	}
@@ -1123,7 +1199,7 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
-	record, found, err := s.ownRecordOf(ctx, conn, subject, change, 1)
+	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
