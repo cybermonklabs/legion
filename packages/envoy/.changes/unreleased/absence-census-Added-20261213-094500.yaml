@@ -7,4 +7,4 @@ body: |-
   The census's `method` label says that no program but the census writes a `census.` key, and names the users that can write one: the listener users, the host users, Dispatch's user, the rendered edge listener user and the held operator.
 time: 2026-12-13T09:45:00Z
 custom:
-  Issue: INFRA-8633
+  Issue: INFRA-9339

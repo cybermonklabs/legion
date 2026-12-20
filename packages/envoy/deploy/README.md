@@ -386,19 +386,32 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 ## Capturing the absence census
 
-Before enabling the setting, read the census's fit in production, and verify that both listener Deployments run a token-writing build.
+Before enabling the setting, make and record the census's fit read in production, and verify that both listener Deployments run a token-writing build.
 These are operator prerequisites; the listener checks neither the fit nor the deployed images.
-The fit read sums three terms, each read at the same time:
+The fit read takes these readings against production, each with its time, all within 60 seconds:
 
-- the census's derived bound, 307,385,195 bytes: twice the ten-times known-session subject count of the 2026-12-10 reading (2 × 354,130), times the 434-byte encoded maximum of a census state record, plus the 355-byte clock record;
+- for each NATS server that holds a replica of `envoy_known_sessions` or `envoy_sessions`: its JetStream `max_storage`, used storage and reserved storage, and the capacity and filesystem free bytes of the volume that holds its JetStream store;
 
-- `envoy_known_sessions`' measured term: its largest stored bytes over the last 7 days, read with the query that sizes the bucket, whose subject count leaves out `census.` keys;
+- for `envoy_known_sessions`: its 7-day maximum and current stored bytes, its applied limits, and its count of `census.` keys;
 
-- 86 bytes for each value of `envoy_sessions`, the growth described below, which every token-writing build adds even with the census off.
+- for `envoy_sessions`: its 7-day maximum stored bytes; its count bound, which is its 7-day maximum stored-subject count, or, where the retained metrics keep no such count, that stored-bytes maximum as a labelled loose count bound; its applied limits and `max_msg_size`; the hub's `max_payload`; and its largest stored record, headers included, or a labelled bound on it, such as its current stored bytes or the largest record the listener's encoder writes, with the read or source that gives it.
 
-The sum must fit in the least free file-store space among the NATS servers that hold a replica of either bucket, and each bucket's applied byte limit must hold its own terms.
-So the read takes both buckets' value counts, stored bytes and byte limits, and each of those servers' free file-store space.
-Record the read: its command, its time and each number.
+The census fits only when all of the following hold:
+
+- the census's derived bound, 307,385,195 bytes, plus ten times the larger of `envoy_known_sessions`' 7-day maximum and current stored bytes (its measured term), plus 86 bytes for each of ten times `envoy_sessions`' count bound, is at most each such server's `max_storage` less its used and reserved storage, and at most each such server's filesystem free bytes;
+
+- each bucket's applied byte limit is unlimited or holds its part: for `envoy_known_sessions` the derived bound plus its measured term, and for `envoy_sessions` ten times its 7-day maximum stored bytes plus ten times its count bound times 86 bytes;
+
+- each bucket's message-count limit is unlimited, and its per-subject limit is 1;
+
+- `envoy_known_sessions`' `max_msg_size` is unlimited or at least 434 bytes, and `envoy_sessions`' per-message limit, the smaller of its `max_msg_size` where set and the hub's `max_payload`, is at least its largest record or that record's bound, headers included, plus 86 bytes;
+
+- `envoy_known_sessions` holds no `census.` key at the read.
+
+The derived bound is twice the ten-times known-session subject count of the 2026-12-10 reading (2 × 354,130), times the 434-byte encoded maximum of a census state record, plus the 355-byte clock record.
+The 86 bytes are the registry growth described below, which every token-writing build adds even with the census off.
+The per-subject limit of 1 keeps one stored record for each key, so the producer's count of keys is a count of records.
+Record the read: its command, each reading, its time and each number, with measured inputs, derived bounds and limits kept apart, and each unlimited limit recorded as unlimited, never as -1 bytes.
 Read the fit again just before the change that sets the variable deploys, and record that read too.
 A read that does not fit leaves the census off until a later sizing gives the buckets room.
 The producer refuses a state record past 708,260 records (2 × 354,130) before it writes it, and counts each refusal in `envoy_absence_census_records_refused_total`; a refusal keeps the capture incomplete.
