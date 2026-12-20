@@ -1168,14 +1168,15 @@ func elementNumbers(schema pmdoc.BlockSchema, typ, attribute string) (pmdoc.Bloc
 // runner: a database a build of the release before migrates first (DISPATCH_RELEASE_BEFORE_BUILD,
 // else the previous build) stands at that release's migrations, this build boots on it and its
 // runner applies the pending ones, schema_migrations before and after and the runner's lines
-// recorded; the block schema it serves is at this build's version, E is one above the version the
-// first build's store held, the four types hold content paragraph+ and content_versions
-// {"block+":{"since":E,"creatable_since":null}}, and plan_role, check's ci_repo and branches and
-// plan_task's size and issue keep the numbers the first build's store gave them, created at its
-// version. Then a process of the previous build boots on the same database, serves a document of
-// each type and refuses a list in a requirement. The row skips, naming it, where the build that
-// migrated the database first applied this release's migration already, as in a pairing whose
-// previous build is this build.
+// recorded. The block schema it serves is at this build's version, E is one above main's, the
+// version of the previous build's blocks.json, and the first build's store stands at main's
+// version or below it, since the rollout migrates the store of a release at or before main. The
+// four types hold content paragraph+ and content_versions {"block+":{"since":E,"creatable_since":
+// null}}, and plan_role, check's ci_repo and branches and plan_task's size and issue are served at
+// the numbers main gives them, created at main's version. Then a process of the previous build
+// boots on the same database, serves a document of each type and refuses a list in a
+// requirement. The row skips, naming it, where the build that migrated the database first applied
+// this release's migration already, as in a pairing whose previous build is this build.
 func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *testing.T) {
 	t.Parallel()
 	previous := openPreviousBuild(t)
@@ -1198,6 +1199,11 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 		t.Fatalf("read the block schema the first build's migrations left in the store: %v", err)
 	}
 	t.Logf("the first build's store holds block schema version %d", earlier.Version)
+	mainSchema := readManifest(t, previous.path("pmdoc", "schema", "blocks.json"))
+	t.Logf("main, the previous build's blocks.json, is at block schema version %d", mainSchema.Version)
+	if earlier.Version > mainSchema.Version {
+		t.Errorf("the first build's store holds block schema version %d, above main's %d", earlier.Version, mainSchema.Version)
+	}
 
 	current := currentTwoBuildExecutable(t)
 	if previous.commit == defectsCheckoutCommit(t) {
@@ -1244,8 +1250,8 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 			if !declared {
 				t.Fatalf("this build's manifest declares no content_versions entry block+ on %s", typ)
 			}
-			if entry.Since != earlier.Version+1 {
-				t.Errorf("this build reads %s's block+ from %d, want %d, one above the version %d the first build's store held", typ, entry.Since, earlier.Version+1, earlier.Version)
+			if entry.Since != mainSchema.Version+1 {
+				t.Errorf("this build reads %s's block+ from %d, want %d, one above main's version %d", typ, entry.Since, mainSchema.Version+1, mainSchema.Version)
 			}
 			index := slices.IndexFunc(served.Types, func(served servedBlockType) bool { return served.Name == typ })
 			if index < 0 {
@@ -1265,6 +1271,7 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 				t.Errorf("the served %s has content_versions %s, want %s", typ, gotEntry, want)
 			}
 		}
+		declaredByMain := mainSchema.declared()
 		for _, element := range []struct{ typ, attribute string }{
 			{"plan_role", ""}, {"check", "ci_repo"}, {"check", "branches"}, {"plan_task", "size"}, {"plan_task", "issue"},
 		} {
@@ -1272,13 +1279,15 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 			if element.attribute != "" {
 				name += "." + element.attribute
 			}
-			was, held := elementNumbers(earlier, element.typ, element.attribute)
-			if !held || was.CreatableSince > earlier.Version {
-				t.Errorf("the first build's store holds %s at %+v (declared %t), want it created at its version %d", name, was, held, earlier.Version)
+			numbers, held := declaredByMain[name]
+			since, creatableSince := numbers.numbers()
+			if !held || !mainSchema.creates(numbers) {
+				t.Errorf("main declares %s (declared %t) at since %d, creatable_since %d, want it created at its version %d", name, held, since, creatableSince, mainSchema.Version)
 				continue
 			}
-			if now, declared := elementNumbers(schema, element.typ, element.attribute); !declared || now != was {
-				t.Errorf("this build serves %s at %+v (declared %t), want the numbers the first build's store gave it, %+v", name, now, declared, was)
+			want := pmdoc.BlockElementVersions{Since: since, CreatableSince: creatableSince}
+			if now, declared := elementNumbers(schema, element.typ, element.attribute); !declared || now != want {
+				t.Errorf("this build serves %s at %+v (declared %t), want main's numbers, %+v", name, now, declared, want)
 			}
 		}
 	})
