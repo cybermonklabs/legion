@@ -236,7 +236,7 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), r.testedPhase())
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
