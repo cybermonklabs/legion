@@ -16,17 +16,20 @@ import (
 // the registration, and every retained agent-input family message of its session above the cut,
 // whatever the start, in stored order, then its registration marker, before any later copy. Under
 // floor_unknown the start is the stream's first sequence minus one, so the first retained source
-// is copied. A backfilled repository's event is decided by the authority in force at its own
-// position, which the core rebuilds from the authority records the stream keeps, under the live
-// path's rule.
+// is copied. A backfilled repository's event is decided for the repository it names by the
+// authority in force at its own position, which the core rebuilds from the authority records the
+// stream keeps, under the live path's rule.
 
 // backfillItem is one retained source a backfill owes: a copy of origin project, or a repository's
-// event that the authority at its position decides.
+// event that the authority at its position decides for the repository the event names, or that
+// event withholds, under withheld, whatever the authority (eventRepository).
 type backfillItem struct {
-	src     Source
-	cls     Classification
-	project string
-	github  bool
+	src        Source
+	cls        Classification
+	project    string
+	github     bool
+	repository string
+	withheld   WithheldReason
 }
 
 // backfillPending is the read a registration of key that activates transfer waits for: the
@@ -111,6 +114,9 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			}
 		case cls.Class == ClassGitHub:
 			item.github = true
+			if item.repository, item.withheld = eventRepository(src, cls); item.withheld != "" {
+				break
+			}
 			if from := src.StoredAt.Add(-AuthorityRewriteInterval); since.IsZero() || from.Before(since) {
 				since = from
 			}
@@ -136,11 +142,12 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 // authorityRecord is an authority change or pass record of a backfill's authority read, decoded.
 type authorityRecord struct {
 	src Source
-	// key and set are a change record's key and its set; read is a pass record's projects read.
-	key  string
-	set  []string
-	pass bool
-	read map[string]bool
+	// repository and set are a change record's repository and its set; read is a pass record's
+	// projects read.
+	repository string
+	set        []string
+	pass       bool
+	read       map[string]bool
 }
 
 // githubDecision is how the authority at a backfilled repository's event's position decides it.
@@ -160,13 +167,13 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 	}
 	records := make([]authorityRecord, 0, len(read.Sources))
 	for _, src := range read.Sources {
-		switch cls := Classify(src.Subject); cls.Class {
+		switch Classify(src.Subject).Class {
 		case ClassAuthorityChange:
-			rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](src.Data)
+			repository, set, err := authorityChangeOf(src)
 			if err != nil {
 				return Result{}, fmt.Errorf("protocol: the authority change at %d: %w", src.Seq, err)
 			}
-			records = append(records, authorityRecord{src: src, key: cls.Key, set: slices.Sorted(slices.Values(rec.Projects))})
+			records = append(records, authorityRecord{src: src, repository: repository, set: set})
 		case ClassAuthorityPass:
 			rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](src.Data)
 			if err != nil {
@@ -183,7 +190,7 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 	}
 	decisions := make(map[uint64]githubDecision, len(h.items))
 	for _, item := range h.items {
-		if !item.github {
+		if !item.github || item.withheld != "" {
 			continue
 		}
 		decision, decided := p.authorityAt(item, records, read.FirstStoredAt)
@@ -197,11 +204,11 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 }
 
 // authorityAt decides a backfilled repository's event by the authority at its own position, from
-// records: the set its key's newest record at or before it names, and the passes stored in the
-// freshness window before it, or, with none there, the first pass after it and the set in force
-// there. A record the decision needs that the stream may no longer keep, since its first sequence
-// was stored at firstStoredAt, withholds the source with a marker. It is false while the read holds
-// no first pass after a source that needs one.
+// records: the set the newest record of its event's repository at or before it names, and the
+// passes stored in the freshness window before it, or, with none there, the first pass after it
+// and the set in force there. A record the decision needs that the stream may no longer keep, since
+// its first sequence was stored at firstStoredAt, withholds the source with a marker. It is false
+// while the read holds no first pass after a source that needs one.
 func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
 	src := item.src
 	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
@@ -209,7 +216,7 @@ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, fi
 		var set []string
 		found := false
 		for _, rec := range records {
-			if rec.src.Seq < seq && !rec.pass && rec.key == item.cls.Key {
+			if rec.src.Seq < seq && !rec.pass && rec.repository == item.repository {
 				set, found = rec.set, true
 			}
 		}
@@ -264,6 +271,9 @@ func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result,
 		projects := wakeProjects(item.project, st)
 		if item.github {
 			decision := decisions[item.src.Seq]
+			if item.withheld != "" {
+				decision = githubDecision{reason: item.withheld}
+			}
 			if len(decision.admitted) == 0 {
 				result.Withheld = append(result.Withheld, Withheld{Source: item.src.Position(), Session: key.Session, Context: key.Context, Reason: decision.reason})
 				if decision.marked {

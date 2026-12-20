@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -187,13 +189,14 @@ func pass(t *testing.T, a *store.AuthorityWriter) {
 }
 
 // authorityRecord is one record an authority writer stored, read at ENVOY_NOTIFICATIONS' leader:
-// a change record's key and set, or a pass record's projects.
+// a change record's repository, owner.repo as the record names them, and its set, or a pass
+// record's projects.
 type authorityRecord struct {
-	msg    *bus.SubjectMessage
-	key    string
-	set    []string
-	pass   bool
-	passed []listenerwire.CatchupPassProject
+	msg        *bus.SubjectMessage
+	repository string
+	set        []string
+	pass       bool
+	passed     []listenerwire.CatchupPassProject
 }
 
 // authorityRecords is every authority change and pass record ENVOY_NOTIFICATIONS holds after
@@ -222,10 +225,14 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 		if err != nil {
 			t.Fatalf("the change record at %d on %s: %v", msg.Sequence, msg.Subject, err)
 		}
-		if want := native.AuthorityRecordPrefix + rec.Owner + "." + rec.Repo; msg.Subject != want {
-			t.Errorf("the change record at %d is on %s, but names %s/%s, whose subject is %s", msg.Sequence, msg.Subject, rec.Owner, rec.Repo, want)
+		subject, err := native.RepositoryAuthoritySubject(rec.Owner, rec.Repo)
+		if err != nil || msg.Subject != subject {
+			t.Errorf("the change record at %d is on %s, but names %s/%s, whose key's subject is %s (%v)", msg.Sequence, msg.Subject, rec.Owner, rec.Repo, subject, err)
 		}
-		out = append(out, authorityRecord{msg: &msg, key: rec.Owner + "." + rec.Repo, set: rec.Projects})
+		if rec.Owner != strings.ToLower(rec.Owner) || rec.Repo != strings.ToLower(rec.Repo) {
+			t.Errorf("the change record at %d names %s/%s, not in lower case", msg.Sequence, rec.Owner, rec.Repo)
+		}
+		out = append(out, authorityRecord{msg: &msg, repository: rec.Owner + "." + rec.Repo, set: rec.Projects})
 	}
 }
 
@@ -239,10 +246,10 @@ func (w *world) lastSeq(t *testing.T) uint64 {
 	return s.CachedInfo().State.LastSeq
 }
 
-// change is a change record as a test expects it: its key and set.
+// change is a change record as a test expects it: its repository, owner.repo, and its set.
 type change struct {
-	key string
-	set []string
+	repository string
+	set        []string
 }
 
 // requirePass fails the test unless records are the changes want, in that order, then one pass
@@ -253,7 +260,7 @@ func requirePass(t *testing.T, what string, records []authorityRecord, fence sto
 	var got []change
 	for _, rec := range records {
 		if !rec.pass {
-			got = append(got, change{rec.key, rec.set})
+			got = append(got, change{rec.repository, rec.set})
 		}
 		header := natsgo.Header(rec.msg.Header)
 		if ids := header.Values(jetstream.MsgIDHeader); len(ids) > 0 {
@@ -303,13 +310,13 @@ func failedSince(project string, seq uint64) listenerwire.CatchupPassProject {
 	return listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &seq}
 }
 
-// A pass stores a change record of each key whose set changed, each conditional on the owner's copy
-// fence and carrying no Nats-Msg-Id, and then one pass record naming each project read and each
-// failed. The first pass of the activation stores every set. A later one stores only the changes,
-// the key whose set only loses a project before the key that gains one, though its key sorts after;
-// a repository a project's answer drops leaves the key's set, and a key no project names any more is
-// stored with no set. A project whose read fails is named failed, with its newest successful pass,
-// and its last answer stands: its keys keep their sets.
+// A pass stores a change record of each repository whose set changed, each conditional on the
+// owner's copy fence and carrying no Nats-Msg-Id, and then one pass record naming each project read
+// and each failed. The first pass of the activation stores every set. A later one stores only the
+// changes, the repository whose set only loses a project before the one that gains it, though it
+// sorts after; a repository a project's answer drops leaves that project's set, and one no project
+// names any more is stored with no set. A project whose read fails is named failed, with its newest
+// successful pass, and its last answer stands: its repositories keep their sets.
 func TestAPassWritesChangesThenOnePassRecordUnderTheCopyFence(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -343,31 +350,148 @@ func TestAPassWritesChangesThenOnePassRecordUnderTheCopyFence(t *testing.T) {
 		nil, []listenerwire.CatchupPassProject{read("P01"), failedSince("P02", second), read("P03")})
 }
 
-// Repositories that share a key, acme/a.b and acme/a_b, which a GitHub producer writes on one
-// subject, get the intersection of their sets: the projects whose answer names every one of them.
-// A key whose repositories no one project names all of has no set, and gets no change record; and
-// a key whose intersection empties gets a change record with no set.
-func TestRepositoriesThatShareAKeyGetTheIntersection(t *testing.T) {
+// Each repository's change record names it by its owner and name in lower case, on its key's
+// subject: P02's answer names Acme/A_B, in GitHub's own case, and its record names acme/a_b. An
+// answer that names a repository no change record can name, acme/a.b, whose name holds a dot that
+// listenerwire's codec refuses in a record's repo, is refused whole and not counted against the
+// bound: the pass names P01 failed and stores none of its repositories, acme/x among them, and once
+// P01's answer no longer names acme/a.b, its next pass stores them.
+func TestEachRepositoryIsRecordedInLowerCaseAndAnAnswerNoRecordCanNameIsRefused(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
-	cipher := startCipher(t, "P01", "P02", "P03")
-	cipher.dispatch.answer("P01", "acme/a.b", "acme/c.d", "acme/x")
-	cipher.dispatch.answer("P02", "acme/a_b", "acme/c_d")
-	cipher.dispatch.answer("P03", "Acme/A.b", "acme/a_b")
-	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01", "P02", "P03")
+	cipher := startCipher(t, "P01", "P02")
+	cipher.dispatch.answer("P01", "acme/a.b", "acme/x")
+	cipher.dispatch.answer("P02", "Acme/A_B")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01", "P02")
 
 	after := w.lastSeq(t)
 	pass(t, a)
 	requirePass(t, "the first pass", w.authorityRecords(t, after), owner.CopyFence(),
-		[]change{{"acme.a_b", []string{"P03"}}, {"acme.x", []string{"P01"}}},
-		[]listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+		[]change{{"acme.a_b", []string{"P02"}}},
+		[]listenerwire.CatchupPassProject{failed("P01"), read("P02")})
+	if got := a.CapRefusals(); len(got) != 0 {
+		t.Errorf("the refusals counted against the bound are %v, want none", got)
+	}
 
-	cipher.dispatch.answer("P03", "acme/a.b")
+	cipher.dispatch.answer("P01", "acme/x")
 	after = w.lastSeq(t)
 	pass(t, a)
-	requirePass(t, "a pass in which P03 drops acme/a_b", w.authorityRecords(t, after), owner.CopyFence(),
-		[]change{{"acme.a_b", []string{}}},
-		[]listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+	requirePass(t, "a pass in which P01's answer no longer names acme/a.b", w.authorityRecords(t, after), owner.CopyFence(),
+		[]change{{"acme.x", []string{"P01"}}},
+		[]listenerwire.CatchupPassProject{read("P01"), read("P02")})
+}
+
+// publicProjects is a project visibility reader that answers public for each project it holds and
+// private for every other.
+type publicProjects []string
+
+func (p publicProjects) Visibility(project string) native.ProjectVisibility {
+	if slices.Contains(p, project) {
+		return native.ProjectVisibilityPublic
+	}
+	return native.ProjectVisibilityPrivate
+}
+
+// (m14) acme/site_io belongs to public project A and is listed; acme/site.io is private and in no
+// project's answer, and both publish their events on notifications.github.acme.site_io. A's answer
+// names site_io in GitHub's own case, and the pass's change record on the key's subject names it in
+// lower case with A's set; no record names site.io. Of four events stored on that subject -
+// site_io's, site.io's, one that names no repository and one whose payload holds repo only under
+// "__proto__" - the protocol core, stepping the stored records and events, copies site_io's alone
+// into the mailbox of the context whose public scope permits A, and withholds the rest,
+// not_in_project or prototype_key, from it and from B's context; neither mailbox holds a marker.
+func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T) {
+	const projectA, projectB = "OPEN", project
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cw := writerOf(t, owner, 0)
+	cipher := startCipher(t, projectA, projectB)
+	cipher.dispatch.answer(projectA, "Acme/Site_IO")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, projectA, projectB)
+
+	topic := contracts.GithubRepositoryPrefix("acme", "site.io") + ".>"
+	sidA, sidB, ctxA, ctxB := sid(0), sid(1), ctxN(1), ctxN(2)
+	regA, regB := registrationOf(topic), registrationOf(topic)
+	regA.Scope = &protocol.Scope{Scope: native.ProjectScopePublic}
+	regB.Scope = &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{projectB}}
+	stored := []protocol.Source{w.contextRecord(t, sidA, ctxA, regA), w.contextRecord(t, sidB, ctxB, regB)}
+
+	after := w.lastSeq(t)
+	pass(t, a)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "the pass", records, owner.CopyFence(),
+		[]change{{"acme.site_io", []string{projectA}}},
+		[]listenerwire.CatchupPassProject{read(projectB), read(projectA)})
+	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[0].msg.Data)
+	want := listenerwire.CatchupRepositoryAuthorityRecord{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}
+	if err != nil || records[0].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
+		t.Fatalf("the change record is %+v on %s (%v), want %+v on the key's subject", rec, records[0].msg.Subject, err, want)
+	}
+	for _, record := range records {
+		stored = append(stored, w.storedSource(t, record.msg.Sequence))
+	}
+
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{projectA}}, protocol.State{})
+	if err != nil {
+		t.Fatalf("protocol.New: %v", err)
+	}
+	for _, src := range stored {
+		if result, err := core.Step(src); err != nil || result.Pending != nil || result.Unreadable != nil {
+			t.Fatalf("Step(%d %s): %+v, %v", src.Seq, src.Subject, result, err)
+		}
+	}
+	subject := contracts.GithubSubject("acme", "site.io", "pr")
+	withheldFromBoth := func(reason protocol.WithheldReason) map[string]protocol.WithheldReason {
+		return map[string]protocol.WithheldReason{sidA: reason, sidB: reason}
+	}
+	events := []struct {
+		name, payload string
+		// copied are the sessions whose context the event is copied to, and withheld the reason it
+		// is withheld from each other session's context.
+		copied   []string
+		withheld map[string]protocol.WithheldReason
+	}{
+		{name: "site_io", payload: fanouttest.RepositoryPayload("acme/site_io"), copied: []string{sidA}, withheld: map[string]protocol.WithheldReason{sidB: protocol.WithheldOutsideProjects}},
+		{name: "site.io", payload: fanouttest.RepositoryPayload("acme/site.io"), withheld: withheldFromBoth(protocol.WithheldNotInProject)},
+		{name: "no repository", payload: `{"kind":"pr"}`, withheld: withheldFromBoth(protocol.WithheldNotInProject)},
+		{name: "__proto__", payload: `{"kind":"pr","__proto__":{"repo":"acme/site_io"}}`, withheld: withheldFromBoth(protocol.WithheldPrototypeKey)},
+	}
+	copies := map[string][]uint64{}
+	for _, e := range events {
+		src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, e.payload)}))
+		result, err := core.Step(src)
+		if err != nil || result.Pending != nil {
+			t.Fatalf("Step(the %s event): %+v, %v", e.name, result, err)
+		}
+		withheld := map[string]protocol.WithheldReason{}
+		for _, held := range result.Withheld {
+			withheld[held.Session] = held.Reason
+		}
+		if !maps.Equal(withheld, e.withheld) {
+			t.Errorf("the %s event is withheld %v, want %v", e.name, withheld, e.withheld)
+		}
+		var copied []string
+		for _, write := range result.Writes {
+			switch write.Kind {
+			case protocol.WriteCopy:
+				copied = append(copied, write.Session)
+				copies[write.Mailbox] = append(copies[write.Mailbox], storeOne(t, cw, write, src))
+			case protocol.WriteMarker:
+				t.Errorf("the %s event owes a %s marker in %s's context, want none", e.name, write.Marker, write.Session)
+			}
+		}
+		if !slices.Equal(copied, e.copied) {
+			t.Errorf("the %s event is copied to %v, want %v", e.name, copied, e.copied)
+		}
+	}
+	mailboxA, mailboxB := mailboxOf(t, sidA, ctxA), mailboxOf(t, sidB, ctxB)
+	if len(copies[mailboxA]) != 1 {
+		t.Fatalf("A's context was given copies at %v, want site_io's alone", copies[mailboxA])
+	}
+	w.requireOneMessage(t, mailboxA, copies[mailboxA][0])
+	if got := w.messagesOn(t, native.MailboxStream, mailboxB); len(got) != 0 {
+		t.Errorf("B's context's mailbox holds %d messages, want none", len(got))
+	}
 }
 
 // Each project is read on its own: a project whose read Cipher answers 503, and one whose read
@@ -539,7 +663,7 @@ func TestARefusedWriteDiscardsTheWholePass(t *testing.T) {
 		if rec.pass {
 			t.Fatalf("the discarded pass stored its pass record at %d", rec.msg.Sequence)
 		}
-		got = append(got, change{rec.key, rec.set})
+		got = append(got, change{rec.repository, rec.set})
 	}
 	if want := []change{{"acme.a", []string{"P01"}}}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("the discarded pass stored %v, want %v alone: the record before the refused one", got, want)
@@ -568,19 +692,20 @@ func mustCatchup[T listenerwire.CatchupWireType](t *testing.T, v T) []byte {
 
 // A project whose answer would bring its authority state past
 // listenerwire.FanoutAuthorityStateMaxBytes keeps its last stored authority: the refusal is counted
-// under the project, the pass stores its stored set again and none of the answer's keys, and names
-// the project failed. So its authority goes stale, and the next GitHub source of its repository,
-// decided by the protocol core from the stored records, is withheld from a context of the project
-// with repository_withheld, whose marker the copy writer stores in the context's mailbox.
+// under the project, the pass stores its stored set again and none of the answer's repositories,
+// and names the project failed. So its authority goes stale, and the next GitHub source of its
+// repository, decided by the protocol core from the stored records, is withheld from a context of
+// the project with repository_withheld, whose marker the copy writer stores in the context's
+// mailbox.
 func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	cipher := startCipher(t, project)
 	// An answer whose repositories each write 12 bytes into the body and into the project's
-	// authority state ("o000000/r", or the key "o000000.r", quoted and a comma): ten more than the
-	// state's bound holds, so the state of every one of its keys passes the bound, while the body
-	// stays inside the reader's 1 MiB.
+	// authority state ("o000000/r", or "o000000.r" as the state holds it, quoted and a comma): ten
+	// more than the state's bound holds, so the state of all its repositories passes the bound, while
+	// the body stays inside the reader's 1 MiB.
 	count := listenerwire.FanoutAuthorityStateMaxBytes/12 + 10
 	repositories, keys := make([]string, count), make([]string, count)
 	for i := range count {
@@ -609,7 +734,8 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 		t.Errorf("the refusals counted are %v, want one under %s", got, project)
 	}
 
-	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: contracts.GithubSubject("acme", "pub", "pr"), Data: []byte(`{"kind":"pr"}`)}))
+	push := contracts.GithubSubject("acme", "pub", "pr")
+	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: push, Data: fanouttest.GitHubEvent(t, push, fanouttest.RepositoryPayload("acme/pub"))}))
 	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: privateProjects{}},
 		protocol.State{Authority: stored})
 	if err != nil {

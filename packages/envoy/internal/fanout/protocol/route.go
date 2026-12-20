@@ -30,7 +30,7 @@ func (p *Partition) step(src Source) (Result, error) {
 	case ClassGitHub:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
-		result.Unreadable = p.applyChange(src, cls)
+		result.Unreadable = p.applyChange(src)
 	case ClassAuthorityPass:
 		result.Unreadable = p.applyPass(src)
 	case ClassAgentInputMalformed:

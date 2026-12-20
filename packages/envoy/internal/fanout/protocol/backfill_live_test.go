@@ -197,11 +197,10 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 // with no pass in the 60 s before it waits for the first pass after it and takes the set in force
 // there. The authority in force at the registration, which names P again, decides none of them.
 // A source whose set's newest record the stream no longer keeps is withheld with a
-// repository_withheld marker under a reason of its own, and one whose key has no record in a
-// fully retained day has no set.
+// repository_withheld marker under a reason of its own, and one whose repository has no record in
+// a fully retained day has no set, so is withheld not_in_project.
 func TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition(t *testing.T) {
 	const sid, githubTopic = "ses_a", "notifications.github.>"
-	push := "notifications.github.acme.widget.push"
 	type want struct {
 		copied []uint64
 		marked []uint64
@@ -234,11 +233,11 @@ func TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition(t *testi
 			}},
 		},
 		{
-			name:          "no record of the key in a fully retained day before the first source: it has no set",
+			name:          "no record of the repository in a fully retained day before the first source: it has no set, so is in no project",
 			firstStoredAt: -48 * time.Hour,
 			readFrom:      2,
 			want: want{withheld: map[uint64]protocol.WithheldReason{
-				3: protocol.WithheldUnknownRepository, 6: protocol.WithheldOutsideProjects, 10: protocol.WithheldOutsideProjects,
+				3: protocol.WithheldNotInProject, 6: protocol.WithheldOutsideProjects, 10: protocol.WithheldOutsideProjects,
 			}},
 		},
 	}
@@ -259,7 +258,7 @@ func TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition(t *testi
 					authorityChange(t, 13, at(330), "acme", "widget", projectP),
 					passRecord(t, 14, at(340), []string{projectP}, nil),
 				}
-				github := []protocol.Source{source(3, push, at(50)), source(6, push, at(130)), source(10, push, at(300))}
+				github := []protocol.Source{widgetPush(t, 3, at(50)), widgetPush(t, 6, at(130)), widgetPush(t, 10, at(300))}
 				stored := slices.SortedFunc(slices.Values(slices.Concat(authority, github)), func(a, b protocol.Source) int { return int(a.Seq) - int(b.Seq) })
 				for _, src := range stored {
 					step(t, p, src)

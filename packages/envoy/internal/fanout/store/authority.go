@@ -33,9 +33,9 @@ import (
 // Repository authority. Partition 0's owner reads, for each project of its required list, which
 // repositories the project's issues resolve to, from Cipher's GET /v1/project-repositories
 // (wire.ProjectRepositoriesResponse), and stores what it read in ENVOY_NOTIFICATIONS: a change
-// record of each repository key whose set changed, and then one pass record naming each project
-// read and each failed (listenerwire's CatchupRepositoryAuthorityRecord and CatchupPassRecord),
-// which every partition's protocol core applies at their sequences.
+// record of each repository whose set changed, and then one pass record naming each project read
+// and each failed (listenerwire's CatchupRepositoryAuthorityRecord and CatchupPassRecord), which
+// every partition's protocol core applies at their sequences.
 
 // The authority writer's times and bounds, each the default of its AuthorityConfig field where it
 // has one.
@@ -71,32 +71,33 @@ type AuthorityConfig struct {
 	HTTPClient *http.Client
 	// Stored is the last authority partition 0's owner stored for each project, the
 	// FanoutAuthorityState of its key authority.0.<project> of envoy_fanout as the owner's
-	// activation recovered it: the keys whose set in force names the project and its last
-	// successful pass. A project's stored keys stand until a read of the project in this
-	// activation succeeds; nil stores none.
+	// activation recovered it: the repositories whose set in force names the project
+	// (protocol.AuthorityRepository) and its last successful pass. A project's stored repositories
+	// stand until a read of the project in this activation succeeds; nil stores none.
 	Stored map[string]listenerwire.FanoutAuthorityState
-	// PassEvery is the pass interval, 0 for AuthorityPassEvery; RewriteEvery is the longest a key's
-	// set in force goes without a change record, 0 for protocol.AuthorityRewriteInterval; and
-	// ReadTimeout bounds each read of Cipher, 0 for AuthorityReadTimeout.
+	// PassEvery is the pass interval, 0 for AuthorityPassEvery; RewriteEvery is the longest a
+	// repository's set in force goes without a change record, 0 for protocol.AuthorityRewriteInterval;
+	// and ReadTimeout bounds each read of Cipher, 0 for AuthorityReadTimeout.
 	PassEvery, RewriteEvery, ReadTimeout time.Duration
 }
 
 // AuthorityWriter is partition 0's authority writer. Each pass reads every project of its list,
 // each read on its own, at most authorityReadsAtOnce at once, each bounded by its ReadTimeout, and
 // a read that fails or reaches its bound fails that project alone, whose last successful answer
-// stands. A project's answer is keyed by repository: each repository's key is its authority subject
-// (native.RepositoryAuthoritySubject), contracts.GithubRepositoryPrefix's tokens in lower case, so
-// acme/a.b and acme/a_b share one key, and the key's set is the projects that every repository of
-// the key is answered by, the intersection of their sets; an empty intersection is no set.
+// stands. A repository's set is the projects whose answer names it, and its change record names it
+// by its owner and name in lower case (protocol.AuthorityRepository) on its key's authority subject
+// (native.RepositoryAuthoritySubject), contracts.GithubRepositoryPrefix's tokens in lower case. So
+// acme/a.b and acme/a_b, whose events share one subject and its key, each have a set of their own,
+// and the protocol core decides each event by the set of the repository the event itself names.
 //
-// A pass then stores a change record of each key whose set changed, those that only take projects
-// out of a set first, each conditional on the owner's copy fence and carrying no Nats-Msg-Id
-// (bus.Client.PublishIfLastSubjectSequence), and lastly one pass record naming each project read, each
-// failed, and for a failed one the sequence of its newest successful pass. So no partition, applying
-// the records at their sequences, holds a project's keys of two answers together. The first pass of
-// an activation, and each pass after the last rewrite stored half of RewriteEvery before, stores a
-// change record of every key with a set in force too, so a set in force is never older than
-// RewriteEvery in the stream (protocol.AuthorityRewriteInterval).
+// A pass then stores a change record of each repository whose set changed, those that only take
+// projects out of a set first, each conditional on the owner's copy fence and carrying no
+// Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence), and lastly one pass record naming each
+// project read, each failed, and for a failed one the sequence of its newest successful pass. So no
+// partition, applying the records at their sequences, holds a project's repositories of two answers
+// together. The first pass of an activation, and each pass after the last rewrite stored half of
+// RewriteEvery before, stores a change record of every repository with a set in force too, so a set
+// in force is never older than RewriteEvery in the stream (protocol.AuthorityRewriteInterval).
 //
 // Each record is an ordinary write admitted through the owner's admission of ENVOY_NOTIFICATIONS
 // (Config.Notifications), so at the stream's soft limit no record is stored. A write the admission
@@ -107,11 +108,14 @@ type AuthorityConfig struct {
 // stored only where the newest message there is that record under the same copy fence, newer than
 // any record of the writer's own on the subject, or stores it again.
 //
-// A project's answer whose authority state, one project's keys and its last pass as a partition
-// stores them under authority.<partition>.<project> (listenerwire.FanoutAuthorityState), would pass
-// listenerwire.FanoutAuthorityStateMaxBytes is refused: the project keeps its last stored authority,
-// the refusal is counted under the project (CapRefusals), and the pass names the project failed. So
-// its authority goes stale, and the protocol core withholds a GitHub source of it with
+// A project's answer that names a repository no change record can name is refused, as is one whose
+// authority state, one project's repositories and its last pass as a partition stores them under
+// authority.<partition>.<project> (listenerwire.FanoutAuthorityState), would pass
+// listenerwire.FanoutAuthorityStateMaxBytes: the project keeps its last stored authority, the pass
+// names the project failed, and a refusal for the bound is counted under the project
+// (CapRefusals). listenerwire's codec takes a record's owner and name each as one subject token, so
+// a repository whose name holds a dot, such as acme/a.b, is one no record can name. So the
+// project's authority goes stale, and the protocol core withholds a GitHub source of it with
 // repository_withheld once no pass naming it read was stored in its freshness window.
 type AuthorityWriter struct {
 	owner  *Owner
@@ -124,8 +128,8 @@ type AuthorityWriter struct {
 	mu sync.Mutex
 	// standing is each project's authority as the writer knows it.
 	standing map[string]*projectAuthority
-	// inForce is each key's set in force as the stream holds it, by what the writer recovered and
-	// stored since.
+	// inForce is each repository's set in force as the stream holds it, by what the writer recovered
+	// and stored since.
 	inForce map[string][]string
 	// written is the sequence of the newest record the writer stored on each subject, which a
 	// read-back after a lost acknowledgement must find a newer record than.
@@ -138,14 +142,12 @@ type AuthorityWriter struct {
 }
 
 // projectAuthority is one project's authority as the writer knows it: its last successful answer,
-// or its stored keys before one, and its newest successful pass.
+// or its stored repositories before one, and its newest successful pass.
 type projectAuthority struct {
-	// answered is whether a read of the project succeeded in this activation; repositories is then
-	// that answer's repositories, each lower-cased owner/name by its key.
-	answered     bool
-	repositories map[string]string
-	// keys are the project's stored keys, which stand until a read succeeds.
-	keys []string
+	// repositories are the project's repositories in force (protocol.AuthorityRepository), each once
+	// and in ascending order: its last successful answer's in this activation, or its stored ones
+	// before one.
+	repositories []string
 	// lastPass is the sequence of the newest pass record that names the project read, 0 for none.
 	lastPass uint64
 }
@@ -185,14 +187,14 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 		a.client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	}
 	for _, project := range slices.Sorted(maps.Keys(cfg.Stored)) {
-		for _, key := range cfg.Stored[project].Keys {
-			a.inForce[key] = union(a.inForce[key], []string{project})
+		for _, repository := range cfg.Stored[project].Keys {
+			a.inForce[repository] = union(a.inForce[repository], []string{project})
 		}
 	}
 	for _, project := range projects {
 		standing := &projectAuthority{}
 		if stored, ok := cfg.Stored[project]; ok {
-			standing.keys = slices.Clone(stored.Keys)
+			standing.repositories = slices.Clone(stored.Keys)
 			if stored.PassSeq != nil {
 				standing.lastPass = *stored.PassSeq
 			}
@@ -266,18 +268,22 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	}
 	removals, additions := a.changes(rewrite)
 	for _, change := range append(removals, additions...) {
-		owner, repo, _ := strings.Cut(change.key, ".")
+		owner, repo, _ := strings.Cut(change.repository, ".")
+		subject, err := native.RepositoryAuthoritySubject(owner, repo)
+		if err != nil {
+			return fmt.Errorf("store: partition 0's authority pass is discarded: the change record of %s: %w", change.repository, err)
+		}
 		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{Owner: owner, Repo: repo, Projects: change.projects})
 		if err != nil {
-			return fmt.Errorf("store: partition 0's authority pass is discarded: the change record of %s: %w", change.key, err)
+			return fmt.Errorf("store: partition 0's authority pass is discarded: the change record of %s: %w", change.repository, err)
 		}
-		if _, err := a.write(ctx, native.AuthorityRecordPrefix+change.key, body); err != nil {
+		if _, err := a.write(ctx, subject, body); err != nil {
 			return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
 		}
 		if len(change.projects) == 0 {
-			delete(a.inForce, change.key)
+			delete(a.inForce, change.repository)
 		} else {
-			a.inForce[change.key] = change.projects
+			a.inForce[change.repository] = change.projects
 		}
 	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
@@ -309,34 +315,35 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 }
 
 // take takes answer, project's repositories as Cipher answered them, as the project's last
-// successful answer: each repository by its key. An answer that names a repository with no
-// authority key, or whose authority state would pass its bound, is refused, counted under the
-// project for the bound, and the project's last answer stands.
+// successful answer: each repository as its change record names it (protocol.AuthorityRepository).
+// An answer that names a repository with no authority key or one no change record can name, or
+// whose authority state would pass its bound, is refused, counted under the project for the bound,
+// and the project's last answer stands.
 func (a *AuthorityWriter) take(project string, answer []string) error {
-	repositories := make(map[string]string, len(answer))
-	keys := make([]string, 0, len(answer))
+	repositories := make([]string, 0, len(answer))
 	for _, repository := range answer {
 		owner, name, ok := strings.Cut(repository, "/")
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 			return fmt.Errorf("Cipher's answer names %q, which is no owner/name", repository)
 		}
-		subject, err := native.RepositoryAuthoritySubject(owner, name)
-		if err != nil {
+		if _, err := native.RepositoryAuthoritySubject(owner, name); err != nil {
 			return fmt.Errorf("Cipher's answer names %s, which has no authority key: %w", repository, err)
 		}
-		key := strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
-		repositories[strings.ToLower(repository)] = key
-		keys = append(keys, key)
+		owner, name = strings.ToLower(owner), strings.ToLower(name)
+		if _, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{Owner: owner, Repo: name, Projects: []string{}}); err != nil {
+			return fmt.Errorf("Cipher's answer names %s, which no change record can name: %w", repository, err)
+		}
+		repositories = append(repositories, protocol.AuthorityRepository(owner, name))
 	}
-	slices.Sort(keys)
-	if err := authorityStateFits(project, slices.Compact(keys)); err != nil {
+	slices.Sort(repositories)
+	repositories = slices.Compact(repositories)
+	if err := authorityStateFits(project, repositories); err != nil {
 		a.refusalsMu.Lock()
 		a.refusals[project]++
 		a.refusalsMu.Unlock()
 		return fmt.Errorf("the project's authority state cannot be stored, so its last stored authority stands: %w", err)
 	}
-	standing := a.standing[project]
-	standing.answered, standing.repositories, standing.keys = true, repositories, nil
+	a.standing[project].repositories = repositories
 	return nil
 }
 
@@ -344,100 +351,67 @@ func (a *AuthorityWriter) take(project string, answer []string) error {
 // every digit of its nanoseconds written.
 var widestPassAt = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 
-// authorityStateFits refuses keys, a project's keys sorted and each once, where the project's
-// authority state with every one of them and the widest last pass would pass
+// authorityStateFits refuses repositories, a project's repositories sorted and each once, where the
+// project's authority state with every one of them and the widest last pass would pass
 // listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project holds at most those
-// keys: a key's set names the project only where a repository of the key is in its answer.
-func authorityStateFits(project string, keys []string) error {
+// repositories: a repository's set names the project only where the project's answer names it.
+func authorityStateFits(project string, repositories []string) error {
 	widestSeq := uint64(native.JSONSequenceMax)
-	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: keys, PassSeq: &widestSeq, PassAt: widestPassAt})
+	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt})
 	return err
 }
 
-// authorityChange is one change record a pass owes: a key and its new set, empty for no set.
+// authorityChange is one change record a pass owes: a repository (protocol.AuthorityRepository) and
+// its new set, empty for no set.
 type authorityChange struct {
-	key      string
-	projects []string
+	repository string
+	projects   []string
 }
 
-// changes are the change records a pass owes, removals first: each key whose set only loses
-// projects among removals, and each key whose set only gains them among additions; a key whose set
-// both loses and gains projects is written twice, first with the projects the two sets share and
-// then with its new set, so a project's keys never hold more than one answer's at once. Where
-// rewrite holds, every key with an unchanged set in force is among the additions too. Keys are in
-// ascending order within each.
+// changes are the change records a pass owes, removals first: each repository whose set only loses
+// projects among removals, and each repository whose set only gains them among additions; a
+// repository whose set both loses and gains projects is written twice, first with the projects the
+// two sets share and then with its new set, so a project's repositories never hold more than one
+// answer's at once. Where rewrite holds, every repository with an unchanged set in force is among
+// the additions too. Repositories are in ascending order within each.
 func (a *AuthorityWriter) changes(rewrite bool) (removals, additions []authorityChange) {
 	sets := a.sets()
-	keys := slices.Sorted(maps.Keys(sets))
-	for key := range a.inForce {
-		if _, ok := sets[key]; !ok {
-			keys = append(keys, key)
+	repositories := slices.Sorted(maps.Keys(sets))
+	for repository := range a.inForce {
+		if _, ok := sets[repository]; !ok {
+			repositories = append(repositories, repository)
 		}
 	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		before, after := a.inForce[key], sets[key]
+	slices.Sort(repositories)
+	for _, repository := range repositories {
+		before, after := a.inForce[repository], sets[repository]
 		if slices.Equal(before, after) {
 			if rewrite && len(after) > 0 {
-				additions = append(additions, authorityChange{key, after})
+				additions = append(additions, authorityChange{repository, after})
 			}
 			continue
 		}
 		kept := intersect(before, after)
 		switch {
 		case len(kept) < len(before) && len(kept) < len(after):
-			removals = append(removals, authorityChange{key, kept})
-			additions = append(additions, authorityChange{key, after})
+			removals = append(removals, authorityChange{repository, kept})
+			additions = append(additions, authorityChange{repository, after})
 		case len(kept) < len(before):
-			removals = append(removals, authorityChange{key, after})
+			removals = append(removals, authorityChange{repository, after})
 		default:
-			additions = append(additions, authorityChange{key, after})
+			additions = append(additions, authorityChange{repository, after})
 		}
 	}
 	return removals, additions
 }
 
-// sets is each key's set as the projects' standing authority gives it, each in ascending order,
-// with no empty set: the intersection, over the repositories of the key that an answer names, of
-// the projects whose answer names each, and with them each project whose stored keys name the key
-// and which no read in this activation has answered yet. Such a project's last answer named every
-// repository of the key, since the key's set named it.
+// sets is each repository's set as the projects' standing authority gives it, with no empty set:
+// the projects whose repositories in force name it, in ascending order.
 func (a *AuthorityWriter) sets() map[string][]string {
-	answeredBy := map[string]map[string][]string{}
-	stored := map[string][]string{}
-	for _, project := range a.projects {
-		standing := a.standing[project]
-		if !standing.answered {
-			for _, key := range standing.keys {
-				stored[key] = append(stored[key], project)
-			}
-			continue
-		}
-		for repository, key := range standing.repositories {
-			if answeredBy[key] == nil {
-				answeredBy[key] = map[string][]string{}
-			}
-			answeredBy[key][repository] = append(answeredBy[key][repository], project)
-		}
-	}
 	sets := map[string][]string{}
-	for key, repositories := range answeredBy {
-		var common []string
-		for i, repository := range slices.Sorted(maps.Keys(repositories)) {
-			if i == 0 {
-				common = repositories[repository]
-			} else {
-				common = intersect(common, repositories[repository])
-			}
-		}
-		sets[key] = common
-	}
-	for key, projects := range stored {
-		sets[key] = union(sets[key], projects)
-	}
-	for key, set := range sets {
-		if len(set) == 0 {
-			delete(sets, key)
+	for _, project := range a.projects {
+		for _, repository := range a.standing[project].repositories {
+			sets[repository] = append(sets[repository], project)
 		}
 	}
 	return sets

@@ -1,0 +1,20 @@
+Control github-by-subject-key of fanout-v-eligibility: a GitHub source is decided by its subject's
+key, which acme/site_io and acme/site.io share, as the repository whose set in force decides it,
+never by the repository its event names, so site.io's events reach A's contexts.
+It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames|TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn)$' ./internal/fanout/protocol/ ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -34,6 +34,11 @@
+ // that no record of the subject's key can list it; ambiguous_key or prototype_key for one that
+ // names its payload or repo under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (string, WithheldReason) {
++	// Control github-by-subject-key: the subject's key decides a GitHub source, as the repository
++	// whose set in force decides it, whatever repository its event names.
++	if byKey := true; byKey {
++		return cls.Key, ""
++	}
+ 	owner, name, named, err := githubevent.Repository(src.Data)
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
