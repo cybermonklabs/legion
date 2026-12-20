@@ -135,7 +135,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -216,6 +216,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the CI tools
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -693,6 +697,38 @@ check "names the missing arm64 read" "$(contains "$out" "no $PGVECTOR_LABEL labe
 LABELS="$amd64=$published $arm64=${UNKNOWN#sha256:}" run_check package "$root"
 check "refuses an old arm64 child even when amd64 matches" "$(is "$status" 1)"
 check "names the stale arm64 label" "$(contains "$out" "carries sha256 ${UNKNOWN#sha256:} in its $PGVECTOR_LABEL label for linux/arm64")"
+
+echo "case: rules 8 and 10 — the CI tools image, an index of amd64 and arm64"
+# The remote executors' default image: ci-image-build.yaml builds it on a runner of each
+# architecture and publishes an index, and rule 10 reads its recipe label out of both children.
+CI_TOOLS_DOCKERFILE=.github/ci-tools/ci-tools.Dockerfile
+CI_TOOLS_LABEL=legion.ci-tools-image.source-sha256
+CI_TOOLS=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
+root=$(fixture ci-tools)
+outputs=$(cd "$root" && python3 .github/scripts/ci_images.py "$CI_TOOLS_DOCKERFILE" "${CI_TOOLS_DOCKERFILE%/*}")
+check "the first push has no CI tools row" "$(contains "$outputs" '^digest=$')"
+check "the workflow selects the CI tools image key" "$(contains "$outputs" '^image-key=ci-tools$')"
+check "the workflow reads the CI tools label" "$(contains "$outputs" "^label=$CI_TOOLS_LABEL$")"
+check "the CI tools image builds on amd64 and arm64" \
+  "$(contains "$outputs" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $CI_TOOLS_DOCKERFILE
+    tag: ci-tools-8293a4b5
+    digest: $CI_TOOLS
+YAML
+run_check tree "$root"
+check "rule 8 accepts the CI tools row" "$(is "$status" 0)"
+published=$(recipe "$root" "$CI_TOOLS_DOCKERFILE")
+amd64="$CI_TOOLS:$CI_TOOLS_LABEL:linux/amd64"
+arm64="$CI_TOOLS:$CI_TOOLS_LABEL:linux/arm64"
+LABELS="$amd64=$published $arm64=$published" run_check package "$root"
+check "rule 10 passes when both children carry the recipe" "$(is "$status" 0)"
+LABELS="$amd64=$published" run_check package "$root"
+check "rule 10 refuses a CI tools index with no arm64 child" "$(is "$status" 1)"
+check "and names the arm64 read" "$(contains "$out" "no $CI_TOOLS_LABEL label after it for linux/arm64")"
+LABELS="$arm64=$published" run_check package "$root"
+check "rule 10 refuses a CI tools index with no amd64 child" "$(is "$status" 1)"
+check "and names the amd64 read" "$(contains "$out" "no $CI_TOOLS_LABEL label after it for linux/amd64")"
 
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
 # The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
