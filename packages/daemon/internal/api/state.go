@@ -911,11 +911,11 @@ type Issue struct {
 	HeldFrom string `json:"heldFrom,omitempty"`
 	// LingerUntil is when the linger of a tree whose work finished runs out
 	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and re-admission clears it. It is what keeps HoldReason's
-	// own suppression honest — a held issue of a lingering tree is served no reason, so without
-	// this key an absent reason reads either as a hold nobody has given a reason or as a tree
-	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
-	// that difference.
+	// only a root carries a linger, and a re-admission or a request on the root clears it. It is
+	// what keeps HoldReason's own suppression honest — a held issue of a lingering tree is served
+	// no reason, so without this key an absent reason reads either as a hold nobody has given a
+	// reason or as a tree that lingers, and a reader of the two cannot tell which. The
+	// controller's texts turn on that difference.
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
@@ -2218,6 +2218,11 @@ type WaitingLineView struct {
 	// put it in the line and when, where it stands in its own part, and what that place means
 	// for the slot it waits for. A member the last decision does not rank is told it waits for
 	// the next decision, and where no decision ranks the line, why nothing starts from it.
+	// Where Dispatch serves no delivery-rank route (record.LineFacts.RankFallback), the reason
+	// tells every member that the line takes the order before the reader release. It says what
+	// that order is. It gives no place in the member's part. It also tells a member that holds its
+	// slot, or one that still waits on another issue (record.LineEntry.Waits) or on its worker's
+	// declared wait (record.LineEntry.WaitingOn), what it waits for (projection's fallbackLineReason).
 	Reason string `json:"reason,omitempty"`
 	// WaitingOn is what the member's worker declared it waits on, for a member of kind
 	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),

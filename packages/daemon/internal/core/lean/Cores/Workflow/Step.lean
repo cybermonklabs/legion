@@ -582,9 +582,10 @@ task's step as work on main (R7: no more work is asked of a merged task, LEGION 
 a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
 `worked`), and its passed head is the head on main (`head`). Where that head moves, the loader's ancestry fact of the
 head before it falls, as `passAttested` drops it where it writes a passed head (WF-OM1: the loader computes the fact
-from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the
-implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
-loader reads it for the close's unmerged heads. -/
+from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the step's
+row (`Row.commit`, the implementer's under the loader's contract on lines, `Progress.ImplementerSteps`), the carried
+report (`Handoff.head`) and the run's end (`worked.commit`), where the loader reads it for the close's unmerged
+heads. -/
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
     (head : String) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
@@ -605,7 +606,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
   if onMain t && stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
+  -- step.
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -613,24 +616,24 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
   -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
   -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
-  -- its settled pull request changes nothing more: ending its hold would owe its implementer's start again and leave
+  -- its settled pull request changes nothing more: ending its hold would owe its step's start again and leave
   -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked

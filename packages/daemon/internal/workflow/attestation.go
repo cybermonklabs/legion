@@ -471,22 +471,27 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied. rejected is the pull request the issue links that the review rejected, nil for the
-// task's own. A task that implements is failed by its own review, applied unless its own pull
-// request merged (rejectionReturnsWork); a rejection of a linked pull request is of other work and
-// is applied. A task that implements nothing fails its inputs, never itself, and where every one is
-// merged the failure is main's.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) (bool, error) {
+// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
+// own pull request; rejected the pull request the issue links that the review rejected, nil for
+// the task's own. A task whose own pull request merged returns nothing, whatever the review
+// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
+// implements is failed by its own review, and a rejection of a linked pull request is of other
+// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
+	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
+	// whose own work is on main except to close it, so a rejection returns neither that work nor its
+	// inputs, and no wait follows it. own is the round's own pull request, the one settleReview's guard
+	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
+	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
+	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
+	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
+	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
+	if record.IssueMerged(own) {
+		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
+	}
 	if s.plan.Implements(task.Task) {
-		if rejected != nil {
-			return true, nil
-		}
-		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return false, err
-		}
-		return e.rejectionReturnsWork(ctx, tx, s, row, run, []string{task.Task}, nil)
+		return true, nil
 	}
 	position := task.Place.Position
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
@@ -570,6 +575,42 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
 		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
+}
+
+// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own pull request merged, once
+// that the rejection of its round is main's failure, as the core tells it (core/workflow's
+// tellRejection, rejectionTell and tellReviewerOnce): its told record of kind
+// attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
+// entry, its join attempt, the rejected pull request and the head of the decision that rejected it
+// (core/workflow's rejectedPull), and its words are the core's failureOnMainWords, the failure
+// naming the task.
+func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	token, err := entryWorker(s, claim.RoleReviewer, run)
+	if err != nil {
+		return err
+	}
+	pull, head := fmt.Sprintf("task %s's pull request", s.walk.Task), ""
+	if row.Decision != nil {
+		head = row.Decision.Head
+	}
+	if rejected != nil {
+		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
+		if rejected.ReviewDecision != nil && rejected.ReviewDecision.Head != "" {
+			head = rejected.ReviewDecision.Head
+		}
+	}
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, pull, head)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
+	if err != nil || !fresh {
+		return err
+	}
+	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, []string{s.walk.Task})
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {

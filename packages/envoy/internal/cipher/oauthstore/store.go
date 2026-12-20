@@ -204,8 +204,9 @@ type Store struct {
 
 	// exchangeSubjectTypes and exchangeActorTypes are the token types the exchange client may
 	// present as a subject token and as an actor token (ExchangeTypes): every type the broker's
-	// identity providers register, configured or not. The provider sets them before it serves
-	// the token-exchange grant.
+	// identity providers register, configured or not, and the broker's own, which ExchangeTypes
+	// adds: its access token as either, and the registered-session reference as a subject. The
+	// provider sets them before it serves the token-exchange grant.
 	exchangeSubjectTypes, exchangeActorTypes []string
 
 	// testWriteHook, when set, runs in writePodSession once its insert of a pod's first

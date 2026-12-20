@@ -103,6 +103,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
+  Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
@@ -128,6 +129,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+
+- A worker stream belongs to one launch generation.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
+  The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
+  `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.

@@ -1336,10 +1336,10 @@ const legionIssue = z.object({
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-   * own suppression readable — a held issue of a lingering tree is served no reason, so without
-   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-   * tell which. */
+   * only a root carries a linger, and a re-admission or a request on the root clears it. It is
+   * what keeps `holdReason`'s own suppression readable — a held issue of a lingering tree is
+   * served no reason, so without this an absent reason means either no reason or a tree that
+   * lingers, and a reader cannot tell which. */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
@@ -3004,6 +3004,11 @@ export const LegionPodUpdateResponse = z.object({
   opened: z.boolean().optional(),
 });
 
+/** `api.PodReleaseWarningHeader`: the complete warning on a successful confirmation covered by a
+ * recorded pause stop while the workflow or a retro keeps the pod live. It is a response header,
+ * not a JSON field, so older clients can still parse the unchanged records body. */
+export const LEGION_POD_RELEASE_WARNING_HEADER = "Legion-Pod-Release-Warning";
+
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
  * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
  * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
@@ -3034,9 +3039,15 @@ export const LegionControllerNoticeResponse = z.object({
  * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
  * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
- * found, until a role pushes it; and a request while a role of the issue is in a turn, whose work
- * can write to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry
- * answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
+ * found, until a role pushes it. A recorded pause stop that covers the pod while the workflow or a
+ * retro keeps it live adds `LEGION_POD_RELEASE_WARNING_HEADER` to the successful response rather
+ * than refusing consent. A stop still owed by a machine does not trigger the warning. Neither
+ * kind of stop lets idle release, an update round or a launch use the confirmation. Only a later
+ * left-pod close may use it once the issue has left the workflow and no retro holds the pod. To
+ * preserve work, follow docs/kubernetes.md, "Carrying unpushed work out of an issue's pod".
+ * The daemon also refuses a request while a role of the issue is in a turn, whose work can write
+ * to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the operation answers
+ * the route 404 `no route`. The confirmation stops no role and ends no turn. */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3048,9 +3059,11 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
 
 /** `api.PodReleaseRecordsView`, what the controller's confirmation answers: the issue's records of
  * its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
- * same request for the same pod and fence answers the record on file, its first person and moment
- * kept. The `legion` tool's confirm_pod_release hands the answer to its agent whole, which is no
- * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`). */
+ * same request for the same pod and fence answers the original record if the refusal checks still
+ * pass, with any applicable `LEGION_POD_RELEASE_WARNING_HEADER` warning again. A newly recorded
+ * pause stop adds that warning without changing the original record or the HTTP 200 body. The
+ * `legion` tool's confirm_pod_release hands the records to its agent whole, which is no read, so
+ * the reader takes every field as optional (`LEGION_ANSWER_READS`). */
 export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
@@ -3959,7 +3972,10 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
+ * it may also be one the daemon records in another tree that the architect's `release_children`
+ * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
+ * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

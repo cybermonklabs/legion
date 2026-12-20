@@ -583,7 +583,7 @@ const (
 
 // activityRead is the let-go's read of the activity report (store.Store.ClaimActivity) as a LIKE
 // pattern on its text.
-const activityRead = "%select activity_at, activity_background, activity_kinds from claims%"
+const activityRead = "%select activity_at, activity_background, activity_background_since, activity_kinds from claims%"
 
 // lockOnCall is a lock the test takes at the moment a call of the daemon's reaches it, for a row
 // whose lock must be held from that moment of the boot on and not before: the call asks for it

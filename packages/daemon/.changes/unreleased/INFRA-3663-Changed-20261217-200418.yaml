@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  A failed read of a linked pull request is made again 1 s later, then twice as long after each failure, up to an hour, where it waited at most 64 s.
+  A merge or close of the pull request still reads it again at once.
+time: 2026-12-17T20:04:18Z
+custom:
+    Issue: INFRA-3663

@@ -27,6 +27,11 @@ func retellHeldWake(kind, detail, task string) string {
 	return "the replacement's " + kind + " wake of " + detail + ": " + task
 }
 
+// The records here are written over the clean read of every head of the disk of their pod
+// (RecordPodReplacement's allHeadsClean), which no stop refuses: the replacements here are of a pod
+// a pause's stop of the implementer covers (stopAndHold names no pod), and such a pod may go over
+// that read alone.
+
 // stopAndHold records pause's stop of the implementer at at, with the hold of its pod, as a
 // pause's stop transaction records them (LockIssueForPause, RecordPauseStopTx), and answers the
 // hold's id.
@@ -176,7 +181,7 @@ func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 			round := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: roundRecord}
 			record := func(r PodReplacement) {
 				t.Helper()
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -273,7 +278,7 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 			}
 			record := func() {
 				t.Helper()
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -353,7 +358,7 @@ func TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold(t *testing.T) {
 	hold := stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
 	endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
 	r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)}
-	if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+	if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 		t.Fatal(err)
 	}
 

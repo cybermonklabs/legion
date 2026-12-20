@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,14 +60,15 @@ const boxAccountFile = `{"profiles": [{"name": "` + boxAccountName + `", "tier":
   "proxy": {"hosts": ["*.googleapis.com", "*.pkg.dev", "*.gke.goog", "tunnel.cloudproxy.app"], "headers": ["Authorization"]}}]}`
 
 // humanBoxAccountFile is the profiles file of a human-tier box account, whose every grant a member
-// of its owner group approves: its requesters, and podNamespaces listing engineering where
-// namespaces says so.
-func humanBoxAccountFile(namespaces bool) string {
+// of its owner group approves: its requesters, podNamespaces listing engineering where namespaces
+// says so, and the generation given, since a changed file compared with the committed head must be
+// at a greater one.
+func humanBoxAccountFile(namespaces bool, generation int) string {
 	listed := ""
 	if namespaces {
 		listed = `"podNamespaces": ["engineering"], `
 	}
-	return `{"profiles": [{"name": "` + boxAccountName + `", "requesters": ["group:` + boxEngineering + `"], ` + listed +
+	return `{"generation": ` + strconv.Itoa(generation) + `, "profiles": [{"name": "` + boxAccountName + `", "requesters": ["group:` + boxEngineering + `"], ` + listed +
 		`"proxy": {"hosts": ["*.googleapis.com"], "headers": ["Authorization"]}}]}`
 }
 
@@ -98,7 +100,7 @@ func newBoxAccountMachineOf(t *testing.T, tier, file string) (*Machine, *groupst
 	directory := groupstest.New()
 	directory.Set(boxEngineering, fixtureOperator, boxApprover)
 	directory.Set(boxResearch, fixtureOperator)
-	current := boxAccountPolicy(t, local, directory, file)
+	current := boxAccountPolicy(t, st, local, directory, file)
 	m := &Machine{
 		Store:      st,
 		Persons:    &enroll.Service{},
@@ -127,16 +129,14 @@ func newBoxAccountMachineOf(t *testing.T, tier, file string) (*Machine, *groupst
 }
 
 // boxAccountPolicy is the live policy of local's secrets under the profiles file file, with
-// directory as its group reader, failing t unless it serves the box account.
-func boxAccountPolicy(t *testing.T, local *memory.Store, directory *groupstest.Directory, file string) *policy.Current {
+// directory as its group reader, bound to st's revision head as a broker's own is (policytest.Bound),
+// so the request machine's fence finds a committed head; it fails t unless the box account is served.
+func boxAccountPolicy(t *testing.T, st *store.Store, local *memory.Store, directory *groupstest.Directory, file string) *policy.Current {
 	t.Helper()
 	loader := policytest.Loader(local, fixtureService)
 	loader.Profiles = policytest.Profiles(t, file, fixtureService)
 	loader.Groups = directory
-	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-	if err != nil {
-		t.Fatalf("policy.NewCurrent: %v", err)
-	}
+	current := policytest.Bound(t, loader, st, nil)
 	if _, served := current.Get().Secrets[boxAccountName]; !served {
 		t.Fatalf("the policy does not serve %s: refused %+v", boxAccountName, current.Get().Refused)
 	}
@@ -331,7 +331,7 @@ func TestAnApprovalAfterTheRosterDropsAPodsPersonIsThePolicysDenial(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(row.namespaces))
+			m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(row.namespaces, 0))
 			pod, key, _ := enrolRolePod(t, m, "engineering")
 			pending := askForBoxAccount(t, m, pod, key)
 			if pending.State != "pending" || pending.RecordID == nil {
@@ -350,13 +350,13 @@ func TestAnApprovalAfterTheRosterDropsAPodsPersonIsThePolicysDenial(t *testing.T
 // approval is recorded as that denial, by the policy, with no grant written.
 func TestAnApprovalForABoxSessionAfterPodNamespacesArriveIsThePolicysDenial(t *testing.T) {
 	t.Parallel()
-	m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(false))
+	m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(false, 0))
 	box, boxKey := newEnrollment(t, m.Store, "session", "box-"+uuid.NewString(), new(fixtureOperator), nil)
 	pending := askForBoxAccount(t, m, box, boxKey)
 	if pending.State != "pending" || pending.RecordID == nil {
 		t.Fatalf("%s from the box session = %+v; want it pending for the owner group", boxAccountName, pending)
 	}
-	m.Policy = boxAccountPolicy(t, fixtureStore(m), directory, humanBoxAccountFile(true))
+	m.Policy = boxAccountPolicy(t, m.Store, fixtureStore(m), directory, humanBoxAccountFile(true, 1))
 	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, m.Policy)
 	m.Chain.Groups = directory
 	requirePolicyDenial(t, m, pending.ID, *pending.RecordID, boxAccountName+": "+policy.ReasonPodNamespaceNotListed)
