@@ -120,7 +120,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 python3-yaml \
     && rm -rf /var/lib/apt/lists/*
 
-# The four files bound at their repository paths under /repo, where fetch-ci-tool.sh finds its
+# The three files bound at their repository paths under /repo, where fetch-ci-tool.sh finds its
 # helper beside it and the helper the manifest above it. /in/versions keeps each tool's version as
 # its row names it, for the license fetches below: the x86_64 rows', which the -aarch64 rows and
 # bun-linux-aarch64 carry too (.github/scripts/check-ci-tools.sh holds an -aarch64 row's version
@@ -129,18 +129,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN --mount=type=bind,source=.github/scripts/fetch-ci-tool.sh,target=/repo/.github/scripts/fetch-ci-tool.sh \
     --mount=type=bind,source=.github/scripts/ci-tools.sh,target=/repo/.github/scripts/ci-tools.sh \
     --mount=type=bind,source=.github/ci-tools.yaml,target=/repo/.github/ci-tools.yaml \
-    --mount=type=bind,source=.bazelversion,target=/repo/.bazelversion \
     set -eu; \
     for tool in bazelisk bun jq; do bash /repo/.github/scripts/fetch-ci-tool.sh "$tool" "/out/bin/$tool"; done; \
-    # The Bazel the checkout's .bazelversion pins, where bazelisk finds it without a download:
-    # its row's binary under its own digest, with the metadata file bazelisk reads for the version
+    # The Bazel the checkout's .bazelversion pins, the bazel row's (.github/scripts/check-ci-tools.sh
+    # holds that row's version to .bazelversion), where bazelisk finds it without a download: the
+    # row's binary under its own digest, with the metadata file bazelisk reads for the version
     # (setup-bazel's layout). The runner passes that home and digest to every Bazel command
     # (BAZELISK_HOME, BAZELISK_VERIFY_SHA256), so a download it would make after all is refused.
     bazel_row=bazel; case "$(uname -m)" in aarch64 | arm64) bazel_row=bazel-aarch64 ;; esac; \
     bazel_version=$(bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_field "$1" version' _ "$bazel_row"); \
     bazel_digest=$(bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_digest "$1"' _ "$bazel_row"); \
-    pinned=$(tr -d '[:space:]' < /repo/.bazelversion); \
-    [ "$bazel_version" = "$pinned" ] || { echo "tools: .bazelversion pins $pinned and the $bazel_row row is $bazel_version" >&2; exit 1; }; \
     machine=$(uname -m); case "$machine" in aarch64) machine=arm64 ;; esac; \
     mkdir -p "/out/bazelisk/downloads/sha256/$bazel_digest/bin" /out/bazelisk/downloads/metadata/bazelbuild; \
     bash /repo/.github/scripts/fetch-ci-tool.sh bazel "/out/bazelisk/downloads/sha256/$bazel_digest/bin/bazel"; \
