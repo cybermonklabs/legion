@@ -331,6 +331,28 @@ const livePriorityIDArray = `array(select p.id from priority_nodes p where p.kin
 // resolved priority at a level the request named ($7), or any where it asked for none ($8).
 const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and r.priority is not null and (r.priority = any($7::smallint[]) or $8::boolean)`
 
+// v2CutRoots is the term v2_cut_roots of issueChainFilterTermsV2Stored: the reader's cut roots,
+// read from the smaller side (v2ReaderCutsFromHidden, v2ReaderCutsFromSeen), answered by unnest
+// over an array an init plan builds. The array is there for the planner's estimate, not the rows:
+// Postgres sizes a term by its arms, which it overestimated about a hundredfold at ten times the
+// data, and a recursive walk at ten times its seeds, so the walks from the cut roots and the joins
+// over them hashed every row of issue_resolved; it sizes unnest of an array it cannot read at plan
+// time at 10 rows, so the seeds join issue_resolved by key and the walks' own rows are hashed.
+var v2CutRoots = `v2_cut_roots as (
+		select unnest(array(
+			select c.key
+			from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
+			where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
+			  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+			union all
+			select c.key
+			from issues c
+			join issues p on p.key = c.parent_key
+			where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+			  and p.project_key = any(` + v2ProjectsOfReader(false) + `)
+		)) as key
+	)`
+
 // issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
 // /api/v2 read sends once the fills of priority_members and issue_resolved read done
 // (answerIssueListV2): `advancing` and `advances_originating`, which the advances arm tests as the
@@ -367,18 +389,7 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the terms they alone read, read nothing.
-var issueChainFilterTermsV2Stored = `v2_cut_roots as (
-		select c.key
-		from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
-		where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
-		  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-		union all
-		select c.key
-		from issues c
-		join issues p on p.key = c.parent_key
-		where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-		  and p.project_key = any(` + v2ProjectsOfReader(false) + `)
-	), advances_tainted as (
+var issueChainFilterTermsV2Stored = v2CutRoots + `, advances_tainted as (
 		select c.key, m.priority_id as priority, 0 as depth
 		from v2_cut_roots c
 		join priority_members m on m.issue_key = c.key
