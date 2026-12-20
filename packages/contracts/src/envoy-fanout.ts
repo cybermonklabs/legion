@@ -54,9 +54,9 @@ export const FANOUT_CONTEXT_STATUSES = ["registered", "retired", "unknown"] as c
 export type FanoutContextStatus = (typeof FANOUT_CONTEXT_STATUSES)[number];
 
 /**
- * The kinds of marker fan-out writes into a session mailbox: the frame contract's `registration`
- * and `rebuild_complete` markers, and a `gap` marker of each session gap kind, which a gap marker
- * carries in `Envoy-Gap-Kind` (`MARKER_KINDS`, `SESSION_GAP_KINDS`).
+ * The kinds of marker fan-out writes into a session mailbox: the frame contract's
+ * `registration`, `rebuild_complete` and `term` markers, and a `gap` marker of each session gap
+ * kind, which a gap marker carries in `Envoy-Gap-Kind` (`MARKER_KINDS`, `SESSION_GAP_KINDS`).
  */
 export const FANOUT_MARKER_KINDS = [
   ...MARKER_KINDS.filter((kind): kind is Exclude<MarkerKind, "gap"> => kind !== "gap"),

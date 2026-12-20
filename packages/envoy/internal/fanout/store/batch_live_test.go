@@ -40,8 +40,8 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
 	fake.AwaitArmedAt(t, "the first checkpoint tick", start.Add(time.Second))
-	if checkpoint, ok := w.checkpoint(t, p); ok {
-		t.Fatalf("the checkpoint %+v is stored before its tick", checkpoint)
+	if checkpoint, ok := w.checkpoint(t, p); !ok || checkpoint.SourceSeq >= s1 {
+		t.Fatalf("the checkpoint %+v is stored before its tick, want the one the owner key's creation stored, below %d", checkpoint, s1)
 	}
 	fake.Set(start.Add(time.Second))
 	w.awaitCheckpoint(t, p, s1)
@@ -100,7 +100,7 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 	select {
 	case <-held.Held():
 	case err := <-done:
-		w.requireNoneOfTheBatch(t, p, key)
+		w.requireNoneOfTheBatch(t, p, key, s1)
 		t.Fatalf("A's checkpoint batch ended before its commit was sent: %v", err)
 	case <-testnats.Context(t).Done():
 		t.Fatal("A's checkpoint batch sent no commit")
@@ -110,7 +110,7 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 	if err := testwait.Receive(t, "A's checkpoint batch to end with its connection", done); err == nil {
 		t.Fatal("A's checkpoint batch reported a commit its connection never sent")
 	}
-	w.requireNoneOfTheBatch(t, p, key)
+	w.requireNoneOfTheBatch(t, p, key, s1)
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))
 	s2 := w.source(t, p)
@@ -128,15 +128,16 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 	}
 }
 
-// requireNoneOfTheBatch fails the test where partition's checkpoint or key holds a value: the
-// state batch that would have written them did not commit.
-func (w *world) requireNoneOfTheBatch(t *testing.T, partition uint32, key string) {
+// requireNoneOfTheBatch fails the test where key holds a value or partition's checkpoint is other
+// than the one the owner key's creation stored, below through: the state batch that would have
+// written them did not commit.
+func (w *world) requireNoneOfTheBatch(t *testing.T, partition uint32, key string, through uint64) {
 	t.Helper()
 	if value, seq, ok := w.stateAt(t, key); ok {
 		t.Fatalf("a part of the abandoned batch is stored: %s = %q at %d", key, value, seq)
 	}
-	if checkpoint, ok := w.checkpoint(t, partition); ok {
-		t.Fatalf("the abandoned batch stored partition %d's checkpoint %+v", partition, checkpoint)
+	if checkpoint, ok := w.checkpoint(t, partition); !ok || checkpoint.SourceSeq >= through {
+		t.Fatalf("the abandoned batch stored partition %d's checkpoint %+v, want the one the owner key's creation stored, below %d", partition, checkpoint, through)
 	}
 }
 

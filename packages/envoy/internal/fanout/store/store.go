@@ -173,7 +173,35 @@ var (
 	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
 	// acquires the partition next recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
+	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
+	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
+	// it were absent.
+	ErrDamaged = errors.New("store: a stored record cannot be loaded")
+	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
+	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
+	// activation recovers from below the stream's first sequence, behind a retention marker.
+	ErrLeftByAge = errors.New("store: undecided sources left the stream by age")
 )
+
+// ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
+// again: a "no message" answer where a bound the owner holds proves a message there, and a read
+// that a conditional write refused or could not witness. At nats-server v2.15.4 a deposed stream
+// leader answers leader reads with its older committed prefix for 10 to 20 seconds after it loses
+// quorum, and the server answers "no message" for any error loading a message, not only for an
+// absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
+var ErrUndecided = errors.New("store: the read decides nothing yet")
+
+// DamagedError names a record that the stream stores and no read returns: a delivery past it
+// proves it committed, a read of it by its own sequence answers no message, and the stream's
+// deleted list, read at its leader in an answer that reaches past it, does not list it.
+type DamagedError struct {
+	Stream string
+	Seq    uint64
+}
+
+func (e *DamagedError) Error() string {
+	return fmt.Sprintf("store: %s stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.Seq)
+}
 
 // ErrRecoverInPlace is wrapped by the error of each store of a copy writer that read a restore
 // after a writer hold and has not recovered from it in place yet (CopyWriter.Restored,
@@ -185,8 +213,8 @@ var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy 
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
-// ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused or ErrRestored,
-// and Err what failed; errors.Is matches either.
+// ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
+// ErrDamaged or ErrLeftByAge, and Err what failed; errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

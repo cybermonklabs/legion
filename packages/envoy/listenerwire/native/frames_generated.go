@@ -67,6 +67,7 @@ const (
 	HeaderOriginSubject                          = "Envoy-Origin-Subject"
 	HeaderOriginProject                          = "Envoy-Origin-Project"
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
+	HeaderMailboxPredecessor                     = "Envoy-Mailbox-Predecessor"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
 	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
@@ -108,6 +109,7 @@ const (
 	ItemTypeGap               = "gap"
 	MarkerRegistration        = "registration"
 	MarkerRebuildComplete     = "rebuild_complete"
+	MarkerTerm                = "term"
 	MarkerGap                 = "gap"
 	GapKindRetention          = "retention"
 	GapKindStreamReplaced     = "stream_replaced"
@@ -124,7 +126,7 @@ const (
 )
 
 var (
-	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
+	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerTerm, MarkerGap}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
@@ -156,9 +158,9 @@ const (
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
-	FanoutCopyHeaderBaseBytes          = 4715
+	FanoutCopyHeaderBaseBytes          = 4778
 	RoleCopyHeaderMaxBytes             = 4496
-	SessionContextsMaxIDs              = 870
+	SessionContextsMaxIDs              = 869
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
@@ -167,6 +169,7 @@ const (
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
 	NotificationsSourceLimitMinBytes   = 87762
+	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
 // The words of a role receipt answer (receipt.go).
@@ -259,3 +262,7 @@ const (
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)

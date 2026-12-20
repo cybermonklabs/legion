@@ -97,7 +97,8 @@ func ContendOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition ui
 	return &OwnerAcquisition{Acquisition: a, cfg: cfg, conn: conn, partition: partition}, nil
 }
 
-// activate takes the acquisition's every step, then the rebuild's, then Start.
+// activate takes the acquisition's every step, then the rebuild's, each step whose read decides
+// nothing again each retry interval (store.ErrUndecided), then Start.
 func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
 		if err := step(ctx); err != nil {
@@ -110,7 +111,13 @@ func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	}
 	for done := false; !done; {
 		if done, err = o.RebuildStep(ctx); err != nil {
-			return nil, err
+			if !errors.Is(err, store.ErrUndecided) {
+				return nil, err
+			}
+			o.log.Warn("the rebuild's read decides nothing yet; the owner reads again", "error", err)
+			if err := o.clock.Sleep(ctx, a.cfg.retryEvery()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := o.Start(ctx); err != nil {
@@ -292,8 +299,9 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 // copy serves a copy step of route.Seq: a source the owner has already is answered once it is
 // decided; a route naming a source the owner has not taken is answered behind; any other source is
 // read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided.
-// A source the stream no longer holds is passed over. A read that fails is left unanswered, for
-// the router to send again.
+// A source the stream no longer holds, which a read shows by answering a message above it, is
+// passed over. A read that fails, or that answers no message, is left unanswered, for the router to
+// send again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():
@@ -360,11 +368,14 @@ func (o *Owner) answer() {
 }
 
 // read is the source at seq of ENVOY_NOTIFICATIONS, read at the stream's leader, and false where
-// the stream no longer holds it.
+// the stream no longer holds it: a read from seq that answers a message above it, which is exact
+// for every sequence below that message. The router routed seq from a delivery, so the stream
+// committed it, and a "no message" answer decides nothing (store.ErrUndecided): a deposed leader's
+// older prefix or a failed load answers so.
 func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
 	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return protocol.Source{}, false, nil
+		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d answered no message: %w", store.ErrUndecided, seq, err)
 	}
 	if err != nil {
 		return protocol.Source{}, false, err

@@ -286,7 +286,8 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	return &Acquisition{p: p, contender: contender}, nil
 }
 
-// activate takes the acquisition's every step, then the rebuild's, then Start.
+// activate takes the acquisition's every step, then the rebuild's, each step whose read decides
+// nothing again (undecided), then Start.
 func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
 		if err := step(ctx); err != nil {
@@ -299,7 +300,9 @@ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	}
 	for done := false; !done; {
 		if done, err = p.RebuildStep(ctx); err != nil {
-			return nil, err
+			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := p.Start(ctx); err != nil {
@@ -330,10 +333,13 @@ func (a *Acquisition) Close() { a.p.Close() }
 
 // Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
 // and keeps the owner's intervals from then on; opens the copy writer, reads the recovery
-// (store.CopyWriter.Recover) and the partition's state as of its checkpoint; makes the core and,
-// for partition 0, the authority writer, from the authority that state holds; and starts the
-// rebuild through the owner (store.CopyWriter.StartRebuild), which stores the gap markers the
-// recovery owes. It answers the partition's owner, whose rebuild RebuildStep goes on with.
+// (store.CopyWriter.Recover), whose checkpoint it witnesses, and the partition's state up to that
+// witness (readState); makes the core and, for partition 0, the authority writer, from the
+// authority that state holds; and starts the rebuild through the owner
+// (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
+// decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
+// liveness holds the partition. It answers the partition's owner, whose rebuild RebuildStep goes
+// on with.
 func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	p := a.p
 	if p.running.Err() != nil {
@@ -357,16 +363,21 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.cw, err = owner.CopyWriter(ctx, store.WriterConfig{ContextCap: p.cfg.ContextCap, TTL: p.cfg.TTL, Records: p.cfg.Records}); err != nil {
 		return nil, err
 	}
-	rec, err := p.cw.Recover(ctx)
-	if err != nil {
-		return nil, err
+	var rec *store.Recovery
+	var state protocol.State
+	var kept saved
+	for {
+		if rec, err = p.cw.Recover(ctx); err == nil {
+			if state, kept, err = p.readState(ctx, rec); err == nil {
+				break
+			}
+		}
+		if err = p.undecided(ctx, "the takeover's read of its checkpoint and state", err); err != nil {
+			return nil, err
+		}
 	}
 	p.identity = rec.Chain.Identity
-	state, saved, err := p.readState(ctx, rec.Checkpoint)
-	if err != nil {
-		return nil, err
-	}
-	p.saved = saved
+	p.saved = kept
 	state.Applied = rec.After
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
@@ -400,6 +411,22 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// undecided answers err, the error of what, unless it is a read that decides nothing
+// (store.ErrUndecided): then it reports it and waits a retry interval, for the caller to read
+// again, and answers nil, or the owner's stop, or ctx's error once ctx ends.
+func (p *Partition) undecided(ctx context.Context, what string, err error) error {
+	if !errors.Is(err, store.ErrUndecided) {
+		return err
+	}
+	if p.owner != nil {
+		if stop := p.owner.Err(); stop != nil {
+			return stop
+		}
+	}
+	p.log.Warn("a read decides nothing yet; the owner reads again", "what", what, "error", err)
+	return p.clock.Sleep(ctx, p.retryEvery())
 }
 
 // RebuildStep takes the rebuild's next step (store.Rebuilding.Step): it hands the owner the next
@@ -501,14 +528,17 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins.
+// recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins, each step whose
+// read decides nothing again (undecided).
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
 	if _, err := p.RecoverAfterHold(ctx); err != nil {
 		return err
 	}
 	for p.rebuild != nil {
 		if _, err := p.RebuildStep(ctx); err != nil {
-			return err
+			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

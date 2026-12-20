@@ -77,6 +77,16 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 /** The identity of the mailbox stream: on a copy, the stream it was written under; on a service
  *  frame, the stream the service read the copy from. */
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
+/**
+ * A session copy's or marker's predecessor on its mailbox subject, `<sequence> <unix
+ * milliseconds>` (`formatMailboxPredecessor`, `parseMailboxPredecessor`): the sequence of the
+ * message stored before it there and that message's write time, absent where the subject held
+ * none; its header line is at most 63 bytes. The write time is fan-out's clock when the
+ * predecessor's acknowledgement arrived, or when fan-out confirmed a duplicate answer as its own; a
+ * term marker names the stored time of the message it follows. Fan-out writes it with no
+ * condition, since a publish carries one subject condition.
+ */
+export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
 /** A role copy's stored predecessor: a sequence of the current stream history below the copy, or
@@ -137,7 +147,7 @@ export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
 export const MAILBOX_KINDS = ["session", "role"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
-export const MARKER_KINDS = ["registration", "rebuild_complete", "gap"] as const;
+export const MARKER_KINDS = ["registration", "rebuild_complete", "term", "gap"] as const;
 export type MarkerKind = (typeof MARKER_KINDS)[number];
 /** The gap kinds a session mailbox's gap marker names. A `context_unknown` marker also names its
  *  context and its loss (`Envoy-Gap-Context`, `Envoy-Gap-Loss`). */
@@ -255,6 +265,47 @@ export function parseSequence(value: string): bigint | undefined {
   if (!DECIMAL.test(value) || value.length > DIGITS_U64) return undefined;
   const seq = BigInt(value);
   return seq <= SEQUENCE_MAX ? seq : undefined;
+}
+
+/** The latest write time `Envoy-Mailbox-Predecessor` names, in milliseconds since the Unix epoch:
+ *  the last whole millisecond of the largest stored time a stream keeps, a signed 64-bit count of
+ *  nanoseconds. */
+export const MAILBOX_PREDECESSOR_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
+
+/** The form of an `Envoy-Mailbox-Predecessor` value: a sequence above 0, one space, and a write
+ *  time in milliseconds since the Unix epoch, each decimal with no sign and no leading zero. */
+export const MAILBOX_PREDECESSOR_PATTERN = /^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$/;
+
+/** An `Envoy-Mailbox-Predecessor` value: the sequence of the message stored before a write on its
+ *  mailbox subject, and that message's write time in milliseconds since the Unix epoch. */
+export interface MailboxPredecessor {
+  readonly seq: bigint;
+  readonly unixMs: bigint;
+}
+
+/** The `Envoy-Mailbox-Predecessor` value of `predecessor`, `<sequence> <unix milliseconds>`. It
+ *  throws for a sequence of 0 or past SEQUENCE_MAX and for a write time below 0 or past
+ *  MAILBOX_PREDECESSOR_TIME_MAX_MS. The Go twin is `native.FormatMailboxPredecessor`. */
+export function formatMailboxPredecessor(predecessor: MailboxPredecessor): string {
+  const { seq, unixMs } = predecessor;
+  if (seq < 1n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is no predecessor's sequence`);
+  if (unixMs < 0n || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) {
+    throw new RangeError(`${unixMs} ms is no stored time`);
+  }
+  return `${seq} ${unixMs}`;
+}
+
+/** The predecessor an `Envoy-Mailbox-Predecessor` value names, or undefined for any text
+ *  `formatMailboxPredecessor` does not write: another separator or more than one, a sign, a
+ *  leading zero, a sequence of 0, or a number past its range. A reader answers `unavailable` for a
+ *  value it refuses. The Go twin is `native.ParseMailboxPredecessor`. */
+export function parseMailboxPredecessor(value: string): MailboxPredecessor | undefined {
+  const match = MAILBOX_PREDECESSOR_PATTERN.exec(value);
+  if (match === null) return undefined;
+  const seq = BigInt(match[1] as string);
+  const unixMs = BigInt(match[2] as string);
+  if (seq > SEQUENCE_MAX || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) return undefined;
+  return { seq, unixMs };
 }
 
 /**
@@ -377,10 +428,12 @@ const ROLE_COPY_ENVOY_BYTES =
  * `Envoy-Session-Contexts` line, each line at its longest: `Nats-TTL: 72h`; `Nats-Msg-Id` with the
  * copy id and a retry nonce; the mailbox fence's expected last sequence (a sequence of at most 20
  * digits) and its subject (the fence prefix and a partition of at most 20 digits); the mailbox
- * stream identity at STREAM_ID_MAX_BYTES; and the session copy's `Envoy-` lines at their longest:
+ * stream identity at STREAM_ID_MAX_BYTES; the session copy's `Envoy-` lines at their longest:
  * `Envoy-Publication-Digest` (64 hex), `Envoy-Origin-Subject` at SUBJECT_MAX_BYTES,
  * `Envoy-Origin-Project` at PROJECT_KEY_MAX_BYTES, the source stream identity at
- * STREAM_ID_MAX_BYTES and the source sequence at 20 digits.
+ * STREAM_ID_MAX_BYTES and the source sequence at 20 digits; and `Envoy-Mailbox-Predecessor` at
+ * its longest, a 20-digit sequence and the latest write time, which fan-out writes beside the
+ * builder's lines on every copy and marker that follows another message on its mailbox subject.
  */
 export const FANOUT_COPY_HEADER_BASE_BYTES =
   HEADER_PREAMBLE.length +
@@ -397,6 +450,10 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   ) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   SESSION_COPY_ENVOY_BYTES +
+  headerLineBytes(
+    MAILBOX_PREDECESSOR_HEADER,
+    DIGITS_U64 + 1 + String(MAILBOX_PREDECESSOR_TIME_MAX_MS).length
+  ) +
   LINE_END.length;
 
 /**
@@ -805,11 +862,13 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
 }
 
 /** The kinds of marker fan-out writes into a session mailbox: a registration, the end of a
- *  partition's rebuild, and each session gap kind, which a gap marker carries in `Envoy-Gap-Kind`
- *  under `Envoy-Marker: gap`. */
+ *  partition's rebuild, the content-free term marker of an owner term's first write to the mailbox,
+ *  and each session gap kind, which a gap marker carries in `Envoy-Gap-Kind` under
+ *  `Envoy-Marker: gap`. */
 export type FanoutMarkerKind =
   | "registration"
   | "rebuild_complete"
+  | "term"
   | (typeof SESSION_GAP_KINDS)[number];
 
 /**
@@ -843,11 +902,15 @@ export interface FanoutMarkerInput {
    *  `Envoy-Gap-Context` and `Envoy-Gap-Loss`. */
   readonly gapContext?: string;
   readonly gapLoss?: string;
-  /** The partition whose mailbox fence the publish checks, and the fence's sequence. */
+  /** For every kind but `term`, the partition whose mailbox fence the publish checks, and the
+   *  fence's sequence; a term marker names neither. */
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
-  /** The retry nonce fan-out recorded before a re-store under the marker's id: 32 lowercase hex
-   *  characters. */
+  /** A term marker's condition: the last sequence of its own mailbox subject that its writer
+   *  read, which the publish expects there, 0 for a subject that holds none. */
+  readonly expectedSeq?: bigint;
+  /** The retry nonce fan-out recorded before a re-store under the marker's id, or, on a term
+   *  marker, the fresh nonce of each publish: 32 lowercase hex characters. */
   readonly nonce?: string;
 }
 
@@ -884,6 +947,18 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const rebuild = (input.recoveryId ?? "") !== "";
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
   const loss = gapContext !== "" || gapLoss !== "";
+  const fenced = input.fencePartition !== 0n || input.fenceSeq !== 0n;
+  if (input.kind === "term") {
+    if (registration || rebuild || gap || loss || fenced) {
+      throw new TypeError(
+        "a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence"
+      );
+    }
+    return;
+  }
+  if ((input.expectedSeq ?? 0n) !== 0n) {
+    throw new TypeError("only a term marker names an expected sequence of its own mailbox subject");
+  }
   if (input.kind === "registration") {
     if (
       !isStreamId(sourceStreamId) ||
@@ -937,11 +1012,12 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
  * tag of its own. Every other marker's is SHA-256 over `FANOUT_MARKER_ID_TAG`, the marker's kind,
  * the inputs of its kind and its mailbox subject, framed as every native digest is
  * (`fanoutMarkerDigest`): a rebuild_complete marker's recovery id, a `context_unknown` marker's
- * loss identity, as its 32 bytes, as a copy's id takes its publication digest, and any other gap
- * marker's stream identity and first sequence. So a retried registration, rebuild or gap writes
- * the same id into the same mailbox, and the duplicate window stores it once, while each
- * mailbox's marker has an id of its own, a change of a registration's pair or a later loss of one
- * context another. The Go twin is `native.FanoutMarkerID`.
+ * loss identity, as its 32 bytes, as a copy's id takes its publication digest, any other gap
+ * marker's stream identity and first sequence, and none for a term marker. So a retried
+ * registration, rebuild or gap writes the same id into the same mailbox, and the duplicate window
+ * stores it once, while each mailbox's marker has an id of its own, a change of a registration's
+ * pair or a later loss of one context another; each publish of a term marker takes a nonce of its
+ * own. The Go twin is `native.FanoutMarkerID`.
  */
 export function fanoutMarkerId(input: FanoutMarkerInput): string {
   checkFanoutMarker(input);
@@ -956,11 +1032,13 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
     );
   }
   const kindInputs =
-    input.kind === "rebuild_complete"
-      ? [input.recoveryId as string]
-      : input.kind === "context_unknown"
-        ? [{ digest: input.gapLoss as string }]
-        : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+    input.kind === "term"
+      ? []
+      : input.kind === "rebuild_complete"
+        ? [input.recoveryId as string]
+        : input.kind === "context_unknown"
+          ? [{ digest: input.gapLoss as string }]
+          : [input.gapStreamId as string, input.gapFirstSeq as bigint];
   return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
 }
 
@@ -971,10 +1049,12 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
  * `Nats-Expected-Last-Subject-Sequence-Subject`), then `Envoy-Mailbox-Stream-Id`, `Envoy-Marker`,
  * and a registration marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` or a gap marker's
  * `Envoy-Gap-Kind`, which a `context_unknown` marker follows with `Envoy-Gap-Context` and
- * `Envoy-Gap-Loss`. It carries no `Envoy-Publication-Digest`, origin or `Envoy-Session-Contexts`
- * line, so `decodeFrame` takes it as the marker it is, and its block keeps `copyHeaderMaxBytes` of
- * every context cap. It refuses a marker `fanoutMarkerId` refuses, a mailbox stream id that is no
- * stream id and a nonce that is no random id. The Go twin is `native.BuildFanoutMarkerHeader`.
+ * `Envoy-Gap-Loss`. A term marker carries its nonce on every publish, and its condition is its own
+ * mailbox subject's last sequence, `expectedSeq`, in place of the fence's. It carries no
+ * `Envoy-Publication-Digest`, origin or `Envoy-Session-Contexts` line, so `decodeFrame` takes it as
+ * the marker it is, and its block keeps `copyHeaderMaxBytes` of every context cap. It refuses a
+ * marker `fanoutMarkerId` refuses, a mailbox stream id that is no stream id, a nonce that is no
+ * random id and a term marker with no nonce. The Go twin is `native.BuildFanoutMarkerHeader`.
  */
 export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders {
   const id = fanoutMarkerId(input);
@@ -984,8 +1064,18 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
   if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
+  if (input.kind === "term" && input.nonce === undefined) {
+    throw new TypeError("each publish of a term marker carries a nonce of its own");
+  }
   const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
   const headers = fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq);
+  if (input.kind === "term") {
+    headers[2] = [
+      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
+      formatSequence(input.expectedSeq ?? 0n),
+    ];
+    headers[3] = [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER, input.mailboxSubject];
+  }
   headers.push(
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
@@ -1091,7 +1181,7 @@ export type FrameItem =
       readonly marker: "registration";
       readonly marker_source: MarkerSource;
     }
-  | { readonly type: "marker"; readonly marker: "rebuild_complete" }
+  | { readonly type: "marker"; readonly marker: "rebuild_complete" | "term" }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
 export interface RoleFrameRequest {
@@ -1305,8 +1395,8 @@ function readItem(
       },
     };
   }
-  // A role mailbox holds role copies and the role service's gap markers; registration and
-  // rebuild markers are fan-out's, in session mailboxes.
+  // A role mailbox holds role copies and the role service's gap markers; registration, rebuild
+  // and term markers are fan-out's, in session mailboxes.
   if (
     !(MARKER_KINDS as readonly string[]).includes(marker) ||
     (mailbox === "role" && marker !== "gap")
@@ -1332,7 +1422,7 @@ function readItem(
     if (seq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
     return { type: "marker", marker, marker_source: { stream_id: sourceStreamId, seq } };
   }
-  if (marker === "rebuild_complete") {
+  if (marker === "rebuild_complete" || marker === "term") {
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
   }

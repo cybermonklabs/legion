@@ -64,6 +64,9 @@ import {
   JETSTREAM_HEADER_MAX_BYTES,
   JSON_SEQUENCE_MAX,
   MAILBOX_KINDS,
+  MAILBOX_PREDECESSOR_HEADER,
+  MAILBOX_PREDECESSOR_PATTERN,
+  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
   MARKER_KINDS,
@@ -208,6 +211,7 @@ ${constBlock(
     ["HeaderOriginSubject", ORIGIN_SUBJECT_HEADER],
     ["HeaderOriginProject", ORIGIN_PROJECT_HEADER],
     ["HeaderMailboxStreamID", MAILBOX_STREAM_ID_HEADER],
+    ["HeaderMailboxPredecessor", MAILBOX_PREDECESSOR_HEADER],
     ["HeaderSourceStreamID", SOURCE_STREAM_ID_HEADER],
     ["HeaderSourceSeq", SOURCE_SEQ_HEADER],
     ["HeaderRolePredecessor", ROLE_PREDECESSOR_HEADER],
@@ -281,6 +285,7 @@ ${constBlock(
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],
     ["NotificationsSourceLimitMinBytes", NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES],
+    ["MailboxPredecessorTimeMaxMs", MAILBOX_PREDECESSOR_TIME_MAX_MS],
   ]
 )}
 ${constBlock("// The words of a role receipt answer (receipt.go).", [
@@ -348,5 +353,9 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
 `;
 }
