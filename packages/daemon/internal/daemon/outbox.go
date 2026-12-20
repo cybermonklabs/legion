@@ -698,7 +698,10 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 		}
 	}
-	step := ownerStepOfRow(row)
+	step, err := ownerStepOfRow(row)
+	if err != nil {
+		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
@@ -1017,6 +1020,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // counted in facts, so a plain finish with a follow counts in facts; one without counts in its
 // caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
+	step, err := ownerStepOfRow(row)
+	if err != nil {
+		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		if follow != nil {
 			ctx = pg.InClass(ctx, pg.ClassFacts)
@@ -1032,7 +1039,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 				return err
 			}
 		}
-		if step := ownerStepOfRow(row); step != nil {
+		if step != nil {
 			if err := r.finishOwnerStep(ctx, tx, row, *step); err != nil {
 				return err
 			}
