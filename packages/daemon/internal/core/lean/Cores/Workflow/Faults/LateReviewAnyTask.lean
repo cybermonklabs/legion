@@ -42,11 +42,12 @@ theorem refutes_rule :
   revert this
   decide +kernel
 
-/-- The copy on the same input: not a late review, and the report on `a` passes `a`. -/
+/-- The copy on the same input: not a late review, and the report on `a` does not pass `a`: the run its claim names is
+`b`'s, so it is not current for `a`'s step (INFRA-6532 D1, 2026-12-20; before it, the issue-wide currency passed `a`). -/
 theorem control :
     lateReviewReport LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = false ∧
       anyTaskLateReview LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = true ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.LateReviewAnyTask.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
