@@ -1270,15 +1270,10 @@ type rulesStateWant struct {
 	Want                     rulesCheckState
 }
 
-// rulesStoredStatesBound is how long requireStoredStates waits for the settler: each settle a
-// write of a record or a row asks for runs within seconds.
-const rulesStoredStatesBound = 2 * time.Minute
-
-// requireStoredStates waits, up to rulesStoredStatesBound, until the settler has stored each of
-// wants, and fails the test naming each it has not, with what it stored.
+// requireStoredStates waits, until testwait's give-up at the test binary's deadline, for the
+// settler to store each of wants, and fails the test naming each it has not, with what it stored.
 func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant) {
 	t.Helper()
-	end := time.Now().Add(rulesStoredStatesBound)
 	unmet := testwait.Until(t, "the check states settler to store each state the test wants", func() ([]string, bool) {
 		var unmet []string
 		for _, want := range wants {
@@ -1287,7 +1282,7 @@ func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant)
 				unmet = append(unmet, fmt.Sprintf("%s of %s at %s: stored %+v (found %t), want %+v", want.Check, want.Issue, want.Head, stored, found, want.Want))
 			}
 		}
-		return unmet, len(unmet) == 0 || time.Now().After(end)
+		return unmet, len(unmet) == 0
 	})
 	for _, line := range unmet {
 		t.Errorf("the stored state of %s", line)
@@ -1576,6 +1571,8 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 		name    string
 		control *string
 	}{{"absent", nil}, {"empty", &empty}, {"spaces alone", &spaces}}
+	// A dry run stores nothing whatever it answers, so only a refusal by a route or a command that
+	// stores can show that the refused pass left no result.
 	requireNoResults := func(t *testing.T, issue, id string) {
 		t.Helper()
 		if check := server.storedResults(t, issue, id); len(check.Results) != 0 {
@@ -1588,7 +1585,9 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 			for _, missing := range noControls {
 				t.Run(fmt.Sprintf("%s refuses a pass of the %s check whose negative_control is %s with 400 NEGATIVE_CONTROL_REQUIRED", route.name, check.when, missing.name), func(t *testing.T) {
 					requireRefusal(t, server.postResult(t, route, open, check.id, "pass", commit, missing.control), http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED")
-					requireNoResults(t, open, check.id)
+					if route.took == http.StatusCreated {
+						requireNoResults(t, open, check.id)
+					}
 				})
 			}
 		}
@@ -1625,7 +1624,9 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 				if run.code == 0 || !strings.Contains(run.said(), "NEGATIVE_CONTROL_REQUIRED") {
 					t.Errorf("dispatch %s exited %d, want a refusal naming NEGATIVE_CONTROL_REQUIRED:\n%s", strings.Join(args, " "), run.code, run.said())
 				}
-				requireNoResults(t, open, check.id)
+				if !dryRun {
+					requireNoResults(t, open, check.id)
+				}
 			})
 		}
 	}
@@ -1796,10 +1797,12 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 // Dispatch holds names no new job for it; after dispatch architecture-sync imports the commit whose
 // file names them, it reads a pass through the map, and a fail once a re-run of one mapped job
 // fails. At a head where only one new name has a run, it reads absent, naming the missing name, and
-// at a head with a run of neither, naming both. Each head's runs reach the listener's record as
-// GitHub's webhooks deliver them (serveHead), so the stored check state of each row reads as
-// dispatch results reads it, and the import of the map, which brings no new CI, moves the new
-// head's stored state to the map's answer. The branch first points at a commit whose file names no
+// at a head with a run of neither, naming both; those heads read absent with or without the map.
+// At a head whose one run of a new name failed, the check reads absent before the import and a fail
+// through the map after it. Each head's runs reach the listener's record as GitHub's webhooks
+// deliver them (serveHead), so the stored check state of each row reads as dispatch results reads
+// it, and the import of the map, which brings no new CI, moves the stored state of the new head and
+// of the failed head to the map's answer. The branch first points at a commit whose file names no
 // new job, so an import at any moment before the sync reads that commit and changes no step's
 // answer.
 func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
@@ -1815,6 +1818,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		newHead  = "7388000000000000000000000000000000000032"
 		bare     = "7388000000000000000000000000000000000033"
 		unitHead = "7388000000000000000000000000000000000034"
+		failHead = "7388000000000000000000000000000000000035"
 	)
 	server.github.setMain(before, "app_id: 15368\n")
 	server.project(t, "RRM", rulesRepo)
@@ -1825,6 +1829,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	server.openPullRequest(t, key, rulesRepo, 32, newHead)
 	server.openPullRequest(t, key, rulesRepo, 33, bare)
 	server.openPullRequest(t, key, rulesRepo, 34, unitHead)
+	server.openPullRequest(t, key, rulesRepo, 35, failHead)
 	server.serveHead(t, rulesRepo, oldHead, 31, rulesCheckRun(3101, oldJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(3102, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(3103, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
@@ -1832,6 +1837,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		rulesCheckRun(3202, raceJob, "success", rulesActionsApp, rulesActionsAppSlug))
 	server.serveHead(t, rulesRepo, bare, 33, rulesCheckRun(3301, "lint / lint", "success", rulesActionsApp, rulesActionsAppSlug))
 	server.serveHead(t, rulesRepo, unitHead, 34, rulesCheckRun(3401, unitJob, "success", rulesActionsApp, rulesActionsAppSlug))
+	server.serveHead(t, rulesRepo, failHead, 35, rulesCheckRun(3501, unitJob, "failure", rulesActionsApp, rulesActionsAppSlug))
 
 	t.Run("dispatch results --at the old head reads the old job's run there before the map, as the stored state does", func(t *testing.T) {
 		requireCI(t, server.results(t, key, "c-test", oldHead), "pass", "success", oldHead, "ci-run:3101")
@@ -1843,10 +1849,16 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		server.requireStoredAsRead(t, key, rulesRepo, newHead, "c-test")
 	})
 
+	t.Run("dispatch results --at the head whose one run of a new name failed reads the check absent while the map names no new job, as the stored state does", func(t *testing.T) {
+		requireCI(t, server.results(t, key, "c-test", failHead), "no_result", "absent", failHead, "")
+		server.requireStoredStates(t, rulesStateWant{Issue: key, Repo: rulesRepo, Head: failHead, Check: "c-test",
+			Want: rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}})
+	})
+
 	// The listener's settlement of each head's check runs must land before the import: a settle it
 	// asks for after the import would move the stored state with no mark from the map's change.
 	records := ciStateBucket(t, server.natsURL)
-	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead} {
+	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead, 35: failHead} {
 		server.attemptsSettled(t, records, key, number, head)
 	}
 
@@ -1858,6 +1870,13 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}
+	})
+
+	t.Run("dispatch results --at the head whose one run of a new name failed reads the check a fail through the map, and the stored state moves to it with no new CI", func(t *testing.T) {
+		check := server.results(t, key, "c-test", failHead)
+		requireCI(t, check, "fail", "failure", failHead, "ci-run:3501")
+		requireDerived(t, check, "ci-run:3501", "fail", rulesActionsAppSlug)
+		server.requireStoredAsRead(t, key, rulesRepo, failHead, "c-test")
 	})
 
 	t.Run("dispatch results --at the new head reads the renamed job's check a pass through the map, and the stored state moves to it with no new CI", func(t *testing.T) {

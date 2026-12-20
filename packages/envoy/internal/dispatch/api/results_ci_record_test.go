@@ -322,12 +322,12 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	for index, row := range []struct {
 		name     string
 		state    string
-		recorded func(head string, number int)
+		recorded func(t *testing.T, head string, number int)
 		read     func(t *testing.T, key, head string, number int)
 		asks     bool
 	}{
 		{name: "a writer's read beside a suite the record never got", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, _ string, _ int) {
@@ -335,7 +335,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			}, asks: true},
 		{name: "a writer's read of a head with no record", state: "open", asks: true},
 		{name: "the merge gate's read at a head", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
@@ -344,7 +344,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				}
 			}},
 		{name: "a read-only caller's read", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
@@ -359,7 +359,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				readResults(t, rig.handler, key)
 			}, asks: true},
 		{name: "a record that holds a run of each suite", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 				recordCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{unheld()})
 			},
@@ -367,11 +367,11 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
 			}},
 		{name: "a merged pull request's final head", state: "merged",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			}},
 		{name: "an overflowed record", state: "open",
-			recorded: func(head string, number int) { fake.record.overflow("acme", "widgets", number, head) }},
+			recorded: func(t *testing.T, head string, number int) { fake.record.overflow("acme", "widgets", number, head) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,7 +380,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			writeHead(t, rig.database, "acme/widgets", number, head, row.state, key)
 			fake.set(head, held(), unheld())
 			if row.recorded != nil {
-				row.recorded(head, number)
+				row.recorded(t, head, number)
 			}
 			if row.read != nil {
 				row.read(t, key, head, number)
