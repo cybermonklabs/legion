@@ -239,6 +239,8 @@ filegroup(
         "//packages/envoy/internal/clock/clocktest:all_files",
         "//packages/envoy/internal/cmdtest:all_files",
         "//packages/envoy/internal/config:all_files",
+        "//packages/envoy/internal/containerhelper:all_files",
+        "//packages/envoy/internal/containerhelper/containerlog:all_files",
         "//packages/envoy/internal/contracts:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
@@ -381,6 +383,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
         "//packages/envoy/internal/dispatch/tables:all_files",
+        "//packages/envoy/internal/dispatch/telemetry:all_files",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",
@@ -396,6 +400,8 @@ filegroup(
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
+        "//packages/envoy/internal/eventstoreimage:all_files",
+        "//packages/envoy/internal/eventstoreimage/helper:all_files",
         "//packages/envoy/internal/explaintest:all_files",
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
@@ -754,6 +760,8 @@ filegroup(
         "//packages/envoy/internal/clock/clocktest:context_files",
         "//packages/envoy/internal/cmdtest:context_files",
         "//packages/envoy/internal/config:context_files",
+        "//packages/envoy/internal/containerhelper:context_files",
+        "//packages/envoy/internal/containerhelper/containerlog:context_files",
         "//packages/envoy/internal/contracts:context_files",
         "//packages/envoy/internal/cputest:context_files",
         "//packages/envoy/internal/ctxlock:context_files",
@@ -896,6 +904,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:context_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:context_files",
         "//packages/envoy/internal/dispatch/tables:context_files",
+        "//packages/envoy/internal/dispatch/telemetry:context_files",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest:context_files",
         "//packages/envoy/internal/dispatch/testlimits:context_files",
         "//packages/envoy/internal/dispatch/text:context_files",
         "//packages/envoy/internal/dispatch/text/mentions:context_files",
@@ -911,6 +921,8 @@ filegroup(
         "//packages/envoy/internal/dpopproof:context_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:context_files",
         "//packages/envoy/internal/envconf:context_files",
+        "//packages/envoy/internal/eventstoreimage:context_files",
+        "//packages/envoy/internal/eventstoreimage/helper:context_files",
         "//packages/envoy/internal/explaintest:context_files",
         "//packages/envoy/internal/fileowner:context_files",
         "//packages/envoy/internal/fixtureenv:context_files",
@@ -1130,15 +1142,26 @@ exports_files(
 # The target's wrapper, merge-window-image.sh, sets that tag from the checkout's HEAD and fails
 # naming it when there is none. Then the wrapper runs
 # `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
-# this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
-# notices scripts, go-licenses' module under tools/pinned, go.mod and go.sum, and the three
-# directories the Dockerfile copies whole, as the context_files of each package under them (every
-# file but the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test
-# file of them reaches no image build and Bazel compiles nothing of the command on the host before
-# Docker compiles it inside the image. .github/scripts/check-image-trigger-paths.sh holds the list
-# to the Dockerfile.
+# this command names. Its data are the Dockerfile, the .dockerignore and each COPY source (the two
+# notices scripts, go-licenses' module under tools/pinned, packages/envoy's go.mod and go.sum, and
+# the three directories the Dockerfile copies whole, as the context_files of each package under
+# them: every file but the test files and testdata the .dockerignore drops, BUILD.bazel included,
+# so a test file of them reaches no image build and Bazel compiles nothing of the command on the
+# host before Docker compiles it inside the image), and the module tree the build reads as its
+# go-licenses-modules context. .github/scripts/check-image-trigger-paths.sh holds the list to the
+# Dockerfile: the data hold every file the build reads from the checkout and nothing more, but the
+# tree's own check script (bazel/tools/go-module-pinned.sh), an input of the action that makes the
+# tree.
 # The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
-# a file the build reads, and that check lets the data hold only files the build reads.
+# a file the build reads.
+# The build reads no module proxy and no Alpine package: GOPROXY=off, so the build stage installs
+# no Git, and the modules go-licenses links come from @go_module_proxy_go_licenses (MODULE.bazel),
+# the tree of them that tools/pinned's go.sum pins. go.sum, which holds every module each go
+# command of the build reads, keeps those commands off the checksum database in readonly mode, and
+# GOSUMDB=off keeps any later one off it too. The tree is a Bazel action, cached remotely; on a
+# cache miss (a new pinned go.mod or go.sum, Go SDK or check script) it downloads the modules from
+# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The runtime
+# stage's apt-get and the two base images still come from the network: requires-network.
 # keep
 step_test(
     name = "merge_window_image",
@@ -1148,6 +1171,12 @@ step_test(
         "packages/envoy/merge-window-image.sh",
         "--load",
         "--provenance=false",
+        "--build-arg",
+        "GOPROXY=off",
+        "--build-arg",
+        "GOSUMDB=off",
+        "--build-context",
+        "go-licenses-modules=$${TEST_SRCDIR}/$${MERGE_WINDOW_GO_LICENSES_MODULES}",
         "--file",
         "packages/envoy/docker/merge-window.Dockerfile",
         ".",
@@ -1164,7 +1193,9 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
+        "@go_module_proxy_go_licenses//:proxy",
     ],
+    env = {"MERGE_WINDOW_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)"},
     tags = [
         "no-sandbox",
         "requires-network",
@@ -1979,6 +2010,8 @@ go_srcs(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
+        "//packages/envoy/internal/containerhelper",
+        "//packages/envoy/internal/containerhelper/containerlog",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/ctxlock",
@@ -2118,6 +2151,8 @@ go_srcs(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
@@ -2132,6 +2167,8 @@ go_srcs(
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
         "//packages/envoy/internal/envconf",
+        "//packages/envoy/internal/eventstoreimage",
+        "//packages/envoy/internal/eventstoreimage/helper",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fixtureenv",
@@ -2464,6 +2501,8 @@ filegroup(
         "//packages/envoy/internal/clock/clocktest:go_files",
         "//packages/envoy/internal/cmdtest:go_files",
         "//packages/envoy/internal/config:go_files",
+        "//packages/envoy/internal/containerhelper:go_files",
+        "//packages/envoy/internal/containerhelper/containerlog:go_files",
         "//packages/envoy/internal/contracts:go_files",
         "//packages/envoy/internal/cputest:go_files",
         "//packages/envoy/internal/ctxlock:go_files",
@@ -2606,6 +2645,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:go_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:go_files",
         "//packages/envoy/internal/dispatch/tables:go_files",
+        "//packages/envoy/internal/dispatch/telemetry:go_files",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest:go_files",
         "//packages/envoy/internal/dispatch/testlimits:go_files",
         "//packages/envoy/internal/dispatch/text:go_files",
         "//packages/envoy/internal/dispatch/text/mentions:go_files",
@@ -2621,6 +2662,8 @@ filegroup(
         "//packages/envoy/internal/dpopproof:go_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:go_files",
         "//packages/envoy/internal/envconf:go_files",
+        "//packages/envoy/internal/eventstoreimage:go_files",
+        "//packages/envoy/internal/eventstoreimage/helper:go_files",
         "//packages/envoy/internal/explaintest:go_files",
         "//packages/envoy/internal/fileowner:go_files",
         "//packages/envoy/internal/fixtureenv:go_files",
