@@ -987,7 +987,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	s.installPageUpdateCheck(room, doc)
+	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
