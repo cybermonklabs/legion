@@ -695,6 +695,119 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 	}, nil)
 }
 
+// OpenShared is OpenFrom for a test that only reads: it returns a store on the one database of key
+// that the test binary's readers share, a file copy of key's template (made as OpenFrom makes it,
+// by migrate), made once by the first test that asks (makeShared). Each session on it takes a role
+// that may read every table and write only the tables writable names (the first caller's), such as
+// a table each request of the server under test writes, so a write a reader sends to any other
+// table fails (SQLSTATE 42501) where it would change what every other reader reads; a test that
+// writes takes OpenFrom's clone instead. One copy for all of the binary's readers, in place of one
+// each, holds the server's disk to the template and that copy where a corpus is large. The store is
+// the caller's own, closed after t ends; Run drops the database with the binary's templates.
+func OpenShared(t testing.TB, key string, migrate func(databaseURL string) error, writable ...string) *store.Store {
+	t.Helper()
+	ready(t)
+	end, bounded := testdb.ConnectEnd(t)
+	template, err := makeFrom(key, migrate, end, bounded)
+	if err != nil {
+		t.Fatalf("prepare template database %q: %v", key, err)
+	}
+	name, err := makeShared(key, template, writable, end, bounded)
+	if err != nil {
+		t.Fatalf("prepare shared database %q: %v", key, err)
+	}
+	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
+	if err != nil {
+		t.Fatalf("open shared database %s: %v", name, err)
+	}
+	closeThroughTheSharedWait(t, "the test's pool on the shared database", database.Pool)
+	return withTestDeadline(t, database)
+}
+
+// sharedPrefix keeps OpenShared's entries in templates apart from OpenFrom's of the same key: Run
+// drops both, and neither is Open's.
+const sharedPrefix = "shared:"
+
+// sharedReader is the role each session on an OpenShared database takes (the database's role
+// setting). It logs in nowhere, and the server keeps it once made, since another test binary on
+// the server can be using it.
+const sharedReader = "dispatch_shared_reader"
+
+// makeShared answers OpenShared's database of key, made where no caller has made it yet: a file
+// copy of template with JIT off, on which sharedReader may read every table of every schema and
+// write writable alone, and which makes each session opened on it afterwards take sharedReader.
+// The login that makes it holds sharedReader, so its sessions may take it: a login with CREATEROLE
+// holds a role it made only to administer it unless it grants itself the role. A name of its own
+// prefix keeps the database out of every sweep, which drops only Open's scheme's names, and its
+// entry in templates has Run drop it.
+func makeShared(key, template string, writable []string, end time.Time, bounded bool) (string, error) {
+	entry := templateEntry(sharedPrefix + key)
+	entry.once.Do(func() {
+		suffix, err := randomSuffix()
+		if err != nil {
+			entry.err = err
+			return
+		}
+		name := "dispatch_readers_" + suffix
+		if err := adminExecUntil(end, bounded, cloneStatement(name, template), nil); err != nil {
+			entry.err = fmt.Errorf("create shared database: %w", err)
+			return
+		}
+		// Named once it exists, so Run drops exactly the databases that were made.
+		entry.name = name
+		for _, statement := range []string{
+			testdb.WithoutJIT(name),
+			"do $$ begin create role " + sharedReader + " nologin; exception when duplicate_object or unique_violation then null; end $$",
+			"grant " + sharedReader + " to current_user",
+		} {
+			if err := adminExecUntil(end, bounded, statement, nil); err != nil {
+				entry.err = fmt.Errorf("shared database %s: %s: %w", name, statement, err)
+				return
+			}
+		}
+		if err := grantSharedReader(name, writable, end, bounded); err != nil {
+			entry.err = fmt.Errorf("shared database %s: %w", name, err)
+			return
+		}
+		if err := adminExecUntil(end, bounded, "alter database "+name+" set role = "+sharedReader, nil); err != nil {
+			entry.err = fmt.Errorf("shared database %s: make its sessions take %s: %w", name, sharedReader, err)
+		}
+	})
+	return entry.name, entry.err
+}
+
+// grantSharedReader grants sharedReader, on the database name, the use of every schema, select on
+// every table in them, the use of every sequence (a writable table's insert takes its next value),
+// and insert, update and delete on writable, through one connection to it that it closes.
+func grantSharedReader(name string, writable []string, end time.Time, bounded bool) error {
+	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	connection, err := pgx.Connect(ctx, connect)
+	if err != nil {
+		return fmt.Errorf("connect to grant %s: %w", sharedReader, err)
+	}
+	defer connection.Close(ctx)
+	statements := []string{`do $$ declare s text; begin
+		for s in select nspname from pg_namespace where nspname not like 'pg\_%' and nspname <> 'information_schema' loop
+			execute format('grant usage on schema %I to ` + sharedReader + `', s);
+			execute format('grant select on all tables in schema %I to ` + sharedReader + `', s);
+			execute format('grant usage, select on all sequences in schema %I to ` + sharedReader + `', s);
+		end loop;
+	end $$`}
+	for _, table := range writable {
+		statements = append(statements, "grant insert, update, delete on table "+pgx.Identifier{table}.Sanitize()+" to "+sharedReader)
+	}
+	for _, statement := range statements {
+		if _, err := connection.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("grant %s: %s: %w", sharedReader, statement, err)
+		}
+	}
+	return nil
+}
+
 // From names an OpenFrom template to make before the tests under MainEagerFrom or RunEagerFrom.
 // Key is the same key its OpenFrom callers pass, in the namespace shared with Filled and Open.
 // Migrate brings an empty database to the schema those callers need and closes every connection

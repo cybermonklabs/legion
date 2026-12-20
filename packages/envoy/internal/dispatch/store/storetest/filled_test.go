@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -481,5 +482,64 @@ func TestRunEagerFromMakesTheFromTemplateBeforeTheTests(t *testing.T) {
 	makeEagerly(raw, []From{from}, []Filled{filled}, nil)
 	if migrations != 1 || fills != 1 {
 		t.Errorf("after reuse: From migrated %d times and Filled filled %d times, want 1 each", migrations, fills)
+	}
+}
+
+// Every test that asks OpenShared for a key reads one database, a copy of the key's template with
+// what its migrate wrote, made once: two readers find the same database and the migrate ran once.
+// That database takes a write to a table its readers may write and refuses one to any other table
+// with SQLSTATE 42501, so a reader that writes the corpus fails on its own write and changes
+// nothing the others read, while OpenFrom's clone of the same key is a database of its own that
+// takes the write.
+func TestTheSharedDatabaseIsOneCopyOfTheTemplateThatRefusesWrites(t *testing.T) {
+	t.Parallel()
+	key := filledKey(t)
+	var migrations atomic.Int64
+	migrate := func(databaseURL string) error {
+		migrations.Add(1)
+		ctx := context.Background()
+		connection, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer connection.Close(ctx)
+		_, err = connection.Exec(ctx, `create table shared_rows (who text not null); insert into shared_rows values ('migrate');
+			create table shared_visits (id bigserial primary key, who text not null)`)
+		return err
+	}
+	ctx := t.Context()
+	names := make([]string, 0, 2)
+	for range 2 {
+		reader := OpenShared(t, key, migrate, "shared_visits")
+		var name, who string
+		if err := reader.Pool.QueryRow(ctx, `select current_database(), (select who from shared_rows)`).Scan(&name, &who); err != nil {
+			t.Fatalf("read the shared database: %v", err)
+		}
+		if who != "migrate" {
+			t.Errorf("the shared database holds %q; want the template's row, %q", who, "migrate")
+		}
+		names = append(names, name)
+		_, err := reader.Pool.Exec(ctx, `insert into shared_rows values ('reader')`)
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != "42501" {
+			t.Errorf("a write to the shared database's corpus answered %v; want SQLSTATE 42501 (insufficient_privilege)", err)
+		}
+		if _, err := reader.Pool.Exec(ctx, `insert into shared_visits (who) values ('reader')`); err != nil {
+			t.Errorf("a write to a table the readers may write: %v", err)
+		}
+	}
+	if names[0] != names[1] {
+		t.Errorf("two readers got the databases %q and %q; want one", names[0], names[1])
+	}
+	writer := OpenFrom(t, key, migrate)
+	var name string
+	if err := writer.Pool.QueryRow(ctx, `insert into shared_rows values ('writer') returning current_database()`).Scan(&name); err != nil {
+		t.Fatalf("write to OpenFrom's clone of the key: %v", err)
+	}
+	if name == names[0] {
+		t.Errorf("OpenFrom's clone is the shared database %q; want a database of its own", name)
+	}
+	if n := migrations.Load(); n != 1 {
+		t.Errorf("the template's migrate ran %d times; want once", n)
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The /api/v2 issue list's texts as the builder wrote them at 574fc92a (v2IssueListBuiltByKey),
@@ -341,22 +343,21 @@ func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v
 	return v2PageCorpus{corpus: corpus, database: database, handler: handler, served: served}
 }
 
-// seededCorpora are the corpora openSeededCorpus seeded, by profile: each is written once per test
-// binary, into the template every clone of it copies.
+// seededCorpora are the corpora seedCorpusTemplate seeded, by profile: each is written once per
+// test binary, into the template that every copy of it copies.
 var seededCorpora = struct {
 	sync.Mutex
 	byProfile map[issuelistseed.Profile]issuelistseed.Corpus
 }{byProfile: map[issuelistseed.Profile]issuelistseed.Corpus{}}
 
-// openSeededCorpus is a database of its own holding profile, and the corpus Seed answered for it.
-// Production's seed runs for over a minute and seven tests of the package read it, so each profile
-// is seeded once per test binary, into a template this tree's runner migrates
-// (storetest.OpenFrom), and each test takes a clone of it: a file copy that holds its rows, in
-// which what the test writes stays. The template is vacuumed as vacuumV2PageCorpus vacuums, so each
-// clone copies its planner statistics and its visibility map with its files.
-func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
-	t.Helper()
-	database := storetest.OpenFrom(t, "issuelistseed."+profile.String(), func(databaseURL string) error {
+// seedCorpusTemplate is the migrate of profile's template (storetest.OpenFrom and OpenShared): it
+// migrates the empty database with this tree's runner, seeds profile into it and vacuums it as
+// vacuumV2PageCorpus vacuums, so each copy of it takes its planner statistics and its visibility
+// map with its files. Production's seed runs for over a minute and seven tests of the package read
+// it, so each profile is seeded once per test binary. Its fills read not done, as the migrations
+// leave them.
+func seedCorpusTemplate(t *testing.T, profile issuelistseed.Profile) func(databaseURL string) error {
+	return func(databaseURL string) error {
 		ctx := t.Context()
 		template, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -379,10 +380,97 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 		defer seededCorpora.Unlock()
 		seededCorpora.byProfile[profile] = corpus
 		return nil
-	})
+	}
+}
+
+// seededCorpus is the corpus Seed answered for profile's template, once a copy of it was opened.
+func seededCorpus(profile issuelistseed.Profile) issuelistseed.Corpus {
 	seededCorpora.Lock()
 	defer seededCorpora.Unlock()
-	return database, seededCorpora.byProfile[profile]
+	return seededCorpora.byProfile[profile]
+}
+
+// openSharedCorpus is the database of profile that the binary's readers share
+// (storetest.OpenShared): one copy of profile's template, made once, on which Postgres refuses
+// every write but to people, which the test server's header identity writes for each request
+// (headerIdentity), so a test that writes the corpus fails on its own write and changes nothing
+// that the others read. A test whose server has a listener writes: the server stores the
+// listener's answer in route_roster, which access reads, so it takes openSeededCorpus. Each of a
+// large corpus's copies costs the server's disk a whole copy of its database.
+func openSharedCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenShared(t, "issuelistseed."+profile.String(), seedCorpusTemplate(t, profile), "people")
+	return database, seededCorpus(profile)
+}
+
+// corpusWriters holds a slot for each profile, which a test that writes to a copy of the profile's
+// corpus takes for as long as its copy exists (openSeededCorpus), so the binary holds at most one
+// such copy of each corpus beside its template and the readers' shared copy.
+var corpusWriters = struct {
+	sync.Mutex
+	slots map[issuelistseed.Profile]chan struct{}
+}{slots: map[issuelistseed.Profile]chan struct{}{}}
+
+// openSeededCorpus is a copy of profile's template of the test's own (storetest.OpenFrom), for a
+// test that writes to it, and the corpus Seed answered for it. The test waits for its profile's
+// writer slot (corpusWriters) before the copy is made, and gives it back once the copy's database
+// is gone after the test, since storetest drops a test's database without waiting for the drop.
+func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	corpusWriters.Lock()
+	slot := corpusWriters.slots[profile]
+	if slot == nil {
+		slot = make(chan struct{}, 1)
+		corpusWriters.slots[profile] = slot
+	}
+	corpusWriters.Unlock()
+	select {
+	case slot <- struct{}{}:
+	case <-t.Context().Done():
+		t.Fatalf("wait for the writer's copy of %s: %v", profile, context.Cause(t.Context()))
+	}
+	var copied *pgx.ConnConfig
+	// Registered before the copy, so it runs after the copy's drop has started.
+	testcleanup.Add(t, func() {
+		if copied != nil {
+			awaitDatabaseGone(t, copied)
+		}
+		<-slot
+	})
+	database := storetest.OpenFrom(t, "issuelistseed."+profile.String(), seedCorpusTemplate(t, profile))
+	copied = database.Pool.Config().ConnConfig.Copy()
+	return database, seededCorpus(profile)
+}
+
+// awaitDatabaseGone waits until the server lists no database of config's name, reading
+// pg_database through the server's postgres database, for up to a minute.
+func awaitDatabaseGone(t *testing.T, config *pgx.ConnConfig) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	server := config.Copy()
+	server.Database = "postgres"
+	conn, err := pgx.ConnectConfig(ctx, server)
+	if err != nil {
+		t.Errorf("read whether the copy %s is gone: %v", config.Database, err)
+		return
+	}
+	defer conn.Close(context.Background())
+	for {
+		var listed bool
+		if err := conn.QueryRow(ctx, `select exists (select from pg_database where datname = $1)`, config.Database).Scan(&listed); err != nil {
+			t.Errorf("read whether the copy %s is gone: %v", config.Database, err)
+			return
+		}
+		if !listed {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Errorf("the copy %s is still listed a minute after its test", config.Database)
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // recordV2ChainFills writes the fills of priority_members and issue_resolved recorded done, or
@@ -540,9 +628,8 @@ func v2TextNames() map[string]string {
 // fails naming the statement it sent and its scans of issues.
 func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	database, corpus := openSharedCorpus(t, issuelistseed.Production)
 	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
-	vacuumV2PageCorpus(t, database)
 	names := v2TextNames()
 	project := "/api/v2/projects/" + corpus.LargestProject + "/issues"
 	for _, page := range []struct {
