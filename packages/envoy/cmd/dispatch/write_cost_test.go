@@ -50,7 +50,15 @@ const (
 	// writeCostSession is the session every measured delivery record is addressed to; the stub
 	// Envoy listener answers for it (costEnvoy).
 	writeCostSession = "session:s1"
-	// writeCostAbsolute is the 8,001-block version's absolute bound.
+	// writeCostAbsolute is the bound the 8,001-block request carries beyond its ratio:
+	// IndexDocumentReferences already spends 347 ms on that version inside a request measured
+	// at 939 to 1,130 ms (docs/reference_excerpts.go), so a change inside the ratio this path is
+	// held to can still put that request over its own bound. The run asserts both.
+	//
+	// That reading was taken off gVisor. This pod runs syscall-heavy work 2.2 to 3.8 times
+	// slower, and the commit before this child measures this path at 1.9 to 4.4 seconds here,
+	// so a flat 1 s would fail on code this child has not touched. writeCostAbsoluteBound
+	// therefore reads the bound from the environment the run measures in.
 	writeCostAbsolute = time.Second
 	// writeCostTickPoll is how often the tick measurement reads the owed count: the span it
 	// measures is seconds, so this is resolution enough and little load of its own.
@@ -304,6 +312,7 @@ const (
 	writeCostCommentCreateRatio  = 1.75
 	writeCostDeliveryRecordRatio = 1.25
 	writeCostEditRatio           = 1.75
+	writeCostOverRatio           = 1.25
 )
 
 // writeCostPath is one of the paths writeCostPaths lists, as the run measures it on either arm.
@@ -347,7 +356,6 @@ func writeCostPaths() []writeCostPath {
 		{name: "document version, 1,999 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, -1)
 		}},
-		// The 8,001-block version has absolute and ratio bounds.
 		{name: writeCostOverPath, absolute: writeCostAbsolute, ratio: writeCostOverRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "over.md", writeCostOverBlocks, run, -1)
 		}},
@@ -955,13 +963,20 @@ func costDocumentText(blocks, deep, pointers int, targets []string, revision, ch
 	return text.String()
 }
 
-// writeCostAbsoluteBound returns the absolute bound only when the baseline meets it.
+// writeCostAbsoluteBound is the absolute bound of the 8,001-block path in the environment the
+// run measures in, with the words that say where it came from. The stated bound was read off
+// gVisor; this pod runs syscall-heavy work 2.2 to 3.8 times slower, and where the commit before
+// this child already measures above the stated bound on this path, holding this child to it
+// would fail it for the pod rather than for the change. The path then carries no absolute
+// bound at all - zero, which is what the caller reads as "unbounded" - and its ratio alone
+// decides whether this child made the path slower. Answering that commit's own reading instead
+// would hold this child to being faster than it, which is a bound nobody stated.
 func writeCostAbsoluteBound(before costReading) (time.Duration, string) {
 	if before.p50() <= writeCostAbsolute {
 		return writeCostAbsolute, fmt.Sprintf("the stated %s, which the commit before this child measures inside at %.1f ms",
 			writeCostAbsolute, costMilliseconds(before.p50()))
 	}
-	return 0, fmt.Sprintf("no absolute bound - the ratio and the rise alone decide. The commit before this child, which this "+
+	return 0, fmt.Sprintf("no absolute bound - the ratio alone decides. The commit before this child, which this "+
 		"change has not touched, already measures %.1f ms here, above the stated %s: this pod runs syscall-heavy work 2.2 to "+
 		"3.8 times slower than the machine the stated bound was read on",
 		costMilliseconds(before.p50()), writeCostAbsolute)

@@ -368,7 +368,7 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	if _, _, err := p.tryCollect(); err != nil {
 		return err
 	}
-	idle, _, err := p.tryResident("VmRSS")
+	idle, err := p.tryResident("VmRSS")
 	if err != nil {
 		return err
 	}
@@ -786,38 +786,24 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 	return reported, end, err
 }
 
-// tryResident reads both the memory and its PID from the same status file.
-func (p *memoryServer) tryResident(field string) (int64, int, error) {
+// tryResident reads one memory field of the server's status file.
+func (p *memoryServer) tryResident(field string) (int64, error) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.pid))
 	if err != nil {
-		return 0, 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
+		return 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
 	}
-	var pid int
-	var kibibytes int64
-	var found bool
 	for line := range strings.Lines(string(status)) {
 		key, value, _ := strings.Cut(line, ":")
-		switch key {
-		case "Pid":
-			pid, err = strconv.Atoi(strings.TrimSpace(value))
-			if err != nil {
-				return 0, 0, fmt.Errorf("parse Pid %q: %w", value, err)
-			}
-		case field:
-			kibibytes, err = strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
-			if err != nil {
-				return 0, 0, fmt.Errorf("parse %s %q: %w", field, value, err)
-			}
-			found = true
+		if key != field {
+			continue
 		}
+		kibibytes, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s %q: %w", field, value, err)
+		}
+		return kibibytes << 10, nil
 	}
-	if !found {
-		return 0, 0, fmt.Errorf("no %s in the server's status", field)
-	}
-	if pid == 0 {
-		return 0, 0, fmt.Errorf("no Pid in the server's status")
-	}
-	return kibibytes << 10, pid, nil
+	return 0, fmt.Errorf("no %s in the server's status", field)
 }
 
 // peakAboveIdle runs during and reports the most the server's resident memory rose above what it
@@ -846,7 +832,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	}
 	written := p.output.Len()
 	operationErr := during()
-	peak, _, err := p.tryResident("VmHWM")
+	peak, err := p.tryResident("VmHWM")
 	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
 }
 
