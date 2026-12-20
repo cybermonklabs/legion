@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1498,9 +1499,16 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 // message by its relay and by nothing else: both frames arrive on the session's relay subject,
 // and the durable path, reading the same copies off the stream, pushes nothing, raises no
 // exception and acknowledges both as skipped.
+//
+// The relay's receipt wait is one no run reaches. With the production wait (relayReceiptWait,
+// 3 s), a stand-in that a loaded machine slowed past it has the relay pause and send the first
+// frame again from the ack floor, the at-least-once resend a session dedupes, and that repeat is
+// no frame the durable path pushed (#10053's merge-group run 50038701036, at load 25-28). The
+// resend is its own row's (TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff);
+// this row is about the durable path.
 func TestSessionConsumerPortlessSessionIsDeliveredByItsRelayAlone(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
 	sessionID := "ses_portless_" + id.New()
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PORTLESS-" + id.New() + ".comment"
