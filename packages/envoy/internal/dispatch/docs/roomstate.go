@@ -115,6 +115,13 @@ type roomState struct {
 	// Every value is drawn from the service's one counter (nextRoomGeneration), so it also tells
 	// this state from any state that replaced it.
 	roomGeneration uint64
+	// supersede is roomGeneration as its last move but a settlement's arming
+	// (scheduleSettleAfterLocked) left it: a writer's slot, a reload, a close, a failure, another
+	// process's rows a catch-up applied (supersedeLocked). A settlement reads and spells its room
+	// before its lock, and edits that land meanwhile arm the next settlement, which versions them,
+	// so it versions its read where only armings moved since, and nothing where this moved
+	// (settlement.superseded).
+	supersede uint64
 	// liveWriter is the open transaction writing this document (see liveWrite), or nil. While
 	// it is set no settlement is armed; settleDeferred records one that opening the write took
 	// over (armed, fired or running) or that was asked for meanwhile, which finishing the write

@@ -399,6 +399,14 @@ type Service struct {
 	// (readSettlementTree), before anything renders or changes that tree. Nil outside tests; tests
 	// use it to record the tree as read.
 	afterSettleTreeRead func(room string, read *pmdoc.Node)
+	// afterSettleReadBeforeLock runs once a settlement has read and spelled its room before its
+	// lock (readBeforeLock), before its transaction begins. Nil outside tests; tests use it to land
+	// an edit or another write's commit while the settlement spells.
+	afterSettleReadBeforeLock func(room string)
+	// beforeSpellingTry runs ahead of each try of a request's write (SpellingTries), with the
+	// try's number from 1 and the request's run. Nil outside tests; tests use it to make a try
+	// find its tree unspelled (ForgetSpellingsForTest).
+	beforeSpellingTry func(try int, run *spellRun)
 	// beforeSettleVersionRender runs once a settlement has decided whether its version takes the
 	// rendering it made of read, the tree it read (reused), or renders the tree it versions again,
 	// and before either. Nil outside tests; tests use it to require read unchanged since
@@ -863,6 +871,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
+	noteOwnerLock(ctx)
 	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
 }
@@ -1786,7 +1795,7 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.mu.Lock()
 		// A settlement whose timer already fired reads the generation it was armed with, so
 		// bumping it here ends that settlement before it opens a transaction.
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		s.stopSettleTimer(state.settle)
 		// The closed room's settlement failures are not the next room's (see
 		// reserveRoomCloseLocked).
@@ -2030,6 +2039,9 @@ func (s *Service) rearmSettle(room string) {
 		return
 	}
 	s.scheduleSettleLocked(room, state)
+	// Another process's rows are another write's commit, which a settlement that read the room
+	// before them versions nothing over (roomState.supersede).
+	state.supersede = state.roomGeneration
 }
 
 // settleAfter arms the document's settlement to run after delay, replacing the timer armed for it,
@@ -2064,6 +2076,13 @@ func (s *Service) settlementWokeUp(room string) {
 // arming, and a stale one matches no other state's.
 func (s *Service) nextRoomGeneration() uint64 {
 	return s.roomGenerations.Add(1)
+}
+
+// supersedeLocked moves state's generation for a change a settlement running over it versions
+// nothing over (roomState.supersede). Its caller holds state.mu.
+func (s *Service) supersedeLocked(state *roomState) {
+	state.roomGeneration = s.nextRoomGeneration()
+	state.supersede = state.roomGeneration
 }
 
 func (s *Service) retrySettle(room string, generation uint64, err error) {
@@ -2120,12 +2139,20 @@ func ArtifactVersionEventPayload(
 // id it changed. Its caller decides from a read of its own whether any id needs repair, so a
 // document that needs none opens no transaction, and records the stamped asks
 // (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
-func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
+// Where predicted, a settlement's stamp of its read made and spelled before its lock, holds the
+// stamped tree's text, the stamp takes predicted's ids, so the tree the settlement versions is the
+// one it spelled; a tree that changed since takes the ids it minted.
+func stampBlockIDs(doc *crdt.Doc, origin any, predicted *pmdoc.Node) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, origin, pmdoc.Form{}, nil, func(live *pmdoc.Node) bool {
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
+		if minted > 0 && predicted != nil && predicted.Equal(live) {
+			if toPredicted, _, _, ok := carriedIDs(predicted, live); ok {
+				renameBlockIDs(live, toPredicted)
+			}
+		}
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
@@ -2566,7 +2593,7 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 	}
 	state.reloading = true
 	state.reservedFor = live
-	state.roomGeneration = s.nextRoomGeneration()
+	s.supersedeLocked(state)
 	// The closed room's settlement failures are not the next room's, and the record outlives the
 	// close. retrySettleLocked counts a failure only for the generation its settlement read, and
 	// that moves here; a settlement that reads the generation again after its warm-up
@@ -2866,7 +2893,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
@@ -3720,7 +3747,7 @@ type closeSnapshot struct {
 // issue-open lane's and the append gate's refusal's. Its caller holds state.mu.
 func (s *Service) closeRecordLocked(state *roomState, alreadyClosed bool) closeSnapshot {
 	if !alreadyClosed {
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		// The closed room's settlement failures are not the next room's (see
 		// reserveRoomCloseLocked): a record kept across the close and a reopen starts over.
 		state.settleFailures = 0
@@ -3904,7 +3931,7 @@ func (s *Service) evictFailed(room string, state *roomState) error {
 func (s *Service) invalidateForEviction(room string) *roomState {
 	state := s.lockExistingState(room)
 	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		state.settleFailures = 0
 		s.stopSettleTimer(state.settle)
 		s.unlockState(room, state)
@@ -3980,7 +4007,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
-	state.roomGeneration = s.nextRoomGeneration()
+	s.supersedeLocked(state)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	// The failed room's updates are dropped, or stored as their observer recorded them once

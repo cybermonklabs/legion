@@ -192,6 +192,22 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	// The restore's writes of the issue's documents spell nothing under its locks: a tree the
+	// transaction meets unspelled is spelled before them and the transaction runs again.
+	var result DecisionIssue
+	var err error
+	if runErr := s.documents.SpellingTries(ctx, nil, func(ctx context.Context) {
+		result, err = s.restoreIssueInTry(ctx, issue, work, convert, dryRun)
+	}); runErr != nil {
+		return DecisionIssue{Issue: issue}, runErr
+	}
+	return result, err
+}
+
+// restoreIssueInTry is restoreIssue's transaction, from its begin to its commit or rollback.
+//
+// kept for one release: decisions-step
+func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {

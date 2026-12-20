@@ -243,7 +243,7 @@ func (s *Service) writeDocumentAskStates(
 		// (markRepeatedAskBlocks), all in one rewrite of the fork, whose tree is the one current read,
 		// spelled as every write of a live tree is (spellWrite). A document none of them changes is
 		// left as it was, and applyLive writes nothing for it.
-		_, err = rewriteLive(doc, nil, form, spellerOf(ctx, artifactID, form, pathAskBlock), writes.apply)
+		_, err = rewriteLive(doc, nil, form, s.spellerOf(ctx, artifactID, form, pathAskBlock), writes.apply)
 		return err
 	})
 	switch {

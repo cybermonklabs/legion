@@ -128,7 +128,19 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 // another writer pinned between the re-read and the update. It is not what holds a writer of
 // this row off while the quote is resolved - the owner lock above it is - and it does not stand
 // in for that lock.
-func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
+func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (updated, unresolved bool, err error) {
+	// The quote's block is document work, which spells nothing under the owner lock: a tree the
+	// transaction meets unspelled is spelled before the lock and the transaction runs again.
+	if runErr := s.SpellingTries(ctx, nil, func(ctx context.Context) {
+		updated, unresolved, err = s.backfillAnchorBlockInTry(ctx, table, kind, id)
+	}); runErr != nil {
+		return false, false, runErr
+	}
+	return updated, unresolved, err
+}
+
+// backfillAnchorBlockInTry is backfillAnchorBlock's transaction, from its begin to its commit.
+func (s *Service) backfillAnchorBlockInTry(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)

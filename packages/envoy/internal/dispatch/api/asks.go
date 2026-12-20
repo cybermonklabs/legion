@@ -205,6 +205,17 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
+) (ask model.Ask, advice *writeAdvice, suggestions *model.Suggestions, opened bool) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		ask, advice, suggestions, opened = s.openAskInTry(w, r, owner, input, readBack)
+	})
+	return ask, advice, suggestions, opened
+}
+
+// openAskInTry is openAsk's transaction, which a write whose tree changed under its owner lock runs
+// again (spellingTries).
+func (s *server) openAskInTry(
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
 	input.Question = pmdoc.LineFeeds(input.Question)
 	for index := range input.Options {
@@ -499,11 +510,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 // and its ask.edited event. PATCH /api/v1/asks/{id} (editAsk) and PATCH /api/v2/asks/{id}
 // (editAskV2) each answer what it wrote in their own shape, the /api/v2 route reading its own on
 // the write's transaction (readBack). It writes a refusal itself and answers false.
-func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
-	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
-		return model.Ask{}, false
-	}
+func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (ask model.Ask, written bool) {
 	// A block ask's text is written into its document, where text reaches the parser with line
 	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text.
 	if input.Question != nil {
@@ -516,6 +523,38 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
 		}
 		input.Options = &options
+	}
+	// A block ask's reword spells the tree it writes into the block's document before its
+	// transaction, on the ask the pool reads (docs.Service.SpellAskBlockBeforeLock).
+	prelock := func(ctx context.Context) {
+		read, err := s.loadAsk(ctx, s.deps.Store.Pool, r.PathValue("id"))
+		if err != nil || read.BlockID == nil {
+			return
+		}
+		blockArtifact, err := blockArtifactOf(read)
+		if err != nil {
+			return
+		}
+		edit := docs.AskBlockEdit{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+		if input.Urgency != nil {
+			if urgency, err := normalizeAskUrgency(*input.Urgency); err == nil {
+				edit.Urgency = &urgency
+			}
+		}
+		s.deps.Docs.SpellAskBlockBeforeLock(ctx, blockArtifact, *read.BlockID, edit)
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		ask, written = s.rewordAskInTry(w, r, input, readBack)
+	})
+	return ask, written
+}
+
+// rewordAskInTry is rewordAsk's transaction, which a write whose tree changed under its owner lock
+// runs again (spellingTries).
+func (s *server) rewordAskInTry(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+		return model.Ask{}, false
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

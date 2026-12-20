@@ -100,6 +100,20 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	var prelock func(ctx context.Context)
+	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+		prelock = func(ctx context.Context) {
+			s.deps.Docs.SpellUploadBeforeLock(ctx, "", *input.Spec, true)
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.createIssueInTry(w, r, input, outage)
+	})
+}
+
+// createIssueInTry is createIssueFrom's transaction, which a create whose spec's tree changed under
+// its owner lock runs again (spellingTries).
+func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.

@@ -369,8 +369,8 @@ var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", cont
 // and the elements one document holds and holds its checks CI proves to the rules their
 // attributes keep (docs' SeedText); a replacement makes some of these against the document it
 // replaces (docs' ReplaceText). The upload makes them once, in that write (storeArtifact); the
-// round trips make the seed's through the same steps (docs.SeedRendering) for a request that asks
-// for a new document's refusals, and otherwise those every replacement makes
+// round trips make the seed's through the same steps (docs.Service.SeedRendering) for a request
+// that asks for a new document's refusals, and otherwise those every replacement makes
 // (docs.ReplacementRendering).
 func documentTextRefusal[T string | []byte](content T, file bool) error {
 	if len(content) > maxDocumentMarkdownBytes {
@@ -886,6 +886,38 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
+	// A document's tree is built and spelled before the transaction, as the write under its owner
+	// lock builds it (docs.Service.SpellUploadBeforeLock), on what the pool reads of the artifact.
+	var prelock func(ctx context.Context)
+	if kind == "doc" && !input.blank {
+		prelock = func(ctx context.Context) {
+			existing, err := s.findArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, input.name)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				s.deps.Docs.SpellUploadBeforeLock(ctx, "", string(input.content), true)
+			case err == nil && existing.Kind == kind:
+				s.deps.Docs.SpellUploadBeforeLock(ctx, existing.ID, string(input.content), false)
+			}
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.storeArtifactInTransaction(w, r, input, actor, kind, target, answer, sha, personScoped)
+	})
+}
+
+// storeArtifactInTransaction is storeArtifact's transaction, from its begin to its answer, which
+// a write whose tree changed under its owner lock runs again (spellingTries).
+func (s *server) storeArtifactInTransaction(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	actor model.Actor,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	sha string,
+	personScoped bool,
+) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2175,6 +2207,20 @@ func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
 // body: the work of the /api/v1 named-version routes (createNamedVersion) and of POST
 // /api/v2/artifacts/{id}/versions (createNamedVersionV2). It answers the version 201.
 func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input createVersionInput) {
+	prelock := func(ctx context.Context) {
+		artifact, err := s.loadArtifactForRequest(ctx, s.deps.Store.Pool, r)
+		if err == nil && artifact.Kind == "doc" {
+			s.deps.Docs.SpellCaptureBeforeLock(ctx, artifact.ID)
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.nameVersionInTry(w, r, input)
+	})
+}
+
+// nameVersionInTry is nameVersion's transaction, which a version whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) nameVersionInTry(w http.ResponseWriter, r *http.Request, input createVersionInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -2366,6 +2412,20 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 // members of each replace (replaceFieldsRefusal), so both versions refuse the same replace. It
 // answers what the batch did with its advice.
 func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editArtifactInput, body []byte) {
+	prelock := func(ctx context.Context) {
+		artifact, err := s.loadArtifactForRequest(ctx, s.deps.Store.Pool, r)
+		if err == nil && artifact.Kind == "doc" {
+			s.deps.Docs.SpellEditBeforeLock(ctx, artifact.ID, input.Ops, input.Precondition)
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.applyEditsInTry(w, r, input, body)
+	})
+}
+
+// applyEditsInTry is applyEdits' work, which a batch whose tree changed under its owner lock runs
+// again (spellingTries).
+func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input editArtifactInput, body []byte) {
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

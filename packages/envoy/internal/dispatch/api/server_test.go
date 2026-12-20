@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,6 +98,10 @@ func TestMain(m *testing.M) {
 	}
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
+	if violations := pmdoc.SearchViolations(); len(violations) > 0 {
+		fmt.Fprintf(os.Stderr, "searches for spellings ran outside a place or under a lock:\n%s\n", strings.Join(violations, "\n\n"))
+		code = 1
+	}
 	os.Exit(code)
 }
 

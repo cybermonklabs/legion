@@ -499,6 +499,14 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
+	return s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		return s.sweepClosedIssueAsksInTry(ctx, issueKey, withdrawn, actor)
+	})
+}
+
+// sweepClosedIssueAsksInTry is sweepClosedIssueAsksTx's transaction, which a write whose tree
+// changed under its owner lock runs again (spellingTriesOf).
+func (s *server) sweepClosedIssueAsksInTry(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err

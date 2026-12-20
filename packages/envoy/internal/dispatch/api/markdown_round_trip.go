@@ -16,19 +16,20 @@ import (
 // serves them: first documentTextRefusal's, which every upload of a markdown document makes before
 // its write - the text's bytes, and a file's encoding - and then its write's.
 //
-// With newDocument the write is a new document's seed (docs.SeedRendering), the steps of SeedText
-// that read the text alone: the answer is its rendering, or its refusal. Without it, the write is
-// the most permissive replacement (docs.ReplacementRendering), one over a document that already
-// holds what the text holds: the answer is the rendering that replacement stores, or the refusal
-// every replacement makes of the text - the parse's own, the ask refusal the parse's read-back
-// names instead (askRefusalInstead), and a render that fails. So a client that does not ask for a
-// new document's refusals, and refuses its upload on any failure of the round trip but the route's
-// absence, is refused no replacement the store takes, and compares the spelling that replacement
-// stores. For a text main's parse takes, that rendering is main's answer, storedMarkdown's; for one
-// it refused, a block id named twice or an element this build cannot create yet, main answered
-// the text itself, and this answers the rendering. A JSON upload of blank content over a held
-// document is refused as blank before its text is parsed (blankWriteToADocumentThatExists), which
-// reads more than the text, so blank text is answered as that replacement would parse it.
+// With newDocument the write is a new document's seed (docs.Service.SeedRendering), the steps of
+// SeedText that read the text alone: the answer is its rendering, or its refusal. Without it, the
+// write is the most permissive replacement (docs.ReplacementRendering), one over a document that
+// already holds what the text holds: the answer is the rendering that replacement stores, or the
+// refusal every replacement makes of the text - the parse's own, the ask refusal the parse's
+// read-back names instead (askRefusalInstead), and a render that fails. So a client that does not
+// ask for a new document's refusals, and refuses its upload on any failure of the round trip but
+// the route's absence, is refused no replacement the store takes, and compares the spelling that
+// replacement stores. For a text main's parse takes, that rendering is main's answer,
+// storedMarkdown's; for one it refused, a block id named twice or an element this build cannot
+// create yet, main answered the text itself, and this answers the rendering. A JSON upload of
+// blank content over a held document is refused as blank before its text is parsed
+// (blankWriteToADocumentThatExists), which reads more than the text, so blank text is answered as
+// that replacement would parse it.
 //
 // Text `strings.TrimSpace` empties is answered "", as the near-copy gate's storedMarkdown answers
 // it, once nothing has refused it. That answer is not always what the upload stores: the seed
@@ -37,14 +38,14 @@ import (
 // (measured through the upload route on 2026-11-21). The route answers "" so that its answer to
 // every text within the limits is the one it gave before it read the seed, and `dispatch artifact`
 // takes only a refusal from it for such inline text (goBlankPattern) and for a file.
-func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (string, error) {
+func markdownRoundTrip[T string | []byte](content T, file, newDocument bool, seed func(markdown string) (string, error)) (string, error) {
 	if refusal := documentTextRefusal(content, file); refusal != nil {
 		return "", refusal
 	}
 	text := string(content)
 	rendering := docs.ReplacementRendering
 	if newDocument {
-		rendering = docs.SeedRendering
+		rendering = seed
 	}
 	stored, err := rendering(text)
 	if err != nil {
@@ -160,7 +161,7 @@ type markdownRoundTripResponse struct {
 // makes a new document, without --force, and take an answer carrying the header as the call's
 // refusal, so they refuse such text as the upload would, inline or from a markdown file, and a
 // check the upload makes of the text alone before its write (documentTextRefusal) or in the steps
-// of its seed or its replacement that read the text alone (docs.SeedRendering,
+// of its seed or its replacement that read the text alone (docs.Service.SeedRendering,
 // docs.ReplacementRendering) reaches them with no change to the client.
 //
 // The inline body is decoded without the JSON routes' own refusal of U+0000
@@ -195,15 +196,23 @@ func (s *server) answerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request,
 		s.writeTextRefusal(w, r, refusal)
 		return
 	}
-	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument)
+	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument, s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
 }
 
 // answerFileRoundTrip answers the file round trip of both versions for input, its body as decoded
 // (postFileRoundTrip, postFileRoundTripV2).
 func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, input fileRoundTripInput) {
-	stored, err := markdownRoundTrip(input.File, true, input.NewDocument)
+	stored, err := markdownRoundTrip(input.File, true, input.NewDocument, s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
+}
+
+// seedRendering is the rendering a new document's seed stores of a text, spelled within a place of
+// the documents service for r (docs.Service.SeedRendering).
+func (s *server) seedRendering(r *http.Request) func(markdown string) (string, error) {
+	return func(markdown string) (string, error) {
+		return s.deps.Docs.SeedRendering(r.Context(), markdown)
+	}
 }
 
 // decodeRoundTrip decodes the body of the round trip at pattern into input, within that route's

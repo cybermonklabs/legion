@@ -107,22 +107,67 @@ type settlement struct {
 	// repaired are the losses of each spelling repair this settlement wrote into the room
 	// (repairSpellings), capped the spelling the version stores of the read it versions with no
 	// repair because the repair's update would pass the decode cap (cappedSpelling), and deferred
-	// says a read after its last repair round still held a loss, so it versions nothing and leaves
-	// the document owing a settlement.
+	// says the settlement versions nothing and leaves the document owing a settlement: an edit
+	// landed in the room after a repair it wrote, or a tree it must version after writing into the
+	// room was not spelled before its lock.
 	repaired []pmdoc.Loss
 	capped   *pmdoc.DocumentSpelling
 	deferred bool
-	// spellings is each tree this settlement spelled in the form it stores (settlementForm), so it
-	// spells each tree once: the read, the read again in the repair's transaction, and the tree
-	// the version is rendered from, where those are one tree (spelling, rendering). seeds starts
-	// each tree it spells at the latest version's spelling of the blocks that version holds
-	// unchanged (storedSeeds).
-	spellings pmdoc.Spellings
-	seeds     storedSeeds
+	// run is the settlement's spellings (spellRun), each made before its transaction began, which
+	// every spelling under its lock reuses and never adds to (spelling). seeds starts each tree it
+	// spells at the latest version's spelling of the blocks that version holds unchanged
+	// (storedSeeds), read before the lock as latestBeforeLock, the number of that version, for a
+	// read that spells; seedsUnderLock says the read holds no candidate, so the seeds are read with
+	// the latest version under the lock (readLocked).
+	run              *spellRun
+	seeds            storedSeeds
+	latestBeforeLock int
+	seedsUnderLock   bool
+	// supersede is the room's supersede as the settlement's read found it (roomState.supersede).
+	// heldAtRead is the durable version the room instance held every update through at that read,
+	// and owesAfterRead says the room committed after the read before the settlement took its
+	// lock, so its version records heldAtRead and leaves the document owing a settlement
+	// (commitRepairs). respell says the try met what it must read and spell again for: another
+	// write's commit, another process's rows, a repair into a room that changed, or a tree it did
+	// not spell before its lock (startAgain); againAfterCommit says a try that wrote into the room
+	// before it met such a tree commits what it wrote, with no version, and then starts again.
+	// stamped is the read with the block ids it lacks stamped (pmdoc.EnsureBlockIDs), made and
+	// spelled before the lock where the read lacks any, whose ids the stamp under the lock takes
+	// (stampBlockIDs).
+	supersede        uint64
+	heldAtRead       int64
+	owesAfterRead    bool
+	respell          bool
+	againAfterCommit bool
+	stamped          *pmdoc.Node
 	// repairedRead is the spelling a repair wrote, its tree the read after that repair which holds
 	// the very tree the repair wrote and reads back from its bytes: that read's spelling, lossless,
 	// which the settlement versions and spells no more (repairSpellings).
 	repairedRead *pmdoc.DocumentSpelling
+	// readSpelling is the spelling of the read made before the lock, the stamped read's where it
+	// stamps ids; spliced is the spelling of splicedFor, the read after this settlement's own
+	// writes into the room, made under the lock with no search from readSpelling
+	// (splicedSpelling), nil where none was made.
+	readSpelling pmdoc.DocumentSpelling
+	spliced      *pmdoc.DocumentSpelling
+	splicedFor   *pmdoc.Node
+	// cappedAt is the read whose repair a try of this settlement counted past the decode cap, which
+	// later tries take as counted (repairSpellings).
+	cappedAt *pmdoc.Node
+}
+
+// again is a fresh try of st's settlement over the room instance it took (take), sharing its
+// spellings and its count at the decode cap, for a try that must read and spell again
+// (startAgain).
+func (st *settlement) again() *settlement {
+	return &settlement{service: st.service, room: st.room, state: st.state, doc: st.doc, generation: st.generation, stoppedShort: st.stoppedShort, run: st.run, cappedAt: st.cappedAt}
+}
+
+// startAgain ends the try: its transaction rolls back, and the settlement reads the room again
+// and spells it before its lock (settleRoomWithin).
+func (st *settlement) startAgain() (settleStep, settleOutcome) {
+	st.respell = true
+	return settleDone, settleOutcome{}
 }
 
 // savedNothing reports whether this settlement wrote nothing that a later move of an approval
@@ -282,13 +327,56 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	// The settlement reads its room and spells the read before its transaction begins, holding no
+	// lock and no connection, and under its lock reuses that spelling (readBeforeLock, spelling).
+	// A try that must read and spell again starts again (startAgain); after maxSpellingTries
+	// spellings the settlement defers its version: every edit is in the room and its store, and the
+	// document still owes the settlement it arms.
+	run := &spellRun{service: s, settlement: true}
+	defer run.end()
+	settle.run = run
+	ctx := withSpellRun(parent, run)
+	for restarts := 0; ; restarts++ {
+		outcome := settle.try(ctx)
+		if !settle.respell {
+			return outcome
+		}
+		if run.tries >= maxSpellingTries || restarts >= 2*maxSpellingTries {
+			s.countSpellingEvent(spellingEventDeferral)
+			s.log().Info("dispatch: a settlement deferred its version after three tries", "artifact", room)
+			s.scheduleSettle(room)
+			return settleOutcome{}
+		}
+		if run.tries > 0 {
+			s.countSpellingEvent(spellingEventRetry)
+			s.log().Info("dispatch: a write let go of its lock to spell again",
+				"artifact", room, "path", alertPath(pathSettlement), "try", run.tries+1)
+		}
+		if wanted := run.takeWanted(); wanted != nil {
+			if err := run.spellWanted(ctx, *wanted); err != nil {
+				return settle.stoppedShort(err)
+			}
+		}
+		settle = settle.again()
+	}
+}
+
+// try is one try of the settlement: its read and spelling before the lock (readBeforeLock), then
+// its transaction, from the owner lock to the commit, through its stages.
+func (st *settlement) try(parent context.Context) settleOutcome {
+	s, room := st.service, st.room
+	st.run.resetTry()
+	defer st.run.endTry()
+	if step, outcome := st.readBeforeLock(parent); step != settleOn {
+		return outcome
+	}
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
-	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	st.cursor = s.cursorOf(st.doc)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), st.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
-		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
+		return st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	// Registered ahead of the rollback, so it runs once the transaction has ended: committed below
 	// or rolled back by the deferred call that follows.
@@ -303,7 +391,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// pass, an edit, a rebuild. Production sends no such statement.
 	if s.hooks != nil {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
-			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
+			return st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}
 	// Settlement decides everything before it writes anything: every write of the stages below
@@ -311,16 +399,16 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// the commit, so the transaction holds a transaction id only for those statements, not while
 	// it renders the document, walks its anchors or carries an approval.
 	ledger.writer = tx
-	settle.ledger, settle.tx = ledger, tx
+	st.ledger, st.tx = ledger, tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
-		return settle.stoppedShort(err)
+		return st.stoppedShort(err)
 	}
 	// The issue's state is read under the owner's lock this transaction now holds, in the
 	// statement after it (lockArtifactOwner), not the room's record of it: a close takes that lock
 	// too, so a close this process has not heard of yet is read here, and no close commits until
 	// this settlement's transaction ends.
-	settle.owner, settle.issueClosed = owner, !open
+	st.owner, st.issueClosed = owner, !open
 	// A delete that committed while this waited for the owner's lock leaves nothing for it to
 	// settle, and its pending row to the restore: the mark is read in the statement after the lock
 	// (lockArtifactOwner's Removed), as documentRemoved reads it for a settlement that stopped short.
@@ -328,33 +416,95 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settleOutcome{}
 	}
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
-		return settle.stoppedShort(err)
+		return st.stoppedShort(err)
 	}
 	// The owner is read under its lock in this transaction, so the repairs settlement injects
 	// below do not read it again: that read would be a second pooled connection taken while
 	// this transaction holds one, which is what deadlocks the pool.
 	ctx = withOwnerVerified(ctx)
-	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
+	if step, outcome := st.readLocked(ctx, parent); step != settleOn {
 		return outcome
 	}
-	switch step, outcome := settle.applyStamp(ctx); step {
+	switch step, outcome := st.applyStamp(ctx); step {
 	case settleStampOnly:
 		// The document moved under the settlement's read, so the stamp in the room is all it
 		// commits. Committing it here rather than below is what keeps the copy lock
 		// reconcileAskBlocks takes out of the transaction that holds the stamp's pending row.
-		_, stamped := settle.commitStamp(ctx)
+		_, stamped := st.commitStamp(ctx)
 		return stamped
 	case settleDone:
 		return outcome
 	}
-	if step, outcome := settle.planRepairs(ctx); step != settleOn {
+	if step, outcome := st.planRepairs(ctx); step != settleOn {
 		return outcome
 	}
-	if step, outcome := settle.commitRepairs(ctx); step != settleOn {
+	if step, outcome := st.commitRepairs(ctx); step != settleOn {
 		return outcome
 	}
-	_, outcome := settle.commitVersion(ctx)
+	_, outcome := st.commitVersion(ctx)
 	return outcome
+}
+
+// readBeforeLock is what the settlement reads and spells before its transaction begins, holding no
+// lock and no connection while it spells: the room's tree at an exact commit position
+// (readSettlementTree), which its version is, and the durable version the room instance held
+// every update through at that read (heldAtRead); the latest version's number and seeds, read on
+// a pooled connection returned before the spelling; and the read's spelling within a write place,
+// with those seeds, which its stages under the lock reuse (spelling). A read that holds no
+// candidate spells nothing and needs no place (spellInRun), so it reads no version here: a
+// settlement that spells nothing sends no statement more than before it spelled before its lock.
+// Edits that land in the room while it spells are no part of this settlement's version: they arm
+// the next settlement.
+func (st *settlement) readBeforeLock(ctx context.Context) (settleStep, settleOutcome) {
+	s, room, state := st.service, st.room, st.state
+	state.mu.Lock()
+	st.supersede = state.supersede
+	s.unlockState(room, state)
+	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	if err != nil {
+		if skipUnreadableSettlement(s.logger, room, err) {
+			return settleDone, settleOutcome{}
+		}
+		return settleDone, st.stoppedShort(err)
+	}
+	st.first, st.read = first, first.tree
+	if first.point.cursor != nil {
+		st.heldAtRead = first.point.cursor.heldThrough()
+	}
+	// A read that lacks block ids is versioned stamped (applyStamp): that tree is the one spelled.
+	spelled := first.tree
+	if pmdoc.BlockIDRepairCount(first.tree) > 0 {
+		st.stamped = withBlockIDs(first.tree, nil)
+		pmdoc.EnsureBlockIDsCount(st.stamped)
+		spelled = st.stamped
+	}
+	if !pmdoc.HoldsCandidate(spelled) {
+		st.seedsUnderLock = true
+		if s.afterSettleReadBeforeLock != nil {
+			s.afterSettleReadBeforeLock(room)
+		}
+		return settleOn, settleOutcome{}
+	}
+	var markdown string
+	st.latestBeforeLock = -1
+	err = s.store.Pool.QueryRow(ctx, `
+		select v.number, v.markdown from artifact_versions v where v.artifact_id = $1
+		order by v.number desc limit 1
+	`, room).Scan(&st.latestBeforeLock, &markdown)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return settleDone, st.stoppedShort(fmt.Errorf("read the latest document version before the settlement's lock: %w", err))
+	}
+	st.seeds = seedsOf(markdown)
+	if err := st.seeds.seed(spelled); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	// A spelling that fails is the version's own refusal, which the stage that renders the read
+	// meets under the lock (spellRun.refused).
+	st.readSpelling, _ = s.spellInRun(ctx, room, pathSettlement, settlementForm, spelled)
+	if s.afterSettleReadBeforeLock != nil {
+		s.afterSettleReadBeforeLock(room)
+	}
+	return settleOn, settleOutcome{}
 }
 
 // lockSettlementFence queues the take of the document's document_block_versions row `for no key
@@ -591,7 +741,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin)
+			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, st.stamped)
 			return stampErr
 		})
 		st.keep(slot, update)
@@ -618,7 +768,9 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	// An open live write is not in the room yet, and since this settlement holds the owner's lock,
 	// the write's transaction has already committed: the cursor this settlement versions against
 	// includes its row. Write no version; finishLiveWrite arms a settlement once it is published.
-	superseded := state.roomGeneration != st.generation
+	// So does a write that ended since the read, a close, a reload or another process's rows
+	// (roomState.supersede); an edit since the read only armed the next settlement.
+	superseded := state.supersede != st.supersede
 	if state.liveWriter != nil {
 		state.settleDeferred = true
 		superseded = true
@@ -771,13 +923,22 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
 		}
 		st.versioned = versionRead.tree
+		st.spliced, st.splicedFor = st.splicedSpelling(ctx, versionRead.tree), versionRead.tree
 	}
 	// The read the version is rendered from writes each shape of the five writers that write
 	// their text as it stands, and that no markdown spells, in its nearest spelling: the room is
 	// brought to the tree that spelling reads back as before the version is rendered from it, and
 	// read again (repairSpellings).
 	versionRead, err := st.repairSpellings(ctx, versionRead)
-	if err != nil {
+	switch {
+	case errors.Is(err, errSpellBeforeLock) || errors.Is(err, errRoomChangedSinceRead):
+		// A try that wrote nothing into the room reads and spells it again; one that wrote
+		// commits what it wrote, which the room and its peers hold, and versions nothing.
+		if len(st.slots) == 0 {
+			return st.startAgain()
+		}
+		st.deferred, st.againAfterCommit = true, true
+	case err != nil:
 		return settleDone, st.abandon(err)
 	}
 	// The version's authors, taken once the room's updates it holds are stored, and the head it
@@ -792,6 +953,16 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	snapshotCursor, err := transactionHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.abandon(err)
+	}
+	// A room that committed after the read, before the lock, may have had its persistence store
+	// those updates, at positions no record ties to the room's commits, so the head can stand past
+	// an update the read lacks. The version then records the durable version the instance held
+	// every update through at the read: no position past an update its tree lacks. An edit the
+	// read lacks is then past the version's position, and the document keeps owing a settlement
+	// (commitVersion), which versions it, also after a restart. Recording the head here would
+	// leave that edit behind a version that does not hold it.
+	if st.owesAfterRead && len(st.slots) == 0 {
+		snapshotCursor = st.heldAtRead
 	}
 	st.snapshotCursor = snapshotCursor
 	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {

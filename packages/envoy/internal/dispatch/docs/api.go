@@ -72,6 +72,14 @@ type API interface {
 	Evict(ctx context.Context, artifactID string) error
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
+	SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error
+	SpellUploadBeforeLock(ctx context.Context, artifactID, markdown string, created bool)
+	SpellEditBeforeLock(ctx context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition)
+	SpellCaptureBeforeLock(ctx context.Context, artifactID string)
+	SpellSuggestionBeforeLock(ctx context.Context, artifactID, markID, replaceWith string, accept bool)
+	SpellAskBlockBeforeLock(ctx context.Context, artifactID, blockID string, edit AskBlockEdit)
+	SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string)
+	SeedRendering(ctx context.Context, markdown string) (string, error)
 }
 
 // VersionResult is a written document version together with what its markdown moved in the

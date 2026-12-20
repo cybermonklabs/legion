@@ -770,7 +770,10 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if err := writeSeeds(ctx, artifactID).seed(retry.valid.Node()); err != nil {
 				return err
 			}
-			spelling, renderErr := pmdoc.Spell(retry.valid, 0)
+			spelling, renderErr := s.spellInRun(ctx, artifactID, pathEdit, pmdoc.Form{}, retry.valid.Node())
+			if errors.Is(renderErr, errSpellBeforeLock) {
+				return renderErr
+			}
 			valid, markdown, offsets := retry.valid, spelling.Markdown, spelling.Offsets
 			switch {
 			case renderErr != nil:
@@ -1131,12 +1134,12 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // but the text - its parse, its asks' content rule, its render, the weigh of that rendering
 // against the limits one document holds (seedInForm), the rules of `ci_check` and `ci_repo` that
 // read the attributes alone (refuseCICheckText), and a check's branches list
-// (refuseCheckBranches, INVALID_CHECK_BRANCHES). It reads and writes nothing. The markdown
-// round trip asked for a new document's refusals answers from it, so every refusal the seed makes
-// of a text alone is the round trip's too, in the same words, and the seed makes these before any
-// check that reads the database.
-func SeedRendering(markdown string) (string, error) {
-	seeded, _, _, _, err := seedRendering(markdown)
+// (refuseCheckBranches, INVALID_CHECK_BRANCHES). It reads and writes nothing, and spells within a
+// place of the service's (spellInRun). The markdown round trip asked for a new document's
+// refusals answers from it, so every refusal the seed makes of a text alone is the round trip's
+// too, in the same words, and the seed makes these before any check that reads the database.
+func (s *Service) SeedRendering(ctx context.Context, markdown string) (string, error) {
+	seeded, _, _, _, err := s.seedRendering(ctx, "", markdown)
 	return seeded.markdown, err
 }
 
@@ -1149,7 +1152,7 @@ func SeedRendering(markdown string) (string, error) {
 // share it, so the two refuse a text alike and store the same rendering of it, and the text is
 // parsed once and rendered once in each form it is weighed in. A seed in another tree than the
 // parse's answers no read-back: the parse read back another rendering.
-func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, []pmdoc.Loss, error) {
+func (s *Service) seedRendering(ctx context.Context, artifactID, markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, []pmdoc.Loss, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
@@ -1157,7 +1160,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenRead
 	if err := validateWrittenAskBlocks(tree); err != nil {
 		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, &ErrInvalidAskBlock{Reason: err}
 	}
-	seeded, form, losses, err := seedInForm(tree)
+	seeded, form, losses, err := s.seedInForm(ctx, artifactID, pathSeed, tree)
 	if err != nil {
 		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
@@ -1189,10 +1192,10 @@ func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenRead
 // The seed is spelled once, within the bound, for both of this build's forms: where the bound did
 // not bring it within (pmdoc.DocumentSpelling.Fitted) that spelling is the spelling with no bound,
 // and where it did, the spelling keeps the rendering with no bound (Unbound), which is weighed.
-func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error) {
+func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error) {
 	form := pmdoc.Form{}
 	within := form.Within(pmdoc.MaxDocumentBytes)
-	seeded, spelling, err := spelledSeed(within, tree)
+	seeded, spelling, err := s.spelledSeed(ctx, artifactID, path, within, tree)
 	if err != nil {
 		return renderedTree{}, form, nil, err
 	}
@@ -1220,7 +1223,7 @@ func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error
 		return renderedTree{}, form, nil, refusal
 	}
 	form = pmdoc.BaseForm.Within(pmdoc.MaxDocumentBytes)
-	if seeded, spelling, err = spelledSeed(form, tree); err != nil {
+	if seeded, spelling, err = s.spelledSeed(ctx, artifactID, path, form, tree); err != nil {
 		return renderedTree{}, form, nil, err
 	}
 	if err := weighRendering("", seeded.markdown); err != nil {
@@ -1229,15 +1232,17 @@ func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error
 	return seeded, form, spelling.Losses, nil
 }
 
-// spelledSeed is tree spelled in form (pmdoc.Form.Spell) and rendered with each block's offsets,
-// with that spelling, whose losses a seed takes itself: a seed writes no live write's fork.
-func spelledSeed(form pmdoc.Form, tree *pmdoc.Node) (renderedTree, pmdoc.DocumentSpelling, error) {
-	spelling, err := form.Spell(tree)
+// spelledSeed is tree spelled in form (spellInRun) and rendered with each block's offsets, with
+// that spelling, whose losses a seed takes itself: a seed writes no live write's fork.
+func (s *Service) spelledSeed(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (renderedTree, pmdoc.DocumentSpelling, error) {
+	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
+	if errors.Is(err, errSpellBeforeLock) {
+		return renderedTree{}, pmdoc.DocumentSpelling{}, err
+	}
 	if err != nil {
 		return renderedTree{}, pmdoc.DocumentSpelling{}, renderTreeError(err)
 	}
 	if spelling.Rendered {
-		countDocumentSpelling(spelling.Markdown)
 		countDocumentRender(spelling.Markdown)
 		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets}, spelling, nil
 	}
@@ -1286,7 +1291,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
 	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, form, read, losses, err := seedRendering(markdown)
+	seeded, form, read, losses, err := s.seedRendering(ctx, artifactID, markdown)
 	if err != nil {
 		return "", err
 	}
@@ -1442,7 +1447,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// the write takes. A markdown upload carries no shape no markdown spells, so the tree is
 		// the parse's own but where a bound took a fallback, whose read-back is then of another
 		// rendering too.
-		spelling, err := spellParsedWrite(ctx, artifactID, form, pathReplace, target)
+		spelling, err := s.spellParsedWrite(ctx, artifactID, form, pathReplace, target)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -3072,7 +3077,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	}
 	// The tree the write puts in the document, the room holding every block an unsettled browser
 	// edit left there among it, in its spelling.
-	spelling, err := spellWrite(ctx, artifactID, form, pathEdit, next)
+	spelling, err := s.spellWrite(ctx, artifactID, form, pathEdit, next)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
@@ -3264,7 +3269,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		if err != nil {
 			return err
 		}
-		spelling, err := spellWrite(ctx, *ask.BlockArtifactID, form, pathAskBlock, next)
+		spelling, err := s.spellWrite(ctx, *ask.BlockArtifactID, form, pathAskBlock, next)
 		if err != nil {
 			return err
 		}
@@ -3447,11 +3452,16 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // Without a write of its own, nothing spelled the tree it reads, so where that tree's rendering
 // passes the document byte bound, the version stores the rendering the fallbacks bring within it,
 // the tree unchanged (versionRendering), each block the latest version holds unchanged starting at
-// that version's spelling (storedSeeds).
+// that version's spelling (storedSeeds). A capture with an actor is a named version's, and one
+// with none a snapshot's, which its spelling's lines name (alertPath).
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
+	path := pathSnapshot
+	if actor != nil {
+		path = pathNamedVersion
+	}
 	tx, _ := txFromContext(ctx)
 	if write := joinedLiveWrite(ctx, room); write != nil {
-		return s.captureWrite(ctx, tx, room, write, actor)
+		return s.captureWrite(ctx, tx, room, path, write, actor)
 	}
 	if _, err := s.joinRead(ctx, room); err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3546,7 +3556,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err := writeSeeds(ctx, room).seed(tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	rendered, err := versionRendering(tree)
+	rendered, err := s.versionRendering(ctx, room, path, tree)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3556,22 +3566,27 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 
 // versionRendering is tree, a version's tree of the room that no write of its transaction spelled
 // (captureLiveTextAndAuthors), rendered as the version stores it, from one spelling within the
-// document byte bound (settlementSpelling): where the bound did not bring it within
-// (pmdoc.DocumentSpelling.Fitted), the rendering a render of tree writes; where it did, the
-// rendering the fit brings within the bound, the tree unchanged, as the base versions the room in
-// its own bytes, which fit, with the losses of that spelling. A tree holding no candidate is
-// rendered, and one whose spelling fails is answered by its render, or, where that render passes
-// the bound, by the spelling's failure.
-func versionRendering(tree *pmdoc.Node) (renderedTree, error) {
-	spelling, err := settlementSpelling(tree)
-	if err != nil || !spelling.Rendered {
-		markdown, offsets, renderErr := documentMarkdownWithOffsets(tree)
+// document byte bound, the one the write made before its lock (spellInRun): where the bound did
+// not bring it within (pmdoc.DocumentSpelling.Fitted), the rendering a render of tree writes;
+// where it did, the rendering the fit brings within the bound, the tree unchanged, as the base
+// versions the room in its own bytes, which fit, with the losses of that spelling. A tree holding
+// no candidate is rendered, and one whose spelling fails is answered by its rendering with no
+// search, or, where that rendering passes the bound, by the spelling's failure.
+func (s *Service) versionRendering(ctx context.Context, room, path string, tree *pmdoc.Node) (renderedTree, error) {
+	spelling, err := s.spellInRun(ctx, room, path, settlementForm, tree)
+	switch {
+	case errors.Is(err, errSpellBeforeLock):
+		return renderedTree{}, err
+	case err != nil:
+		markdown, offsets, renderErr := pmdoc.RenderUnsearched(tree)
 		if renderErr == nil && len(markdown) > pmdoc.MaxDocumentBytes {
 			renderErr = err
 		}
 		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, renderErr
+	case !spelling.Rendered:
+		markdown, offsets, renderErr := documentMarkdownWithOffsets(tree)
+		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, renderErr
 	}
-	countDocumentSpelling(spelling.Markdown)
 	countDocumentRender(spelling.Markdown)
 	rendered := renderedTree{tree: tree, markdown: spelling.Markdown, offsets: spelling.Offsets}
 	if spelling.Fitted {
@@ -3682,8 +3697,9 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 //
 // A browser change the room committed after the read, on this process or another, can still have
 // removed the text the write inserted, and the write must not be versioned as applied then
-// (refuseLostWrite).
-func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
+// (refuseLostWrite). A tree the write's own rendering does not stand for is rendered as a
+// version of the room is (versionRendering), from the spelling made before the lock.
+func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room, path string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3704,30 +3720,28 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if write.cold {
 		capture = capture.withoutInflight(actor)
 	}
+	var tree *pmdoc.Node
 	if rendering, reused := s.reuseRendering(write, fork, "capture"); reused {
-		tree, err := storableVersionTree(ctx, tx, room, rendering.tree)
-		if err != nil || tree == rendering.tree {
+		if tree, err = storableVersionTree(ctx, tx, room, rendering.tree); err != nil || tree == rendering.tree {
 			return rendering, capture, err
 		}
-		markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	} else {
+		valid, err := s.readForkTree(fork)
 		if err != nil {
 			return renderedTree{}, authorCapture{}, err
 		}
-		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+		if tree, err = storableVersionTree(ctx, tx, room, valid.Node()); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 	}
-	valid, err := s.readForkTree(fork)
+	if err := writeSeeds(ctx, room).seed(tree); err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	rendered, err := s.versionRendering(ctx, room, path, tree)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	tree, err := storableVersionTree(ctx, tx, room, valid.Node())
-	if err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
-	if err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+	return rendered, capture, nil
 }
 
 // storedTree is the tree of artifactID's stored document at its head, for a version whose room

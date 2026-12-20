@@ -230,6 +230,9 @@ func (startup *startupState) configureRuntime() {
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
 	// counter sees before its recorder is set is in no series.
 	api.RegisterGitHubCalls(met, gitHubCalls)
+	// The documents' spelling events (docs.SpellingEventsMetric), each event declared at 0 from the
+	// first scrape.
+	documentService.RegisterSpellingEvents(met)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}

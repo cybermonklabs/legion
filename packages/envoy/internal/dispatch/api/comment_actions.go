@@ -189,6 +189,14 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 // resolved who acts: the work of POST /api/v1/comments/{id}/reopen and of PUT
 // /api/v2/comments/{id}/state {state: open}. It answers the comment itself, or the refusal.
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.reopenCommentInTry(w, r, actor)
+	})
+}
+
+// reopenCommentInTry is reopenCommentAs' transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) reopenCommentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -306,6 +314,14 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
 // transaction once its writes have run.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.editCommentInTry(w, r, actor, input, match)
+	})
+}
+
+// editCommentInTry is editCommentAs' transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) editCommentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -585,6 +601,26 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	// An acceptance or a rejection of a suggestion spells the tree it writes before its
+	// transaction, on the comment the pool reads (docs.Service.SpellSuggestionBeforeLock).
+	prelock := func(ctx context.Context) {
+		if action != "accept" && action != "reject" {
+			return
+		}
+		comment, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
+		if err != nil || comment.Anchor == nil || comment.Suggestion == nil {
+			return
+		}
+		s.deps.Docs.SpellSuggestionBeforeLock(ctx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, action == "accept")
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.commentActionInTry(w, r, actor, action)
+	})
+}
+
+// commentActionInTry is commentActionAs' transaction, which an acceptance or rejection whose tree
+// changed under its owner lock runs again (spellingTries).
+func (s *server) commentActionInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

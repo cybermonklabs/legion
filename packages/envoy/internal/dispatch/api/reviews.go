@@ -507,6 +507,14 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 // /api/v2/artifacts/{id}/reviews (createArtifactReviewV2), whose body names the version. It
 // answers the review 201.
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.recordReviewInTry(w, r, actor, input, readVersion)
+	})
+}
+
+// recordReviewInTry is recordReview's transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) recordReviewInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -747,6 +755,17 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 // answers of the request's ask. A request it refuses it answers itself, and reports answered
 // false.
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
+	status int, answer approvalRequestResponse, answered bool,
+) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		status, answer, answered = s.requestApprovalInTry(w, r, input, readBack)
+	})
+	return status, answer, answered
+}
+
+// requestApprovalInTry is requestApproval's transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) requestApprovalInTry(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	// A summary is trimmed and must hold text, so "" below means the request named none. It

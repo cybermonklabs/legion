@@ -92,102 +92,15 @@ func (s *Service) SetAskBlockText(
 			return err
 		}
 		tree := valid.Node()
-		block, emptyQuestion, err := askBlockToEdit(tree, blockID)
+		next, want, err := askBlockEditTree(tree, blockID, edit)
 		if err != nil {
-			return err
-		}
-		// A block read leniently is weighed on its empty question alone. No delete repairs it: a
-		// delete may not leave a decision it changes unreadable (validateEditedAskBlocks), and
-		// one asking nothing is unreadable, so the deletes the content rule's refusal names are a
-		// step no caller can take yet, and a refusal must name only the step that applies now.
-		// That step is the question, which this route writes into the block whatever the content
-		// rule says, as an insert anchored on one of its paragraphs writes it beside that
-		// paragraph where the block keeps that rule (refuseEmptyQuestionEdit holds both). Every
-		// other block is weighed on its content rule instead: for one that reads as a decision
-		// the rule is decided once, before the edit is built, and askBlockChildren then yields
-		// the question's paragraphs and at most one list, which keeps it. A block that breaks
-		// it is refused, and repaired where a person writes it (refuseAskContentEdit).
-		if emptyQuestion {
-			if err := refuseEmptyQuestionEdit(block, edit); err != nil {
-				return err
-			}
-		} else if err := refuseAskContentEdit(tree, block); err != nil {
-			return err
-		}
-		want := AskBlockText{
-			Question: block.question,
-			Options:  block.options,
-			Multiple: block.multiple,
-			Urgency:  block.urgency,
-			// The write leaves more than one bullet list only where it repairs an emptied
-			// question (askBlockChildren); AskBlockText.SeveralOptionLists says what a row
-			// may hold then. Every other edit reaching here passed the content rule, which
-			// leaves the block at most one list, and writes at most one itself.
-			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
-		}
-		var attributes pmdoc.BlockValues
-		patch := pmdoc.AskOfValues(&attributes)
-		if edit.Multiple != nil {
-			want.Multiple = *edit.Multiple
-			patch.SetMultiple(*edit.Multiple)
-		}
-		if edit.Urgency != nil {
-			want.Urgency = *edit.Urgency
-			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
-		}
-		// A markdown question's plain reading is the written block's, taken once it is built.
-		if edit.Question != nil && !edit.QuestionMarkdown {
-			want.Question = normalizeAskQuestion(*edit.Question)
-		}
-		if edit.Options != nil {
-			want.Options = normalizeAskOptions(*edit.Options)
-		}
-
-		wroteBody := askBlockBodyChanges(block, edit)
-		var next *pmdoc.Node
-		if wroteBody {
-			// What an options edit would delete that only the document holds is weighed before
-			// the children are built, over the pairing they are built on (refuseLostOptionWords).
-			if err := refuseLostOptionWords(block, edit); err != nil {
-				return err
-			}
-			children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
-			if err != nil {
-				return err
-			}
-			if edit.QuestionMarkdown {
-				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
-					return err
-				}
-			}
-			next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes)
-			if err != nil {
-				return err
-			}
-			if edit.QuestionMarkdown && edit.Question != nil {
-				// The row takes the question as the written block reads it back: the plain
-				// text of the markdown the rewrite wrote, as settlement reads every block.
-				written, err := askBlockOf(next, blockID)
-				if err != nil {
-					return err
-				}
-				want.Question = written.question
-			}
-		} else {
-			// Attributes alone: every child keeps its nodes, its marks and its identity.
-			next, err = pmdoc.SetBlockAttributes(tree, blockID, attributes)
-			if err != nil {
-				return err
-			}
-		}
-		if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
 			return err
 		}
 		stored = &want
 		if next.EqualWithBlockIDs(tree) {
 			return nil
 		}
-		spelling, err := spellWrite(ctx, artifactID, form, pathAskBlock, next)
+		spelling, err := s.spellWrite(ctx, artifactID, form, pathAskBlock, next)
 		if err != nil {
 			return err
 		}
@@ -213,6 +126,100 @@ func (s *Service) SetAskBlockText(
 		return AskBlockText{}, fmt.Errorf("ask block %q was never read", blockID)
 	}
 	return *stored, nil
+}
+
+// askBlockEditTree is what SetAskBlockText writes of edit into the ask block blockID of tree, with
+// the ask as the written block reads it (want). The write under the owner lock and its build
+// before the lock (SpellAskBlockBeforeLock) both take it, so the two build one tree.
+func askBlockEditTree(tree *pmdoc.Node, blockID string, edit AskBlockEdit) (*pmdoc.Node, AskBlockText, error) {
+	block, emptyQuestion, err := askBlockToEdit(tree, blockID)
+	if err != nil {
+		return nil, AskBlockText{}, err
+	}
+	// A block read leniently is weighed on its empty question alone. No delete repairs it: a
+	// delete may not leave a decision it changes unreadable (validateEditedAskBlocks), and
+	// one asking nothing is unreadable, so the deletes the content rule's refusal names are a
+	// step no caller can take yet, and a refusal must name only the step that applies now.
+	// That step is the question, which this route writes into the block whatever the content
+	// rule says, as an insert anchored on one of its paragraphs writes it beside that
+	// paragraph where the block keeps that rule (refuseEmptyQuestionEdit holds both). Every
+	// other block is weighed on its content rule instead: for one that reads as a decision
+	// the rule is decided once, before the edit is built, and askBlockChildren then yields
+	// the question's paragraphs and at most one list, which keeps it. A block that breaks
+	// it is refused, and repaired where a person writes it (refuseAskContentEdit).
+	if emptyQuestion {
+		if err := refuseEmptyQuestionEdit(block, edit); err != nil {
+			return nil, AskBlockText{}, err
+		}
+	} else if err := refuseAskContentEdit(tree, block); err != nil {
+		return nil, AskBlockText{}, err
+	}
+	want := AskBlockText{
+		Question: block.question,
+		Options:  block.options,
+		Multiple: block.multiple,
+		Urgency:  block.urgency,
+		// The write leaves more than one bullet list only where it repairs an emptied
+		// question (askBlockChildren); AskBlockText.SeveralOptionLists says what a row
+		// may hold then. Every other edit reaching here passed the content rule, which
+		// leaves the block at most one list, and writes at most one itself.
+		SeveralOptionLists: len(askBlockLists(block.node)) > 1,
+	}
+	var attributes pmdoc.BlockValues
+	patch := pmdoc.AskOfValues(&attributes)
+	if edit.Multiple != nil {
+		want.Multiple = *edit.Multiple
+		patch.SetMultiple(*edit.Multiple)
+	}
+	if edit.Urgency != nil {
+		want.Urgency = *edit.Urgency
+		patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
+	}
+	// A markdown question's plain reading is the written block's, taken once it is built.
+	if edit.Question != nil && !edit.QuestionMarkdown {
+		want.Question = normalizeAskQuestion(*edit.Question)
+	}
+	if edit.Options != nil {
+		want.Options = normalizeAskOptions(*edit.Options)
+	}
+
+	wroteBody := askBlockBodyChanges(block, edit)
+	var next *pmdoc.Node
+	if wroteBody {
+		// What an options edit would delete that only the document holds is weighed before
+		// the children are built, over the pairing they are built on (refuseLostOptionWords).
+		if err := refuseLostOptionWords(block, edit); err != nil {
+			return nil, AskBlockText{}, err
+		}
+		children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
+		if err != nil {
+			return nil, AskBlockText{}, err
+		}
+		if edit.QuestionMarkdown {
+			if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
+				return nil, AskBlockText{}, err
+			}
+		}
+		if next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes); err != nil {
+			return nil, AskBlockText{}, err
+		}
+		if edit.QuestionMarkdown && edit.Question != nil {
+			// The row takes the question as the written block reads it back: the plain
+			// text of the markdown the rewrite wrote, as settlement reads every block.
+			written, err := askBlockOf(next, blockID)
+			if err != nil {
+				return nil, AskBlockText{}, err
+			}
+			want.Question = written.question
+		}
+	} else if next, err = pmdoc.SetBlockAttributes(tree, blockID, attributes); err != nil {
+		// Attributes alone: every child keeps its nodes, its marks and its identity.
+		return nil, AskBlockText{}, err
+	}
+	if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
+		return nil, AskBlockText{}, err
+	}
+	return next, want, nil
 }
 
 func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {

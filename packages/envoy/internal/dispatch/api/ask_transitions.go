@@ -631,6 +631,18 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // readBack reads on that transaction what the route answers of the ask once the write phase has
 // written the transition and before the commit (askReadBack.commit).
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	var ask model.Ask
+	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		var err error
+		ask, err = s.closeAskInTry(ctx, id, actor, transition, readBack)
+		return err
+	})
+	return ask, err
+}
+
+// closeAskInTry is closeAsk's transaction, which a write whose tree changed under its owner lock
+// runs again (spellingTriesOf).
+func (s *server) closeAskInTry(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Ask{}, err

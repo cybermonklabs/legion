@@ -875,6 +875,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
 // createArtifactCommentV2).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.writeCommentInTry(w, r, owner, input)
+	})
+}
+
+// writeCommentInTry is writeComment's transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) writeCommentInTry(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.

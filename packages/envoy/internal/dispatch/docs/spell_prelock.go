@@ -1,0 +1,181 @@
+package docs
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// The builds below are each request's tree made before its transaction begins, from what can be
+// read with no lock held: the resident room's tree in memory, else the stored document read on the
+// pool that owns loads, and the latest version's seeds read on a pooled connection returned before
+// the spelling. Each builds the tree with the code its write runs under the lock and spells it into
+// the request's run (spellInRun), so the write under the lock only reuses that spelling. A build
+// that fails, or reads a tree the lock then finds otherwise (a room another process holds, an edit
+// landing in between), costs only a try of the write: the tree under the lock is the one stored,
+// spelled before a later try (SpellingTries). So a build answers nothing.
+
+// SpellUploadBeforeLock spells, into ctx's run, the tree an upload of markdown as the whole text
+// of artifactID stores: a new document's seed where created (SeedText), the replacement of the
+// document's tree otherwise (ReplaceText).
+func (s *Service) SpellUploadBeforeLock(ctx context.Context, artifactID, markdown string, created bool) {
+	if created {
+		_, _, _, _, _ = s.seedRendering(ctx, artifactID, markdown)
+		return
+	}
+	current, err := s.treeBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	target, _, err := parseWrittenReplacing(current, markdown)
+	if err != nil {
+		return
+	}
+	_, _ = s.spellInRun(ctx, artifactID, pathReplace, pmdoc.Form{}, target)
+}
+
+// SpellEditBeforeLock spells, into ctx's run, the tree an edit batch of ops writes into
+// artifactID: the batch the edit routes run under the lock (ApplyOps), from the document's tree as
+// it stands, with the latest version's seeds (spellWrite).
+func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) {
+	if len(ops) == 0 {
+		return
+	}
+	tree, err := s.treeBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	start := newBatchTree(tree)
+	before := ""
+	if precondition != nil {
+		if before, err = checkEditPrecondition(start.node, *precondition); err != nil {
+			return
+		}
+	}
+	stampAskBlockIDs(start.node)
+	batch, err := applyBatch(start, ops, nil, before)
+	if err != nil {
+		return
+	}
+	if batch, err = settleBatchTree(batch); err != nil {
+		return
+	}
+	next := pmdoc.Form{}.Tree(batch.tree)
+	seeds := s.seedsBeforeLock(ctx, artifactID)
+	if seeds.seed(next) != nil {
+		return
+	}
+	_, _ = s.spellInRun(ctx, artifactID, pathEdit, pmdoc.Form{}, next)
+}
+
+// SpellCaptureBeforeLock spells, into ctx's run, the tree a version of artifactID's room takes
+// with no write of its own (captureLiveTextAndAuthors): the room's tree as it stands, with the
+// latest version's seeds, in the form a version stores it in (versionRendering).
+func (s *Service) SpellCaptureBeforeLock(ctx context.Context, artifactID string) {
+	tree, err := s.treeBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	if s.seedsBeforeLock(ctx, artifactID).seed(tree) != nil {
+		return
+	}
+	_, _ = s.spellInRun(ctx, artifactID, pathNamedVersion, settlementForm, tree)
+}
+
+// SpellSuggestionBeforeLock spells, into ctx's run, the tree accepting (accept) or rejecting the
+// suggestion mark markID of artifactID writes (suggestedTree), with the latest version's seeds
+// (spellWrite).
+func (s *Service) SpellSuggestionBeforeLock(ctx context.Context, artifactID, markID, replaceWith string, accept bool) {
+	tree, err := s.treeBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "Update")
+	if err != nil {
+		return
+	}
+	_, splice, next, _, err := suggestedTree(valid, markID, replaceWith, accept)
+	if err != nil || !splice {
+		return
+	}
+	s.spellSeededBeforeLock(ctx, artifactID, pathSuggestion, next)
+}
+
+// SpellAskBlockBeforeLock spells, into ctx's run, the tree an edit of the ask block blockID of
+// artifactID writes (askBlockEditTree), with the latest version's seeds (spellWrite).
+func (s *Service) SpellAskBlockBeforeLock(ctx context.Context, artifactID, blockID string, edit AskBlockEdit) {
+	tree, err := s.treeBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	next, _, err := askBlockEditTree(tree, blockID, edit)
+	if err != nil || next.EqualWithBlockIDs(tree) {
+		return
+	}
+	s.spellSeededBeforeLock(ctx, artifactID, pathAskBlock, next)
+}
+
+// SpellRebuildBeforeLock spells, into ctx's run, the seed a rebuild of artifactID writes
+// (RebuildDocument): of markdown as a new document's seed is spelled, or, for none, of the latest
+// version's markdown with no bound. A closed issue's rebuild writes the close's ask states into
+// that tree under the lock, which this build does not read.
+func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string) {
+	if markdown != nil {
+		tree, err := parseInput(*markdown)
+		if err != nil {
+			return
+		}
+		_, _, _, _ = s.seedInForm(ctx, artifactID, pathRebuild, tree)
+		return
+	}
+	var latest string
+	if err := s.store.Pool.QueryRow(ctx, `
+		select v.markdown from artifact_versions v where v.artifact_id = $1
+		order by v.number desc limit 1
+	`, artifactID).Scan(&latest); err != nil {
+		return
+	}
+	tree, err := uploadedInput(pmdoc.ParseRendering(latest))
+	if err != nil {
+		return
+	}
+	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, pmdoc.Form{}, tree)
+}
+
+// spellSeededBeforeLock spells tree, a write's whole tree of artifactID, into ctx's run, with the
+// latest version's seeds, in the form the write's first run writes it in (spellWrite).
+func (s *Service) spellSeededBeforeLock(ctx context.Context, artifactID, path string, tree *pmdoc.Node) {
+	if s.seedsBeforeLock(ctx, artifactID).seed(tree) != nil {
+		return
+	}
+	_, _ = s.spellInRun(ctx, artifactID, path, pmdoc.Form{}, tree)
+}
+
+// treeBeforeLock is artifactID's tree as it stands, read with no lock held: the resident room's,
+// read in memory, else the stored document's, read on the pool that owns loads (storedTree), whose
+// connection goes back before the tree is spelled.
+func (s *Service) treeBeforeLock(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	if live := s.srv.GetDoc(artifactID); live != nil {
+		return s.liveTree(live)
+	}
+	return s.storedTree(ctx, artifactID)
+}
+
+// seedsBeforeLock is the seeds of artifactID's latest stored version, read on a pooled connection
+// returned before the read answers: none where the document has no version or the read fails.
+func (s *Service) seedsBeforeLock(ctx context.Context, artifactID string) *storedSeeds {
+	var markdown string
+	err := s.store.Pool.QueryRow(ctx, `
+		select v.markdown from artifact_versions v where v.artifact_id = $1
+		order by v.number desc limit 1
+	`, artifactID).Scan(&markdown)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	seeds := seedsOf(markdown)
+	return &seeds
+}

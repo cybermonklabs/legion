@@ -279,6 +279,18 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // again, oldest first, which the ask repair's test hook answers (repairIssueAsksHook).
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
+	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		var err error
+		repair, err = s.repairIssueAsksInTry(ctx, issueKey, opened)
+		return err
+	})
+	return repair, err
+}
+
+// repairIssueAsksInTry is repairIssueAsksOf's transaction, which a write whose tree changed under
+// its owner lock runs again (spellingTriesOf).
+func (s *server) repairIssueAsksInTry(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
+	var repair IssueAskRepair
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return repair, err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // commitVersion renders the document the settlement settled, writes its version when the document
@@ -51,8 +52,22 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	switch {
 	case st.capped != nil:
 		markdown, offsets, err = st.capped.Markdown, st.capped.Offsets, nil
+	case st.deferred && !reused:
+		// A deferred settlement writes no version, so the tree it would version takes its
+		// rendering with no search, for the offsets its opened asks' ties read.
+		markdown, offsets, err = pmdoc.RenderUnsearched(st.versioned)
 	case !reused:
-		markdown, offsets, err = st.rendering(st.versioned)
+		markdown, offsets, err = st.rendering(ctx, st.versioned)
+	}
+	if errors.Is(err, errSpellBeforeLock) {
+		// A tree not spelled before the lock: a try that wrote nothing into the room reads and
+		// spells it again, and one that wrote commits what it wrote, versions nothing, and then
+		// starts again.
+		if len(st.slots) == 0 {
+			return st.startAgain()
+		}
+		st.deferred, st.againAfterCommit = true, true
+		markdown, offsets, err = pmdoc.RenderUnsearched(st.versioned)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -75,7 +90,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// reach the store. Its version is the document as it stood at its last read, after the repairs,
 	// every update of which this transaction stores; a move made after that read is in a later
 	// version.
-	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
+	if s.stopping.Load() || state.failed != nil || (state.supersede != st.supersede && len(st.slots) == 0) {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleDone, settleOutcome{}
@@ -156,8 +171,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		kept = &st.credit.actor
 	}
 	switch {
-	case st.deferred:
-		// The document still owes the settlement this one leaves to the next.
+	case st.deferred || st.owesAfterRead:
+		// The document still owes the settlement this one leaves to the next: the edits a read
+		// before the lock lacks are past the position its version records (commitRepairs).
 	case st.issueClosed && kept == nil && st.savedNothing(versioning):
 		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
 			return settleDone, st.abandon(err)
@@ -299,6 +315,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
+	st.run.logUsed(func(string) string {
+		if st.owner.IssueKey == nil {
+			return ""
+		}
+		return *st.owner.IssueKey
+	})
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
@@ -314,7 +336,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			logLoss(s.logger, room, pathSettlement, loss)
 		}
 	}
-	if st.deferred {
+	switch {
+	case st.againAfterCommit:
+		st.respell = true
+	case st.deferred:
 		s.scheduleSettle(room)
 	}
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which

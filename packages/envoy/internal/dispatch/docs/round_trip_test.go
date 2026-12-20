@@ -662,7 +662,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			if strings.Contains(logs.String(), "writer=") {
 				t.Fatalf("the settlement logged a loss:\n%s", logs.String())
 			}
-			seeded, _, _, err := seedInForm(room)
+			seeded, _, _, err := service.seedInForm(context.Background(), artifactID, pathSeed, room)
 			if err != nil || seeded.markdown != stored {
 				t.Fatalf("an upload of the room's tree stores %d bytes, %v, want the version's %d", len(seeded.markdown), err, len(stored))
 			}

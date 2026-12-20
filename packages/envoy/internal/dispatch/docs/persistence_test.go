@@ -78,6 +78,10 @@ func TestMain(m *testing.M) {
 	if reportLeakedServices() && code == 0 {
 		code = 1
 	}
+	if violations := pmdoc.SearchViolations(); len(violations) > 0 {
+		fmt.Fprintf(os.Stderr, "searches for spellings ran outside a place or under a lock:\n%s\n", strings.Join(violations, "\n\n"))
+		code = 1
+	}
 	os.Exit(code)
 }
 

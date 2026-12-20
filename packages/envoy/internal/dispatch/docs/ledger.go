@@ -235,6 +235,10 @@ type Ledger struct {
 	// what it stores otherwise than written (stageVersionLosses), and the commit logs each once it
 	// has committed (logLosses). A transaction that rolls back logs nothing.
 	losses []stagedLoss
+	// run is the spelling run of the request whose transaction Join joined (SpellingTries), nil
+	// for none: a try that found a tree unspelled under its lock does not commit, and the one that
+	// commits logs the bounds its spellings stopped at (spellRun.logUsed).
+	run *spellRun
 }
 
 // stagedLoss is one loss a write stored (pmdoc.Loss), with its document and the path of the write
@@ -1217,7 +1221,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger := &Ledger{service: s, tx: tx, writer: tx, run: spellRunFrom(ctx)}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1233,7 +1237,7 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 //
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, run: spellRunFrom(ctx)}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1313,6 +1317,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	l.run.logUsed(func(artifactID string) string { return ledgerIssue(l, artifactID) })
 	l.logLosses()
 	l.publish()
 	l.publishEvents()
@@ -1340,7 +1345,12 @@ func (l *Ledger) commit(ctx context.Context) error {
 // commitReading is commit with read, where there is one, run on the transaction once the write
 // phase has (CommitReading).
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	var err error
+	if l.run.missed() {
+		err = errSpellBeforeLock
+	} else {
+		err = l.runQueue(ctx, l.commitWrites)
+	}
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}

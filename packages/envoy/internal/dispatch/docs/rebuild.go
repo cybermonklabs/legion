@@ -218,10 +218,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	var seeded renderedTree
 	if markdown == nil {
 		var spelling pmdoc.DocumentSpelling
-		seeded, spelling, err = spelledSeed(form, tree)
+		seeded, spelling, err = s.spelledSeed(ctx, artifactID, pathRebuild, form, tree)
 		losses = spelling.Losses
 	} else {
-		seeded, form, losses, err = seedInForm(tree)
+		seeded, form, losses, err = s.seedInForm(ctx, artifactID, pathRebuild, tree)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err

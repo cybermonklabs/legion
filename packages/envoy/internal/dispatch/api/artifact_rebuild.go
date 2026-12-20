@@ -53,6 +53,20 @@ func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/artifacts/{id}/rebuild (rebuildArtifact) and POST
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2). It answers the rebuild's report 200.
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
+	prelock := func(ctx context.Context) {
+		artifact, err := s.loadArtifactForRequest(ctx, s.deps.Store.Pool, r)
+		if err == nil {
+			s.deps.Docs.SpellRebuildBeforeLock(ctx, artifact.ID, input.Markdown)
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.rebuildDocumentInTry(w, r, actor, input)
+	})
+}
+
+// rebuildDocumentInTry is rebuildDocument's transaction, which a rebuild whose tree changed under
+// its owner lock runs again (spellingTries).
+func (s *server) rebuildDocumentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

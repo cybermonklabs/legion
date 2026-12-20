@@ -253,23 +253,27 @@ const (
 // the tree as written where form is unspelled. Every write of a live tree spells what it writes
 // here, inside its own callback and before it computes its answer, so the update the operation
 // captures, the answer and the store hold one tree (TestEveryWriteOfALiveTreeSpellsIt). The
-// spelling is staged on the transaction's live write of the document, path naming the write in
-// the line its losses are logged with once its transaction commits (Ledger.logLosses); a write that
-// runs in no live write stages nothing, and its caller takes the losses itself.
+// spelling is the one the write made before its lock (spellInRun), staged on the transaction's
+// live write of the document, path naming the write in the line its losses are logged with once
+// its transaction commits (Ledger.logLosses); a write that runs in no live write stages nothing,
+// and its caller takes the losses itself.
 //
 // Each block of tree the latest version holds unchanged starts at that version's spelling
 // (storedSeeds).
-func spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+func (s *Service) spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	if err := writeSeeds(ctx, artifactID).seed(tree); err != nil {
 		return pmdoc.DocumentSpelling{}, err
 	}
-	return spellParsedWrite(ctx, artifactID, form, path, tree)
+	return s.spellParsedWrite(ctx, artifactID, form, path, tree)
 }
 
 // spellParsedWrite is spellWrite of a tree a parse of the write's own markdown made, whose bytes
 // seed it already (ReplaceText): the latest version does not.
-func spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	spelling, err := form.Spell(tree)
+func (s *Service) spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
+	if errors.Is(err, errSpellBeforeLock) {
+		return pmdoc.DocumentSpelling{}, err
+	}
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, renderTreeError(err)
 	}
@@ -284,9 +288,9 @@ func spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, p
 
 // spellerOf is spellWrite as a rewrite of a live write's fork takes it (rewriteLive's spell): the
 // tree that rewrite puts in the document.
-func spellerOf(ctx context.Context, artifactID string, form pmdoc.Form, path string) func(*pmdoc.Node) (*pmdoc.Node, error) {
+func (s *Service) spellerOf(ctx context.Context, artifactID string, form pmdoc.Form, path string) func(*pmdoc.Node) (*pmdoc.Node, error) {
 	return func(tree *pmdoc.Node) (*pmdoc.Node, error) {
-		spelling, err := spellWrite(ctx, artifactID, form, path, tree)
+		spelling, err := s.spellWrite(ctx, artifactID, form, path, tree)
 		return spelling.Tree, err
 	}
 }
@@ -420,7 +424,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 		}
 		if state.liveWriter == nil {
 			state.liveWriter = write
-			state.roomGeneration = s.nextRoomGeneration()
+			s.supersedeLocked(state)
 			// A writer takes up a room a late departure's settlement loaded: the room stays once
 			// that settlement has ended (retireSettlementRoom). A load of that room that has not
 			// taken the record yet sets no mark while this write holds the slot (onLoadDocument),
@@ -1224,6 +1228,9 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil
+	// A settlement that read the room before this write's publish versions nothing over it: the
+	// write's authors are stored and its text may not be in that read (roomState.supersede).
+	state.supersede = s.nextRoomGeneration()
 	if state.settleDeferred {
 		state.settleDeferred = false
 		s.scheduleSettleLocked(write.artifactID, state)

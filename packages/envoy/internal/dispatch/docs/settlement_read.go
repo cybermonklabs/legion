@@ -2,10 +2,26 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// roomSeq is the commit position live, a resident room, stands at now, read as a read point reads
+// it (atPoint), and false for a room that keeps no rendering state, whose position nothing
+// records.
+func (s *Service) roomSeq(live *crdt.Doc) (uint64, bool) {
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		return 0, false
+	}
+	var seq uint64
+	live.View(func(*crdt.ApplyView) { seq = rendering.seq })
+	return seq, true
+}
 
 // documentRemovedStatement reads whether a document's artifacts row has gone or is marked deleted
 // (its row of artifact_deletions): either way the document owes no settlement this process can run.
@@ -40,9 +56,10 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 }
 
 // readLocked is what the settlement reads once its transaction holds the document's owner lock: the
-// latest version, the document's cursor lock, the catch-up that brings the room's instance to the
-// document's durable head, the tree it reconciles and the rendering of that tree, and whom its
-// version credits.
+// latest version, which must be the one its read before the lock found and whose seeds a read that
+// spells nothing takes here, the document's cursor lock, the catch-up that brings the room's
+// instance to the document's durable head, which another process's rows make it read again, whom
+// its version credits, and the read's rendering from the spelling made before the lock.
 //
 // It is given both of the settlement's contexts: ctx carries this settlement's ledger, cursor and
 // transaction, and is what every read here runs under; parent is the lifetime the reload of a room
@@ -53,8 +70,14 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
+	if st.seedsUnderLock {
+		st.seeds = seedsOf(latest.markdown)
+	} else if latest.Number != st.latestBeforeLock {
+		// Another write's commit since the read: its version is the one this settlement's would
+		// follow, and its text may be in no read of this one's.
+		return st.startAgain()
+	}
 	st.latest = latest
-	st.seeds = seedsOf(latest.markdown)
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
 		if s.shuttingDown(room) {
 			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
@@ -87,6 +110,14 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	st.readHead = head
+	// The room committed after the read before this lock: its persistence may have stored those
+	// updates already, and it records no position of the room's commit each stored update came
+	// from, so the head is past what the read holds. The version then records the durable version
+	// the instance held every update through at the read, a bound below the read's own position,
+	// and leaves the document owing a settlement, which versions those updates (commitRepairs).
+	if seq, known := s.roomSeq(st.doc); !known || seq != st.first.point.seq {
+		st.owesAfterRead = true
+	}
 	// The gate, before this settlement reads the document or writes anything. The room it holds
 	// must stand at that head: with two envoy-dispatch processes on one Postgres, an update the
 	// other process appended can be stored before this room's catch-up has taken it in, and
@@ -99,15 +130,12 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	//
 	// So a room behind the head is caught up here, under the document's advisory lock this
 	// transaction holds, reading through that transaction (catchUpRoom): no append can land
-	// meanwhile, so the catch-up always brings the room to that head, and the settlement
-	// proceeds. The rows it applies are another process's content change, which re-arms the
-	// room's settlement when one is armed or running (rearmSettle) - this one is - and that moves
-	// the room's generation, so this one writes no version (the supersession check in applyStamp)
-	// and the one it re-armed versions every update, this process's and the other's. Shutdown's
-	// settlement re-arms nothing and versions the caught-up room itself, since nothing is left for
-	// the next process. A history replaced under the room is the one case catch-up cannot mend:
-	// the transaction rolls back, which keeps doc_settlements_pending and releases the lock the
-	// room's close needs, and the room is closed and reloaded (reloadReplacedRoom).
+	// meanwhile, so the catch-up always brings the room to that head. The rows it applies are
+	// another process's write, which the settlement's read, made before its lock, does not hold:
+	// the settlement starts again from a read of the caught-up room (startAgain), Shutdown's too. A
+	// history replaced under the room is the one case catch-up cannot mend: the transaction rolls
+	// back, which keeps doc_settlements_pending and releases the lock the room's close needs, and
+	// the room is closed and reloaded (reloadReplacedRoom).
 	//
 	// The cursor is the one this settlement marked its context with, which its repairs' appends
 	// are gated on (appendingCursor), so the two can never disagree.
@@ -139,29 +167,23 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
 				ErrRoomBehindHead, room, through, head))
 		}
+		// The rows are another process's write, which the read does not hold.
+		return st.startAgain()
 	}
-	// The settlement reads the document three times, and each read has its own name: read is this
-	// one, before the database work; reconciled is the tree the ask blocks are reconciled on, the
-	// stamp's when it stamped ids; versioned is the one the version is rendered from, read again
-	// after the repairs when the settlement wrote any. A browser's edit made in between is in a
-	// later one and not an earlier one. read and versioned are each the room at an exact commit
-	// position (readSettlementTree), every update through which this transaction stores before it
-	// versions, and the stamp reads inside its own transaction: the room's peers and the service
-	// can write it while a walk of the live tree, which takes no lock, reads it, and a torn read
-	// would be versioned as the document. Each bounds the in-flight credits its authors take before
-	// it reads, so a normal credit, which follows its room update, is for a change the read holds.
-	// The one change a read can lack whose author it takes is a committed transaction's write,
-	// credited at its commit and published after the read; the supersession check in applyStamp
-	// then writes no version, since the write still holds its slot or its publish moved the
-	// generation.
-	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
-	if err != nil {
-		if skipUnreadableSettlement(s.logger, room, err) {
-			return settleDone, settleOutcome{}
-		}
-		return settleDone, st.stoppedShort(err)
-	}
-	st.first, st.read = first, first.tree
+	// The settlement reads the document up to three times, and each read has its own name: read is
+	// the one made before the lock (readBeforeLock); reconciled is the tree the ask blocks are
+	// reconciled on, the stamp's when it stamped ids; versioned is the one the version is rendered
+	// from, read again after the repairs when the settlement wrote any. A browser's edit made in
+	// between is in a later one and not an earlier one. read and versioned are each the room at an
+	// exact commit position (readSettlementTree), every update through which this transaction
+	// stores before it versions, and the stamp reads inside its own transaction: the room's peers
+	// and the service can write it while a walk of the live tree, which takes no lock, reads it,
+	// and a torn read would be versioned as the document. Each bounds the in-flight credits its
+	// authors take before it reads, so a normal credit, which follows its room update, is for a
+	// change the read holds. The one change a read can lack whose author it takes is a committed
+	// transaction's write, credited at its commit and published after the read; the supersession
+	// check in applyStamp then writes no version, since the write still holds its slot or its end
+	// moved the room's supersede.
 	if s.afterSettleTreeRead != nil {
 		s.afterSettleTreeRead(room, st.read)
 	}
@@ -171,16 +193,24 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// pending-settlement row, which each append writes (updateOwedStatement), in every transaction
 	// (lockProjectCopies). Its version's authors are taken again once it has stored the room's
 	// updates it holds (settlementCredit).
-	credit, err := settlementCredit(ctx, tx, state, room, first)
+	credit, err := settlementCredit(ctx, tx, state, room, st.first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
 	st.credit = credit
 
-	// What the document renders as read, from the spelling the settlement repairs it by (rendering).
-	// The version reuses this rendering, offsets included, when it is rendered from this same tree
-	// unchanged (commitVersion).
-	st.markdown, st.offsets, st.renderErr = st.rendering(st.read)
+	// What the document renders as read, from the spelling the settlement made before its lock
+	// (rendering): of the read, or of the read stamped where it lacks block ids (stamped), the one
+	// spelled. The version reuses this rendering, offsets included, when it is rendered from this
+	// same tree unchanged (commitVersion).
+	rendered := st.read
+	if st.stamped != nil {
+		rendered = st.stamped
+	}
+	st.markdown, st.offsets, st.renderErr = st.rendering(ctx, rendered)
+	if errors.Is(st.renderErr, errSpellBeforeLock) {
+		return st.startAgain()
+	}
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)
 	}

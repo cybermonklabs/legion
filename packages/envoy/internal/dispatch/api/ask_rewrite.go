@@ -727,6 +727,20 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 // their writes on the ledger, and Commit sends them as one batch.
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
+	var written askRewriteWrite
+	var refused string
+	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		var err error
+		written, refused, err = s.writeRunRewriteInTry(ctx, run, rewrite, record, takes, mark)
+		return err
+	})
+	return written, refused, err
+}
+
+// writeRunRewriteInTry is writeRunRewrite's transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTriesOf).
+func (s *server) writeRunRewriteInTry(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
+	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteWrite{}, "", err

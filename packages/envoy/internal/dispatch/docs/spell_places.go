@@ -170,12 +170,14 @@ func (p *spellPlaces) place(read bool) *spellPlace {
 }
 
 // spellPlace is one write's or read's place (pmdoc.Place), held from before its first search to
-// its end: its deadline is H from the moment it was taken.
+// its end: its deadline is H from the moment it was taken. run is the spelling run that holds it,
+// nil for a spelling with no run, whose locks the path-wide check reads (Searching).
 type spellPlace struct {
 	places   *spellPlaces
 	taken    time.Time
 	deadline time.Time
 	read     bool
+	run      *spellRun
 	once     sync.Once
 }
 
@@ -183,9 +185,6 @@ var _ pmdoc.Place = (*spellPlace)(nil)
 
 // Deadline is H after the place was taken.
 func (p *spellPlace) Deadline() time.Time { return p.deadline }
-
-// Searching is the path-wide check's hook: it refuses nothing outside the spellguard build.
-func (p *spellPlace) Searching() error { return nil }
 
 // release frees the place once; a nil place releases nothing.
 func (p *spellPlace) release() {

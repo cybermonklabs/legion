@@ -63,7 +63,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, form, spellerOf(ctx, r.decisions.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, r.decisions.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
 			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
@@ -166,7 +166,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, form, spellerOf(ctx, r.spec.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, r.spec.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
 			for _, block := range added {
 				id := block.ID()
 				if blockIDHeld(live, id) {
@@ -383,7 +383,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteLive(doc, nil, form, spellerOf(ctx, id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+			_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
 				return r.writePresent(id, live, edits, withAsk)
 			})
 			return err

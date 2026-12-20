@@ -36,7 +36,20 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	return settle
 }
 
-// openStageTransaction opens what settleRoomWithin opens between take and readLocked: the
+// readStageBeforeLock runs what settleRoomWithin runs between take and the transaction: the
+// settlement's run, and its read and spelling of the room before its lock (readBeforeLock). It
+// answers the context the stages after it run under, which carries the run.
+func readStageBeforeLock(t *testing.T, settle *settlement, parent context.Context) context.Context {
+	t.Helper()
+	settle.run = &spellRun{service: settle.service, settlement: true}
+	testcleanup.Add(t, settle.run.end)
+	ctx := withSpellRun(parent, settle.run)
+	step, outcome := settle.readBeforeLock(ctx)
+	requireStageGoesOn(t, "readBeforeLock", step, outcome)
+	return ctx
+}
+
+// openStageTransaction opens what settleRoomWithin opens between readBeforeLock and readLocked: the
 // settlement's ledger and the cursor of the instance it holds, a transaction holding the
 // document's owner row, the issue's state as that row reads (issueClosed), and the context the
 // stages after take read and write through. The transaction is rolled back when the test ends,
@@ -132,6 +145,7 @@ func TestSettlementReadLockedReadsTheTreeTheSettlementReconciles(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
@@ -162,6 +176,7 @@ func TestSettlementApplyStampStampsTheBlockIdsTheDocumentLacks(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
@@ -195,6 +210,7 @@ func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
@@ -203,7 +219,7 @@ func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
 	// room is all this one commits.
 	state := service.room(artifactID)
 	state.mu.Lock()
-	state.roomGeneration = service.nextRoomGeneration()
+	service.supersedeLocked(state)
 	state.mu.Unlock()
 	step, outcome = settle.applyStamp(ctx)
 	if step != settleStampOnly || outcome != (settleOutcome{}) {
@@ -235,6 +251,7 @@ func TestSettlementPlanRepairsReconcilesTheAnsweredAskBlock(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
@@ -264,6 +281,7 @@ func TestSettlementCommitRepairsWritesTheRepairIntoTheRoom(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
@@ -300,6 +318,7 @@ func TestSettlementStagesSettleTheDocumentInOrder(t *testing.T) {
 	parent := context.Background()
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
+	parent = readStageBeforeLock(t, settle, parent)
 	ctx := openStageTransaction(t, settle, parent)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
