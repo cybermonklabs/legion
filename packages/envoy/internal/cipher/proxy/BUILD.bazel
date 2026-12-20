@@ -84,6 +84,7 @@ go_test(
         "github_conditional_test.go",
         "github_events_test.go",
         "github_graphql_cost_test.go",
+        "github_keyed_test.go",
         "github_owner_test.go",
         "github_repository_id_test.go",
         "github_route_test.go",
