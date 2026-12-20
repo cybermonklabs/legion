@@ -2207,9 +2207,10 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
-// answers the pending delivery.
+// (agentCopy), since the agent took the prompt that puts it there, among the copies it has taken a
+// phase task in (workedCopies), since a job it starts there stays there. It records no news: what a
+// turn of the task is credited with is the one rule's (creditNews), read when the turn is
+// credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
@@ -2219,6 +2220,10 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		m.agentCopy = at
+		if at != "" && !slices.Contains(m.workedCopies, at) {
+			// A new slice: a view already published shares the old one.
+			m.workedCopies = append(slices.Clip(m.workedCopies), at)
+		}
 	}
 	return p
 }
