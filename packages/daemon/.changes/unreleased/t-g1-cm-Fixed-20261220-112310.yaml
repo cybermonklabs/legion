@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A merge of the pull request of a plan's task that merges into another Legion issue's branch no
+  longer closes the open pull requests of the plan's other tasks with `Merged in #<n>.`: that merge
+  is no merge of the issue, so their work has not merged. A later close of one of those pull
+  requests is a close without a merge, and the architect is told of it as of any such close.
+time: 2026-12-20T11:23:10Z
+custom:
+    Issue: t-g1-cm

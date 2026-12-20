@@ -966,7 +966,8 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // nobody again.
 //
 // It then queues the close of each other open pull request of the issue's tasks where the merged
-// pull request is the one of the task that merges (closeOtherTaskPullRequests).
+// pull request is the one of the task that merges and merged into no other issue's branch
+// (closeOtherTaskPullRequests).
 //
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
@@ -1153,8 +1154,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 // the one that task's run names where its place has one, ended or not, and before it the one the
 // record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
 // left as they are. The close GitHub reports for each is no close without a merge, and tells
-// nobody (closed, closedAfterMerge).
+// nobody (closed, closedAfterMerge). A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) closes none: it is no merge of the issue, so the work
+// of its other tasks has not merged.
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
+	if merged.MergedIntoIssueBase {
+		return nil
+	}
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
 	if err != nil {
 		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
@@ -1647,9 +1653,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // clock is of the run.
 //
 // The close of another task's pull request after the own pull request of the task that merges has
-// merged is the close that merge queued, which Legion makes itself (closeOtherTaskPullRequests,
-// closingMerge): no close without a merge, so it tells nobody and reads no branch
-// (closedAfterMerge).
+// merged, into no other issue's branch, is the close that merge queued, which Legion makes itself
+// (closeOtherTaskPullRequests, closingMerge): no close without a merge, so it tells nobody and
+// reads no branch (closedAfterMerge).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1714,13 +1720,15 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
 // merge queued the close of closed, the pull request of another task of the plan
 // (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, belongs to the merging task itself, or that pull request has not merged.
+// closed is no task's, belongs to the merging task itself, or that pull request has not merged or
+// merged into another issue's branch (record.PullRequest.MergedIntoIssueBase), which queues no close.
 func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil
 	}
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task || e.samePullRequest(*own, closed) {
+	if err != nil || own == nil || own.State != record.PullRequestMerged || own.MergedIntoIssueBase || own.Task == closed.Task ||
+		e.samePullRequest(*own, closed) {
 		return nil, err
 	}
 	return own, nil
