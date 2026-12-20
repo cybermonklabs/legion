@@ -18,7 +18,7 @@ body: |-
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
   preserves the checks that must answer first: the results-token, follower, subscription-remover
   and project-controller rules run after the sight check and the project check; the Legion
-  daemon's rules judge a credential that names no person once the body names its writer. On a
+  daemon's rules judge a credential that does not hold `person` once the body names its writer. On a
   write, a changed sign-in (`409 LOGIN_CHANGED`) and a machine's token that names no person (`403
   SIGN_IN_REQUIRED`) are answered in the same order as before. On
   `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
