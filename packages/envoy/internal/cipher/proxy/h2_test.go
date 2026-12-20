@@ -740,7 +740,7 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	}
 	// A new call for the same slot is refused in those words: the open call and the new one are
 	// held to one rule.
-	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
+	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder, "Cipher-Repository", "acme/widget")
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
 	}
