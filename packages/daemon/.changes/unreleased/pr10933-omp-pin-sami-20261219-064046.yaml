@@ -28,11 +28,18 @@ body: |-
     bounded, for the roster rescan that covers them, and the background rescan after a journal
     writer starts, stops or moves waits until roster calls pause (100 ms quiet, at most 1 s).
   - Oh My Pi's local SQLite stores (memories, prompt history, stats, Mnemopi, cached credential
-    entries) answer each query through a key or an index. An existing store gets its new indexes
-    in the background once its write lock is free; until then it answers as before. A known limit
-    of this release: when it stores a Mnemopi fact again, it leaves stale postings in that store's
-    `fts_facts_trigram` index, so a word-part search can match a fact by text it no longer holds;
-    a later release repairs the index when it opens the store.
+    entries) answer each query through a key or an index. An existing memory store builds its new
+    indexes the first time it opens while no other process writes it, or else at a later open, and
+    fills its content hashes in the background; an existing prompt history gets its trigram index
+    in the background after the first start and keeps its old search until that is done. A known
+    limit of this release: when it stores a Mnemopi fact again, it leaves stale postings in that
+    store's `fts_facts_trigram` index, so a word-part search can match a fact by text it no longer
+    holds; a later release repairs the index when it opens the store.
+  - A known limit of this release: a model the deployment's `models.yml` does not declare, which
+    Oh My Pi knows only from the gateway's model list, does not start when the selector names a
+    thinking level (`omp -p --model openai/gpt-5.6-cyber:xhigh` exits `Model … not found`, in a
+    fresh home and in one an older build's model cache filled); the same selector with no level,
+    and every declared model at any level, starts. Declare such a model in `models.yml`.
   - A built-in provider whose `baseUrl` points at a gateway, such as the operator route's
     `anthropic` and `openai` in `deploy/kubernetes/operator-route/models.yml`, keeps the catalog's
     context window, output cap, input types and reasoning levels where the gateway's model list
