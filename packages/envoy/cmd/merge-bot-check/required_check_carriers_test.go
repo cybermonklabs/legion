@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,14 +24,14 @@ import (
 // under go test and the runfiles' under Bazel, which hold //:github_workflows.
 var workflowsDir = filepath.Join("..", "..", "..", "..", ".github", "workflows")
 
-// requiredCheckNames is the list of checks this test pins: the ruleset's required checks, which
-// required-set holds ruleset 12331919 to (cutoverChecks), the verdict the bot reads wherever the
-// ruleset requires it (mergebot.CIOKCheck), and private-names, which the merge bot reads whether or
-// not the ruleset requires it (mergebot.PrivateNamesCheck), so a pass from another job would read
-// as the term-list scan's pass.
-func requiredCheckNames() []string {
+// checkNames is the list of checks this test pins: the required set it is given (required-set
+// holds ruleset 12331919 to cutoverChecks), the verdict the bot reads wherever the ruleset requires
+// it (mergebot.CIOKCheck), and private-names, whose one poster this test holds whatever the
+// required set holds: the merge bot reads it (mergebot.PrivateNamesCheck), so a pass from another
+// job would read as the term-list scan's pass.
+func checkNames(required map[string]int64) []string {
 	names := []string{mergebot.CIOKCheck, mergebot.PrivateNamesCheck}
-	for name := range cutoverChecks {
+	for name := range required {
 		names = append(names, name)
 	}
 	slices.Sort(names)
@@ -86,12 +87,11 @@ var carriers = map[string][]carrier{
 // one of its carriers, each carrier whose name: or if: is not the one pinned, each carrier whose
 // judge step is gone or hands it another NEEDS: than the one pinned, each carrier that is gone,
 // and each workflow that cannot be read.
-func carrierFaults(dir string) []string {
+func carrierFaults(dir string, names []string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	names := requiredCheckNames()
 	var faults []string
 	seen := map[carrier]bool{}
 	for _, entry := range entries {
@@ -284,7 +284,7 @@ func nameLiterals(text string) []string {
 
 func TestRequiredCheckCarriers(t *testing.T) {
 	t.Parallel()
-	if faults := carrierFaults(workflowsDir); len(faults) > 0 {
+	if faults := carrierFaults(workflowsDir, checkNames(cutoverChecks)); len(faults) > 0 {
 		t.Fatalf("the workflows of this tree:\n%s", strings.Join(faults, "\n"))
 	}
 }
@@ -299,6 +299,12 @@ type planted struct {
 func TestRequiredCheckCarriersPlanted(t *testing.T) {
 	t.Parallel()
 	const job = "\n  %s:\n    name: %s\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"
+	withoutPrivateNames := maps.Clone(cutoverChecks)
+	delete(withoutPrivateNames, mergebot.PrivateNamesCheck)
+	// required is the required set a case reads in place of cutoverChecks.
+	required := map[string]map[string]int64{
+		"second private-names job with the required set read without private-names": withoutPrivateNames,
+	}
 	for _, tc := range []struct {
 		name  string
 		plant []planted
@@ -328,6 +334,10 @@ func TestRequiredCheckCarriersPlanted(t *testing.T) {
 			[]string{".github/workflows/ci.yaml job ci-ok posts the required check ci-ok, and no step of it runs .github/scripts/ci-ok-judge.sh"}},
 		{"second private-names job in ci.yaml", []planted{{file: "ci.yaml", appended: sprintfJob(job, "scan", "private-names")}},
 			[]string{".github/workflows/ci.yaml job scan can carry the required check private-names", "only .github/workflows/ci.yaml job private-names and .github/workflows/private-names.yaml job private-names may post it"}},
+		{"second private-names job with the required set read without private-names", []planted{{file: "ci.yaml", appended: sprintfJob(job, "scan", "private-names")}},
+			[]string{".github/workflows/ci.yaml job scan can carry the required check private-names", "only .github/workflows/ci.yaml job private-names and .github/workflows/private-names.yaml job private-names may post it"}},
+		{"private-names.yaml's carrier gone", []planted{{file: "private-names.yaml", remove: true}},
+			[]string{".github/workflows/private-names.yaml job private-names, a carrier of the required check private-names, is gone"}},
 		{"changed private-names name expression", []planted{{file: "private-names.yaml", old: "'private-names (fork)'", new: "'private-names'"}},
 			[]string{".github/workflows/private-names.yaml job private-names posts the required check private-names, and its name: is now"}},
 		{"changed if: of ci.yaml's private-names job", []planted{{file: "ci.yaml", old: "|| github.event_name == 'schedule'\n    runs-on", new: "|| github.event_name == 'pull_request'\n    runs-on"}},
@@ -345,8 +355,12 @@ func TestRequiredCheckCarriersPlanted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			set, found := required[tc.name]
+			if !found {
+				set = cutoverChecks
+			}
 			dir := scratchWorkflows(t, tc.plant)
-			faults := strings.Join(carrierFaults(dir), "\n")
+			faults := strings.Join(carrierFaults(dir, checkNames(set)), "\n")
 			if tc.want == nil && faults != "" {
 				t.Fatalf("faults where the copy carries each required check once:\n%s", faults)
 			}
