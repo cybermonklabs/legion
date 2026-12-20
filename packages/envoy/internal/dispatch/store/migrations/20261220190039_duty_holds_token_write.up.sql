@@ -10,14 +10,16 @@
 --
 -- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
 -- duty_holds only for the catalog write. While it waits for that lock, at most pgmigrate's
--- LockTimeout, later statements on duty_holds queue behind it, and a hold whose renewals that wait
--- holds past its loss deadline, as the events outbox's can (a 6 s TTL, a 2 s margin), hands off to
--- a standby, which loses no message. The release before this one names its columns in every
--- statement on the table, so it neither reads nor writes token_write, which is what a rolling update
--- requires of a migration (internal/dispatch/store/README.md, "Rolling releases"); a holder of that
--- release and a holder of this one are different holders, which the holder guard keeps apart.
--- During the rolling release that ships it, a holder still on the release before writes its token
--- as before, guarded by the holder alone, so the fix holds once every process runs this release.
+-- LockTimeout on each attempt (the store tries again after a pause, within
+-- pgmigrate.LockTimeoutRetryBudget), later statements on duty_holds queue behind it, and a hold
+-- whose renewals that wait holds past its loss deadline, as the events outbox's can (a 6 s TTL, a
+-- 2 s margin), hands off to a standby, which loses no message. The release before this one names
+-- its columns in every statement on the table, so it neither reads nor writes token_write, which is
+-- what a rolling update requires of a migration (internal/dispatch/store/README.md, "Rolling
+-- releases"); a holder of that release and a holder of this one are different holders, which the
+-- holder guard keeps apart. During the rolling release that ships it, a holder still on the
+-- release before writes its token as before, guarded by the holder alone, so the fix holds once
+-- every process runs this release.
 --
 -- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
 -- that carries it serving, the column goes with

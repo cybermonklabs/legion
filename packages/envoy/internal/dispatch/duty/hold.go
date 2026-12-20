@@ -29,10 +29,12 @@ type Holds interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// ErrHoldLost is SetToken finding that the hold's row no longer names this holder, or records a
-// write this hold did not make: the hold was taken over after it lapsed, or released, or a take of
-// the same holder that TryHold gave up on reached the database after a later take.
-var ErrHoldLost = errors.New("the hold no longer names this holder, or records a write this hold did not make")
+// ErrHoldLost is a hold finding that its row is no longer its own. SetToken answers it where the row
+// names another holder or records a write this hold did not make: the hold was taken over after it
+// lapsed, or released, or a take of the same holder that TryHold gave up on reached the database
+// after a later take. A caller that checks the row's holder itself (the keyword fill's batch) wraps
+// it where the row names another holder.
+var ErrHoldLost = errors.New("this hold no longer owns its row")
 
 // HoldOptions are one hold's parameters.
 //
@@ -160,8 +162,8 @@ type Hold struct {
 
 	// tokenMu serializes SetToken and guards write and unanswered: write is the id of the write of
 	// this hold's token it last saw land, the take's and then each SetToken's that answered, and
-	// unanswered the ids of the SetTokens since then that ended with no answer, whose statements
-	// may still land.
+	// unanswered the ids of the SetTokens since then that ended with an error, whose statements may
+	// still land: an error can be an answer that was lost.
 	tokenMu    sync.Mutex
 	write      uuid.UUID
 	unanswered []uuid.UUID

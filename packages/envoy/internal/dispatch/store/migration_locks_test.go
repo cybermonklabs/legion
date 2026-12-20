@@ -189,8 +189,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
 		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
-		// fill's batch and the outbox's role-expiry check, are short, and the wait for the lock is
-		// bounded by pgmigrate's LockTimeout (the migration's comment names what that wait costs).
+		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
+		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
+		// costs).
 		"20261220190039_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
