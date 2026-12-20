@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `ProjectAccessChangedEventPayload` and `project.created`'s row (the new
+  `ProjectCreatedEventPayloadSchema`, the project row with it) carry the optional `visibility`,
+  `public` or `private`: the project's visibility after the write. Legion's event store reads it to
+  keep a private project's rows out of what every tailnet member reads. Older events,
+  `project.updated`'s row and the project reads (`ProjectSchema`) omit it.
+time: 2026-12-18T02:24:57Z
+custom:
+  Issue: LINUX-2194

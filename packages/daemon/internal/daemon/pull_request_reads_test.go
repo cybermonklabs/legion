@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // pullRequestStandIn is GitHub's REST API for acme/widgets as the per-issue read reads it:
@@ -587,7 +588,7 @@ func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowR
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeStateOf,
-		ReadBaseMergeStates: w.queueBaseMergeStates}, log)
+		ReadBaseMergeStates: w.queueBaseMergeStates}, log, workflowtest.Core)
 	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
 	return w
 }

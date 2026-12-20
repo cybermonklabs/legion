@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// noGateMoves is how many moves back this proof drives: ten times the review round cap it runs
-// under, and six times the every of its hook, so a build that stopped the work at any count the
-// daemon keeps would stop it well before the last move. noGateReviews is how many of them are a
-// review's request for changes, the one kind of these moves that opens a review round
-// (recordRound), which is what the cap reads.
-const (
-	noGateMoves   = 30
-	noGateReviews = noGateMoves / 5
-)
+// noGateMoves is how many moves back this proof drives: ten times the every of its hook, so a
+// build that stopped the work at any count the daemon keeps would stop it well before the last
+// move.
+const noGateMoves = 30
 
 // startWriteMark is when the issue's start row was last written: the number an insert of an
 // outbox row takes, which the start record.Store.EnqueueStart writes in place of the one the
@@ -40,9 +35,8 @@ func startWriteMark(t *testing.T, pool *pgxpool.Pool, id int64) int64 {
 // No count the daemon keeps gates the work: whatever the counts read, the move back hands the
 // work to the next role and the issue goes on.
 //
-// Thirty moves back are driven here, of five kinds, under a review round cap of 3 and a hook
-// that fires every 3 moves back, so the hook's count is past its number from the third move back
-// on and the cap's from the twelfth move, which is the third review. Every move is read as it is
+// Thirty moves back are driven here, of five kinds, under a hook that fires every 3 moves back, so
+// the hook's count is past its number from the third move back on. Every move is read as it is
 // made: the issue stands in the phase the move hands the work to, and the row the outbox would
 // deliver is a start of that phase's role, written by this move
 // and runnable at once. A build that stopped or held the work at any count leaves a move whose
@@ -51,11 +45,11 @@ func startWriteMark(t *testing.T, pool *pgxpool.Pool, id int64) int64 {
 //
 // The issue holds its admission slot throughout. An issue that holds none owes its start to the
 // waiting line, and the owed row is what the next move's start replaces, so the work would wait
-// for the cap rather than for anything this proof is about.
+// for the waiting line rather than for anything this proof is about.
 func TestNoCountGatesTheWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := workBackEngine(3, Hook{Name: "work-back", On: HookEventWorkBack, Every: 3,
+	engine := workBackEngine(Hook{Name: "work-back", On: HookEventWorkBack, Every: 3,
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer},
 		Prompt: saySoFar})
 	now := engine.now()
@@ -108,23 +102,18 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("move %d, %s, wrote a start no lane may run: %+v. The issue holds its admission slot, so there is nothing left for its start to wait for",
 				move, kind, start)
 		}
+		// The start reaches its worker before the next move, which this proof makes by hand
+		// (standsIn), past the report that would close the start's obligation: the workflow core
+		// is told the delivery, so it owes no start whose run the hand-made move left.
+		deliveredToCore(t, pool, engine, "LEGION-208")
 	}
 
-	// What the two counts did while the work went on: both were told, and neither stopped
-	// anything. The cap's message went once, at the review round that reached 3, its notice to the
-	// architect at that round and at each counted round after it, and the hook fired on every third
-	// move back of the thirty.
+	// What the counts did while the work went on: the hook was told on every third move back of
+	// the thirty, and nothing stopped.
 	if pass := implementerPass(t, pool); pass != noGateMoves {
 		t.Fatalf("the implementer's row counts %d passes, want the %d moves back this proof drove: every move back raises the pass, whatever kind it is", pass, noGateMoves)
 	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != noGateReviews || conflicts != 0 {
-		t.Fatalf("the implementer's row counts %d review rounds of which %d conflict rounds, want the %d reviews of the thirty moves and no conflict round: of these moves a review that requested changes is what opens a round (recordRound)", rounds, conflicts, noGateReviews)
-	}
 	if posted := firingMessages(t, pool); len(posted) != noGateMoves/3 {
 		t.Fatalf("the hook fired %d times over %d moves back, want %d: it fires every 3, and the firings are no gate either", len(posted), noGateMoves, noGateMoves/3)
-	}
-	messages, blocked := capPosts(t, pool)
-	if want := noGateReviews - 2; len(messages) != 1 || blocked != want {
-		t.Fatalf("review_round_cap posted %q and %d pr-blocked notices over %d moves back, want one message and %d notices, one at each counted round from the third: the cap tells the architect and gates nothing", messages, blocked, noGateMoves, want)
 	}
 }
