@@ -441,8 +441,8 @@ for name in $rows; do
 done
 
 # THE ALPINE PACKAGES of bazel/tools/alpine-tools.lock.json, for both CPUs: Bazel's alpine_tools
-# repositories (bazel/tools/alpine_tools.bzl) read each from Alpine's CDN, and where that fails from
-# the blob of this package whose digest is the APK's, because a stable Alpine branch keeps only
+# repositories (bazel/tools/alpine_tools.bzl) read each from the blob of this package whose digest
+# is the APK's, and where it is absent from Alpine's CDN, because a stable Alpine branch keeps only
 # the newest build of a package and the locked one goes when the next lands. The blob is the APK
 # whole, held to the lock's sha256, under the tag `alpine-<package>-<version>-<arch>-<the first
 # eight hex characters of the digest>`. ALPINE_TOOLS_LOCK and ALPINE_CDN_BASE are the two seams

@@ -1,11 +1,11 @@
 """alpine_tools: Alpine's git, curl, openssl, flock and ssh-keygen, each run by the repository's own musl loader.
 
 The repository holds every package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64 or
-aarch64), each fetched by its SHA-256 from Alpine's CDN, or where that fails from its copy in the
-package .github/ci-tools.yaml's `registry:` names (.github/scripts/mirror-ci-tools.sh fills it,
-since a stable Alpine branch keeps only the newest build of a package), and unpacked by Bazel
-itself (an APK is a tar.gz stream), each into pkg/<package>. LEGION_ALPINE_CDN and
-LEGION_ALPINE_COPY_BASE replace the two hosts for a test of the fallback; no CI job sets either.
+aarch64), each fetched by its SHA-256 from its copy in the package .github/ci-tools.yaml's
+`registry:` names (.github/scripts/mirror-ci-tools.sh fills it, since a stable Alpine branch keeps
+only the newest build of a package), or where the copy is absent from Alpine's CDN, and unpacked by
+Bazel itself (an APK is a tar.gz stream), each into pkg/<package>. LEGION_ALPINE_COPY_BASE and
+LEGION_ALPINE_CDN replace the two hosts for a test of the fallback; no CI job sets either.
 A wrapper in bin/ runs a program with pkg/musl's loader, an empty loader search path, and the
 packages' lib directories alone, so the program reads no loader, library or configuration file of the host:
 Git's system configuration and attributes are off, and its templates, OpenSSL's configuration,
@@ -79,41 +79,52 @@ def _pull_token(rctx, url):
         return None
     return decoded["token"]
 
-def _fetch_package(rctx, release, arch, name, entry, registry):
-    """Downloads one APK to downloads/<name>.tar.gz, held to its sha256.
+def _fetch_packages(rctx, release, arch, packages, registry):
+    """Downloads each APK of the lock to downloads/<name>.tar.gz, held to its sha256.
 
-    It reads Alpine's CDN, and where that serves nothing or other bytes, the APK's copy: the blob
-    of the package registry: names whose digest is the APK's (.github/scripts/mirror-ci-tools.sh
-    fills it). Bazel refuses a download whose sha256 is not the one asked for, so a copy of other
-    bytes fails the fetch."""
-    digest = entry[arch]
-
-    # An APK is a tar.gz stream, and extract() tells an archive's kind by its name.
-    apk = "downloads/%s.tar.gz" % name
-    cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
-    primary = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
-    if rctx.download(url = primary, output = apk, sha256 = digest, allow_fail = True).success:
-        return
+    Each is asked for at its copy first, the blob of the package registry: names whose digest is
+    the APK's (.github/scripts/mirror-ci-tools.sh fills it), and then at Alpine's CDN. A copy not
+    filled yet answers 404, which Bazel does not retry, so the CDN is asked at once; a registry
+    that does not answer costs one cycle of Bazel's connection attempts. The downloads start
+    together, and --http_max_parallel_downloads bounds how many run at a time. Bazel refuses bytes
+    whose sha256 is not the one asked for, from either URL."""
     host, _, path = registry.partition("/")
     base = rctx.getenv("LEGION_ALPINE_COPY_BASE", "https://" + host)
-    blob = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
+    cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
 
-    # ghcr.io serves a public blob to a bearer of the anonymous pull token alone. A host that
-    # answers no token is asked for the blob with none: the sha256 still decides the bytes.
+    # ghcr.io serves a public blob to a bearer of the anonymous pull token alone, one token for
+    # the whole package. A host that answers no token is asked for each blob with none: the
+    # sha256 still decides the bytes.
     token = _pull_token(rctx, "%s/token?service=%s&scope=repository:%s:pull" % (base, host, path))
+    pending = []
+    for name in sorted(packages.keys()):
+        entry = packages[name]
+        digest = entry[arch]
+        copy = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
+        apk = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
 
-    # Bazel applies an auth entry to its exact URL alone, so a redirect to the store that holds
-    # the blob carries no token.
-    auth = {blob: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
-    if not rctx.download(url = blob, output = apk, sha256 = digest, auth = auth, allow_fail = True).success:
-        fail("alpine_tools: %s-%s for %s: neither %s nor its copy %s (%s) served the bytes of sha256 %s" % (
-            name,
-            entry["version"],
+        # Bazel applies an auth entry to its exact URL alone, so neither a redirect to the store
+        # that holds the blob nor the CDN carries the token.
+        auth = {copy: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
+        download = rctx.download(
+            url = [copy, apk],
+            # An APK is a tar.gz stream, and extract() tells an archive's kind by its name.
+            output = "downloads/%s.tar.gz" % name,
+            sha256 = digest,
+            auth = auth,
+            allow_fail = True,
+            block = False,
+        )
+        pending.append(("%s-%s (sha256 %s): neither its copy %s nor %s" % (name, entry["version"], digest, copy, apk), download))
+    failed = []
+    for failure, download in pending:
+        if not download.wait().success:
+            failed.append(failure)
+    if failed:
+        fail("alpine_tools: for %s, %s served the bytes the lock pins; %s" % (
             arch,
-            primary,
-            blob,
-            "with the pull token" if token else "its token request answered no token",
-            digest,
+            "; ".join(failed),
+            "the copy was asked for with the pull token" if token else "the token request answered no token, so the copy was asked for with none",
         ))
 
 def _alpine_tools_impl(rctx):
@@ -124,9 +135,8 @@ def _alpine_tools_impl(rctx):
     registry = ci_tools_registry(rctx.read(rctx.attr.ci_tools))
     if not registry or "/" not in registry:
         fail("alpine_tools: %s names no registry: <host>/<path>, where each package's copy lives" % rctx.attr.ci_tools)
+    _fetch_packages(rctx, release, arch, packages, registry)
     for name in sorted(packages.keys()):
-        entry = packages[name]
-        _fetch_package(rctx, release, arch, name, entry, registry)
         rctx.extract(archive = "downloads/%s.tar.gz" % name, output = "pkg/" + name)
 
         # The package's own metadata (.PKGINFO, its signature, install scripts): no program reads
