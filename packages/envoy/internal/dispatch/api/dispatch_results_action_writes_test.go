@@ -25,7 +25,8 @@ func (s *resultsActionSuite) storedAt(t *testing.T, rig *actionsResultsRig, comm
 }
 
 // wrote fails the test unless the run ended green after Bun's install and the join, with the
-// tailnet pair of event, and Dispatch holds exactly want, every result of the rig, at commit.
+// tailnet pair of event, or no join for an event no tailnet identity admits (a staging push), and
+// Dispatch holds exactly want, every result of the rig, at commit.
 func (s *resultsActionSuite) wrote(t *testing.T, rig *actionsResultsRig, run resultsActionRun, event, commit string, want map[string]string) {
 	t.Helper()
 	if run.codes["plan"] != 0 || run.codes["report"] != 0 {
@@ -35,10 +36,14 @@ func (s *resultsActionSuite) wrote(t *testing.T, rig *actionsResultsRig, run res
 	if !run.setUpBun || !slices.Equal(run.installed, []string{"install"}) {
 		t.Errorf("the run set up Bun %v and installed the workspace %q times, want Bun set up and one install", run.setUpBun, run.installed)
 	}
-	wantJoin := maps.Clone(resultsActionTailnetPairs[event])
-	wantJoin["tags"], wantJoin["use-cache"], wantJoin["timeout"], wantJoin["retry"] = "tag:dispatch-results", "false", "20s", "2"
-	if !maps.Equal(run.joined, wantJoin) {
-		t.Errorf("the tailnet step got %v, want %v", run.joined, wantJoin)
+	if pair, joins := resultsActionTailnetPairs[event]; joins {
+		wantJoin := maps.Clone(pair)
+		wantJoin["tags"], wantJoin["use-cache"], wantJoin["timeout"], wantJoin["retry"] = "tag:dispatch-results", "false", "20s", "2"
+		if !maps.Equal(run.joined, wantJoin) {
+			t.Errorf("the tailnet step got %v, want %v", run.joined, wantJoin)
+		}
+	} else if run.joined != nil {
+		t.Errorf("a %s run joined the tailnet with %v, want no join: no tailnet identity admits it", event, run.joined)
 	}
 	if got := s.storedAt(t, rig, commit); !maps.Equal(got, want) {
 		t.Errorf("Dispatch holds at %s\n%v\nwant\n%v", commit, got, want)
@@ -64,6 +69,16 @@ func (s *resultsActionSuite) writesALegsReport(t *testing.T) {
 	if !slices.Equal(run.built, []string{"spec-check", "ci-report"}) {
 		t.Errorf("the run built %q, want spec-check, then ci-report", run.built)
 	}
+}
+
+// The merge bot's staging push, automation/merge-bot/<staging>/<n>, is a run R5 admits: its leg
+// writes each check at the pushed commit, its check run's head_sha, and joins no tailnet, since no
+// tailnet identity admits a push run.
+func (s *resultsActionSuite) writesAStagingPushsReport(t *testing.T) {
+	rig, served := s.newRig(t)
+	claims := []func(map[string]any){eventRun("push", actionsStagingRef, s.repo.queue, resultsActionLegCheckRun), workflowRefs(resultsActionCalledPath)}
+	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "push", claims, s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+	s.wrote(t, rig, run, "push", s.repo.queue, s.legs("leg 3"))
 }
 
 func (s *resultsActionSuite) writesPastAFailedJoin(t *testing.T) {

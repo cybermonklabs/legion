@@ -18,6 +18,14 @@
 #                       holds whatever configuration the run chose. A path with no testlogs
 #                       directory in it, or one that is gone (a remote hit Bazel did not download),
 #                       is named on stderr and not copied;
+#   cases/, go-cases.jsonl
+#                       the case stream of each Go test result converted below, executed or (in
+#                       the ordinary run) reused: its test2json events as cases/<file>, the file
+#                       named by a digest of the run and the result's BEP id, and one {id, events}
+#                       line per file in go-cases.jsonl. With bep.json, test-results.jsonl,
+#                       testlogs/ and ci-leg.sh's configs.json they are the run's invocation
+#                       directory, which the leg's results step reports target by target
+#                       (.github/actions/dispatch-results, bazel-results);
 #   go-test-events/     the test2json events of each Go test result this run executed (not one
 #                       a cache served), as the bazel-test action's step "Keep each Go test
 #                       target's test2json events" wrote them: one file per result,
@@ -283,6 +291,10 @@ done <<< "$logs"
 
 events=0
 reported=0
+# The Go case streams of this run's target reports (.github/actions/dispatch-results' bazel-results,
+# read by packages/envoy's ci-report): each converted result's events, executed or reused, as
+# cases/<file>, and go-cases.jsonl, one {id, events} line per file, its BEP id and its name.
+rm -rf -- "$out/cases" "$out/go-cases.jsonl"
 if [ ! -f "$gotests" ]; then
   echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no $run Go test result is converted to test2json events" >&2
 else
@@ -359,6 +371,13 @@ else
       echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log $log to test2json events failed" >&2
       exit 1
     fi
+    # The case stream of the result, named by a digest of the run and its whole BEP id, which no
+    # two results of one run share.
+    digest=$(printf '%s\0%s' "$run" "$id" | sha256sum)
+    cases="bazel-${digest%% *}.jsonl"
+    mkdir -p "$out/cases"
+    cp -- "$converted" "$out/cases/$cases"
+    jq -nc --argjson id "$id" --arg events "$cases" '{id: $id, events: $events}' >> "$out/go-cases.jsonl"
     if [ "$execution" = executed ]; then
       jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
         >> "$out/go-test-events/bazel/$job-$leg/executed.jsonl"

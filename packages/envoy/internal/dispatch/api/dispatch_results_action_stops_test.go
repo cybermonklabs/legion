@@ -61,7 +61,7 @@ func (s *resultsActionSuite) stopsAPullRequestIntoAnotherBranch(t *testing.T) {
 func (s *resultsActionSuite) stopsAPullRequestReviewRun(t *testing.T) {
 	rig, served := s.newRig(t)
 	run := s.runAction(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", s.pullRunInto(resultsActionDefaultBranch), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this run's event is pull_request_review, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
+	s.wroteNothing(t, rig, run, "this run's event is pull_request_review, and Dispatch takes the results of a pull_request, merge_group or schedule run, or a push of the merge bot's staging branches, alone, so nothing is written")
 	if len(run.built) != 0 || run.tokens != 0 {
 		t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 	}
@@ -128,12 +128,14 @@ func (s *resultsActionSuite) stopsACheckRunTwoJobsCanMake(t *testing.T) {
 	}
 }
 
+// R5 admits a push of the merge bot's staging branches alone: a push of any other branch stops
+// before the step asks GitHub for a token or reads config.
 func (s *resultsActionSuite) stopsAPushRun(t *testing.T) {
 	rig, served := s.newRig(t)
 	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "push", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
-	if len(run.built) != 0 {
-		t.Errorf("the run built %q, want nothing", run.built)
+	s.wroteNothing(t, rig, run, "this run is a push of "+actionsQueueRef+", and Dispatch takes the results of a push of the merge bot's staging branches, refs/heads/automation/merge-bot/*, alone, so nothing is written")
+	if len(run.built) != 0 || run.tokens != 0 {
+		t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 	}
 }
 

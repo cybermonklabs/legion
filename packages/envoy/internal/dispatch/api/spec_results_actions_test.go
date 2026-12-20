@@ -33,22 +33,28 @@ const (
 	// actionsMergeCommit is the commit the probe's run tested, refs/pull/7706/merge: its sha,
 	// workflow_sha and job_workflow_sha.
 	actionsMergeCommit = "186752ec00fa5a3b20b9db1cfeed0499764020d4"
-	// actionsQueueCommit and actionsScheduleCommit are the commits of a merge queue's run and of a
-	// scheduled run, and actionsOtherCommit a commit that is neither.
+	// actionsQueueCommit, actionsScheduleCommit and actionsStagingCommit are the commits of a merge
+	// queue's run, of a scheduled run and of the merge bot's staging push, and actionsOtherCommit
+	// a commit that is none of them.
 	actionsQueueCommit    = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 	actionsScheduleCommit = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
+	actionsStagingCommit  = "2468ace013579bdf2468ace013579bdf2468ace0"
 	actionsOtherCommit    = "13579bdf02468ace13579bdf02468ace13579bdf"
 	// The check runs GitHub names: the probe's two, of a job of the run's own file and of a job of
-	// the file it called, and one each of the merge queue's and the scheduled run.
+	// the file it called, and one each of the merge queue's run, the scheduled run and the staging
+	// push's run.
 	actionsOwnCheckRun      = 146435644447
 	actionsCalledCheckRun   = 146435644869
 	actionsQueueCheckRun    = 146500000001
 	actionsScheduleCheckRun = 146500000002
-	// actionsQueueStrayCheckRun and actionsScheduleStrayCheckRun are check runs GitHub names for
-	// actionsOtherCommit, of jobs of the merge queue's and the scheduled run; actionsLintCheckRun
-	// one of the pull request's run named lint, a name no job of ci.yaml has.
+	actionsStagingCheckRun  = 146500000005
+	// actionsQueueStrayCheckRun, actionsScheduleStrayCheckRun and actionsStagingStrayCheckRun are
+	// check runs GitHub names for actionsOtherCommit, of jobs of the merge queue's run, the
+	// scheduled run and the staging push's run; actionsLintCheckRun one of the pull request's run
+	// named lint, a name no job of ci.yaml has.
 	actionsQueueStrayCheckRun    = 146500000003
 	actionsScheduleStrayCheckRun = 146500000004
+	actionsStagingStrayCheckRun  = 146500000006
 	actionsLintCheckRun          = 146435699999
 	// actionsCIWorkflowPath is the workflow file a run of which a GitHub Actions token writes the
 	// results of, and actionsCalledWorkflowPath the file its job envoy-go calls.
@@ -302,15 +308,17 @@ func newActionsResultsRig(t *testing.T) *actionsResultsRig {
 		actionsSharedCheckRun:        {name: "build / build", headSHA: actionsPullHead},
 		actionsQueueCheckRun:         {name: "go-checks", headSHA: actionsQueueCommit},
 		actionsScheduleCheckRun:      {name: "go-checks", headSHA: actionsScheduleCommit},
+		actionsStagingCheckRun:       {name: "go-checks", headSHA: actionsStagingCommit},
 		actionsQueueStrayCheckRun:    {name: "go-checks", headSHA: actionsOtherCommit},
 		actionsScheduleStrayCheckRun: {name: "go-checks", headSHA: actionsOtherCommit},
+		actionsStagingStrayCheckRun:  {name: "go-checks", headSHA: actionsOtherCommit},
 	} {
 		github.checkRuns[id] = run
 	}
-	for _, commit := range []string{actionsPullHead, actionsQueueCommit, actionsScheduleCommit, actionsOtherCommit} {
+	for _, commit := range []string{actionsPullHead, actionsQueueCommit, actionsScheduleCommit, actionsStagingCommit, actionsOtherCommit} {
 		github.files[commit] = actionsSpecFiles
 	}
-	for _, commit := range []string{actionsMergeCommit, actionsQueueCommit, actionsScheduleCommit} {
+	for _, commit := range []string{actionsMergeCommit, actionsQueueCommit, actionsScheduleCommit, actionsStagingCommit} {
 		github.workflows[commit] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow, actionsCalledWorkflowPath: actionsCalledWorkflow}
 	}
 	github.workflows[actionsMergeCommit][actionsTwoJobsPath] = actionsTwoJobsWorkflow
@@ -382,11 +390,14 @@ func eventRun(event, ref, commit string, checkRun int64) func(claims map[string]
 	}
 }
 
-// The merge queue's run of #7706 and a scheduled run on main, each of ci.yaml.
+// The merge queue's run of #7706, a scheduled run on main, and a run of the merge bot's staging
+// push, automation/merge-bot/<staging>/<n>, each of ci.yaml.
 var (
-	actionsQueueRef = "refs/heads/gh-readonly-queue/main/pr-7706-" + actionsPullHead
-	queueRun        = eventRun("merge_group", actionsQueueRef, actionsQueueCommit, actionsQueueCheckRun)
-	scheduledRun    = eventRun("schedule", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)
+	actionsQueueRef   = "refs/heads/gh-readonly-queue/main/pr-7706-" + actionsPullHead
+	actionsStagingRef = "refs/heads/automation/merge-bot/0193a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/1"
+	queueRun          = eventRun("merge_group", actionsQueueRef, actionsQueueCommit, actionsQueueCheckRun)
+	scheduledRun      = eventRun("schedule", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)
+	stagingRun        = eventRun("push", actionsStagingRef, actionsStagingCommit, actionsStagingCheckRun)
 )
 
 // actionsPassOf is the body a job writes for check at commit: a pass.
@@ -395,7 +406,8 @@ func actionsPassOf(check, commit string) map[string]any {
 }
 
 // TestActionsTokenWritesTheResultOfItsCheckRun: a GitHub Actions token of a pull_request, a
-// merge_group and a schedule run of ci.yaml each writes one result, at the head_sha of the token's
+// merge_group and a schedule run of ci.yaml, and of the run of the merge bot's staging push, each
+// writes one result, at the head_sha of the token's
 // own check run, and the read answers it there. For the pull request's two jobs, with the probe's
 // claims, that is the pull request's head and not the merge commit the run tested, the token's
 // sha, at which the read answers nothing. One of them is a job of the file ci.yaml calls, whose
@@ -433,6 +445,11 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 			name: "a scheduled run", base: actionsProbeOwnClaims, changes: []func(map[string]any){scheduledRun},
 			check: actionsGoChecksCheck, commit: actionsScheduleCommit, event: "schedule", ref: "refs/heads/main", workflow: actionsCIWorkflowPath,
 			runID: "47761148249", checkRun: strconv.Itoa(actionsScheduleCheckRun), job: "go-checks",
+		},
+		{
+			name: "the merge bot's staging push", base: actionsProbeOwnClaims, changes: []func(map[string]any){stagingRun},
+			check: actionsGoChecksCheck, commit: actionsStagingCommit, event: "push", ref: actionsStagingRef, workflow: actionsCIWorkflowPath,
+			runID: "47761148249", checkRun: strconv.Itoa(actionsStagingCheckRun), job: "go-checks",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -608,7 +625,8 @@ func TestTheFillRecordsAProjectsMissingIDsAndAWriteNeverReadsThem(t *testing.T) 
 // otherwise. A token of another issuer is no GitHub Actions token: it is sent to the service-token
 // verifier, as every JWT-shaped bearer was, which refuses its issuer. The other refusals of the
 // verifier are a token minted for another audience and one whose exp has passed. Then the route's
-// own, in its order: a run of another event than the three, push, workflow_dispatch and the
+// own, in its order: a run of another event than the four, a push of main and of a branch beside
+// the merge bot's staging branches, workflow_dispatch and the
 // pull_request_review run 47834167184 with GitHub's own claims; a workflow_ref that is not
 // ci.yaml, and a job_workflow_ref at another ref than the run's; a run of another repository than
 // the project's default, a run of the default repository's name whose repository_id or
@@ -619,7 +637,8 @@ func TestTheFillRecordsAProjectsMissingIDsAndAWriteNeverReadsThem(t *testing.T) 
 // a pull_request token with an empty base_ref, and a pull request whose repository GitHub refuses
 // Dispatch for good or does not answer for, so its default branch is not read; a result for
 // another commit than the head_sha of the token's check run, the merge commit the pull request's
-// run tested; a merge queue's and a scheduled run's check run whose head_sha is not the token's
+// run tested; a merge queue's, a scheduled run's and a staging push's check run whose head_sha is
+// not the token's
 // sha; a check run whose name maps to no job of the file the job ran, refused with JobOf's reason,
 // a name two jobs of the file can make and a name whose job name two jobs of the file have; and a
 // check whose test.job is not the job JobOf gives.
@@ -651,8 +670,12 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			}},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusUnauthorized, code: "ACTIONS_TOKEN_EXPIRED",
 		},
-		{name: "a push run", base: actionsProbeOwnClaims, changes: []func(map[string]any){eventRun("push", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)},
-			check: actionsGoChecksCheck, commit: actionsScheduleCommit, status: http.StatusForbidden, code: "RUN_EVENT_REFUSED", says: "the event push"},
+		{name: "a push run of main", base: actionsProbeOwnClaims, changes: []func(map[string]any){eventRun("push", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)},
+			check: actionsGoChecksCheck, commit: actionsScheduleCommit, status: http.StatusForbidden, code: "RUN_EVENT_REFUSED", says: "the event push at refs/heads/main"},
+		{name: "a push run of a branch beside the merge bot's staging branches", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){eventRun("push", "refs/heads/automation/merge-bot-copy/1", actionsStagingCommit, actionsStagingCheckRun)},
+			check:   actionsGoChecksCheck, commit: actionsStagingCommit, status: http.StatusForbidden, code: "RUN_EVENT_REFUSED",
+			says: "the event push at refs/heads/automation/merge-bot-copy/1"},
 		{name: "a workflow_dispatch run", base: actionsProbeOwnClaims, changes: []func(map[string]any){eventRun("workflow_dispatch", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)},
 			check: actionsGoChecksCheck, commit: actionsScheduleCommit, status: http.StatusForbidden, code: "RUN_EVENT_REFUSED", says: "the event workflow_dispatch"},
 		{name: "a pull_request_review run, with the claims GitHub minted for one", base: actionsProbeReviewClaims,
@@ -699,6 +722,9 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
 		{name: "a scheduled run's check run of another commit than the token's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){scheduledRun, set("check_run_id", strconv.Itoa(actionsScheduleStrayCheckRun))},
+			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
+		{name: "a staging push's check run of another commit than the token's", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){stagingRun, set("check_run_id", strconv.Itoa(actionsStagingStrayCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
 		{name: "a check run whose name is no job's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){pullRequest, set("check_run_id", strconv.Itoa(actionsLintCheckRun))},

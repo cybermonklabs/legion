@@ -38,8 +38,19 @@ type resultsAction struct {
 	} `yaml:"runs"`
 }
 
-// resultsActionJoin is the if: of the steps that run only for a job some check names.
-const resultsActionJoin = "steps.plan.outputs.join == 'true'"
+// resultsActionJoin is the if: of the step report, which runs only for a job with something to
+// write; resultsActionSpecDue the if: of Bun's setup and the workspace's install, which run only
+// for a job some spec check names; and resultsActionTailnetDue the if: of the join, which runs
+// only for a run whose event has a tailnet identity.
+const (
+	resultsActionJoin       = "steps.plan.outputs.join == 'true'"
+	resultsActionSpecDue    = "steps.plan.outputs.spec == 'true'"
+	resultsActionTailnetDue = "steps.plan.outputs.tailnet == 'true'"
+)
+
+// resultsActionPlanIf reads an if: of the action's steps, `steps.plan.outputs.<name> == 'true'`,
+// as the output it names.
+var resultsActionPlanIf = regexp.MustCompile(`^steps\.plan\.outputs\.([a-z-]+) == 'true'$`)
 
 // resultsActionTailnet is the tailnet action, at whichever commit action.yml pins it to:
 // .github/scripts/check-action-pins.sh holds the pin.
@@ -216,8 +227,9 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // with the runner's variables and the step's env:; GITHUB_BASE_REF, on pull_request alone, is
 // the token's base_ref, as the runner sets it from the same run, and GITHUB_EVENT_PATH a
 // payload that names resultsActionDefaultBranch the repository's default branch and, on a pull
-// request event, pullBase the pull request's base. A step whose if: is resultsActionJoin runs
-// only where plan's output join is true; the steps bun and tailnet are recorded and not run.
+// request event, pullBase the pull request's base. A step whose if: is
+// `steps.plan.outputs.<name> == 'true'` runs only where plan's output <name> is true, and a step
+// with any other if: never runs; the steps bun and tailnet are recorded and not run.
 // variants can make the join fail, where continue-on-error decides whether later steps run, as
 // on a runner, or give the run a stand-in dispatch command. Any other failed step ends the run.
 func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool, variants ...resultsActionVariant) resultsActionRun {
@@ -254,7 +266,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		"PATH=" + s.fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"TMPDIR=" + t.TempDir(), "HOME=" + home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=" + event, "GITHUB_REPOSITORY=" + actionsRepository,
-		"GITHUB_EVENT_PATH=" + payload,
+		"GITHUB_EVENT_PATH=" + payload, "GITHUB_REF=" + fmt.Sprint(minted["ref"]),
 		"GITHUB_API_URL=" + githubURL, "GITHUB_WORKSPACE=" + checkout, "RUNNER_TEMP=" + runnerTemp,
 		"GITHUB_ACTION_PATH=" + s.actionPath, "RESULTS_ACTION_GO_STORES=" + t.TempDir(),
 		"RESULTS_ACTION_SPEC_CHECK=" + s.specCheck, "RESULTS_ACTION_CI_REPORT=" + s.ciReport,
@@ -297,8 +309,10 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		})
 	}
 	for _, step := range s.action.Runs.Steps {
-		if step.If != "" && (step.If != resultsActionJoin || run.outputs["join"] != "true") {
-			continue
+		if step.If != "" {
+			if named := resultsActionPlanIf.FindStringSubmatch(step.If); named == nil || run.outputs[named[1]] != "true" {
+				continue
+			}
 		}
 		if step.Uses == resultsActionSetupBun {
 			run.setUpBun = true
@@ -381,7 +395,8 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		}
 	}
 	masked := run.leadingMasks()
-	if slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
+	staging := event == "push" && strings.HasPrefix(fmt.Sprint(minted["ref"]), "refs/heads/"+mergeBotStagingBranches)
+	if (slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) || staging) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
 		for _, value := range configStrings(inputs["config"]) {
 			if value != "" && !slices.Contains(masked, value) {
 				t.Errorf("step plan does not mask the config's value %q before it prints anything:\n%s", value, run.stdout["plan"])

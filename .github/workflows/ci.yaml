@@ -654,6 +654,7 @@ jobs:
       # and the verdict their minutes inside the job's limit.
       - &daily
         name: Run the daily pair from nothing and compare it
+        id: daily
         if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
@@ -722,15 +723,26 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      # The leg's spec check results, and Bazel's own record of each target each of its runs that
+      # started Bazel ran (ci-leg.sh's invoked): the ordinary run, and on a run that owes the daily
+      # pair the run from nothing. Its name stays the one the merge bot's staging recovery lists
+      # among a leg's setup steps (mergebot.stagingSetupSteps).
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
       - &results
         name: Report the results of this leg's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.DISPATCH_RESULTS }}
           report: ${{ runner.temp }}/spec-report/*.jsonl
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
@@ -947,8 +959,8 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
-    permissions:
-      contents: read
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+    permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
       # The container's image and options, which every test of this class runs in: the service step
@@ -981,6 +993,23 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
+      # The leg's test targets, as the other legs report theirs; it writes no spec report. Its
+      # container cannot start tailscaled, so it joins no tailnet.
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
+          join-tailnet: 'false'
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

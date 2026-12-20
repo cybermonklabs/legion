@@ -96,8 +96,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
      for the family, which test-times measures as all of a leg's time outside its test step (the
      steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. A leg of a job that ends
-     with ci.yaml's results step (RESULTS_JOBS: test-arm64 and test-x86_64) takes that step's
-     RESULTS_STEP_MINUTES on top of its limit, still within MAX_MINUTES. The test step's own limit
+     with ci.yaml's results step (RESULTS_JOBS: test-arm64, test-x86_64 and test-browser) takes
+     that step's RESULTS_STEP_MINUTES on top of its limit, still within MAX_MINUTES. The test
+     step's own limit
      is the leg's limit less its setup, LEG_TAIL_MINUTES and, on such a leg, RESULTS_STEP_MINUTES,
      at least 2 minutes (a shorter one refuses the selection), so below MAX_MINUTES the results
      step's minutes do not shorten the test step. The leg's entry carries that step limit as
@@ -223,12 +224,13 @@ LEG_BUILD_MINUTES = 15
 # slowest legs, so its bound adds about a minute: 5.
 LEG_TAIL_MINUTES = 5
 
-# The jobs whose legs end with ci.yaml's step "Report the results of this leg's spec checks", and
-# that step's own timeout-minutes. It runs after the steps LEG_TAIL_MINUTES holds, so a leg's limit
-# takes it on top of the rest and its test step's limit does not: a job that reaches its own limit
-# fails whatever the step's continue-on-error says, and the step runs once a check names the job
+# The jobs whose legs end with ci.yaml's step "Report the results of this leg's spec checks", which
+# reports the leg's spec checks and its test targets, and that step's own timeout-minutes. It runs
+# after the steps LEG_TAIL_MINUTES holds, so a leg's limit takes it on top of the rest and its test
+# step's limit does not: a job that reaches its own limit fails whatever the step's
+# continue-on-error says, and the step runs on every leg whose run started Bazel
 # (.github/actions/dispatch-results/README.md, "The step's time bound").
-RESULTS_JOBS = ("test-arm64", "test-x86_64")
+RESULTS_JOBS = ("test-arm64", "test-x86_64", "test-browser")
 RESULTS_STEP_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).

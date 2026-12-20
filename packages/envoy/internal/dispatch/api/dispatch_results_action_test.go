@@ -96,15 +96,17 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			t.Errorf("step %s's run: holds an expression:\n%s", step.ID, step.Run)
 		}
 	}
-	// Only a job some check names installs Bun and the workspace, for the dispatch command.
-	if setup := steps[1]; setup.Uses != resultsActionSetupBun || setup.If != resultsActionJoin {
-		t.Fatalf("step bun is %+v, want %s under the if: %s", setup, resultsActionSetupBun, resultsActionJoin)
+	// Only a job some spec check names installs Bun and the workspace, for the dispatch command;
+	// only a run whose event has a tailnet identity joins; and the step report runs for a job with
+	// anything to write.
+	if setup := steps[1]; setup.Uses != resultsActionSetupBun || setup.If != resultsActionSpecDue {
+		t.Fatalf("step bun is %+v, want %s under the if: %s", setup, resultsActionSetupBun, resultsActionSpecDue)
 	}
-	if install := steps[2]; install.Uses != "" || install.If != resultsActionJoin {
-		t.Fatalf("step install is %+v, want a run: under the if: %s", install, resultsActionJoin)
+	if install := steps[2]; install.Uses != "" || install.If != resultsActionSpecDue {
+		t.Fatalf("step install is %+v, want a run: under the if: %s", install, resultsActionSpecDue)
 	}
-	if tailnet := steps[3]; !strings.HasPrefix(tailnet.Uses, resultsActionTailnet+"@") || tailnet.If != resultsActionJoin || tailnet.With["tags"] != "tag:dispatch-results" || !tailnet.ContinueOnError {
-		t.Fatalf("step tailnet is %+v, want best-effort %s with tag:dispatch-results, under the if: %s", tailnet, resultsActionTailnet, resultsActionJoin)
+	if tailnet := steps[3]; !strings.HasPrefix(tailnet.Uses, resultsActionTailnet+"@") || tailnet.If != resultsActionTailnetDue || tailnet.With["tags"] != "tag:dispatch-results" || !tailnet.ContinueOnError {
+		t.Fatalf("step tailnet is %+v, want best-effort %s with tag:dispatch-results, under the if: %s", tailnet, resultsActionTailnet, resultsActionTailnetDue)
 	}
 	if report := steps[4]; report.Uses != "" || report.If != resultsActionJoin {
 		t.Fatalf("step report is %+v, want a run: under the if: %s", report, resultsActionJoin)
@@ -147,6 +149,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	s := &resultsActionSuite{action: action, bun: bun, dispatchEntry: dispatchEntry, report: report, actionPath: actionPath, specCheck: specCheck, ciReport: ciReport, sh: sh, fakes: fakes, repo: repo}
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", s.writesALegsReport)
+	t.Run("the merge bot's staging push writes each check of its leg at the pushed commit, and joins no tailnet", s.writesAStagingPushsReport)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from its leg test-arm64 (2) with the inputs ci.yaml gives it, writes each check of test-arm64, which the results route serves", s.writesACILegsReport)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from a leg the runner gives no token, writes nothing, and the results route serves none", s.stopsACILegWithNoToken)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)
@@ -161,7 +164,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a job no check names writes nothing and never reaches the join", s.stopsAJobNoCheckNames)
 	t.Run("a job no check names writes nothing and never reaches the join, whatever its config holds", s.stopsAJobNoCheckNamesWhateverItsConfig)
 	t.Run("a check run two jobs of its file can make writes nothing, never reaches the join, and its notice names the refusal", s.stopsACheckRunTwoJobsCanMake)
-	t.Run("a push run asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPushRun)
+	t.Run("a push of another branch than the merge bot's staging branches asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPushRun)
 	t.Run("a run of another workflow file writes nothing and never reaches the join", s.stopsARunOfAnotherWorkflowFile)
 	t.Run("a job the runner gives no token, as a fork's pull request, writes nothing and never reaches the join", s.stopsAJobWithNoToken)
 	t.Run("each file a report pattern matches is a report of the job", s.writesEachFileAPatternMatches)

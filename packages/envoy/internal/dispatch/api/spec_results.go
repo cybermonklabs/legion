@@ -164,18 +164,36 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 }
 
 // actionsResultEvents are the events whose runs of ci.yaml a GitHub Actions token writes the
-// results of: a pull request's, a merge queue's and a scheduled run.
-var actionsResultEvents = []string{"pull_request", "merge_group", "schedule"}
+// results of: a pull request's, a merge queue's and a scheduled run, and a push, which
+// actionsResultRun admits only on the merge bot's staging branches.
+var actionsResultEvents = []string{"pull_request", "merge_group", "schedule", "push"}
 
-// actionsResultWorkflow is the workflow file whose pull_request, merge_group and schedule runs a
-// GitHub Actions token writes the results of, the token's workflow_ref: the file its run entered
-// through.
+// actionsResultRuns names the runs actionsResultRun admits, as each refusal of another says.
+const actionsResultRuns = "a pull_request, merge_group or schedule run, or a push run of the merge bot's staging branches (refs/heads/" + mergeBotStagingBranches + "*)"
+
+// actionsResultRun reports whether token's run is one whose results a GitHub Actions token
+// writes: a pull_request, merge_group or schedule run, or a push of one of the merge bot's
+// staging branches, automation/merge-bot/<staging>/<n>. ci.yaml runs on a push of those branches
+// alone (its `on: push: branches`), and the bot pushes each staging to test the group it holds, as
+// a merge group's run tests the queue's group; a push of any other ref, main's among them, is no
+// run the route takes.
+func actionsResultRun(token model.ActionsRun) bool {
+	if token.EventName == "push" {
+		return strings.HasPrefix(token.Ref, "refs/heads/"+mergeBotStagingBranches)
+	}
+	return slices.Contains(actionsResultEvents, token.EventName)
+}
+
+// actionsResultWorkflow is the workflow file whose runs a GitHub Actions token writes the results
+// of (actionsResultRun), the token's workflow_ref: the file its run entered through.
 const actionsResultWorkflow = ".github/workflows/ci.yaml"
 
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
 // of run wrote. The checks run in this order, each refusal its own code:
 //
-//   - the run is a pull_request, merge_group or schedule run (403 RUN_EVENT_REFUSED);
+//   - the run is a pull_request, merge_group or schedule run, or a push run of the merge bot's
+//     staging branches (actionsResultRun; 403 RUN_EVENT_REFUSED, a push of another ref among
+//     them);
 //   - its workflow_ref is the repository's ci.yaml and its job_workflow_ref a workflow file of the
 //     repository, both at the run's own ref (403 WORKFLOW_NOT_CI), so a job of a file ci.yaml
 //     calls at the run's ref is admitted, and the path of the job's file is read here, never
@@ -202,8 +220,8 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     another pull request, so its result would stand at a commit whose own code it did not test.
 //     This comes before the check run's read, since it needs only the token and the repository;
 //   - GitHub names the token's check run, whose head_sha is the result's commit: the input's
-//     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group and schedule
-//     that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run
+//     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group, schedule and
+//     push that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run
 //     tested its merge commit, the token's sha, and GitHub names the pull request's head as the
 //     check run's head_sha. GitHub's answer of a check run always names a whole commit
 //     (githubapp.Client.CheckRun refuses one that does not);
@@ -223,10 +241,10 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 // results token of the job's workflow file writes under, ci-results:<repository>/<path> and
 // oauthwire.ResultPrincipal. Its keys are the run's (requestKeyLogin).
 func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
-	if !slices.Contains(actionsResultEvents, token.EventName) {
+	if !actionsResultRun(token) {
 		writeError(w, r, apicode.RunEventRefused, fmt.Sprintf(
-			"this token's run was started by the event %s, and a GitHub Actions token writes the results of a pull_request, merge_group or schedule run alone",
-			token.EventName))
+			"this token's run was started by the event %s at %s, and a GitHub Actions token writes the results of %s alone",
+			token.EventName, token.Ref, actionsResultRuns))
 		return
 	}
 	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
@@ -289,7 +307,8 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			input.Commit, checkRun.HeadSHA, token.CheckRun))
 		return
 	}
-	if (token.EventName == "merge_group" || token.EventName == "schedule") && checkRun.HeadSHA != token.SHA {
+	// Every admitted run but a pull request's tested the commit its token names.
+	if token.EventName != "pull_request" && checkRun.HeadSHA != token.SHA {
 		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
 		return

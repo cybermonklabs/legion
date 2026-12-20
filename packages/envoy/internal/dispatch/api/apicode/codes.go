@@ -1180,10 +1180,11 @@ var (
 	// or its keys: the token was not judged, and the job writes again.
 	ActionsIssuerUnavailable = v1Only("ACTIONS_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RunEventRefused refuses a GitHub Actions token of a run that no pull_request, merge_group or
-	// schedule event started.
+	// schedule event started, and that is no push of the merge bot's staging branches
+	// (refs/heads/automation/merge-bot/*).
 	RunEventRefused = v1Only("RUN_EVENT_REFUSED", http.StatusForbidden)
-	// WorkflowNotCI refuses a GitHub Actions token of a pull_request, merge_group or schedule run
-	// whose workflow_ref is not its repository's .github/workflows/ci.yaml at the run's own ref, or
+	// WorkflowNotCI refuses a GitHub Actions token of a run RunEventRefused admits whose
+	// workflow_ref is not its repository's .github/workflows/ci.yaml at the run's own ref, or
 	// whose job_workflow_ref is no workflow file of its repository at that ref.
 	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
 	// RepositoryIDNotTheProjects refuses a GitHub Actions token whose repository_id or
