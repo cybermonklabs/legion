@@ -845,12 +845,12 @@ the session's `retry.fallbackChains` where one is left; where none is left, the 
 Oh My Pi itself cools no route for this refusal and keeps nothing of it past that request's walk,
 so no later request, the next turn's among them, skips a route for it (`RefusalWalk`,
 `packages/ai/src/refusal-walk.ts` of the pinned build).
-pi-legion reads the refusal as a content filter, as it reads every provider's: where Oh My Pi left
-the refusal in place, pi-legion records it with Oh My Pi (`ctx.models.recordFailure`), which cools
-that route as any recorded failure does, and makes no switch of its own. So a session whose
-refused turn a model of another family took over serves on its own model again from the next
-turn, while one whose refused turn ended in place waits out the cooldown pi-legion recorded before
-it serves on that model again. pi-legion keeps no deadline, and makes no return of its own. The
+pi-legion reads the refusal as a content filter, as it reads every provider's, but records nothing
+for it: a `cyber_policy` refusal is about the content of the one request OpenAI refused, not about
+the route, so pi-legion cools no route for it either, and makes no switch of its own. So a session
+serves on its own model again from the next turn, whether a model of another family took over its
+refused turn or the refused turn ended in place. pi-legion keeps no deadline, and makes no return
+of its own. The
 daemon sends the task again on the ladder above, as for every error that clears, and the re-sent
 prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
