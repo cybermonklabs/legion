@@ -220,11 +220,30 @@ linux_tool(
     target = "jq",
 )
 
-# Alpine's pinned binaries and their musl runtime, for tests that cannot use host tools.
+# Alpine's git, curl, openssl and flock, each with the musl loader and every library it loads
+# (alpine_tools.bzl), for the CPU of the target platform.
 [
-    linux_tool(name = name, repository = "alpine_tools", row = False, target = name)
-    for name in ["curl", "flock", "git", "openssl"]
+    linux_tool(
+        name = name,
+        repository = "alpine_tools",
+        row = False,
+        target = name,
+    )
+    for name in [
+        "curl",
+        "flock",
+        "git",
+        "openssl",
+    ]
 ]
+
+# Zig's C compiler, zig cc, for the target platform's CPU (zig_cc.bzl): the cc tool of defs.bzl.
+linux_tool(
+    name = "cc",
+    repository = "zig_cc",
+    row = False,
+    target = "cc",
+)
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
@@ -240,7 +259,11 @@ linux_tool(
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
-        size = "medium" if tool in ["go", "go_notices"] else "small",
+        size = "medium" if tool in [
+            "cc",
+            "go",
+            "go_notices",
+        ] else "small",
         src = "tools.test.sh",
         args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
         data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
@@ -250,6 +273,7 @@ linux_tool(
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
+        "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
         "codex": ["codex"],

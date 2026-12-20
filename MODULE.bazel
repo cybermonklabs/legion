@@ -494,8 +494,8 @@ go_module_proxy_repository(
 go_module_proxy_repository(
     name = "go_module_proxy_notices",
     srcs = [
-        "@@//:go_work",
         "@@//.github/scripts:go_licenses_proxy_inputs",
+        "@@//:go_work",
     ],
 )
 
@@ -722,5 +722,19 @@ alpine_tools(
 
 alpine_tools(
     name = "alpine_tools_linux_arm64",
+    arch = "aarch64",
+)
+
+# Zig's zig cc for each CPU type (bazel/tools/zig_cc.bzl): the C compiler of the cc tool, which a
+# test's go command runs when cgo compiles C.
+zig_cc = use_repo_rule("//bazel/tools:zig_cc.bzl", "zig_cc")
+
+zig_cc(
+    name = "zig_cc_linux_amd64",
+    arch = "x86_64",
+)
+
+zig_cc(
+    name = "zig_cc_linux_arm64",
     arch = "aarch64",
 )

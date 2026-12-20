@@ -46,10 +46,15 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # Zig's zig cc (bazel/tools/zig_cc.bzl), in CC and first on PATH: the C compiler a go command
+    # runs when cgo compiles C, in place of the host's gcc.
+    "cc": struct(path = ["//bazel/tools:cc"], files = {"CC": "//bazel/tools:cc"}),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    # Alpine's curl, flock, git and openssl, each with the musl loader and the libraries it loads
+    # (bazel/tools/alpine_tools.bzl).
     "curl": struct(path = ["//bazel/tools:curl"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.

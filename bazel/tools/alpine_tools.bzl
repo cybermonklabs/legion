@@ -5,8 +5,9 @@ aarch64), each fetched by its SHA-256 and unpacked by Bazel itself (an APK is a 
 into pkg/<package>. A wrapper in bin/ runs a program with pkg/musl's loader and the packages'
 lib directories alone, so the program reads no loader, library or configuration file of the host:
 Git's system configuration and attributes are off, and its templates, OpenSSL's configuration,
-modules and engines, and the certificate bundle curl and Git use are the packages' own (a caller's
-GIT_TEMPLATE_DIR, OPENSSL_CONF, CURL_CA_BUNDLE or GIT_SSL_CAINFO still wins). exec/ is Git's exec
+modules and engines, and the certificate bundle curl, Git and OpenSSL verify with are the
+packages' own (a caller's GIT_TEMPLATE_DIR, OPENSSL_CONF, CURL_CA_BUNDLE, GIT_SSL_CAINFO,
+SSL_CERT_FILE or SSL_CERT_DIR still wins). exec/ is Git's exec
 path: a loader wrapper for each of Git's own programs, Git's shell commands and the shell libraries
 they source as the package holds them.
 
@@ -33,7 +34,9 @@ export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/
 : "${{OPENSSL_CONF:=$p/libcrypto3/etc/ssl/openssl.cnf}}"
 : "${{CURL_CA_BUNDLE:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}"
 : "${{GIT_SSL_CAINFO:=$CURL_CA_BUNDLE}}"
-export GIT_TEMPLATE_DIR OPENSSL_CONF CURL_CA_BUNDLE GIT_SSL_CAINFO
+: "${{SSL_CERT_FILE:=$CURL_CA_BUNDLE}}"
+: "${{SSL_CERT_DIR:=$p/ca-certificates-bundle/etc/ssl/certs}}"
+export GIT_TEMPLATE_DIR OPENSSL_CONF CURL_CA_BUNDLE GIT_SSL_CAINFO SSL_CERT_FILE SSL_CERT_DIR
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"
 """
 
@@ -107,7 +110,7 @@ def _alpine_tools_impl(rctx):
             head = rctx.read(helper)[:4]
             if head.startswith("#!"):
                 kinds[real] = "script"
-            elif head == "\x7fELF":
+            elif head == "\177ELF":
                 kinds[real] = "elf"
             else:
                 fail("alpine_tools: %s is neither a #! script nor an ELF program" % helper)

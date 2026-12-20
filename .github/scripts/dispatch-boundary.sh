@@ -18,7 +18,9 @@
 # version and its modules (bazel/tools/go_module_command.bzl), and names the binary in
 # LEGION_GOLANGCI_LINT and the release `go list -m` read of that module in
 # LEGION_GOLANGCI_MODULE_VERSION; the check refuses that module where its release is not
-# GolangciVersion.
+# GolangciVersion. cgo stays on, as on CI's runners, whose go finds their gcc: CC names the target's
+# declared zig cc (bazel/tools/zig_cc.bzl), which compiles the C of the cgo packages, runtime/cgo
+# and net among them, that go run builds and golangci-lint's `go list -compiled` loads.
 #
 # It runs in the target's copy of its declared files (bazel/sh/harness.sh), which has no history.
 # The mode script reads CI_COMPARISON_KIND and GITHUB_EVENT_NAME, which the target inherits, and on
@@ -44,6 +46,7 @@ fail() {
 }
 
 runfiles=${TEST_SRCDIR:?dispatch-boundary.sh runs under bazel test, which sets TEST_SRCDIR}
+case ${CC:-} in "$runfiles"/*) ;; *) fail "CC is '${CC:-}', not the declared zig cc: the target's cc tool sets it, so no go command compiles C with the host's compiler" ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 config=packages/envoy/.golangci-boundaries.yml
 list=packages/envoy/internal/dispatch/tables/lint-packages.txt

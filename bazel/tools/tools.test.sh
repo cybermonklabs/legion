@@ -26,6 +26,9 @@
 #   path (git-remote-https, which loads libcurl and OpenSSL), and reads no system configuration;
 #   curl reads a file URL and reaches TLS; openssl writes random bytes, a SHA-256 and an RSA key;
 #   flock takes, refuses and releases an exclusive lock;
+# - for cc: CC and PATH name the declared zig cc, of the pinned clang for this CPU's glibc 2.39,
+#   whose header search holds the declared Zig's directories alone, and it compiles, links and
+#   runs a C program;
 # - for go_notices: the same workspace modules and the pinned go-licenses module download from the
 #   notices proxy, while a module absent from that proxy fails;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
@@ -232,7 +235,8 @@ case $tool in
     exec_path=$(git --exec-path)
     case $exec_path in *alpine_tools_linux_*/exec) ;; *) fail "git --exec-path is $exec_path, not the declared repository's exec" ;; esac
     [ -x "$exec_path/git-remote-https" ] || fail "the declared exec path $exec_path holds no git-remote-https"
-    [ -z "$(git config --system --list 2>/dev/null)" ] || fail "git read a system configuration: $(git config --system --list --show-origin)"
+    system=$(git config --list --show-scope | awk '$1 == "system"')
+    [ -z "$system" ] || fail "git read a system configuration: $system"
     repo=$TEST_TMPDIR/repo
     git init -q -b main "$repo"
     [ -f "$repo/.git/hooks/pre-commit.sample" ] || fail "git init did not copy the pinned templates (no hooks/pre-commit.sample)"
@@ -294,6 +298,24 @@ case $tool in
     flock -u 9
     flock -n "$TEST_TMPDIR/lock" true || fail "flock could not take a released lock"
     echo "tools.test.sh flock: $found took, refused and released a lock"
+    ;;
+  cc)
+    names CC cc
+    prints 22.1.8 cc --version
+    target=$(cc --version | sed -n 's/^Target: //p')
+    case $target in "$(uname -m)"-unknown-linux*-gnu2.39*) ;; *) fail "cc targets '$target', not this CPU's glibc 2.39" ;; esac
+    # Its header search: Zig's own directories alone, none of the host's.
+    search=$(cc -v -E -x c /dev/null -o /dev/null 2>&1 | awk '/<\.\.\.> search starts here/ { on = 1; next } /End of search list/ { on = 0 } on')
+    [ -n "$search" ] || fail "cc -v printed no header search list"
+    while IFS= read -r dir; do
+      case $dir in *zig_cc_linux_*/zig/lib/*) ;; *) fail "cc searches $dir, which is no directory of the declared Zig" ;; esac
+    done <<<"$search"
+    printf '%s\n' '#include <pthread.h>' '#include <stdio.h>' 'static void *run(void *arg) { return arg; }' \
+      'int main(void) { pthread_t t; void *out; pthread_create(&t, 0, run, "declared cc"); pthread_join(t, &out); puts(out); return 0; }' \
+      > "$TEST_TMPDIR/hello.c"
+    cc -O2 -o "$TEST_TMPDIR/hello" "$TEST_TMPDIR/hello.c" -lpthread || fail "cc could not compile and link a C program"
+    [ "$("$TEST_TMPDIR/hello")" = "declared cc" ] || fail "the program cc linked did not run"
+    echo "tools.test.sh cc: $CC compiled, linked and ran a C program, searching only: ${search//$'\n'/,}"
     ;;
   go | go_notices)
     declared go >/dev/null
