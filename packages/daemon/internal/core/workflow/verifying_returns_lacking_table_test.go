@@ -7,10 +7,11 @@ import (
 )
 
 // The settle's last pass while a task verifies: nothing re-attests or returns while a task verifies,
-// as rejoinAttester and rerunsDone hold for an attester, so a passed task the pass would return
-// (returnsLacking: its own head's read lacks an input, or it implements and cannot be read) stays
-// passed while the task that merges verifies, and is returned once nothing verifies. The fixtures are
-// those of own_head_read_table_test.go and unread_return_table_test.go, with m beside them.
+// as the guard of the attestation settle's rejoin (rejoinAttester) holds for an attester, so a passed
+// task the pass would return (returnsLacking: its own head's read lacks an input, or it implements
+// and cannot be read) stays passed while the task that merges verifies, and is returned once nothing
+// verifies. The fixtures are those of own_head_read_table_test.go and unread_return_table_test.go,
+// with m beside them.
 
 // verifyingMerger is m, which implements and merges, done at its merge and verifying while its
 // issue's close waits, its own pull request merged to main, needing needs.
@@ -51,7 +52,7 @@ func TestVerifyingReturnsLackingTable(t *testing.T) {
 			start: whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), false, "c"), task: 1,
 			want: ownHeadReadC(ownHeadLacking, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},
 		// The same while a task that does not read c verifies: the rule is of any task verifying, as
-		// rejoinAttester's and rerunsDone's are.
+		// rejoinAttester's is.
 		{name: "read_lacking_while_another_task_verifies_stays_passed",
 			start: whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true), task: 1,
 			want: ownHeadReadC(ownHeadLacking, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},

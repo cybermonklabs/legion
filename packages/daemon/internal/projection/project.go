@@ -590,8 +590,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 						mergingRead = true
 					}
 				}
-				// A passed task that waits for a verifying names the task whose verifying holds it:
-				// the task that merges, the one task the issue's verifying stands on.
+				// A task held for a verifying, passed or running, names the task whose verifying holds
+				// it: the task that merges, the one task the issue's verifying stands on.
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
 					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
 				}

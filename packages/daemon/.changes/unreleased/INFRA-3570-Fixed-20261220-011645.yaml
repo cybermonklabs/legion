@@ -1,14 +1,16 @@
 kind: Fixed
 body: |-
-  While the issue's merging task verifies, nothing re-attests or returns an input: the settle no
-  longer sends a passed task back to running, or rejoins an attester, because its read lacks an
-  input or cannot be read, which left the issue at implementing with its own state still
-  `verifying`. A task the guard holds, passed or running and waiting for its attestation, records
-  why it waits: the workflow core sets its step wait to `verifying` (migration
-  20261220011613_verifying_wait widens `plan_tasks.step_wait`; its way back gives a running task its
-  attestation wait back), the state serves it as `wait: verifying` with `waitsFor.task` naming the
-  merging task, and the first settle after the verifying ends gives the task its wait back and
-  rejoins or returns it where it still would.
+  While the issue's merging task verifies, the settle no longer rejoins an attester or returns an
+  input: its last pass no longer sends a passed task back to running because its read lacks an
+  input or cannot be read, and its rejoin of a stale or failed attester waits, which left the issue
+  at implementing with its own state still `verifying`. A task the guard holds, passed or running
+  and waiting for its attestation, records why it waits: the workflow core sets its step wait to
+  `verifying` (migration 20261220011613_verifying_wait widens `plan_tasks.step_wait`; its way back
+  gives a running or held task its attestation wait back), the state serves it as `wait: verifying`
+  with `waitsFor.task` naming the merging task, and the issue stands in verifying while the task
+  waits, so its close or its next change ends the wait. The first settle after the verifying ends
+  gives a passed task no wait and any other its attestation wait, a task held for its claim
+  included, and rejoins or returns it where it still would.
 time: 2026-12-20T01:16:45Z
 custom:
   Issue: INFRA-3570
