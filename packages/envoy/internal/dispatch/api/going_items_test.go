@@ -66,7 +66,7 @@ func seedBlockDocument(t *testing.T, pool *store.Pool, markdown string, start, l
 
 // blockHit is a search's hit on seeded's block: its href names the block, as search writes it.
 func (seeded seededPassage) blockHit(snippet string) going.Hit {
-	return going.Hit{Kind: "document", ID: seeded.document, Title: "notes.md", Snippet: snippet,
+	return going.Hit{Kind: "document", ID: seeded.document, Title: "notes.md", Snippet: snippet, Block: seeded.block,
 		Href: "/issues/ITEM-1/artifacts/notes?q=marker#b-" + text.EncodeBlockID(seeded.block)}
 }
 
@@ -104,7 +104,8 @@ func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 	seeded := seedBlockDocument(t, database.Pool, strings.Repeat("Ünïcödé text — 日本語. ", 40), 100, 20)
 	comment := going.Hit{Kind: "comment", ID: "00000000-0000-4000-8000-00000000000c", Href: "/issues/ITEM-1#comment-c", Snippet: "A comment's matched words — ü and more"}
 	gone := seeded.blockHit("the snippet of a block that is gone")
-	gone.Href = "/issues/ITEM-1/artifacts/notes#b-" + text.EncodeBlockID("0f0e0d0c-0000-4000-8000-000000000000")
+	gone.Block = "0f0e0d0c-0000-4000-8000-000000000000"
+	gone.Href = "/issues/ITEM-1/artifacts/notes#b-" + text.EncodeBlockID(gone.Block)
 	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{comment, gone}, 12)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
@@ -300,6 +301,59 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
+	if got := texts["issue:ITEM-7"].Fields; got != want {
+		t.Errorf("the issue hit's fields read %q, want %q", got, want)
+	}
+}
+
+// TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce: pull_request_heads keys a row by repository
+// and number as spelled, so one pull request can hold two rows whose repository differs in case.
+// Attributed to the issue and linked from it, it is named once, and its state is read from one of
+// its rows; the read answers no SQLSTATE 21000, which would fail the card of every seed holding
+// the issue.
+func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
+	mustExecItemText(t, database.Pool, `
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
+		values ('Acme/Widgets', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/Acme/Widgets/pull/12'),
+		       ('acme/widgets', 12, 'bbbbbbbb', 'merged', 'ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issue_external_links (issue_key, url, kind) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12', 'url')`)
+	texts, err := goingItemText(context.Background(), database.Pool,
+		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	if got, want := texts["issue:ITEM-7"].Fields, "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)"; got != want {
+		t.Errorf("the issue hit's fields read %q, want %q", got, want)
+	}
+}
+
+// TestAnIssueHitNamesItsNewestTenPullRequests: an issue's links are not bounded in number, so its
+// fields name its newest 10 pull requests and say how many more it has: an issue that links 50
+// names #50 to #41 and "and 40 more", where each would otherwise have stood outside the passage's
+// cap and the seed's budget.
+func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issue_external_links (issue_key, url, kind)
+		select 'ITEM-7', 'https://github.com/acme/heron/pull/' || n, 'url' from generate_series(1, 50) n`)
+	texts, err := goingItemText(context.Background(), database.Pool,
+		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #50, #49, #48, #47, #46, #45, #44, #43, #42, #41, and 40 more"
 	if got := texts["issue:ITEM-7"].Fields; got != want {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}

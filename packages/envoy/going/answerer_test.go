@@ -752,7 +752,7 @@ func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 		return ""
 	}
 	structured, prose := told(requests[0]), told(requests[1])
-	if want := going.BlockGuide(nil); !strings.Contains(structured, want) || strings.Contains(structured, "kind: chart") {
+	if want := going.BlockNoneGuide; !strings.Contains(structured, want) || strings.Contains(structured, "kind: chart") {
 		t.Errorf("the structured call was told %q, want %q in it and no chart offered", structured, want)
 	}
 	if strings.Contains(prose, "block kind") {

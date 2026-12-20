@@ -156,13 +156,15 @@ func Fault(code string) Event {
 
 // Hit is one search hit as the answerer sees it: what the model may cite, and what the stream
 // names when the answer links it. Snippet is search's own snippet of it, as plain text: the body a
-// hit whose href names no block is given (Request.Bodies).
+// hit that names no block is given (Request.Bodies). Block is the block of the hit that search
+// matched (SearchResult.BlockID), empty for none.
 type Hit struct {
 	Kind    string
 	ID      string
 	Title   string
 	Href    string
 	Snippet string
+	Block   string
 }
 
 // Key names a hit across kinds, since an id is unique only within its kind.

@@ -15,6 +15,9 @@ const (
 	CountsWithoutRead   = countsWithoutRead
 	ChartWithoutRead    = chartWithoutRead
 	UncheckedAnswer     = uncheckedAnswer
+	// BlockNoneGuide is what the structured call is told of its block field, so a test holds the
+	// call carries it and reads no copy of the words.
+	BlockNoneGuide = blockNoneGuide
 )
 
 // AnswerRules is the run's system message, so a test holds that a call sends it and reads none of

@@ -54,7 +54,7 @@ import (
 // where it can tell so early, and where a refused reply's answer had begun to stream, replace
 // voids what streamed before the model is asked again. Every rule reads the answer with its links'
 // reference numbers read as their hits (withHrefs), as the filter reads them.
-func (r *answerRun) check(value json.RawMessage, _ bool) error {
+func (r *answerRun) check(value json.RawMessage) error {
 	var final Final
 	if json.Unmarshal(value, &final) != nil {
 		return nil

@@ -278,12 +278,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		Bodies: s.goingBodies(request.ID),
 		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
-			used := outcome.Usage
-			record.InputTokens, record.OutputTokens = used.Input, used.Output
-			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
-			if used.ReasoningReported {
-				record.ThinkingTokens = &used.Reasoning
-			}
+			record = withUsage(record, outcome.Usage)
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
 			if first := outcome.FirstCall; first.Metered {
 				record.Card.FirstCall = &modelrun.CallTokens{Input: first.Input, CacheRead: first.CacheRead, CacheWrite: first.CacheWrite}
@@ -324,9 +319,9 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		// No display tree: the answerer reads a hit's title and its href, never its markdown, so
-		// reading each hit for display would be work no reader of this answer ever sees, which is
-		// what these parameters leaving trees unset says.
+		// No display tree: the answerer reads a hit's title, its href, its snippet and the block
+		// search matched, never its markdown, so reading each hit for display would be work no
+		// reader of this answer ever sees, which is what these parameters leaving trees unset says.
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {

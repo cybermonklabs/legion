@@ -13,7 +13,6 @@ go_library(
         "estimate.go",
         "events.go",
         "filter.go",
-        "reads.go",
         "search.go",
         "token.go",
     ],

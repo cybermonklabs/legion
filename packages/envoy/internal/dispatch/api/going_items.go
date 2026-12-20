@@ -32,8 +32,11 @@ import (
 // any status but done, as an issue's progress counts its children done - who holds its claim, and
 // its pull requests: the one attributed to it (pull_request_heads.issue_key) and each its external
 // links name (refs.PullRequestURLPattern), newest number first, each with its state where Dispatch
-// holds its row, a pull request named both ways named once. So a status, count, "who" or "which
-// pull request" question is answered from the hit itself.
+// holds its row, a pull request named both ways named once. pull_request_heads keys a row by its
+// repository as spelled, so one pull request can hold rows of two case spellings: it is read once,
+// from its first spelling. An issue's links are not bounded in number, so the list names the newest
+// 10 and how many more. So a status, count, "who" or "which pull request" question is answered from
+// the hit itself.
 //
 // The id is cast once, guarded (store.CastableUUID): an id in no uuid spelling resolves to no row
 // rather than answering SQLSTATE 22P02 for the whole page. The cut is made here, where the row is
@@ -54,14 +57,22 @@ select 'issue', i.key, null, i.status, i.assignee,
        (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
        i.claimed_by->>'kind', i.claimed_by->>'id',
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
-          from (select h.number, h.state from pull_request_heads h where h.issue_key = i.key
-                union
-                select m.part[3]::int,
-                       (select h.state from pull_request_heads h
-                         where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int)
-                  from issue_external_links l
-                  cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part) m
-                 where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) p)
+                 filter (where p.place <= 10)
+               || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
+          from (select q.number, q.state, row_number() over (order by q.number desc) as place
+                  from (select h.number, h.state from pull_request_heads h
+                         where h.issue_key = i.key
+                           and not exists (select 1 from pull_request_heads other
+                                            where lower(other.repo) = lower(h.repo) and other.number = h.number
+                                              and other.repo < h.repo)
+                        union
+                        select m.part[3]::int,
+                               (select h.state from pull_request_heads h
+                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+                                 order by h.repo limit 1)
+                          from issue_external_links l
+                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part) m
+                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
@@ -83,9 +94,8 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 		if strings.TrimSpace(hit.Snippet) != "" {
 			texts[hit.Key()] = going.Body{Passage: text.HeadRunes(hit.Snippet, runes)}
 		}
-		block, named := hrefBlock(hit.Href)
-		if hit.Kind == "issue" || named && hit.Kind == "document" {
-			kinds, ids, blocks = append(kinds, hit.Kind), append(ids, hit.ID), append(blocks, block)
+		if hit.Kind == "issue" || hit.Kind == "document" && hit.Block != "" {
+			kinds, ids, blocks = append(kinds, hit.Kind), append(ids, hit.ID), append(blocks, hit.Block)
 		}
 	}
 	if len(ids) == 0 {
@@ -143,24 +153,14 @@ func issueFields(status, assignee string, openChildren int, claimKind, claimID, 
 		status, assignee, openChildren, claim, pulls)
 }
 
-// hrefBlock is the block a hit's href names, the id after its "#b-" as search writes it
-// (text.EncodeBlockID), and false where it names none.
-func hrefBlock(href string) (string, bool) {
-	at := strings.LastIndex(href, "#b-")
-	if at < 0 {
-		return "", false
-	}
-	block, err := url.PathUnescape(href[at+len("#b-"):])
-	return block, err == nil && block != ""
-}
-
 // goingHitOf is one search result as the answerer is given it: what the model may cite, named as
 // search names it (goingHitTitle), with search's snippet of it as plain text - the marks search
 // draws the matched words with dropped, and the HTML search escapes read back - which is the body
-// a hit whose href names no block is given (goingItemText).
+// a hit that names no block is given (goingItemText), and the block search matched.
 func goingHitOf(result displaymodel.SearchResult) going.Hit {
 	snippet := html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(result.Snippet))
-	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet}
+	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet,
+		Block: deref(result.BlockID)}
 }
 
 // goingNamedQuery reads the issues among $1 that project $2 holds (every project where $2 is

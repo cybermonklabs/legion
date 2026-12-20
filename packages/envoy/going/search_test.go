@@ -231,31 +231,3 @@ func lastNumber(key string) int {
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)
 	return number
 }
-
-// TestTheRulesStateAnIssuesPullRequestAsTheAnswer: an issue hit's fields list its pull requests
-// (api's goingItemText), and the rules the call carries tell the model that a pull request an
-// issue lists answers a question of which pull request did that issue's work, stated as the
-// answer. Without that rule the card, given INFRA-5534 with "pull requests: #5283 (merged)",
-// answered "The items do not name the pull request outright. The closest is INFRA-5534, which is
-// done with pull request #5283 merged", which the grader counted useful 1 time in 3 (INFRA-1588 S3).
-// The rules before this one are the control: they hold no such sentence.
-func TestTheRulesStateAnIssuesPullRequestAsTheAnswer(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, answer("[DEMO-12](1) is the route."))
-	stream := &answerStream{}
-	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), testReads().request("which pull request made the route", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	stream.ended(t)
-	var rules string
-	for _, message := range model.Requests()[0].Messages {
-		if message.Role == "system" {
-			rules += message.Content
-		}
-	}
-	for _, want := range []string{"pull requests", "state that pull request as the answer"} {
-		if !strings.Contains(rules, want) {
-			t.Errorf("the call's rules do not say %q:\n%s", want, rules)
-		}
-	}
-}

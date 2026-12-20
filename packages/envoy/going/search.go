@@ -9,10 +9,10 @@ import (
 )
 
 // seedHitMax is how many of the seeding search's hits the seed takes: its first 15, in rank order.
-// The call names each by a reference number rather than its href, so a hit costs its frame and its
-// body: 15 hits and the 8,000-character budget brought the head's 30 captured first calls to a
-// median of 3,715 tokens and a p90 of 4,370, where 20 hits came to 4,482 and 5,148 (count_tokens,
-// INFRA-1588 plan v43).
+// The call names each by a reference number rather than its href, so each hit costs its frame and
+// its passage: at 15 hits, 1,000 characters a hit and 12,000 a seed, the first call the provider
+// reported over the first try of each of the 30 questions of INFRA-1588's set came to a median of
+// 4,525 tokens and a p90 of 5,812, where 20 hits came to 5,488 (INFRA-1588 plan v45).
 const seedHitMax = 15
 
 // search makes one search of the run and renders its first seedHitMax hits for the model, with
@@ -44,7 +44,6 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	var items strings.Builder
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	seeding := r.searches == 1
 	for _, hit := range hits {
 		reference := strconv.Itoa(len(r.citations) + 1)
 		r.citations[reference] = hit
@@ -57,11 +56,9 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 				r.runesLeft -= runes
 			}
 		}
-		if seeding {
-			r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body.Passage))
-			for number := range answerNumbers(body.Passage + "\n" + body.Fields) {
-				r.carried = append(r.carried, number)
-			}
+		r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body.Passage))
+		for number := range answerNumbers(body.Passage + "\n" + body.Fields) {
+			r.carried = append(r.carried, number)
 		}
 		writeItem(&items, hit, reference, body)
 	}
@@ -108,9 +105,9 @@ func (r *answerRun) ask(items string) string {
 }
 
 // blockText is what the structured call is told beside the question: that it draws no block, since
-// a block is filled by a read and the card's call makes none (BlockGuide).
+// a block is filled by a read and the card's call makes none (blockNoneGuide).
 func (r *answerRun) blockText() string {
-	return BlockGuide(nil)
+	return blockNoneGuide
 }
 
 // writeItem renders one hit as the model reads it: what it is, its id where it is an issue (the key

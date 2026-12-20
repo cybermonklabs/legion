@@ -741,9 +741,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	r.reservations, r.drawn = r.reservations[:0], 0
 	r.pace.Unlock()
 	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
-	// settled counts the model calls of the attempt that OnStep was given. agentloop gives OnStep
-	// each call before the stream it is on ends, so as the check reads a reply it counts every
-	// call of the attempt, that reply's among them.
+	// settled counts the model calls of the attempt that OnStep was given.
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema
@@ -754,14 +752,11 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		// words name it holds every number of the answer to the run's reads, and it refuses an
 		// answer that names a chart or a table where the server draws no block, which only the
 		// block the reply writes after its answer tells. So an answer that streamed before the
-		// check refused its reply is voided by a replace frame. The call that answers a refusal
-		// is the attempt's last where every call but one of calls has been made, and agentloop
-		// offers that call no tool, so check asks it for no read. accepted says the check
-		// accepted the reply it read: agentloop then returns that reply, and returns without
-		// the check a reply it cannot ask again for, which Run holds to the server's own rules
-		// (lastRules).
+		// check refused its reply is voided by a replace frame. accepted says the check accepted
+		// the reply it read: agentloop then returns that reply, and returns without the check a
+		// reply it cannot ask again for, which Run holds to the server's own rules (lastRules).
 		call.Check = func(value json.RawMessage) error {
-			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
+			refusal := r.replace(filter, r.check(value))
 			r.accepted = refusal == nil
 			if refusal != nil {
 				r.steps.refused()
@@ -794,7 +789,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		r.callOut.Store(false)
 		settled.Add(1)
 		r.settle(step.Usage)
-		r.steps.stepGiven(time.Now(), step.Finish == "tool-calls")
+		r.steps.stepGiven(time.Now(), step.Finish == agentloop.FinishToolCalls)
 		return nil
 	}
 	call.OnWait = func(until time.Time) { r.waiting(ctx, until) }
