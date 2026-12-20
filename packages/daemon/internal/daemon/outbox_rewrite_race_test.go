@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,11 +133,12 @@ func (r *rewriteRace) lapse() {
 // A lane lists and claims in transactions of their own, and settles a row's run in another, so a
 // rewrite can commit between the list and the claim, or between the claim and the settle. A
 // rewrite that makes the row unreadable by a check SQL cannot make, a claim outside its grammar,
-// then leaves the row unclaimed, or unchanged by the settle's finish, its retry and its lease's
-// renewal: claim, finish, retry and renewal. Each row keeps its attempts, next_at and last_error,
-// and once a lease it holds runs out, the next list leaves it unread and logs one line for it. In
-// every case the board lane of the same issue runs its message and settles it, so a lane that does
-// nothing cannot pass.
+// then leaves the row unclaimed (claim: the rewrite runs in the lane's hold, which runRow calls on
+// the listed row before its claim, outside every transaction), or unchanged by the lease's renewal
+// and the settle's finish or retry (finish and retry: the rewrite commits while the run's publish
+// is held). Each row keeps its attempts, next_at and last_error, and once a lease it holds runs
+// out, the next list leaves it unread and logs one line for it. In every case the board lane of
+// the same issue runs its message and settles it, so a lane that does nothing cannot pass.
 func TestARowARewriteMakesUnreadableAfterItsListIsNeitherClaimedNorSettled(t *testing.T) {
 	t.Parallel()
 
@@ -146,17 +146,18 @@ func TestARowARewriteMakesUnreadableAfterItsListIsNeitherClaimedNorSettled(t *te
 		t.Parallel()
 		publisher := &holderPublisher{}
 		r := newRewriteRace(t, publisher)
-		r.runner.afterList = func(rows []record.OutboxRow) {
-			if slices.ContainsFunc(rows, func(row record.OutboxRow) bool { return row.ID == r.prompt }) {
+		r.runner.hold = func(row record.OutboxRow) bool {
+			if row.ID == r.prompt {
 				r.rewrite()
 			}
+			return false
 		}
 		runLanes(t, r.runner, r.clock)
 		testwait.Eventually(t, "the board ran, the prompt's lane logged its row and every lane exited", func() bool {
 			return r.boardRan() && r.lines() >= 1 && liveLanes(r.runner) == 0
 		})
 		if !r.rewritten.Load() {
-			t.Fatal("no list held the prompt's row, so nothing rewrote it")
+			t.Fatal("the hold never saw the prompt's row, so nothing rewrote it")
 		}
 		if attempts, _ := publisher.snapshot(); attempts != 0 {
 			t.Errorf("the prompt was published %d times, want none: the claim leased nothing", attempts)
@@ -175,53 +176,30 @@ func TestARowARewriteMakesUnreadableAfterItsListIsNeitherClaimedNorSettled(t *te
 	}{{"finish", false}, {"retry", true}} {
 		t.Run(settle.name, func(t *testing.T) {
 			t.Parallel()
-			publisher := &holderPublisher{}
+			publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
 			if settle.absent {
 				publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer)))
 			}
 			r := newRewriteRace(t, publisher)
-			var settled atomic.Bool
-			r.runner.beforeSettle = func(row record.OutboxRow) {
-				if row.ID == r.prompt {
-					r.rewrite()
-					settled.Store(true)
-				}
-			}
-			runLanes(t, r.runner, r.clock)
-			testwait.Eventually(t, "the board ran, the prompt's run settled and every lane exited", func() bool {
-				return r.boardRan() && settled.Load() && liveLanes(r.runner) == 0
+			runLanes(t, r.runner, r.clock, publisher.gate.open)
+			testwait.Eventually(t, "the board ran and the prompt's publish is held", func() bool {
+				return r.boardRan() && publisher.gate.entries() == 1
 			})
-			if attempts, _ := publisher.snapshot(); attempts != 1 {
-				t.Errorf("the prompt was published %d times, want the one run's", attempts)
+			r.rewrite()
+			renewEvery := outboxLease / 3
+			r.clock.advance(renewEvery)
+			if fired := r.clock.fire(renewEvery); fired != 1 {
+				t.Fatalf("renewal ticks fired = %d, want the running prompt's", fired)
 			}
+			r.kept("after the renewal's tick", true)
+			publisher.gate.open()
+			testwait.Eventually(t, "the prompt's run settled and every lane exited", func() bool {
+				attempts, _ := publisher.snapshot()
+				return attempts == 1 && liveLanes(r.runner) == 0
+			})
 			r.kept("after the settle", true)
 			r.lapse()
 			r.kept("after the lapse", true)
 		})
 	}
-
-	t.Run("renewal", func(t *testing.T) {
-		t.Parallel()
-		publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
-		r := newRewriteRace(t, publisher)
-		runLanes(t, r.runner, r.clock, publisher.gate.open)
-		testwait.Eventually(t, "the board ran and the prompt's publish is held", func() bool {
-			return r.boardRan() && publisher.gate.entries() == 1
-		})
-		r.rewrite()
-		renewEvery := outboxLease / 3
-		r.clock.advance(renewEvery)
-		if fired := r.clock.fire(renewEvery); fired != 1 {
-			t.Fatalf("renewal ticks fired = %d, want the running prompt's", fired)
-		}
-		r.kept("after the renewal's tick", true)
-		publisher.gate.open()
-		testwait.Eventually(t, "the prompt's run settled and every lane exited", func() bool {
-			_, delivered := publisher.snapshot()
-			return len(delivered) == 1 && liveLanes(r.runner) == 0
-		})
-		r.kept("after the settle", true)
-		r.lapse()
-		r.kept("after the lapse", true)
-	})
 }
