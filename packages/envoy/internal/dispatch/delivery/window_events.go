@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,13 +63,15 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-// RecordWindowEvents journals the GitHub events of one envelope of a repository in repos, p being
-// the payload's string fields (flatPayload) and fields the payload as decoded, under the
-// repository as repos names it:
+// windowJournal is the journal's rows of one envelope e of a repository of the window's, p being
+// the payload's string fields and fields the payload as decoded (or a body's, as the window reads
+// it, windowSourceOf), under the repository as the setting names it, read on db, the transaction of
+// the event's apply:
 //
 //   - a pull_request action windowPullRequestKinds names, at the payload's head and
 //     pull_request.updated_at, the head as source_id of a push (opened or synchronize); a queue
-//     entry or exit instead at GitHub's time of the move, which github reads (windowQueueEventAt);
+//     entry or exit instead at queueAt, GitHub's time of the move read before the transaction
+//     (windowQueueMoveAt), and no row of it where that read gave none;
 //   - base_ref_changed, at the same head and time, where the payload's base differs from
 //     formerBase, the base the window's facts held before this envelope's (windowFormerBase);
 //   - an approving review (approved) and a review that asks for changes (changes_requested), each
@@ -81,32 +84,46 @@ type windowEvent struct {
 //     the window's facts hold (check_run, windowCheckRunEvents).
 //
 // A row the journal holds is not written again (writeWindowEvent).
+func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Logger, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+	switch e.p["kind"] {
+	case "pr":
+		return windowPullRequestEvents(e, formerBase, queueAt)
+	case "review":
+		return windowReviewEvents(e)
+	case "checks":
+		return windowCheckRunEvents(ctx, db, ci, log, e)
+	case "push":
+		return windowMainPush(ctx, db, e)
+	}
+	return nil, nil
+}
+
+// RecordWindowEvents writes the journal's rows of one decoded payload p of a repository in repos
+// (windowJournal), with formerBase the base its facts held before it, in one transaction on pool,
+// reading GitHub's time of a queue move through github first (windowQueueMoveAt). It writes no
+// fact and claims no delivery: the intake's apply (applyWindowSource) does both with the journal.
+// It is the journal's write for a caller outside the intake, as RecordWindowEnvelope is the facts'.
 func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
 	}
-	e := windowEnvelope{repo: repo, p: p, fields: fields}
-	var (
-		journal []windowEvent
-		err     error
-	)
-	switch p["kind"] {
-	case "pr":
-		journal, err = windowPullRequestEvents(ctx, github, e, formerBase)
-	case "review":
-		journal, err = windowReviewEvents(e)
-	case "checks":
-		journal, err = windowCheckRunEvents(ctx, pool, ci, e)
-	case "push":
-		journal, err = windowMainPush(ctx, pool, e)
+	queueAt := windowQueueMoveAt(ctx, github, slog.Default(), windowSource{repo: repo, p: p, fields: fields})
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	journal, err := windowJournal(ctx, tx, ci, slog.Default(), windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
+	if err != nil {
+		return err
 	}
 	for _, event := range journal {
-		if writeErr := writeWindowEvent(ctx, pool, repo, event); writeErr != nil {
-			return errors.Join(err, writeErr)
+		if err := writeWindowEvent(ctx, tx, repo, event); err != nil {
+			return err
 		}
 	}
-	return err
+	return tx.Commit(ctx)
 }
 
 // windowRepoOf is repo as repos names it, compared without case as GitHub compares names, and
@@ -120,12 +137,12 @@ func windowRepoOf(repos []string, repo string) (string, bool) {
 }
 
 // windowFormerBase is the base branch the window's facts hold for the pull request a pr envelope of
-// a repository in repos names, read before recordWindowFields writes the envelope's base over it.
-// It is "" for any other envelope, where no facts row is, and where the envelope is older than the
-// newest event or read the row applied, by the rule recordWindowPullRequestEvent applies an
+// a repository in repos names, read on db before recordWindowFields writes the envelope's base over
+// it. It is "" for any other envelope, where no facts row is, and where the envelope is older than
+// the newest event or read the row applied, by the rule recordWindowPullRequestEvent applies an
 // envelope by: such an envelope's base is no change, and the facts keep the newer one. A payload
-// with no number answers "" too, and RecordWindowEvents reports it.
-func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p map[string]string) (string, error) {
+// with no number answers "" too, and recordWindowFields reports it.
+func windowFormerBase(ctx context.Context, db windowDB, repos []string, p map[string]string) (string, error) {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok || p["kind"] != "pr" {
 		return "", nil
@@ -135,7 +152,7 @@ func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p m
 		return "", nil
 	}
 	var base string
-	err = pool.QueryRow(ctx, `
+	err = db.QueryRow(ctx, `
 		select stack_base from pull_request_window_facts
 		where repo = $1 and number = $2 and ($3::timestamptz is null or event_at is null or $3 >= event_at)`,
 		repo, number, envelopeTime(p["updated_at"])).Scan(&base)
@@ -146,10 +163,10 @@ func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p m
 }
 
 // windowPullRequestEvents is the journal's rows of a pr envelope. A queue move's payload carries
-// no time of the move, so its row takes the createdAt of the pull request's newest timeline event of
-// that move, read from github as the envelope arrives. Where that read fails no row is written,
-// and the error is answered: no other clock passes as GitHub's.
-func windowPullRequestEvents(ctx context.Context, github *githubapp.Client, e windowEnvelope, formerBase string) ([]windowEvent, error) {
+// no time of the move, so its row takes queueAt, the createdAt of the pull request's newest timeline
+// event of that move, read from GitHub as the envelope arrives (windowQueueMoveAt); where that read
+// gave none no row of the move is written: no other clock passes as GitHub's.
+func windowPullRequestEvents(e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
 		return nil, err
@@ -161,18 +178,18 @@ func windowPullRequestEvents(ctx context.Context, github *githubapp.Client, e wi
 		if kind == "push" {
 			event.id = head
 		}
-		if move, queue := windowQueueEvents[kind]; queue {
-			moved, readErr := windowQueueEventAt(ctx, github, e.repo, number, move[0], move[1])
-			event.at, err = &moved, readErr
+		_, queue := windowQueueEvents[kind]
+		if queue {
+			event.at = queueAt
 		}
-		if err == nil {
+		if !queue || queueAt != nil {
 			journal = append(journal, event)
 		}
 	}
 	if base := e.p["base_ref"]; base != "" && formerBase != "" && base != formerBase {
 		journal = append(journal, windowEvent{number: number, head: head, kind: "base_ref_changed", at: at})
 	}
-	return journal, err
+	return journal, nil
 }
 
 // windowQueueEventAt is the createdAt of pull request number's newest timeline event of itemType,
@@ -252,13 +269,13 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 	}
 	id, err := strconv.ParseInt(e.p["review_id"], 10, 64)
 	if err != nil || id <= 0 {
-		return nil, errors.New("window review has no review id")
+		return nil, fmt.Errorf("%w: window review has no review id", errWindowMalformed)
 	}
 	event := windowEvent{number: number, head: e.p["head_sha"], kind: "review_dismissed", id: strconv.FormatInt(id, 10)}
 	if kind != "" {
 		at, err := time.Parse(time.RFC3339Nano, e.p["submitted_at"])
 		if err != nil {
-			return nil, fmt.Errorf("window review submitted_at: %w", err)
+			return nil, fmt.Errorf("%w: window review submitted_at: %w", errWindowMalformed, err)
 		}
 		event.kind, event.at = kind, &at
 	}
@@ -266,12 +283,12 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 }
 
 // windowMainPush is the journal's row of a push to the repository's default branch, as the
-// reconcile's last complete read recorded it (merge_window_repositories); before that read the
-// default branch is unknown, and no push is one. It takes GitHub's time of the push, the payload's
-// pushed_at; a payload of a listener that forwards none takes the time the row is written.
-func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]windowEvent, error) {
+// window last recorded it (merge_window_repositories); before that is recorded the default branch
+// is unknown, and no push is one. It takes GitHub's time of the push, the payload's pushed_at; a
+// payload of a listener that forwards none takes the time the row is written.
+func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windowEvent, error) {
 	var onDefault bool
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		select exists (select from merge_window_repositories where repo = $1 and 'refs/heads/' || default_branch = $2)`,
 		e.repo, e.p["ref"]).Scan(&onDefault); err != nil || !onDefault {
 		return nil, err
@@ -286,19 +303,20 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 // its head row is open. A run's row takes GitHub's completed_at as the listener's CI record of the
 // head holds it (windowRunsCompleted). Where the bucket holds no record of the head, or the read
 // fails, Dispatch holds no other copy of that time short of a GitHub call, so the row takes the
-// time it is written, and a read that failed is answered beside the rows.
-func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
+// time it is written, and a read that failed is logged: the rows stand, and the event's apply goes
+// on.
+func windowCheckRunEvents(ctx context.Context, db windowDB, ci CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
 		return nil, err
 	}
 	settlement, err := decodeWindowSettlement(e.fields)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	head := e.p["sha"]
 	var required []string
-	err = pool.QueryRow(ctx, `
+	err = db.QueryRow(ctx, `
 		select w.required_checks from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
@@ -319,7 +337,10 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	if len(runs) == 0 {
 		return nil, nil
 	}
-	completed, err := windowRunsCompleted(ctx, ci, e.p["repo"], e.p["number"], head)
+	completed, readErr := windowRunsCompleted(ctx, ci, e.p["repo"], e.p["number"], head)
+	if readErr != nil {
+		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
+	}
 	journal := make([]windowEvent, 0, len(runs))
 	for _, run := range runs {
 		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run, 10)}
@@ -328,7 +349,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 		}
 		journal = append(journal, event)
 	}
-	return journal, err
+	return journal, nil
 }
 
 // windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
@@ -368,8 +389,8 @@ func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head s
 // check run whatever its time: each settlement of a head names its latest runs again, and a run
 // journalled at the time written, while its record could not be read, is no second event once a
 // later settlement reads its completed_at.
-func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event windowEvent) error {
-	_, err := pool.Exec(ctx, `
+func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
+	_, err := db.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at
