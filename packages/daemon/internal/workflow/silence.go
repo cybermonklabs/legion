@@ -327,6 +327,17 @@ func workerSilentRecord(issue record.Issue, role claim.Role, current phase.Phase
 // inside the fact's own transaction as workerSilent does, and returning store errors as it does.
 // It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
 // so the architect decides.
+//
+// The fact's identity is the stretch's start (internal/daemon's workerBackgroundEventID), which no
+// later report of the same work moves, so a fact spent on a refusal is the stretch's last word.
+// It is spent where the stretch it names has ended or begun again, which is a later fact's to
+// tell, and where phaseWorkerRecord reads no such worker (the issue's generation moved, its role
+// has no open step, or the swept claim is not that step's worker). While the same stretch stands,
+// a refusal leaves it unspent (the rule of intake.Result's Unspent), and the next sweep applies
+// the same fact again: a worker that takes turns while its job runs is often in one, or holds a
+// task on its way, or has a start the outbox has not run, and its one notice would otherwise be
+// spent on that moment. A claim refused for good while its stretch stands costs one fact
+// transaction a sweep, each minute, for as long as the stretch does.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
@@ -335,18 +346,18 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	if read.waits {
 		return intake.Result{Unspent: true}, nil
 	}
-	issue, now := read.scope.issue, e.now()
-	current := read.scope.workPhase()
-	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
-		return intake.Result{}, nil
-	}
 	// A stretch of another start than the fact's is another stretch than the one the sweep
 	// judged: the session said nothing runs and then reported work running again — it sends a
 	// reading at its turns' ends, and an Oh My Pi session on each change of what it reads too
 	// (packages/pi-legion/extensions/legion.ts, packages/claude-envoy/src/legion-phase-hook.ts) —
 	// and its standing is a later fact's.
-	if !read.run.Claim.ActivityBackgroundSince.Equal(fact.Since) {
+	if c := read.run.Claim; c == nil || !c.ActivityBackground || !c.ActivityBackgroundSince.Equal(fact.Since) {
 		return intake.Result{}, nil
+	}
+	issue, now := read.scope.issue, e.now()
+	current := read.scope.workPhase()
+	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
+		return intake.Result{Unspent: true}, nil
 	}
 	found := workerBackgroundRecord(issue, fact.Role, current, fact.Kinds, fact.Since, now.Sub(fact.Since))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {

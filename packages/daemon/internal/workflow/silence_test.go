@@ -694,6 +694,117 @@ func TestANoticeTheStoreRefusesLeavesTheBackgroundFactUnapplied(t *testing.T) {
 	}
 }
 
+// The fact's identity is the start of the stretch it names (internal/daemon's
+// workerBackgroundEventID), which no later report of the same work moves, so a fact spent on a
+// refusal is the last word on that stretch: the next sweep's identical fact is skipped. The first
+// apply past the bound here finds the tester not tellable, holding a task it still works or with a
+// start queued for it. The fact is left unspent, and once the task or the start is gone the same
+// fact, under the same id the sweep mints again, tells the architect once and is spent. This is
+// the review probe of #11082, with its two controls.
+//
+// The controls: with no refusal, the first apply tells. Refused, then applied under a fresh id once
+// the task is gone, it tells too: what a same-id retry lacks is the id, not a tellable worker. And
+// a stretch that ended before the retry, as the session said nothing runs, tells nobody and is
+// spent, since a stretch that began again is a later fact's.
+func TestARefusedBackgroundStretchIsJudgedAgainUnderItsOwnID(t *testing.T) {
+	t.Parallel()
+	token := silenceToken(t, claim.RoleTester)
+	dropTask := func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `delete from pending_task_deliveries where claim_token = $1`, string(token)); err != nil {
+			t.Fatalf("take the tester's task back: %v", err)
+		}
+	}
+	dropStart := func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1`, silenceIssue); err != nil {
+			t.Fatalf("run the tester's queued start: %v", err)
+		}
+	}
+	holdsTask := func() silenceRecord {
+		rec := aStalledTester()
+		rec.holdsTask = true
+		return rec
+	}
+	for _, tc := range []struct {
+		name string
+		rec  func() silenceRecord
+		// clear ends the refusal between the two applies, nil for a case with no refusal, which
+		// applies once.
+		clear func(*testing.T, *pgxpool.Pool)
+		// control marks a case that holds at the base too, so its first apply's standing is not
+		// asserted.
+		control, freshID, ends bool
+	}{
+		{name: "control: the first apply finds the worker unprompted", rec: aStalledTester, control: true},
+		{name: "holding a task, then the same id once it is gone", rec: holdsTask, clear: dropTask},
+		{name: "with a start queued, then the same id once it has run", rec: func() silenceRecord {
+			rec := aStalledTester()
+			rec.queuedStart = true
+			return rec
+		}, clear: dropStart},
+		{name: "control: holding a task, then a fresh id once it is gone", rec: holdsTask, clear: dropTask, control: true, freshID: true},
+		{name: "control: holding a task, its stretch ended before the retry", rec: holdsTask, clear: dropTask, control: true, ends: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedSilence(t, pool, tc.rec())
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			fact := aStandingReportOf(claim.RoleTester, 1)
+			id := backgroundEventID(t, fact)
+			apply := func(id string) {
+				t.Helper()
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id, fact, engine); err != nil {
+					t.Fatalf("apply the stretch under %s: %v", id, err)
+				}
+			}
+			applied := func(id string) bool {
+				t.Helper()
+				got, err := intake.Applied(t.Context(), pool, "supervise", []string{id})
+				if err != nil {
+					t.Fatalf("read which facts are applied: %v", err)
+				}
+				return got[id]
+			}
+
+			if tc.clear != nil {
+				apply(id)
+				if rows := noticeRows(t, pool); len(rows) != 0 {
+					t.Fatalf("the notice rows = %+v while the tester is not tellable, want none", rows)
+				}
+				if !tc.control && applied(id) {
+					t.Fatalf("the fact is applied after a refusal while its stretch stands, so the next sweep's identical fact is skipped and this stretch is never told")
+				}
+				tc.clear(t, pool)
+				if tc.ends {
+					if _, err := pool.Exec(t.Context(), `update claims set activity_at = $2, activity_background = false,
+						activity_background_since = null, activity_kinds = '' where token = $1`, string(token), silenceClock().Add(-time.Minute)); err != nil {
+						t.Fatalf("report that nothing of the tester runs: %v", err)
+					}
+				}
+			}
+			if tc.freshID {
+				id += ":again"
+			}
+			apply(id)
+
+			want := 1
+			if tc.ends {
+				want = 0
+			}
+			if notices := noticesOfKind(t, pool, silenceIssue, record.WorkerBackgroundStalledNotice); len(notices) != want ||
+				want == 1 && !strings.Contains(notices[0].Reason, silenceSince().Format(time.RFC3339)) {
+				t.Fatalf("the %s notices = %+v, want %d of the stretch that began at %s",
+					record.WorkerBackgroundStalledNotice, notices, want, silenceSince().Format(time.RFC3339))
+			}
+			if !applied(id) {
+				t.Fatalf("the fact under %s is unapplied after its last apply, want it spent: the stretch is told, or it has ended", id)
+			}
+		})
+	}
+}
+
 // releaseSlotForAWait is admission's release of key's admission slot for a wait on another issue
 // (admit's releaseSlotsForWaits): the slot row deleted and the mark written in one statement
 // (record.Store.ReleaseSlotForWait). The issue holds its slot first, as every issue a wait takes
