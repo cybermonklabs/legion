@@ -60,9 +60,8 @@ func WriteLock(t testing.TB, home, content string) {
 // ClaudeCodeVersion is the version ClaudeCodePackageJSON pins and ClaudeCodeLock locks.
 const ClaudeCodeVersion = "2.1.310"
 
-// ClaudeCodePackageJSON is a Claude Code pin's package.json in the form
-// packages/daemon/docker/claude-code commits it: @anthropic-ai/claude-code at one exact version,
-// here ClaudeCodeVersion.
+// ClaudeCodePackageJSON is the image's Claude Code pin's package.json, as
+// packages/daemon/docker/claude-code commits it: @anthropic-ai/claude-code at one exact version.
 const ClaudeCodePackageJSON = `{
   "name": "legion-worker-claude-code",
   "private": true,
