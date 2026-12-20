@@ -303,7 +303,7 @@ theorem joinInputEdge_wellFounded (s : State) (h : NeedsAcyclic s) :
 /-- Every join id names a task when the plan contract holds. Thus an unready join cannot be caused by a missing id. -/
 theorem joinInput_exists {s : State} (h : Contract s) {t : Task} (ht : t ∈ s.tasks) :
     ∀ id ∈ joinIds s.tasks t, ∃ u ∈ s.tasks, u.id = id := by
-  obtain ⟨hrows, -, -, -, -, -, -, -, -, hneeds⟩ := h
+  obtain ⟨hrows, -, -, -, -, -, -, -, -, hneeds, -⟩ := h
   intro id hid
   unfold joinIds at hid
   rcases List.mem_append.mp (List.mem_filter.mp hid).1 with hn | hi

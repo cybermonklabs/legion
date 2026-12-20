@@ -229,6 +229,7 @@ import Cores.Workflow.Witnesses.ReportRefusals
 import Cores.Workflow.ProgressReportOpen
 import Cores.Workflow.Faults.ReportRefusedM3
 import Cores.Workflow.RunsCurrentFindings
+import Cores.Workflow.Witnesses.AgentInputCycle
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

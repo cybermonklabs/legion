@@ -172,6 +172,25 @@ info: 'Workflow.Witnesses.ReportRefusals.attestCode_running' depends on axioms: 
 -/
 #guard_msgs in #print axioms attestCode_running
 
+/-- Rule 16b's test holds of every completion of a reviewer, whatever commit it names, where its row holds an approval
+of no head and its task has no pull request of its own: the head the pass records is the approval's
+(`passHeadOf`, `Attest.lean:1053-1056`), so the completion's commit is never read. -/
+theorem headless_approval {s : State} {t : Task} {row : Row} {c : String} {r : Report}
+    (hp : passRecordsHead s t = true) (hph : (stepAt t t.«at»).1.phase = Reviewing)
+    (hd : row.decision.state = DecisionApproved) (hh : row.decision.head = "") (hps : t.pullState = "") :
+    passesHeadless s t Reviewing { row with commit := c } r = true := by
+  have hrv : (Reviewing == Reviewing && DecisionApproved == DecisionApproved) = true := by decide
+  have hhead : passHeadOf t { row with commit := c } = "" := by
+    unfold passHeadOf
+    simp only [hph, hd, hrv, ↓reduceIte, hh, hps, bne_self_eq_false, Bool.and_false, Bool.false_eq_true]
+  unfold passesHeadless
+  simp only [hp, hhead, hd, beq_self_eq_true, Bool.true_and, Bool.or_true]
+
+/--
+info: 'Workflow.Witnesses.ReportRefusals.headless_approval' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms headless_approval
+
 /-! ## The run contracts, decided -/
 
 /-- `OpenRunCurrent` (`RunsCurrent.lean`) in a form that decides: the run the core reads is `entryRun`'s, found. -/
@@ -180,11 +199,13 @@ theorem openRunCurrent_of {s : State}
       Idle t → ¬ StartOwed s t → phaseAt t ≠ Accepting →
         0 < o.entry ∧ (entryRun s.runs o.task o.place o.role).2 = true ∧
           (entryRun s.runs o.task o.place o.role).1.entry = o.entry ∧
-          (entryRun s.runs o.task o.place o.role).1.claim = o.claim) :
+          (entryRun s.runs o.task o.place o.role).1.claim = o.claim ∧
+          ((entryRun s.runs o.task o.place o.role).1.phase = "" ∨
+            (entryRun s.runs o.task o.place o.role).1.phase = (stepAt t o.place).1.phase)) :
     OpenRunCurrent s := by
   intro o ho hg t ht hid hat hI hS hA
-  obtain ⟨h1, h2, h3, h4⟩ := h o ho hg t ht hid hat hI hS hA
-  exact ⟨h1, (entryRun s.runs o.task o.place o.role).1, by rw [← h2], h3, h4⟩
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h o ho hg t ht hid hat hI hS hA
+  exact ⟨h1, (entryRun s.runs o.task o.place o.role).1, by rw [← h2], h3, h4, h5⟩
 
 /--
 info: 'Workflow.Witnesses.ReportRefusals.openRunCurrent_of' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -720,7 +741,15 @@ theorem control (reaches : Notice → Prop) :
 
 end Running
 
-/-! ## A person's approval with no head -/
+/-! ## 4. `HANDOFF_HEAD_REQUIRED`: a person's approval with no head
+
+Rule 16b stays in the copy (the owner's answer of 2026-12-20 14:20:07Z,
+dispatch://INFRA-6532/ask/d7ac437a-6480-4429-98db-84d028967abc): Go refuses a pass that records no head from the
+first release, which plan task t-head-required adds to Go. Go today takes the headless approval's pass: it records a
+person's review at the commit its webhook carried (`workflow/review.go:1175`, `:1323-1328`), which the intake reads
+with no check (`intake/decode.go:1510`). `violates_approvalsHeaded` shows the state is the one `ApprovalsHeaded` rules
+out once it joins the contract.
+-/
 
 namespace Headless
 
@@ -824,6 +853,50 @@ theorem configuration :
 info: 'Workflow.Witnesses.ReportRefusals.Headless.configuration' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms configuration
+
+/-- (b) Every completion `m`'s run can send is refused by rule 16b, whatever commit it names: the pass records the
+approval's head, which is empty (`headless_approval`). -/
+theorem refused : ∀ r, RunSends mRun r → ¬ Taken after r := by
+  intro r hr hT
+  have hne : r.task ≠ "" := by rw [hr.1]; decide
+  obtain ⟨ht, hrow, -, hst, hc⟩ := case_same after (sameRun_of_sends hr) hne
+  have hcur : Case.current after (sendOf mRun) = true := by decide +kernel
+  have hst' : Case.stands after (sendOf mRun) = Reviewing := by decide +kernel
+  apply hT.2
+  refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨?_, ?_⟩)))))))
+  · show Case.current after r = true
+    rw [hc, hcur]
+  · show passesHeadless after (Case.task after r) (Case.stands after r) { Case.row after r with commit := r.commit } r =
+      true
+    rw [ht, hst, hst', hrow]
+    exact headless_approval (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
+
+/-- info: 'Workflow.Witnesses.ReportRefusals.Headless.refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refused
+
+/-- (c) `m` has no next move. -/
+theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer := by
+  have hruns : after.openRuns = [mRun] := by decide +kernel
+  refine not_nextMove_idle (by decide) (by decide) (by decide +kernel) (not_reportOpen ?_) (by decide) (by decide)
+    (by decide +kernel) (by decide +kernel) (ready_inputs_no_moves (by decide +kernel))
+  intro o ho _ _ _
+  rw [hruns] at ho
+  have ho' : o = mRun := List.mem_singleton.mp ho
+  subst ho'
+  exact refused
+
+/-- info: 'Workflow.Witnesses.ReportRefusals.Headless.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms stuck
+
+theorem not_progressing (reaches : Notice → Prop) : ¬ Progressing reaches after := fun hp =>
+  stuck reaches (hp (by decide +kernel) reviewer ⟨by decide +kernel, by decide⟩)
+
+/--
+info: 'Workflow.Witnesses.ReportRefusals.Headless.not_progressing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms not_progressing
+
 /-- The approval without a head violates the proposed loader contract. -/
 theorem violates_approvalsHeaded : ¬ ApprovalsHeaded after := by
   unfold ApprovalsHeaded
@@ -1119,9 +1192,13 @@ end NothingToMerge
 
 /-! ## A closed pull request scoped to a different task
 
-This is a fact of the copy's present contract, not a claim that Go gives the later completion this state. Go reloads
-the reporting run's or task's own pull request (`api/handoff_position.go:198-203`, `api/handoff.go:911-912`), and the
-core loader does the same for a report (`corerun/workflowcore/load.go:143-145,318-326,619-633`).
+The state that only the present `Inv` admits, which LEGION's LoadedM3 closes by loading M3 on the state read for the
+task (option (a), 2026-12-20 14:46:47Z): the fact keeps `Inv`, and in its result an implementer's report is owed while
+the issue's pull request is another task's and closed. Rule 14c's `Settled` reads that pull request
+(`AttestRules.lean:113-128`), so every completion of the run is refused, and the scoped M7 does not count it. Go never
+reads a report against another task's pull request: the completion route loads the reporting run's own pull request
+(`api/handoff_position.go:196-204`, `corerun/workflowcore/load.go:318-327,619-635`). `control` is the state with the
+task's own pull request, where the completion is taken.
 -/
 
 namespace ForeignClosed
@@ -1229,6 +1306,7 @@ theorem control (reaches : Notice → Prop) :
 set_option pp.width 240 in
 /-- info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
+
 
 end ForeignClosed
 
@@ -1432,7 +1510,7 @@ theorem input_stuck (reaches : Notice → Prop) : ¬ NextMove reaches state inpu
   refine not_nextMove_idle (by decide) (by decide) (by decide +kernel) (not_reportOpen ?_) (by decide) (by decide)
     (by decide +kernel) (by decide +kernel) (ready_inputs_no_moves (by decide +kernel))
   intro o ho hid _ _
-  simp only [state, List.mem_cons, List.mem_singleton] at ho
+  simp only [state, List.mem_cons] at ho
   rcases ho with rfl | rfl | ho
   · exact input_refused
   · exact False.elim ((by decide : testerRun.task ≠ input.id) hid)
@@ -1453,7 +1531,7 @@ theorem control (reaches : Notice → Prop) :
   refine not_nextMove_idle (by decide) (by decide) (by decide +kernel) (not_reportOpen ?_) (by decide) (by decide)
     (by decide +kernel) (by decide +kernel) ?_
   · intro o ho hid _ _
-    simp only [state, List.mem_cons, List.mem_singleton] at ho
+    simp only [state, List.mem_cons] at ho
     rcases ho with rfl | rfl | ho
     · exact False.elim ((by decide : OnMain.mRun.task ≠ dependent.id) hid)
     · exact tester_refused
