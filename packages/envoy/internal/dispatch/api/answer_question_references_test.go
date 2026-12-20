@@ -76,9 +76,11 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 }
 
 // askReferenceQueues is every queue that owes a source an index of its references: the whole
-// grammar's, the forms queue, and the three a delete from the forms queue relays into.
+// grammar's, the forms queue, the four a delete from the forms queue relays into, and the two
+// bootstrap queues.
 var askReferenceQueues = []string{
 	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
+	refs.RefsResultFormsOwed.Table(), refs.RefsOneSourceOwed.Table(), refs.RefsOneSourceSeedOwed.Table(),
 	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 

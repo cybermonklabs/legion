@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "gcp",
     srcs = [
@@ -119,6 +121,7 @@ go_test(
         "dispatch_issue_create_scope_test.go",
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
+        "dispatch_merge_window_ci_gate_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_network_test.go",
         "dispatch_outside_test.go",

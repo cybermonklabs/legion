@@ -85,6 +85,7 @@ go_library(
         "rebuild.go",
         "reference_excerpts.go",
         "refs_forms.go",
+        "refs_one_source_seed.go",
         "reject.go",
         "removed_by.go",
         "render_stamp.go",
@@ -171,9 +172,9 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
-# of the package runs each once.
+# The full-size memory, render-reuse, decisions rebuild, upload, placement and settlement tests that
+# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
+# plain run of the package runs each once.
 # keep
 _NORACE_TESTS = [
     "TestABlocksReadInstallsAndReusesTheResidentEntry",
@@ -181,8 +182,8 @@ _NORACE_TESTS = [
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -417,6 +418,8 @@ go_test(
         "refs_decisions_forms_drain_test.go",
         "refs_forms_drain_test.go",
         "refs_grammar_drain_test.go",
+        "refs_one_source_bound_test.go",
+        "refs_one_source_drain_test.go",
         "refs_result_forms_drain_test.go",
         "refs_store_forms_drain_test.go",
         "refusal_order_test.go",
@@ -447,7 +450,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
@@ -501,7 +503,6 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
-        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -812,7 +813,7 @@ go_test_part(
 # The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
 # target is their one run. They are serial, and each builds or reuses a history of a million items.
 # deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824), until CI's own time replaces it.
+# 20261218T052306Z-4d789c9ed5e6-3824).
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
