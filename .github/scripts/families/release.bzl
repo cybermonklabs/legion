@@ -79,9 +79,9 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
-    # imports, in the sandbox: no case reaches the network, so the result is reused until an input
-    # changes.
+    # with, the declared PyYAML that release-push.test.sh's read of a workflow job's `if:` imports,
+    # and the declared jq the scripts and their cases read JSON with, in the sandbox: no case reaches
+    # the network, so the result is reused until an input changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -103,6 +103,7 @@ def release_targets():
         ],
         tools = [
             "changie",
+            "jq",
             "pyyaml",
         ],
     )
@@ -162,7 +163,8 @@ def release_targets():
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
     # go's go list and go build over scratch modules of its own, which write the job's build cache
     # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
-    # the declared PyYAML.
+    # the declared PyYAML, and release-push.sh legion-targets reads the target list with the
+    # declared jq.
     tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
@@ -175,14 +177,18 @@ def release_targets():
             "test-lib.sh",
         ],
         tags = ["no-sandbox"],
-        tools = ["pyyaml"],
+        tools = [
+            "jq",
+            "pyyaml",
+        ],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
     # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
     # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
-    harness_test(
+    # that read-only, so no-sandbox, as check_legion_release_paths_test above. release-push.sh
+    # legion-targets reads the target list with the declared jq.
+    tool_harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
         data = [
@@ -191,6 +197,7 @@ def release_targets():
             "test-lib.sh",
         ],
         tags = ["no-sandbox"],
+        tools = ["jq"],
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
@@ -269,8 +276,9 @@ def release_targets():
     # and release-build-legion.sh name, then writes the notices. The host go builds go-licenses and
     # loads every release binary's packages, fetching the modules the job's module cache lacks:
     # no-sandbox, requires-network. Its data are the files the notices read, so a change to a Go
-    # package a release command links, a module file, a target list or the scripts reaches it.
-    harness_test(
+    # package a release command links, a module file, a target list or the scripts reaches it. It
+    # reads the target lists with the declared jq.
+    tool_harness_test(
         name = "go_release_notices",
         timeout = "long",
         src = "go-release-notices.sh",
@@ -300,13 +308,15 @@ def release_targets():
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: "Check the legion release's version paths cover every package the binary
     # links". The host go lists legion's packages for each release target, fetching the modules the
     # job's module cache lacks, and git lists the files release.yaml's version paths cover:
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
-    # It reads release.yaml with the declared PyYAML.
+    # It reads release.yaml with the declared PyYAML, and release-push.sh legion-targets reads the
+    # target list with the declared jq.
     tool_harness_test(
         name = "check_legion_release_paths",
         timeout = "long",
@@ -321,5 +331,8 @@ def release_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = ["pyyaml"],
+        tools = [
+            "jq",
+            "pyyaml",
+        ],
     )

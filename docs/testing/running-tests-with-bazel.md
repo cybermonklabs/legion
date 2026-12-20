@@ -131,6 +131,7 @@ A tool whose `linux_tool` in `bazel/tools/BUILD.bazel` passes `arm64 = False` ha
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy, and its control checks that import.
 A test whose code runs `import yaml`, itself or through a script or module it runs, names `pyyaml` (in `tools` of `tool_harness_test`, `tool_step_test`, `bun_test` or a Go test macro).
 A script that sets `PYTHONPATH` keeps the caller's after its own (`PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH}`), and a program that starts a child with an environment of its own (`env -i`, a Go `cmd.Env`, a Bun `env`) passes `PYTHONPATH` on: otherwise that import reads the host's PyYAML, and fails only on a host that has none.
+A test that runs `jq`, itself or through a script it runs, names `jq`, the static build `.github/ci-tools.yaml` pins; a script that hands a child a `PATH` of its own keeps the directory of the `jq` it found on it, or links that `jq` by its path.
 `//bazel/tools:tool_<name>_test` is the control of each tool `bazel/tools/BUILD.bazel` gives one: under the wrapper, its name answers to the declared runfile and prints the pinned release.
 These tools are not repositories of `bazel/ci_tools.bzl`:
 

@@ -3,8 +3,8 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "tool_step_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
 # under the declared pyyaml tool, which puts it on PYTHONPATH (bazel/tools/defs.bzl), so no host
@@ -297,21 +297,22 @@ def images_targets():
     )
 
     # Job test-arm64: the worker image's kept step, which keeps or replaces the image its commit's
-    # tag names (a stand-in docker and gh).
-    harness_test(
+    # tag names (a stand-in docker and gh). It reads the image's labels with the declared jq.
+    tool_harness_test(
         name = "worker_image_keep_tag_test",
         src = "worker-image-keep-tag.test.sh",
         data = [
             "test-lib.sh",
             "worker-image-keep-tag.sh",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
     # the run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
     # captured answers under testdata/dispatch-worker-image. The script sources gh-read.sh and
-    # includes workflow-run-pages.jq.
-    harness_test(
+    # includes workflow-run-pages.jq, which the declared jq runs.
+    tool_harness_test(
         name = "dispatch_worker_image_test",
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
@@ -325,6 +326,7 @@ def images_targets():
             "testdata/gh-read/api-410.stderr",
             "testdata/gh-read/api-502.stderr",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules
@@ -343,7 +345,8 @@ def images_targets():
 
     # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
     # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own. Each fixture holds the check's two Python readers, as the checkout does.
+    # own. Each fixture holds the check's two Python readers, as the checkout does. The check reads
+    # go.work's JSON with the declared jq.
     tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
@@ -354,7 +357,7 @@ def images_targets():
             "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["jq"],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
@@ -370,7 +373,7 @@ def images_targets():
     # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
     # runner copies those trees. The host go downloads every module, and the go.mod of each version
     # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
-    # requires-network.
+    # requires-network. It reads go.work's JSON with the declared jq.
     tool_harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",
@@ -388,7 +391,7 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["jq"],
     )
 
     # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of
@@ -433,8 +436,9 @@ def images_targets():
 
     # The cold and warm frozen installs, with only the community skill packages seeded, behind the
     # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
-    # are part of this test; its workspace and cache are private.
-    step_test(
+    # are part of this test; its workspace and cache are private. The script writes the seed
+    # install's package.json with the declared jq.
+    tool_step_test(
         name = "proof_sdk_offline",
         timeout = "long",
         command = [
@@ -450,4 +454,5 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["jq"],
     )

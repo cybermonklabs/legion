@@ -42,7 +42,8 @@ tool_harness_test(
 # Job test-arm64: coverage-list.py's two readers of a run under Bazel: a run's BEP files, read
 # through its legs' manifest, with a stand-in Bazel that answers its one query from
 # testdata/coverage-list/bep/query.jsonl, and the head's graph read into its classes' units with
-# each wrapper held as what it runs. coverage-list.py reads the workflows with the declared PyYAML.
+# each wrapper held as what it runs. coverage-list.py reads the workflows with the declared PyYAML,
+# and the test writes the legs' manifest with the declared jq.
 tool_harness_test(
     name = "coverage_list_bep_test",
     src = "coverage-list-bep.test.sh",
@@ -54,13 +55,16 @@ tool_harness_test(
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
     ] + glob(["testdata/coverage-list/bep/**"]),
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
 # stand-in Bazel that answers the class query, holding one shared repository cache per OS and
 # architecture, each filled over its own class population. cache-fill.sh reads ci.yaml with the
-# declared PyYAML.
+# declared PyYAML, and the test reads its answers with the declared jq.
 tool_harness_test(
     name = "cache_fill_test",
     src = "cache-fill.test.sh",
@@ -68,7 +72,10 @@ tool_harness_test(
         "cache-fill.sh",
         "//.github/scripts:test-lib.sh",
     ],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
@@ -85,8 +92,9 @@ tool_harness_test(
 # leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
 # The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
 # bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
-# holds the inputs through a filegroup and a rule's output passes.
-harness_test(
+# holds the inputs through a filegroup and a rule's output passes. test-inventory.sh and its test
+# read the query's JSON with the declared jq.
+tool_harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",
     data = [
@@ -94,6 +102,7 @@ harness_test(
         "test-inventory.sh",
         "//.github/scripts:test-lib.sh",
     ],
+    tools = ["jq"],
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch

@@ -58,8 +58,8 @@ def tree_checks_targets():
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
     # edited-migrations-base.sh that one runs, in a checkout the history step
-    # (fetch-main-history.sh) made whole.
-    harness_test(
+    # (fetch-main-history.sh) made whole. The scripts and their cases read JSON with the declared jq.
+    tool_harness_test(
         name = "check_private_names_test",
         src = "check-private-names.test.sh",
         data = [
@@ -74,10 +74,11 @@ def tree_checks_targets():
             "pr-title-check.sh",
             "test-lib.sh",
         ],
+        tools = ["jq"],
     )
 
-    # Job test-arm64: the private-name check's term list.
-    harness_test(
+    # Job test-arm64: the private-name check's term list, whose cases read JSON with the declared jq.
+    tool_harness_test(
         name = "check_private_names_terms_test",
         src = "check-private-names-terms.test.sh",
         data = [
@@ -87,6 +88,7 @@ def tree_checks_targets():
             "gh-read.sh",
             "test-lib.sh",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
@@ -177,14 +179,16 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-names sweep.
-    harness_test(
+    # Job test-arm64: the private-names sweep, which reads each page of pull requests with the
+    # declared jq.
+    tool_harness_test(
         name = "private_names_sweep_test",
         src = "private-names-sweep.test.sh",
         data = [
             "private-names-sweep.sh",
             "test-lib.sh",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: the repository path derivation.

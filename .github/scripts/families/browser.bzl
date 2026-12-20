@@ -4,14 +4,15 @@ and shard records.
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def browser_targets():
     """Declares the targets."""
     # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
     # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
     # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-    # alone.
-    harness_test(
+    # alone. The reads and the stand-in read JSON with the declared jq.
+    tool_harness_test(
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
         data = [
@@ -25,6 +26,7 @@ def browser_targets():
             "exclusive",
             "no-sandbox",
         ],
+        tools = ["jq"],
     )
 
     # Run metadata reaches an executed browser target without changing its action key.
@@ -37,14 +39,16 @@ def browser_targets():
         ],
     )
 
-    # The browser preparation script prepares only the host inputs its selected targets need.
-    harness_test(
+    # The browser preparation script prepares only the host inputs its selected targets need. It
+    # reads the leg's entry of the manifest with the declared jq.
+    tool_harness_test(
         name = "dispatch_e2e_prepare_test",
         src = "dispatch-e2e-prepare.test.sh",
         data = [
             "dispatch-e2e-prepare.sh",
             "test-lib.sh",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: the browser lane's blob attempt selection.
@@ -58,8 +62,8 @@ def browser_targets():
     )
 
     # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's
-    # workflow.
-    harness_test(
+    # workflow. The reading and its cases read JSON with the declared jq.
+    tool_harness_test(
         name = "dispatch_browser_reading_rows_test",
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
@@ -69,6 +73,7 @@ def browser_targets():
             "test-lib.sh",
             "//:.github/workflows/dispatch-browser.yaml",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: the browser lane's memory and CPU sampler.
@@ -81,8 +86,9 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's shard record.
-    harness_test(
+    # Job test-arm64: the browser lane's shard record. The shard's scripts and the test read and edit
+    # its JSON with the declared jq.
+    tool_harness_test(
         name = "dispatch_browser_shard_record_test",
         src = "dispatch-browser-shard-record.test.sh",
         data = [
@@ -98,4 +104,5 @@ def browser_targets():
             "//packages/envoy/internal/tests3:one-collection.sh",
             "//scripts/e2e/lib:process-tree.sh",
         ],
+        tools = ["jq"],
     )

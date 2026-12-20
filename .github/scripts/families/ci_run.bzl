@@ -19,8 +19,9 @@ def ci_run_targets():
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
     # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
-    # the step's timeout-minutes.
-    harness_test(
+    # the step's timeout-minutes. ci-leg.sh and the test read JSON with the declared jq; the test
+    # reads ci.yaml with the runner's yq, which no tool declares.
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
@@ -34,11 +35,12 @@ def ci_run_targets():
             "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["jq"],
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes.
-    harness_test(
+    # captured cold and flaky shapes, which the script and the test read with the declared jq.
+    tool_harness_test(
         name = "leg_evidence_test",
         src = "leg-evidence.test.sh",
         data = [
@@ -46,9 +48,11 @@ def ci_run_targets():
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
         ],
+        tools = ["jq"],
     )
 
-    harness_test(
+    # The daily report builds its records, and its test reads the report, with the declared jq.
+    tool_harness_test(
         name = "daily_report_test",
         src = "daily-report.test.sh",
         data = [
@@ -58,6 +62,7 @@ def ci_run_targets():
             "//tools/bazelci/cmd/bazel-cache",
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["jq"],
     )
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
@@ -257,7 +262,8 @@ def ci_run_targets():
     # step and composite-action step a merge group runs that the merge bot's staging push runs too,
     # each step that push runs, the runner's own included, placed as setup (mergebot's
     # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
-    # through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
+    # through ci.yaml's wiring. It reads the workflows with the declared PyYAML, and its stand-in gh
+    # and the gate's scripts read JSON with the declared jq.
     tool_harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
@@ -276,7 +282,10 @@ def ci_run_targets():
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
-        tools = ["pyyaml"],
+        tools = [
+            "jq",
+            "pyyaml",
+        ],
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
@@ -299,8 +308,9 @@ def ci_run_targets():
     # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
     # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
     # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
-    # and label runs crossed with a change of head among them.
-    harness_test(
+    # and label runs crossed with a change of head among them. The stand-in gh and the gate's
+    # scripts read JSON with the declared jq.
+    tool_harness_test(
         name = "ci_gate_test",
         src = "ci-targets/gate.test.sh",
         data = [
@@ -312,6 +322,7 @@ def ci_run_targets():
             "ci-targets/start-approved-tests.sh",
             "gh-read.sh",
         ],
+        tools = ["jq"],
     )
 
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
@@ -327,8 +338,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
-    harness_test(
+    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel. The test writes
+    # its lists as JSON with the declared jq.
+    tool_harness_test(
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
@@ -338,4 +350,5 @@ def ci_run_targets():
             "//bazel:bazel_patterns.py",
             "//bazel:tree_aggregates.py",
         ],
+        tools = ["jq"],
     )
