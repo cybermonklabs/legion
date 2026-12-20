@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 	},
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/comments"),
 	WriteClass: scopeProject,
+	Delegation: delegationDocumentComment,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentInput{}, Advice: writeAdvice{},

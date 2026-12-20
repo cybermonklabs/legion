@@ -22,6 +22,7 @@ var _ = declareRoute(routeDecl{
 	},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
+	Delegation: delegationIssueMessage,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedMessage{}, Request: createMessageInput{}, Advice: writeAdvice{},
 	},
