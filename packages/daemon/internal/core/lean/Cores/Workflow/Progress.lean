@@ -197,6 +197,23 @@ establish why it was stopped (`StopUnknown`, LEGION 2026-12-19). The owner's sto
 until INFRA-3570 p-agents (B). -/
 def MovableStop (t : Task) : Prop := t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
 
+/-- The three causes the loader gives a held task: the owner's stop, the lost role's, and the stop whose cause the
+record does not establish. The loader normalizes every other stored cause to `StopUnknown`
+(`corerun/workflowcore`'s `TestAStoredInvalidStopCauseLoadsUnknown`), and the column's check limits it, so no held
+task the loader gives carries another. With it, `¬ NoOwnerStop` names the owner's stop alone. -/
+def HeldCauseKnown (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskHeld →
+    t.stopCause = StopOwner ∨ t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
+
+instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown; infer_instance
+
+
+/-- The notice the engine writes the controller at a stop it can move, as the copy reads it: the recipient, the kind,
+the task, its place, the step's role and the phase it stands at. Go also writes a reason text, which the copy's state
+has no counterpart for (`NoticeOwed.stopped` owes every notice whose other fields are these). -/
+def stoppedNotice (t : Task) : Notice :=
+  { (default : Notice) with to := Controller, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
+      role := (stepAt t t.«at»).1.role, phase := phaseAt t }
 instance (t : Task) : Decidable (MovableStop t) := by unfold MovableStop; infer_instance
 
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
@@ -234,11 +251,14 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   the controller is told": the task is held for a lost role or model, or for a cause the record does not establish,
   and the engine tells the controller once for the stop (`stopLostRole` and `keepLostStop`,
   `workflow/engine_phase_start.go`; `workflow/unknown_stop_cause.go`, one notice per `(issue, task, stop_episode)`).
-  The controller defines the role or the model again, gives the step another role, or inspects the stop; no agent
-  starts the step meanwhile. -/
-  | stopped : t ∈ s.tasks → t.state = TaskHeld → MovableStop t →
-      NoticeOwed s t { (default : Notice) with to := Controller, kind := NoticeTaskStopped, task := t.id,
-        place := t.«at» }
+  Go's notice (`record.ControllerNotice` of kind `task-stopped`) names the step's role and the phase the task stands
+  at, and carries a reason text the copy's state has no counterpart for: the configuration owes every notice whose
+  recipient, kind, task, place, role and phase are these, whatever its words (`why`, `summary`). The controller
+  defines the role or the model again, gives the step another role, or inspects the stop; no agent starts the step
+  meanwhile. -/
+  | stopped {n : Notice} : t ∈ s.tasks → t.state = TaskHeld → MovableStop t →
+      n.to = Controller → n.kind = NoticeTaskStopped → n.task = t.id → n.place = t.«at» →
+      n.role = (stepAt t t.«at»).1.role → n.phase = phaseAt t → NoticeOwed s t n
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
@@ -621,7 +641,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
   | notice _ hn _ =>
     cases hn with
-    | stopped _ hh hm => exact hS ⟨hh, hm⟩
+    | stopped _ hh hm _ _ _ _ _ _ => exact hS ⟨hh, hm⟩
     | _ => exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle

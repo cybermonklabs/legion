@@ -54,14 +54,16 @@ def ContractL (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The state the statement starts from: the loader's contract; where no stop the controller cannot move stands
-(`NoOwnerStop`: every held task was stopped for a lost role or for a cause the record does not establish), the
-running steps; and where no such stop and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. The
-loader gives the stop's reading: a stopped task loads held, with the cause the record establishes and no wait of its
-step (`corerun/workflowcore/load.go`, `record.Postgres.StopTask`), and no running step names it
-(`pods.RunningColumn`). -/
+/-- The state the statement starts from: the loader's contract; every held task's cause one of the three the loader
+gives (`HeldCauseKnown`, so the hold the statement splits off is the owner's stop alone); where no stop the
+controller cannot move stands (`NoOwnerStop`: every held task was stopped for a lost role or for a cause the record
+does not establish), the running steps; and where no such stop and no PR-9 state (`Writes.ReadmitStalls`) stands,
+every task's history. The loader gives the stop's reading: a stopped task loads held, with the cause the record
+establishes and no wait of its step (`corerun/workflowcore/stop_premises_test.go`
+`TestALostRoleStopLoadsHeldForItsLostRoleWaitingForNothing`, `TestAStoredInvalidStopCauseLoadsUnknown`), and no
+running step names it (`TestALoadedLostRoleStopIsNoOccupant`). -/
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoOwnerStop s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  ContractL s ∧ HeldCauseKnown s ∧ (NoOwnerStop s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
 /-- The contract on a list of acts as the statement reads it: `ActsOK` (`Progress.lean`) whose write clause asks of the
 state a write leaves `ContractL`, and the running steps where no stop the controller cannot move stands; no
@@ -110,11 +112,12 @@ theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
 
-theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+theorem invL_of {s : State} (h : Inv s) : InvL s :=
+  ⟨contractL_of h.1, fun t ht hh => Or.inr (h.2.1 t ht hh), fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
 
 theorem inv_of_L {s : State} (h : InvL s) (hn : NoOwnerStop s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
     Inv s :=
-  ⟨contract_of_L h.1 ha, hn, (h.2 hn).2 hr, (h.2 hn).1⟩
+  ⟨contract_of_L h.1 ha, hn, (h.2.2 hn).2 hr, (h.2.2 hn).1⟩
 
 /-- `ActsL`, where every write leaves no stop the controller cannot move and no owe beside a run of another place or
 generation, is `ActsOK`. -/

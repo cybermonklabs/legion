@@ -960,6 +960,14 @@ theorem writeKeeps : WriteKeeps := by
     exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
       (Writes.passedEnd_of_ne (by decide)) (Writes.heldOwn_of_ne (by decide))
       (fun _ => Writes.carried_held rfl rfl) hL
+  | keepLostStop i hi hs hw =>
+    -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_held`).
+    exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
+      (Writes.passedEnd_of_ne (by rw [show ({ (s.tasks.getD i default) with
+        stopCause := StopLostRole } : Task).state = TaskHeld from hs]; decide))
+      (Writes.heldOwn_of_ne (by rw [show ({ (s.tasks.getD i default) with
+        stopCause := StopLostRole } : Task).wait = "" from hw]; decide))
+      (fun _ => Writes.carried_held hs hw) hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)

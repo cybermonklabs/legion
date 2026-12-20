@@ -431,8 +431,9 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
   by_cases hH : t.state = TaskHeld
   · -- M7: the task is held for a lost role or model, or for a cause the record does not establish, and the
     -- controller is told (`NoticeOwed.stopped`), whose move it is.
-    exact NextMove.notice _ (NoticeOwed.stopped ht hH (hI.2.1 t ht hH))
-      (hR _ _ (NoticeOwed.stopped ht hH (hI.2.1 t ht hH)))
+    have hn : NoticeOwed s t (stoppedNotice t) :=
+      NoticeOwed.stopped ht hH (hI.2.1 t ht hH) rfl rfl rfl rfl rfl rfl
+    exact NextMove.notice _ hn (hR _ _ hn)
   have hrun : t.state = TaskRunning := by
     rcases hst with h | h | h | h | h
     · exact h

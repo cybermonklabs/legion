@@ -59,6 +59,7 @@ instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK;
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
+instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
 
 instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; infer_instance
@@ -150,7 +151,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | notice _ hn _ =>
     exact fun hm => by
       cases hn with
-      | stopped _ hh hms => exact (h _ hm).2.2.2.2 ⟨hh, hms⟩
+      | stopped _ hh hms _ _ _ _ _ _ => exact (h _ hm).2.2.2.2 ⟨hh, hms⟩
       | _ => exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
@@ -185,7 +186,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ hp => exact hM hp
     | closeHeld _ hp => exact hM hp
     | pullRequestClosed _ hp => exact hM hp
-    | stopped _ hh _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -223,7 +224,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => rw [hom] at hm; exact absurd hm (by decide)
     | pullRequestClosed _ _ hc => exact hCl hc
-    | stopped _ hh _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -824,7 +825,8 @@ theorem readmit_start_stalls :
     InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
-  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
+  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), by decide +kernel,
+      fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
     kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 

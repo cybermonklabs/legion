@@ -532,6 +532,13 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
                                                                    stopCause := StopLostRole }) [] []
+  /-- The todo that finds a stopped task's role gone keeps the stop and writes the lost role's cause
+  (`keepLostStop`, `workflow/engine_phase_start.go:478-501`): the held task stays held, waiting for nothing, and its
+  cause becomes `StopLostRole`; the controller is told once, where the recorded cause was not already the lost
+  role's (G1HOHeld's `workflow/lost_role_controller_test.go`). Nothing else of the task changes. -/
+  | keepLostStop (s : State) (i : Nat) : i < s.tasks.length → (s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).wait = "" →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with stopCause := StopLostRole }) [] []
   /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
   model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
   the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this

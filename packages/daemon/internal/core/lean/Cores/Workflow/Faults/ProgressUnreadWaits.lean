@@ -97,6 +97,8 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold EntriesBelow
   try unfold RunsApart
   try unfold NoHolds
+  try unfold NoOwnerStop
+  try unfold MovableStop
   try unfold Ledger
   try unfold Occupants
   try unfold Readmitted

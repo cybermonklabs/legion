@@ -1087,6 +1087,7 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | moved => exact h
   | clearHandoff => exact h
   | stopTask => exact h
+  | keepLostStop => exact h
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry

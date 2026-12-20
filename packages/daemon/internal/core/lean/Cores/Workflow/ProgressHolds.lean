@@ -87,7 +87,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     · exact hr ha.1
   | notice _ hn _ =>
     cases hn with
-    | stopped _ _ hms => exact hm hms
+    | stopped _ _ hms _ _ _ _ _ _ => exact hm hms
     | _ => exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
@@ -148,7 +148,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
-    | stopped _ hh _ => rw [hs] at hh; exact absurd hh (by decide)
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide)
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -174,7 +174,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | needsWait hu' _ _ _ _ => exact hu hu'
   | notice _ hn _ =>
     cases hn with
-    | stopped _ hh _ => rw [hs] at hh; exact absurd hh (by decide)
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide)
     | _ => exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady hu' _ => exact hu hu'
@@ -330,6 +330,7 @@ theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : E
   | moved m _ => exact Or.inl h
   | clearHandoff id rows linked _ => exact Or.inl h
   | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, rfl⟩
+  | keepLostStop i hi hs _ => exact absurd hs (h _ (Writes.getD_mem hi))
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
@@ -387,9 +388,10 @@ theorem lostRole_control :
   refine ⟨by inv_dec, ?_, fun reaches hR => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
-  · have hn := NoticeOwed.stopped (s := factOf step lostRoleTask [] 300 [] [])
-      (t := onlyTask (factOf step lostRoleTask [] 300 [] [])) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
+  · have hn : NoticeOwed (factOf step lostRoleTask [] 300 [] [])
+        (onlyTask (factOf step lostRoleTask [] 300 [] []))
+        (stoppedNotice (onlyTask (factOf step lostRoleTask [] 300 [] []))) :=
+      NoticeOwed.stopped (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl rfl
     exact progressing_one (by decide +kernel) (NextMove.notice _ hn (hR _ _ hn))
 
 /-- **The control of the stop of unknown cause**: the record does not establish why the task was stopped, so the
@@ -401,9 +403,10 @@ theorem unknown_control :
   refine ⟨by inv_dec, ?_, fun reaches hR => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
-  · have hn := NoticeOwed.stopped (s := factOf step unknownTask [] 300 [] [])
-      (t := onlyTask (factOf step unknownTask [] 300 [] [])) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
+  · have hn : NoticeOwed (factOf step unknownTask [] 300 [] [])
+        (onlyTask (factOf step unknownTask [] 300 [] []))
+        (stoppedNotice (onlyTask (factOf step unknownTask [] 300 [] []))) :=
+      NoticeOwed.stopped (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl rfl
     exact progressing_one (by decide +kernel) (NextMove.notice _ hn (hR _ _ hn))
 
 /-- **The planted fault**: a copy that tells the controller nothing of the stop. Where no notice reaches its
@@ -444,7 +447,7 @@ theorem holds_stalls :
     InvL heldTask ∧ Kept heldTask ∧ FactActsL step 300 [] [] heldTask [] [] ∧ ¬ NoOwnerStop heldTask ∧
     ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   obtain ⟨hC, -, -, hN, hF, hP⟩ := held_cx
-  exact ⟨⟨contractL_of hC, fun h => absurd h hN⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+  exact ⟨⟨contractL_of hC, by decide +kernel, fun h => absurd h hN⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
