@@ -372,7 +372,9 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 // readReviewBase gives it: a supervise.AssignedHeadMoved, which fails the claim under
 // supervise.CauseAssignedHeadMoved (the daemon's
 // TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own failure to that
-// cause).
+// cause). errOtherRefusal is a launch the runtime refused for any other cause, and quotedRefusal
+// one whose text quotes the moved head's clause but whose cause is another: a role file whose
+// front matter's mode is that clause, which prompts.ParseRepositoryRole refuses and quotes.
 var (
 	movedHeadRefusal = &supervise.AssignedHeadMoved{Refusal: fmt.Sprintf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its "+
 		"architect assigned this reviewer, and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s",
