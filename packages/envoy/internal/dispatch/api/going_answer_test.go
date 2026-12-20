@@ -458,3 +458,45 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }
+
+// TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens: a run that a reader ends under its answer, as
+// one past ends_at by goingRunEndingGrace does, stores none of the answer's frames, so the
+// answerer returns on the failed write and tells the route no outcome. Its one bar-card record is
+// failed, and it still carries the tokens the provider reported for the model call the run made:
+// the record counts the run's model calls on every path, as Rewrite's and Define's records do
+// (modelAidRecord).
+func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	hold := make(chan struct{})
+	// In a project the search finds nothing in, a no-answer reply is the answer the run accepts,
+	// which the answerer holds back until its model call has ended: so the run's first frame is
+	// written only after the call reported its tokens.
+	answerer, model := newGoingModelAnswerer(t, goingtest.Reply{
+		Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."},
+		Usage: json.RawMessage(`{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}`),
+		Chunk: 100_000, Hold: hold, HoldAfter: 1,
+	})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		answerer: answerer, clock: clocktest.Held(), logger: logger, buildCommit: "3482759d",
+	})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "ZQD", "name": "ZQD project"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create project ZQD: status=%d body=%s", created.Code, created.Body.String())
+	}
+	response := rig.ask(t, "alice", map[string]any{"words": "zzqx frobnicate quuxle", "project": "ZQD"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, response)
+	testwait.Eventually(t, "the model call to be out", func() bool { return model.Calls() >= 1 })
+	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+		t.Fatalf("end the run under its answer: %v", err)
+	}
+	close(hold)
+	testwait.Returns(t, "the detached run to return", served.detached.Wait)
+	records := runRecords(t, logged, "bar-card")
+	if len(records) != 1 || records[0]["outcome"] != "failed" || records[0]["input_tokens"] != "1200" || records[0]["output_tokens"] != "40" {
+		t.Fatalf("the run ended under its answer logged the bar-card records %v, want one failed record with the call's 1200 input and 40 output tokens", records)
+	}
+}
