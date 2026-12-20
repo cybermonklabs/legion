@@ -37,6 +37,8 @@ var delegationComputationRows = map[string]bool{
 	"POST /api/v2/projects/{key}/delivery-rank":    true,
 	"POST /api/v1/issues/{key}/results/dry-run":    true,
 	"POST /api/v2/issues/{key}/results/dry-run":    true,
+	"POST /api/v1/delivery-rank":                   true,
+	"POST /api/v2/delivery-rank":                   true,
 }
 
 func delegationInventoryRead(route apiRoute) bool {
@@ -73,6 +75,8 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 			body = json.RawMessage(`{}`)
 		case strings.HasSuffix(route.Pattern, "/reply"), strings.HasSuffix(route.Pattern, "/replies"):
 			body = json.RawMessage(`{"attempt":1,"body":"A text reply."}`)
+		case route.Pattern == "/api/v1/delivery-rank", route.Pattern == "/api/v2/delivery-rank":
+			body = json.RawMessage(`{"issues":[]}`)
 		case strings.HasSuffix(route.Pattern, "/delivery-rank"):
 			body = json.RawMessage(`{"returned":[],"starting":[]}`)
 		case strings.HasSuffix(route.Pattern, "/results/dry-run"):
@@ -166,8 +170,9 @@ func TestDelegationPolicyInventory(t *testing.T) {
 					refusedV2++
 				}
 				if route.Method == http.MethodPost && route.storesNothing {
-					if name != "POST /api/v1/credential-requests/machine-lookup" && name != "POST /api/v2/machine-login-lookups" {
-						t.Fatalf("%s stores nothing and is refused, but it is no machine-login lookup", name)
+					if name != "POST /api/v1/credential-requests/machine-lookup" && name != "POST /api/v2/machine-login-lookups" &&
+						name != "POST /api/v2/projects/{key}/legion-outages" {
+						t.Fatalf("%s stores nothing and is refused, but it is no machine-login lookup or Legion outage", name)
 					}
 					refusedComputations++
 				}
@@ -190,7 +195,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		walked++
 	}
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted ||
-		operations != 12 || computations != 10 || refusedComputations != 2 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
+		operations != 12 || computations != 12 || refusedComputations != 3 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
 		t.Fatalf("inventory walked=%d mounted=%d operations=%d computations=%d refused computations=%d reads=%d writing GETs=%d forbidden v2=%d",
 			walked, mounted, operations, computations, refusedComputations, reads, writingGETs, refusedV2)
 	}
@@ -205,7 +210,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	}
 	requireDelegationRefusal(t, "mounted live socket", rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)))
 	requireDelegationStatus(t, "document socket", rig.serve(caller.presenting(t, http.MethodGet, "/ws/doc/"+scene.document, token, nil)), http.StatusUnauthorized)
-	t.Logf("walked %d mounted v1/v2 rows, %d reads, all %d body computations, the %d refused machine-login lookups, all %d answer operations, %d state-writing GETs and both sockets",
+	t.Logf("walked %d mounted v1/v2 rows, %d reads, all %d body computations, the %d refused machine-login lookups and Legion outage, all %d answer operations, %d state-writing GETs and both sockets",
 		walked, reads, computations, refusedComputations, operations, writingGETs)
 }
 

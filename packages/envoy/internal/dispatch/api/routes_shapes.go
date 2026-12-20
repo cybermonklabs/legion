@@ -270,6 +270,9 @@ type deliveryPipelineQuery struct {
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
+	// Order is status, each route's default (the lifecycle status, then rank, creation time and
+	// key), or rank, the one board order across every project (issuelist.SortRank).
+	Order string `query:"order" enum:"status,rank"`
 	// Pinned, `true`, lists the caller's pinned issues; it needs the person scope, the pins
 	// being one person's.
 	Pinned bool `query:"pinned"`
@@ -469,6 +472,18 @@ type myAnswersQuery struct {
 	Offset int `query:"offset"`
 }
 
+// myAgreementsQuery is GET /api/v1/me/agreements's query: the asks it narrows the caller's marks
+// to, and the page (answers.go's parseMyAnswersPage, as GET /api/v1/me/answers reads it).
+type myAgreementsQuery struct {
+	// Ask is one comma list of at most 200 ask ids; an absent one reads every ask, and a list
+	// given twice, past 200 ids or holding an item that is no ask id is 400 INVALID_QUERY.
+	Ask string `query:"ask"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+}
+
 // myRepliesQuery is GET /api/v1/me/replies's query: the kinds of row and the state it reads
 // them in, the page that state takes, and the one thread owner it may be narrowed to.
 type myRepliesQuery struct {
@@ -494,9 +509,9 @@ type myRepliesQuery struct {
 
 // searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
 // search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
-// search runs on. It names the four
-// members every build of the server has served. The handler still reads the other five on this
-// route, for a page served by a release before this one, and those five are declared on
+// search runs on. It names the four members every build of the server has served. The handler
+// still reads the other six on this route, for a page served by a release before this one, and
+// those six are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
 // not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
 // a caller sends a search at a cut to GET /api/v1/search/results.

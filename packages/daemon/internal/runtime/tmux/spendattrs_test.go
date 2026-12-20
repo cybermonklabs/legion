@@ -36,6 +36,7 @@ const operatorSpendAttributes = "acme.project=legion,acme.lane=legion-infra,acme
 // the detector's last-wins assignment gives them the key. A pane that carried the operator's value
 // after the daemon's — the order the operator's own pairs are told in — fails here.
 func TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *testing.T) {
+	t.Parallel()
 	tree := testSpec()
 	inArms := testSpec()
 	inArms.Variants = []runtime.Variant{{Experiment: "memory", Name: "none"}, {Experiment: "alpha", Name: "on"}}
@@ -82,6 +83,7 @@ func TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *te
 // and role into the value the operator wrote rather than over it (composed, panePairs), so
 // the one rule accepts the name where it refuses every name the runtime sets alone.
 func TestCheckPaneEnvAcceptsTheOperatorsSpendAttributes(t *testing.T) {
+	t.Parallel()
 	if err := refusedPaneVariables(map[string]string{runtime.SpendAttributesVariable: operatorSpendAttributes}, nil); err != nil {
 		t.Errorf("CheckOperatorNames with the operator's own spend attributes: %v", err)
 	}
@@ -95,6 +97,7 @@ func TestCheckPaneEnvAcceptsTheOperatorsSpendAttributes(t *testing.T) {
 // The refusal names the key, so the operator reads which file of the provider-env directory to
 // take away.
 func TestNewRefusesAProviderKeyOfTheComposedSpendAttributes(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	dir := filepath.Join(stateDir, "secrets", "provider-env")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -129,6 +132,7 @@ func TestNewRefusesAProviderKeyOfTheComposedSpendAttributes(t *testing.T) {
 // value, and the word `unset` for a variable its environment does not hold, so a value that is
 // absent reads apart from one that is empty.
 func TestAPanesChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	in := PaneInputs{
 		StateDir: t.TempDir(), Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",

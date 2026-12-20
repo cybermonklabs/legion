@@ -1,0 +1,97 @@
+{
+  "get": {
+    "description": "Read one pull-request head's CI verification stamp from the listener's CI record bucket. issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive pull-request number and a 40-character lowercase hex head commit. The caller's current project visibility must include the issue, whose effective repository (its own, its nearest ancestor's or its project's default) must match owner/repo before any CI record is read. The match ignores case; the record is read under owner/repo as written, since record keys keep GitHub's spelling, so another casing of the name answers 404. The response contains only verified_rev, the stored uint64 verification-request revision as an exact base-10 string, and verified_stream, the stored int64 stream identity as an exact base-10 string. A present unstamped record returns both as \"0\"; that is not a successful verification. An invisible or missing issue, a repository mismatch or an absent head record is 404 NOT_FOUND. An unavailable reader, a failed visibility or repository read, a failed CI read, a malformed record, a record of another head or an overflowed record is 500 INTERNAL, never an absent or zero stamp. Read-only credentials can call this route; it writes no CI record or request and triggers no reconcile. Use dispatch api --path '/api/v1/ci-verification?issue=CORE-1\u0026owner=acme\u0026repo=widgets\u0026number=17\u0026sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.",
+    "operationId": "getApiV1CiVerification",
+    "parameters": [
+      {
+        "name": "issue",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "owner",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "repo",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "number",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "sha",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CiVerificationResponse"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

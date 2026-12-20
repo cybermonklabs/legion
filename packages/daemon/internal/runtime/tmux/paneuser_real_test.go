@@ -73,6 +73,7 @@ func unsetLiveVariables(name, sudo, legion string) string {
 // paneuser.Modes), and the rig's own directories are opened so that the second user can walk
 // into them: a test's temporary directory belongs to the test's user alone.
 func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
+	t.Parallel()
 	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	modes := paneuser.ModesFor(account)
 	r := newRig(t, func(o *Options) {
@@ -171,6 +172,7 @@ func livePaneUser(t *testing.T, account paneuser.Account, sudo, legion string) f
 // and holds its hello until its reconciliation reads it as the pane user's, then keeps it running
 // and accepts its hello.
 func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
+	t.Parallel()
 	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	ctx := testwait.Context(t)
 	r := newRig(t, func(o *Options) { o.Executable = func() (string, error) { return legion, nil } })

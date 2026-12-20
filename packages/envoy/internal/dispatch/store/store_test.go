@@ -228,7 +228,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 
 	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
 	// production's size.
-	const budget = 20
+	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -317,6 +317,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"reference_excerpt_owed",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -612,12 +613,19 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table the set itself creates, or one of handMadeTables.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// handMadeTables are the tables a deployment's database held that a person made by hand and no
+// migration made, each named by the migration that drops it.
+var handMadeTables = []string{
+	// 20261217054951_drop_user_threads_readthrough_bak: a copy of three columns of user_threads.
+	"user_threads_readthrough_bak_20261105",
 }
 
 // The runner's first lock of every real migration, applied in order to an empty database, takes
@@ -917,14 +925,14 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockMigrations), so no connection the pool can give carries the
+// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockMigrations' FreeSessionLockThenReset call (give
+// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
 // and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
@@ -1373,7 +1381,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return openTemplateCopy(t, admin, template)
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1513,6 +1521,13 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
 	adminExec(t, admin, testdb.WithoutJIT(name))
 	return databaseOn(admin, name)
+}
+
+// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
+// dispatch_test_<random>.
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
 }
 
 // databaseOn is the server admin names with its path set to database.

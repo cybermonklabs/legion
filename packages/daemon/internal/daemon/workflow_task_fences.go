@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -45,9 +44,9 @@ import (
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
 // is ending (supervise's settle).
 //
-// Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
-// task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
-// path rewrites it.
+// Nothing else on the delivery would answer this: the id names the task entry and nothing of the
+// step, and the task text is the workflow's prose. The phase is typed data, persisted with the
+// delivery, and no path rewrites it.
 //
 // The steps of a join stand at the phase of its first step, `testing` for tester+reviewer, so the
 // issue stays in it while a step that has reported waits for the other. So a task of the tester or

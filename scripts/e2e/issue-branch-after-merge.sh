@@ -5,18 +5,19 @@
 # on a database of its own, boots the whole daemon with dispatch_url at it over four issues of one
 # project, and serves GitHub's acme/widgets as a real bare git repository whose refs the daemon's
 # branch rows read and write. Each implementer's workspace is a colocated jj clone of that
-# repository, and each completion is the `legion` tool's handoff_complete as the plugin makes it:
-# scripts/e2e/issue-branch-after-merge.ts under bun, executePhaseOp with the real
-# paneHandoffReport and findHandoffReport (packages/pi-shared/src/handoff-record.ts) as the
-# implementer's session. Each check prints `== <name>`, what it drove and read back and
-# `ok <name>`; the first that fails ends the run non-zero, naming it:
+# repository, and each completion is the `legion` tool's handoff_complete with the implementer's
+# report as the plugin makes it: scripts/e2e/issue-branch-after-merge.ts under bun,
+# executePhaseOp with the real paneHandoffReport and findHandoffReport
+# (packages/pi-shared/src/handoff-record.ts) as the implementer's session. Each check prints
+# `== <name>`, what it drove and read back and `ok <name>`; the first that fails ends the run
+# non-zero, naming it:
 #   - arm-one-no-branch-after-own-merge-completion-at-merged-head-taken: an issue whose pull
 #     request squash-merged into main and whose branch was deleted is given a plan and its gate
 #     opens, which starts its task again; once the implementer's task is delivered and no
 #     issue_branch row of the issue is unfinished, origin holds no legion/<KEY>; the implementer
-#     stands on the merged head, writes its record there and refreshes jj's remote state, and the
-#     report the real findHandoffReport builds carries the merged head and is taken, the issue
-#     moving into testing;
+#     stands on the merged head and refreshes jj's remote state, and the completion the real
+#     findHandoffReport builds from a report naming that head carries the merged head and is
+#     taken, the issue moving into testing;
 #   - arm-two-merge-into-another-issue-refused: an issue whose pull request merged into another
 #     issue's branch, which is no merge of the issue, keeps its own branch on origin at the merged
 #     head once its branch row settles; the report the real reporter builds there carries that head,
@@ -34,8 +35,8 @@
 # create) and drops it on exit. That server must be this machine's: prerequisites reads the DSN
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
-# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR (default a fresh directory
+# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the one built
+# at packages/envoy's pin. ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR (default a fresh directory
 # under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's
 # log, the daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or
 # a deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.

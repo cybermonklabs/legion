@@ -248,8 +248,8 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				path := prefix + "/projects/" + own.key + "/delivery-rank"
 				request := deliveryRankRequest{Returned: []string{}, Starting: []string{own.issue}}
 				bands := []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{own.issue}}}
-				named := requireDeliveryRank(t, ordinary(t, path, request), own.key, deliveryrank.BoardRankAlone, bands)
-				delegated := requireDeliveryRank(t, rig.send(t, http.MethodPost, path, request, ""), own.key, deliveryrank.BoardRankAlone, bands)
+				named := requireDeliveryRank(t, ordinary(t, path, request), own.key, bands)
+				delegated := requireDeliveryRank(t, rig.send(t, http.MethodPost, path, request, ""), own.key, bands)
 				// Each call reads a new snapshot, so its timestamp need not match the other's.
 				delegated.ReadAt = named.ReadAt
 				if !reflect.DeepEqual(delegated, named) {
