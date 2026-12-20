@@ -479,7 +479,6 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 			t.Fatalf("a write at %s = %v, want ErrIsolation", level, err)
 		}
 	}
-	// A write whose options carry SQL text is refused too (TestNoTransactionOfTheLayerTakesSQLTextFromItsOptions).
 	if got := sent.with(""); len(got) != before {
 		t.Fatalf("the refused writes sent %q, want nothing", got[before:])
 	}
@@ -493,20 +492,20 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 	}
 }
 
-// No transaction this layer begins carries SQL text in its options. pgx writes TxOptions.BeginQuery
-// in place of the BEGIN the layer builds, writes IsoLevel, AccessMode and DeferrableMode into that
-// BEGIN as given, and sends CommitQuery in place of COMMIT. So a "read-only" transaction whose
-// BeginQuery is "begin", whose DeferrableMode is "read write" (pgx builds "begin read only read
-// write", and the last mode wins) or whose IsoLevel ends in "read write", opens read-write, and a
-// CommitQuery runs any statement after the COMMIT, outside the transaction. Each of those writes
-// commits with no leader gate, before the take and after a deposal, against R6. The layer refuses
-// all of them (ErrOptionsText) before anything is sent, on the pool and on a dialled connection. A
-// read still chooses its level, through one of pgx's IsoLevel constants, as the isolation rule
-// allows.
+// No transaction this layer begins on the daemon's database carries SQL text in its options. pgx
+// writes TxOptions.BeginQuery in place of the BEGIN it builds, writes IsoLevel, AccessMode and
+// DeferrableMode into that BEGIN as given, and sends CommitQuery in place of COMMIT. So a
+// "read-only" transaction whose BeginQuery is "begin", whose DeferrableMode is "read write" (pgx
+// builds "begin read only read write", and the last mode wins) or whose IsoLevel ends in "read
+// write", opens read-write, and a CommitQuery runs any statement after the COMMIT, outside the
+// transaction. Each of those writes commits with no leader gate, before the take and after a
+// deposal. The layer refuses all of them (ErrOptionsText) before anything is sent, on the pool and
+// on a dialled connection. A read still chooses its level, through one of pgx's IsoLevel constants,
+// as the isolation rule allows.
 //
 // Control: drop the check from admitBegin, or from Conn.BeginTx, and the matching rows below fail
 // with their probe rows committed.
-func TestNoTransactionOfTheLayerTakesSQLTextFromItsOptions(t *testing.T) {
+func TestNoTransactionOnTheDaemonsDatabaseTakesSQLTextFromItsOptions(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	dsn := leaderDatabase(t, "legion_pg_begin_text")

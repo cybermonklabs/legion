@@ -50,10 +50,10 @@ var (
 	ErrNoEpoch = errors.New("platform/pg: this pool has taken no leader epoch, so it sends no write")
 	// ErrIsolation is a write transaction asked for at another level than READ COMMITTED.
 	ErrIsolation = errors.New("platform/pg: a write transaction runs at read committed")
-	// ErrOptionsText is a transaction whose options carry SQL text of their own, which pgx would send
-	// as given: a BeginQuery or a CommitQuery, or an IsoLevel, AccessMode or DeferrableMode that is not
-	// one of pgx's constants. This layer writes every BEGIN and COMMIT itself (refuseOptionsText).
-	ErrOptionsText = errors.New("platform/pg: this layer writes every BEGIN and COMMIT itself, so a transaction's options carry no SQL text")
+	// ErrOptionsText is a transaction on the daemon's database whose options carry SQL text of their
+	// own, which pgx would send as given: a BeginQuery or a CommitQuery, or an IsoLevel, AccessMode or
+	// DeferrableMode that is not one of pgx's constants (refuseOptionsText).
+	ErrOptionsText = errors.New("platform/pg: a transaction on the daemon's database names only pgx's isolation, access and deferrable constants, and no BEGIN or COMMIT text")
 )
 
 const (
@@ -64,11 +64,13 @@ const (
 )
 
 // refuseOptionsText refuses options that carry SQL text pgx would send as given (ErrOptionsText): a
-// BeginQuery, sent in place of the layer's BEGIN; a CommitQuery, sent in place of COMMIT; and an
-// IsoLevel, AccessMode or DeferrableMode that is not empty or one of pgx's constants, each written
-// into the BEGIN as given. Any of them can open a read-only transaction read-write, or run a
-// statement after the COMMIT, past the leader gate. admitBegin and Conn.BeginTx call it before
-// anything else.
+// BeginQuery, sent in place of the BEGIN pgx builds from the other fields; a CommitQuery, sent in
+// place of COMMIT; and an IsoLevel, AccessMode or DeferrableMode that is not empty or one of pgx's
+// constants, each written into that BEGIN as given. Any of them can open a read-only transaction
+// read-write, or run a statement after the COMMIT, past the leader gate. admitBegin and
+// Conn.BeginTx call it before anything else. SessionStoreConn.BeginTx does not: the session
+// database's client sends its whole opening as a BeginQuery, and that database holds no project's
+// data.
 func refuseOptionsText(options pgx.TxOptions) error {
 	switch {
 	case options.BeginQuery != "":
