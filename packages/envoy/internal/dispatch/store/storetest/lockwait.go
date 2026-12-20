@@ -44,6 +44,11 @@ type LockWait struct {
 // LockWaitRoleDefault again. The subtests run one at a time, and the caller runs no other test in
 // parallel with this one: every statement of a subtest runs under 200 ms, a wall-clock bound the
 // parallel tests' load could push a statement around the wait past.
+//
+// The waiter's transaction runs on a connection that has already run each of its statements once
+// (warmLockWaiter): pgx prepares a statement new to a connection in a round trip of its own, under
+// the session's default, before the batch that lifts that default runs, so on a loaded runner the
+// prepare alone could pass 200 ms and cut a wait that never queued.
 func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, waits []LockWait) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,6 +56,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 	slow := Reopened(t, database, func(*pgxpool.Config) {})
 	for _, wait := range waits {
 		t.Run(wait.Name, func(t *testing.T) {
+			connection := warmLockWaiter(t, slow, wait)
 			holder, err := slow.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the transaction that holds the lock: %v", err)
@@ -59,7 +65,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 			if err := wait.Hold(ctx, holder); err != nil {
 				t.Fatalf("hold the lock: %v", err)
 			}
-			waiter, err := slow.Pool.Begin(ctx)
+			waiter, err := connection.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the waiter's transaction: %v", err)
 			}
@@ -89,6 +95,38 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 			}
 		})
 	}
+}
+
+// warmLockWaiter takes a connection of slow for the waiter, released when t ends, and runs on it
+// once, with no lock held and its statement_timeout off for that transaction alone, the statements
+// the waiter's transaction sends: the timeout read, the backend read and wait.Wait. pgx then holds
+// each prepared on that connection, so the timed wait sends no prepare round under the role's
+// default. The transaction rolls back, so Wait's own writes, if any, do not stay.
+func warmLockWaiter(t *testing.T, slow *store.Store, wait LockWait) *pgxpool.Conn {
+	t.Helper()
+	ctx := context.Background()
+	connection, err := slow.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the waiter's connection: %v", err)
+	}
+	testcleanup.Add(t, connection.Release)
+	warm, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the waiter's warm-up: %v", err)
+	}
+	defer func() { _ = warm.Rollback(context.Background()) }()
+	if _, err := warm.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the warm-up's statement_timeout off: %v", err)
+	}
+	StatementTimeoutIn(t, warm, "in the waiter's warm-up")
+	var pid uint32
+	if err := warm.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the waiter's backend in its warm-up: %v", err)
+	}
+	if err := wait.Wait(ctx, warm); err != nil {
+		t.Fatalf("run the wait once with no lock held, to prepare its statements: %v", err)
+	}
+	return connection
 }
 
 // SetRoleDefault gives the role of the test's login a default statement_timeout of d in
