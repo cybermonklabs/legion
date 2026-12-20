@@ -1,13 +1,12 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
-index b91c733e6a..8809e743dc 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -2959,7 +2959,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-     answerGivenUp(delivery, drop) {
-       const key = handledAttemptKey(delivery.id, delivery.attempt)
+@@ -3550,7 +3550,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
        return actOnAttempt(key, async () => {
--        if (keptAsCard(key)) return await answerCardOrOwe(key, delivery, drop)
-+        if (keptAsCard(key)) return false
-         if (
-           !state.canRecover(key) ||
-           state.nativeWritten(key) ||
+         const decision = decisionOf(key)
+         if (decision.frame === "card") {
+-          return decision.answerGivenUp && (await answerCardOrOwe(key, delivery, drop))
++          return false
+         }
+         const mayGiveUp = receiptBridge
+           ? state.canRecover(key) &&

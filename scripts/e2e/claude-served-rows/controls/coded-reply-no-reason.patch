@@ -1,11 +1,10 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
-index 1700075..4096882 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -2209,12 +2209,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-     if (!state.writeUnknown(key)) return
+@@ -2795,12 +2795,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      const taken = takenReports.get(key)
      if (taken === undefined) {
+       await state.oweCannotTell(key, cause)
 -      await errorReplyRecorded(
 -        delivery,
 -        NATIVE_WRITE_UNKNOWN_REPLY,

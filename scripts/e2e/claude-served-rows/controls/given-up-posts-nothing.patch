@@ -1,11 +1,10 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
-index b91c733e6a..854d7ee01c 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -2969,20 +2969,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-         ) {
-           return false
-         }
+@@ -3560,20 +3560,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+             !holdsAttempt(key)
+           : decision.answerGivenUp
+         if (!mayGiveUp) return false
 -        try {
 -          await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
 -          return true
