@@ -97,7 +97,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
-	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again while a peer is offline")
+	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
 		fmt.Fprint(stderr, usageText)

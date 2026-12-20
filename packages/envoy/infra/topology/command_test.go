@@ -561,14 +561,20 @@ func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 // as a usage error, before it connects or reads its credential.
 func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"check", "--placement-wait", "0"}, {"apply", "--placement-wait", "-1s"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+	for _, row := range []struct {
+		args    []string
+		problem string
+	}{
+		{[]string{"check", "--placement-wait", "0"}, "--placement-wait is a flag of apply alone"},
+		{[]string{"apply", "--placement-wait", "-1s"}, "--placement-wait must be 0 or greater"},
+	} {
+		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			url, finish := connectionProbe(t)
 			var stdout, stderr bytes.Buffer
-			args := append([]string{args[0], "--servers", url, "--token-file", "unread-token"}, args[1:]...)
+			args := append([]string{row.args[0], "--servers", url, "--token-file", "unread-token"}, row.args[1:]...)
 			require.Equal(t, 2, run(testwait.Context(t), args, "", &stdout, &stderr))
 			require.Empty(t, stdout.String())
-			require.Contains(t, stderr.String(), "--placement-wait")
+			require.Contains(t, stderr.String(), row.problem)
 			finish()
 		})
 	}

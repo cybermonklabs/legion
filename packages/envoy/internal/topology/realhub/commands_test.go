@@ -115,8 +115,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	// which the hub answers as "temporarily unavailable" until a leader is chosen; apply waits on
 	// that answer too. i is never the meta leader, and apply connects through the other two members
 	// alone. A STATSZ of i that reaches the meta leader between the reset and the stop leaves apply
-	// no "peer offline" to meet: that forcing missed, decides nothing, and the next forcing, on a
-	// fresh hub, decides instead.
+	// no 10005 answer to meet: that forcing missed and decides nothing, and a later forcing, each on
+	// a fresh hub, decides instead.
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
 		end, bounded := testwait.GiveUpAt(t)
@@ -129,8 +129,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				h := newHub(t, bin, false)
 				i := h.follower(t)
 				h.reloadPoolSize(t, i, poolSize)
-				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
 				continueAfter := h.stop(t, i)
+				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
 				var answered time.Time
 				applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
 					if answered.IsZero() && strings.Contains(line, offline+"; applying again until") {
@@ -139,8 +139,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 					}
 				}, "apply", user("topology"), "")
 				waited := time.Since(answered)
-				if !strings.Contains(applied.stderr, offline) {
-					t.Logf("forcing %d missed: apply met no peer-offline answer, so member n%d's STATSZ reached the meta leader before its stop", forcing, i+1)
+				if !strings.Contains(applied.stderr, "error code 10005)") {
+					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
 					return
 				}
 				took = true

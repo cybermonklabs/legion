@@ -5271,7 +5271,7 @@ It prints each refusal on its own line and exits 1.
 a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader and while a member is down;
 or a request answered `JetStream system temporarily unavailable` (error code 10008), as a hub answers while it elects a leader, which a member that comes back after more than one election timeout makes it do.
 It runs again until a run is taken or fails another way, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
-It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the topology user can neither read nor cause it, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
+It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the election ends when the members choose a leader; the topology user can read neither, nor cause the STATSZ, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
 It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
 "No suitable peers" for any other reason, every other failed request, and either answer beside another refusal end `apply` at once.
 

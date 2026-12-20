@@ -89,10 +89,9 @@ const peerOfflineDescription = "no suitable peers for placement, peer offline"
 //     peer to one with no statistics when it registers the first route of the peer's route pool,
 //     and holds it so until the peer's next STATSZ (addRoute, server/route.go:2397-2414).
 //   - ErrCodeTemporarilyUnavailable, which a member gives while the store it is asked about, the
-//     meta group's among them, has no leader. A member that comes back after more than one
-//     election timeout calls an election as it comes back (runAsFollower and processVoteRequest,
-//     server/raft.go of v2.15.4), so this answer follows the first one while the hub chooses a
-//     leader.
+//     meta group's among them, has no leader, until the hub chooses one. A member that comes back
+//     after more than one election timeout calls an election as it comes back (runAsFollower and
+//     processVoteRequest, server/raft.go of v2.15.4).
 //
 // Every other reason of ErrCodeNoSuitablePeers, such as insufficient storage, a tag no server holds
 // or JetStream not enabled, is not momentary, and neither is any other error beside these answers.
