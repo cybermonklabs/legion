@@ -380,6 +380,13 @@ type routeDecl struct {
 	// approval request alone, on both versions (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
 
+	// Delegation admits one text answer operation on this route and its Successor.
+	// DelegationState holds a successor with several states to the one this operation names.
+	Delegation      delegationWrite
+	DelegationState string
+	// DelegationRead admits a pure computation read, not a command or credential lookup.
+	DelegationRead bool
+
 	// Shape is what the route takes and answers, in the Go types the OpenAPI document is
 	// reflected out of (routeShape, routes_shapes.go). Every route states one, which
 	// shapelessRoutes holds the table to; the OpenAPI emitter is what reads it.
@@ -745,6 +752,9 @@ func (s *server) routes() []apiRoute {
 	// (approve_policy.go).
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+	}
+	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
+		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	return routes
 }
