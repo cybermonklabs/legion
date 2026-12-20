@@ -116,9 +116,12 @@ theorem place_eq (h : Prem s r) : Case.place s r = (Case.task s r).«at» := by
     · rfl
   have h1 := (stepAt_bounds (step_ok h).1).1
   unfold Case.placed reportPlaced at hpl
-  have hn : decide ((Case.task s r).«at» < 1) = false := by
-    simpa using Int64.not_lt.2 h1
-  simp only [hn, Bool.false_or, Bool.and_eq_true] at hpl
+  have hap : activePlace (Case.task s r) (Case.task s r).id (Case.task s r).«at» = true := by
+    unfold activePlace
+    simp only [beq_self_eq_true, Bool.and_true, Bool.true_and, decide_eq_true_eq]
+    exact h1
+  rw [hap] at hpl
+  simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at hpl
   have ha := hpl.1.1
   unfold activePlace at ha
   simp only [Bool.and_eq_true, beq_iff_eq] at ha
