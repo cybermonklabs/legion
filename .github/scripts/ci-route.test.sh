@@ -854,6 +854,29 @@ class QualityReport(unittest.TestCase):
         self.assertIs(checkout["with"]["persist-credentials"], False)
 
 
+class QualityReportPost(unittest.TestCase):
+    @staticmethod
+    def context(event="pull_request", conclusion="success", repository="cybermonklabs/legion"):
+        return {"github": {"repository": "cybermonklabs/legion", "event": {"workflow_run": {
+            "event": event, "conclusion": conclusion, "head_repository": {"full_name": repository},
+        }}}}
+
+    @staticmethod
+    def job():
+        path = REPO / ".github/workflows/quality-report-post.yaml"
+        return load(path.read_text())["jobs"]["post"]
+
+    def test_only_non_cancelled_non_skipped_same_repository_pull_request_runs_post(self):
+        job = self.job()
+        for conclusion in ("success", "failure", "timed_out", "action_required"):
+            with self.subTest(conclusion=conclusion):
+                self.assertTrue(runs(job, Evaluator(self.context(conclusion=conclusion)), "post"))
+        for context in (self.context(conclusion="cancelled"), self.context(conclusion="skipped"),
+                        self.context(event="push"), self.context(repository="other/legion")):
+            with self.subTest(context=context):
+                self.assertFalse(runs(job, Evaluator(context), "post"))
+
+
 class QualityGoCache(unittest.TestCase):
     def assert_restore_before_quality_go(self, document, case):
         producers = [(name, job) for name, job in document["jobs"].items()
