@@ -256,6 +256,17 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 					return "", err
 				}
 			}
+			// A move on from a review step on the approval its reviewer's row holds binds the issue's
+			// slot to that approval, as the engine's own move on an approved round did before S3 (its
+			// transition at TriggerReviewApproved): a move into the owner's acceptance raises no entry,
+			// so no carrier of a start sees it.
+			if movedOnFromReview(before, task) {
+				if row, ok := rowIn(next.Rows, task.ID, before.At, workflow.Reviewer); ok && row.Decision.State == workflow.DecisionApproved && row.Decision.Head != "" {
+					if err := c.flow.BindApproval(ctx, tx, issue, task.ID, row.Decision.Head); err != nil {
+						return "", err
+					}
+				}
+			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
 			return "", err
@@ -290,6 +301,15 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		return "", nil
 	}
 	return standing, nil
+}
+
+// movedOnFromReview says whether task, as the step left it, moved on from the review step before
+// stood at: to a later place, or past its last step.
+func movedOnFromReview(before, task workflow.Task) bool {
+	if before.At < 1 || before.At > int64(len(before.Line)) || before.Line[before.At-1].Phase != workflow.Reviewing {
+		return false
+	}
+	return task.At > before.At || passedSteps(task.State) && !passedSteps(before.State)
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its

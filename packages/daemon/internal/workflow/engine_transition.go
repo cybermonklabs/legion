@@ -35,14 +35,15 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 	return nil
 }
 
-// bindApproval binds the slot of s's issue to the approval handoff, the reviewer's row, records of
-// pr, where the slot rule binds past the review (SlotRule.BindsPastReview): the entry the approval
-// was of is the one the reviewer's run stands on where the task stands (entryRunOn), the head is
-// the decision's, and the binding is owed (oweSlot). It binds nothing with no pull request or no
-// decision. The workflow core decides the approval; this carries it at the core's move on it
-// (EnterStep), as the engine's own move on an approved round did before S3.
-func (e *Engine) bindApproval(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, handoff record.PhaseRow) error {
-	if pr == nil || handoff.Decision == nil || !e.cfg.SlotRule.OrMain().BindsPastReview {
+// bindApproval binds the slot of s's issue to the approval of pr at head, the decision the
+// reviewer's row holds, where the slot rule binds past the review (SlotRule.BindsPastReview): the
+// entry the approval was of is the one the reviewer's run stands on where the task stands
+// (entryRunOn), and the binding is owed (oweSlot). It binds nothing with no pull request or no head.
+// The workflow core decides the approval; this carries it where the core moved the task on from its
+// review step on that approval (BindApproval), as the engine's own move on an approved round did
+// before S3.
+func (e *Engine) bindApproval(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, head string) error {
+	if pr == nil || head == "" || !e.cfg.SlotRule.OrMain().BindsPastReview {
 		return nil
 	}
 	reviewed, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -50,7 +51,7 @@ func (e *Engine) bindApproval(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *
 		return err
 	}
 	binding := record.SlotBinding{Tree: s.issue.Tree, Generation: s.issue.Generation, Task: s.walk.Task,
-		PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
+		PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: head, ApprovedAt: e.now()}
 	return e.oweSlot(ctx, tx, &s.issue, binding)
 }
 
@@ -174,8 +175,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
 	}
-	if trigger == TriggerReviewApproved {
-		if err := e.bindApproval(ctx, tx, &s, pr, handoff); err != nil {
+	if trigger == TriggerReviewApproved && handoff.Decision != nil {
+		if err := e.bindApproval(ctx, tx, &s, pr, handoff.Decision.Head); err != nil {
 			return err
 		}
 		issue = s.issue

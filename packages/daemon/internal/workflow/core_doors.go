@@ -245,6 +245,22 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
+// BindApproval binds the slot of issue to the approval of task's own pull request at head, the
+// decision its reviewer's row holds, where the workflow core moved task on from its review step on
+// that approval (the adapter's saveTasks), as the engine's own move on an approved round did before
+// S3 (bindApproval, in transition at TriggerReviewApproved).
+func (e *Engine) BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, head string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	return e.bindApproval(ctx, tx, &s, pr, head)
+}
+
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
@@ -253,10 +269,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // take of a merge already made. It enters place and no other: the move's own place is the core's.
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
-// the move went back and reason its reason; agentWaitSince is StartStep's. A move on the reviewer's
-// approval binds the issue's slot to that approval where the slot rule binds past the review, as the
-// engine's move on an approved round did (bindApproval). The core tells the move's notices itself,
-// so the move tells none. It answers whether it started the step: where the
+// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the
+// move's notices itself, so the move tells none. It answers whether it started the step: where the
 // deployment no longer defines the role or model of the step at place, the move stands and nothing
 // of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
@@ -271,11 +285,6 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, err
 	}
 	pull := startPullFrom(s, pr)
-	if coreTrigger(handoff, movedBack) == TriggerReviewApproved {
-		if err := e.bindApproval(ctx, tx, &s, pr, handoff); err != nil {
-			return false, err
-		}
-	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return false, err

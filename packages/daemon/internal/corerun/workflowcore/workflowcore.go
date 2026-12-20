@@ -67,6 +67,10 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// BindApproval binds the issue's slot to the approval of task's own pull request at head, where
+	// the core moved task on from its review step on that approval (saveTasks), as the engine's own
+	// move on an approved round did before S3.
+	BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, head string) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
