@@ -19,7 +19,7 @@ func TestTheApprovalPagePrintsAnAccountWideProfilesScope(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(
 		`{"name": "GITHUB_TASK", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}, "proxy": "github"}`,
 	))
 	enrollmentID, key := r.benSession(t, "ben-box")
