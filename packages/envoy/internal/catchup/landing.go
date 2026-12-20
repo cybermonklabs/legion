@@ -30,6 +30,11 @@ var errLandingWait = errors.New("a head value's record did not land within landi
 // the key again.
 var errHeadMoved = errors.New("another write of the head key came first")
 
+// errNoRegistrationInForce is a confirmation or a witness record asked of a head that carries lost or
+// is a retirement. No reader writes either there: that head's registration is reported to its host
+// before an acknowledged registration replaces it, and only that commit clears lost.
+var errNoRegistrationInForce = errors.New("the head holds no registration in force to confirm or witness")
+
 // landing is where a head value's record landed: its sequence in ENVOY_NOTIFICATIONS, 0 for a value
 // that landed and whose record the stream no longer holds; or stale, a later value of the key has
 // landed, so the caller reads the key again. origin is the bucket stream's identity the wait read,
@@ -193,11 +198,15 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 // classify: at its own record's position, h's own landing where h is its commit or else its first
 // record, under the identity that first stored that sequence, with that pair as its witness; or,
 // where the stream holds no such record, at the expiry fallback's pair, the stream's first sequence
-// under its identity now, with no witness. A loss mark or collection record repeats the
-// registration without taking a new cut, so its own landing is no record of the registration.
+// under its identity now, with no witness. A collection record repeats the registration without
+// taking a new cut, so its own landing is no record of the registration. A head that carries lost or
+// is a retirement is errNoRegistrationInForce, with nothing read or written.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
+	if !h.registered() {
+		return head{}, errNoRegistrationInForce
+	}
 	seq := landed.seq
-	if seq == 0 || h.value.Lost != "" || h.value.Collect != nil {
+	if seq == 0 || h.value.Collect != nil {
 		_, subject, err := headSubjects(h.sid, h.cid)
 		if err != nil {
 			return head{}, err
@@ -235,8 +244,12 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 // confirmAt writes the confirmation of h's unconfirmed registration at pair, conditional on h's
 // revision, a settling write: pair is its birth pair, and its witness too where witness, a pair of
 // the registration's own record; the expiry fallback's confirmation writes none. A write that came
-// first is errHeadMoved, and the reader reads the head again.
+// first is errHeadMoved, and the reader reads the head again. A head that carries lost or is a
+// retirement is errNoRegistrationInForce, with no write.
 func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair, witness bool) (head, error) {
+	if !h.registered() {
+		return head{}, errNoRegistrationInForce
+	}
 	value := h.kept()
 	seq := pair.Seq
 	value.Registration.Seq, value.Registration.Stream = &seq, pair.Stream
@@ -254,8 +267,12 @@ func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair 
 // writeWitness writes pair as the witness of the registration h holds in force: h's value again,
 // conditional on h's revision, with nothing else changed but each null revision written as the
 // revision it names; a settling write from the reserve. A refused write is errHeadMoved, and the
-// reader reads the head again and resolves again.
+// reader reads the head again and resolves again. A head that carries lost or is a retirement is
+// errNoRegistrationInForce, with no write.
 func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair) (head, error) {
+	if !h.registered() {
+		return head{}, errNoRegistrationInForce
+	}
 	value := h.kept()
 	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, Stream: pair.Stream, Seq: pair.Seq}
 	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)

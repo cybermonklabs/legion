@@ -571,10 +571,11 @@ func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h hea
 
 // createHead stores the creation record in h's key, which holds no value, conditional on its delete
 // marker's revision or on 0, and answers the head it then holds: an ordinary write, admitted at its
-// record's stored size. A count of the session's registered contexts at the cap first refuses the
-// registration, so a registration that cannot take a slot writes nothing. A write that came first,
-// or one whose acknowledgement does not come within recordAttemptWait, is errHeadMoved: the caller
-// reads the key again.
+// record's stored size at the largest revision a key can take, as writeHead charges a write that
+// does not know its revision. A count of the session's registered contexts at the cap first refuses
+// the registration, so a registration that cannot take a slot writes nothing. A write that came
+// first, or one whose acknowledgement does not come within recordAttemptWait, is errHeadMoved: the
+// caller reads the key again.
 func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (head, error) {
 	others, err := s.registeredElsewhere(ctx, conn, h.sid, h.cid, math.MaxUint64)
 	if err != nil {
@@ -592,7 +593,7 @@ func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (hea
 	if err != nil {
 		return head{}, err
 	}
-	charge, err := headCharge(h.sid, h.cid, h.revision+1, body)
+	charge, err := headCharge(h.sid, h.cid, uint64(native.JSONSequenceMax), body)
 	if err != nil {
 		return head{}, err
 	}
@@ -743,7 +744,9 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 
 // appendRegistration appends value, a registration's commit, to h's key, conditional on h's
 // revision and on G, the bucket stream's last sequence read before the count. Its one admission is
-// the stored size of the commit and of one confirmation, which then lands as a settling write.
+// the stored size of the commit and of one confirmation, which then lands as a settling write: the
+// confirmation as confirmAt writes it at the commit's next record, each identity named by the
+// commit's revision and the witness at that pair, the largest a confirmation of this commit takes.
 func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, g uint64) (uint64, error) {
 	confirmed := value
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
@@ -754,8 +757,10 @@ func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h he
 	if err != nil {
 		return 0, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
 	}
-	seq := status.LastSequence + 1
+	seq, revision := status.LastSequence+1, g+1
+	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &revision, &revision
 	confirmed.Registration.Seq, confirmed.Registration.Stream = &seq, stream
+	confirmed.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: confirmed.Registration.Identity, Stream: stream, Seq: seq}
 	body, err := listenerwire.EncodeCatchup(confirmed)
 	if err != nil {
 		return 0, err

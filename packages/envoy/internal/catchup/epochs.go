@@ -3,18 +3,26 @@ package catchup
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const sourceHashDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+// headEpoch is what a landing reads of the bucket's source: the hash of each epoch's consumer from
+// the epoch the bucket's restore began, or the first with no restore, through the epoch whose
+// consumer ENVOY_NOTIFICATIONS's source names now. A restore of ENVOY_NOTIFICATIONS after the
+// bucket's begins a later epoch, and the records each epoch between stored hold revisions written
+// after the bucket's restore, so every one of them counts.
 type headEpoch struct {
-	hash            string
+	hashes          []string
 	restored        bool
 	restoredThrough uint64
 	// origin is the bucket stream's identity read with the epoch, the bucket's logical generation,
@@ -50,10 +58,10 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", contextRecordsStream, err)
 	}
-	epoch := uint64(1)
+	first := uint64(1)
 	current := headEpoch{origin: status.ID}
 	if restore, ok := chain.Restore(); ok {
-		epoch = restore.Epoch
+		first = restore.Epoch
 		current.restored = true
 		current.restoredThrough = restore.RestoredThrough
 	}
@@ -61,13 +69,17 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	if err != nil {
 		return headEpoch{}, err
 	}
+	last := first
 	if named {
-		if sourced < epoch {
-			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, epoch)
+		if sourced < first {
+			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, first)
 		}
-		epoch = sourced
+		last = sourced
 	}
-	current.hash = sourceConsumerHash(headSourceConsumerPrefix + strconv.FormatUint(epoch, 10))
+	current.hashes = make([]string, 0, last-first+1)
+	for epoch := first; epoch <= last; epoch++ {
+		current.hashes = append(current.hashes, sourceConsumerHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
+	}
 	return current, nil
 }
 
@@ -92,8 +104,30 @@ func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
 	return newest, named, nil
 }
 
+// current reports whether r came through the consumer of an epoch e counts: a record of an epoch
+// before the bucket's restore is one from before it, at a revision the restore may have reused. A
+// record of a source that names no consumer counts only while the bucket has no restore.
 func (e headEpoch) current(r headRecord) bool {
-	return r.epoch == e.hash || (!e.restored && r.epoch == "")
+	return slices.Contains(e.hashes, r.epoch) || (!e.restored && r.epoch == "")
+}
+
+// lastSourced is the last sourced revision under e: the revision the newest record of the head and
+// sync subjects names, read at the leader of ENVOY_NOTIFICATIONS, held false where that record came
+// through no epoch e counts or the subjects hold none. The source stores the bucket's head and sync
+// records in the bucket's order, so every value at or below that revision has landed.
+func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision uint64, held bool, err error) {
+	newest, err := conn.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
+	}
+	revision, hash, ok := sourceOrigin(newest.Header)
+	if !ok || !e.current(headRecord{epoch: hash}) {
+		return 0, false, nil
+	}
+	return revision, true, nil
 }
 
 func (e headEpoch) restoredValue(h head, record headRecord, held bool) bool {

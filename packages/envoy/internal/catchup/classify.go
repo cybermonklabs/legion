@@ -341,15 +341,8 @@ func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subj
 	if held && epoch.current(last) && !last.marker && last.revision == h.revision || epoch.restoredValue(h, last, held) {
 		return true, nil
 	}
-	newest, err := conn.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
-	if errors.Is(err, bus.ErrNoMessage) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	through, hash, sourced := sourceOrigin(newest.Header)
-	return sourced && epoch.current(headRecord{epoch: hash}) && through >= h.revision, nil
+	through, sourced, err := epoch.lastSourced(ctx, conn)
+	return sourced && through >= h.revision, err
 }
 
 // resolutionHistory is chain in the walk's order, newest restore first; records the walk does not

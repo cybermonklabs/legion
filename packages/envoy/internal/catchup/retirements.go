@@ -72,8 +72,10 @@ func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) s
 }
 
 // ownerRetirement commits an owner's retirement of the context request names, on the head revision
-// it names. Each turn of its loop is an attempt on the pinned connection standing at the turn's
-// start, while the delivery's pull and acknowledgement stay on the storage client.
+// it names, while that revision holds a registration: one that carries lost too, whose retirement
+// keeps lost and confirms nothing, since no reader confirms a lost head's registration. Each turn
+// of its loop is an attempt on the pinned connection standing at the turn's start, while the
+// delivery's pull and acknowledgement stay on the storage client.
 func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
 	change := ownerRetirementChange(request)
 	for {
@@ -99,7 +101,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			}
 			return nil
 		}
-		if h.revision != request.Revision || !h.registered() {
+		if h.revision != request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered {
 			return nil
 		}
 		landed, err := s.awaitLanding(ctx, conn, h)
@@ -109,7 +111,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 		if landed.stale {
 			continue
 		}
-		if !h.confirmed() {
+		if h.registered() && !h.confirmed() {
 			confirmed, err := s.confirm(ctx, conn, h, landed)
 			if errors.Is(err, errHeadMoved) {
 				continue

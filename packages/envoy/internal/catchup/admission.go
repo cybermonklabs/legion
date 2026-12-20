@@ -185,8 +185,8 @@ func (s *Service) readAdmission(ctx context.Context, records *contextRecords) er
 // resolveWrites decides records' awaiting writes against what the stores show now, at their
 // leaders. A write whose answer never came is decided by its read-back (readBack): found, it waits
 // for the source at its revision; refused by another write, or found by no read-back within the
-// grace after its attempt ended, it was not stored. Each write at or below the newest revision the
-// source stored in ENVOY_NOTIFICATIONS in the current epoch (sourcedThrough) is then marked stored.
+// grace after its attempt ended, it was not stored. Each write at or below the last sourced revision
+// (lastSourcedRevision) is then marked stored.
 func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) error {
 	records.resolveMu.Lock()
 	defer records.resolveMu.Unlock()
@@ -222,7 +222,7 @@ func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) er
 	if !known {
 		return nil
 	}
-	through, held, err := s.sourcedThrough(ctx, s.store)
+	through, held, err := s.lastSourcedRevision(ctx, s.store)
 	if err != nil || !held {
 		return err
 	}
@@ -262,27 +262,15 @@ func (s *Service) readBack(ctx context.Context, a *awaitingWrite) (bool, error) 
 	}
 }
 
-// sourcedThrough is the newest revision of the bucket the source stored in ENVOY_NOTIFICATIONS, read
-// at the stream's leader as the newest message of the head and sync subjects, and false where that
-// message is none the current epoch's source stored. The source stores the bucket's head and sync
-// records in the bucket's order, so every one at or below that revision is stored.
-func (s *Service) sourcedThrough(ctx context.Context, conn *bus.Client) (uint64, bool, error) {
+// lastSourcedRevision is the newest revision of the bucket the source stored in ENVOY_NOTIFICATIONS
+// through an epoch's consumer that a landing counts now (headEpoch.lastSourced), and held false where
+// the newest record of the head and sync subjects is none such.
+func (s *Service) lastSourcedRevision(ctx context.Context, conn *bus.Client) (revision uint64, held bool, err error) {
 	epoch, err := s.currentHeadEpoch(ctx, conn)
 	if err != nil {
 		return 0, false, err
 	}
-	newest, err := conn.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
-	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
-	}
-	revision, hash, ok := sourceOrigin(newest.Header)
-	if !ok || !epoch.current(headRecord{epoch: hash}) {
-		return 0, false, nil
-	}
-	return revision, true, nil
+	return epoch.lastSourced(ctx, conn)
 }
 
 // recordCharge is the stored size in ENVOY_NOTIFICATIONS of the record the bucket's source stores on

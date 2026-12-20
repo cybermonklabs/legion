@@ -237,10 +237,11 @@ func (h *holdRun) writerHold() {
 }
 
 // ended checks, once the held attempt has ended, that its append answered bus.ErrConnectionEnded,
-// or bus.ErrUnacknowledged had it been in flight at the drop; that the head keeps its loss mark at
-// its revision; and that the held subject was published at most once before the hold and at most
-// later times after it.
-func (h *holdRun) ended(later int) {
+// or bus.ErrUnacknowledged had it been in flight at the drop; that the head keeps its loss mark, at
+// its revision, or, where retired, in the retirement that the catchup-retirements request commits
+// when it is delivered again; and that the held subject was published at most once before the hold
+// and at most later times after it.
+func (h *holdRun) ended(later int, retired bool) {
 	h.t.Helper()
 	if err := catchup.FlushForTest(testnats.Context(h.t), h.a.service); err != nil {
 		h.t.Fatalf("flush the replica's connections: %v", err)
@@ -253,8 +254,13 @@ func (h *holdRun) ended(later int) {
 	if head.Value != nil {
 		lost = head.Value.Lost
 	}
-	if head.Revision != h.head.Revision || lost != listenerwire.CatchupLostKept {
-		h.t.Errorf("after the held attempt the head is at revision %d with lost %q, want its loss mark %q at revision %d", head.Revision, lost, listenerwire.CatchupLostKept, h.head.Revision)
+	switch {
+	case lost != listenerwire.CatchupLostKept:
+		h.t.Errorf("after the held attempt the head is at revision %d with lost %q, want its loss mark %q", head.Revision, lost, listenerwire.CatchupLostKept)
+	case retired && (head.Revision <= h.head.Revision || head.Value.Status != listenerwire.CatchupStatusRetired):
+		h.t.Errorf("after the catchup-retirements request was delivered again the head is %+v, want its retirement over the loss mark at %d", head, h.head.Revision)
+	case !retired && head.Revision != h.head.Revision:
+		h.t.Errorf("after the held attempt the head is at revision %d, want its loss mark at %d", head.Revision, h.head.Revision)
 	}
 	store, pinned := h.a.subjects(h.t), h.a.pinnedSubjects(h.t)
 	before := countOf(store[h.storeStart:h.storeHold], h.held) + countOf(pinned[h.pinnedStart:h.pinnedHold], h.held)
@@ -362,7 +368,8 @@ func refusedAfterTheHold(t *testing.T, what, word string, got asked[[]byte]) {
 // catchup-retirements request's head read and its commit, before a store of a follow's step 1, and
 // before a store of a part request of a follow in parts. The restore ends one revision below the head
 // the attempt read and writes its loss mark at the reused revision, where the held append, sent on
-// any connection that outlived the hold, would land.
+// any connection that outlived the hold, would land. The catchup-retirements request, delivered
+// again, commits a retirement over the loss mark that keeps it.
 func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
 	if err != nil {
@@ -387,7 +394,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		answer := askRawAsync(h.c, listenerwire.CatchupVerbRegister, encode(t, request))
 		h.writerHold()
 		refusedAfterTheHold(t, "the held registration", native.ContextRefusalUnavailable, testwait.Receive(t, "the held registration's answer", answer))
-		h.ended(0)
+		h.ended(0, false)
 		next := h.c.registerWith(retryOf(request))
 		if next.Result != nil || next.Challenge == nil && (next.Refusal == nil || next.Refusal.Refused != native.ContextRefusalUnavailable) {
 			t.Errorf("the registration's next attempt over the lost head answered %+v, want its class: a challenge or unavailable, never a registration", next)
@@ -405,7 +412,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		answer := askRawAsync(h.c, listenerwire.CatchupVerbFollow, encode(t, request))
 		h.writerHold()
 		refusedAfterTheHold(t, "the held follow", native.ContextRefusalUnavailable, testwait.Receive(t, "the held follow's answer", answer))
-		h.ended(0)
+		h.ended(0, false)
 		request.RequestID = newRequestID()
 		refusedAfterTheHold(t, "the follow's next attempt", native.ContextRefusalUnknown, testwait.Receive(t, "the next attempt's answer", askRawAsync(h.c, listenerwire.CatchupVerbFollow, encode(t, request))))
 		h.next()
@@ -428,7 +435,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 			}
 			return info.AckFloor.Stream, info.AckFloor.Stream >= seq
 		})
-		h.ended(1)
+		h.ended(1, true)
 		h.next()
 	})
 
@@ -439,7 +446,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		answer := askRawAsync(h.c, listenerwire.CatchupVerbFollow, encode(t, request))
 		h.writerHold()
 		refusedAfterTheHold(t, "the follow held in step 1", native.ContextRefusalUnavailable, testwait.Receive(t, "the held follow's answer", answer))
-		h.ended(0)
+		h.ended(0, false)
 		request.RequestID = newRequestID()
 		refusedAfterTheHold(t, "the follow's next attempt", native.ContextRefusalUnknown, testwait.Receive(t, "the next attempt's answer", askRawAsync(h.c, listenerwire.CatchupVerbFollow, encode(t, request))))
 		h.next()
@@ -456,7 +463,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		answer := askRawAsync(h.c, listenerwire.CatchupVerbFollow, body)
 		h.writerHold()
 		refusedAfterTheHold(t, "the held part request", native.ContextRefusalUnavailable, testwait.Receive(t, "the held part request's answer", answer))
-		h.ended(0)
+		h.ended(0, false)
 		refusedAfterTheHold(t, "the part request's next attempt", native.ContextRefusalUnknown, testwait.Receive(t, "the next attempt's answer", askRawAsync(h.c, listenerwire.CatchupVerbFollow, body)))
 		h.next()
 		h.offTheReconnectingConnection()
