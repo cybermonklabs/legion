@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -164,4 +166,76 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 			t.Fatalf("review-stuck notices %+v after the completion, want none: the head's own checks have not concluded, so the round waits quietly", told)
 		}
 	})
+}
+
+// headlessApprovalLine is the line the workflow logs once for a person's approval whose webhook
+// carried no commit_id (refusesRound).
+const headlessApprovalLine = "workflow: a review decides nothing: a person's approval names no commit"
+
+// A person's approval whose webhook carries no commit_id names no head, so it approves no code. It
+// decides nothing, as a review the review App posted at a head the pull request has left decides
+// nothing, and the workflow logs one line for it. The round keeps no decision, so the reviewer's
+// completion is taken, and the round that completion leaves undecided is stuck on that: one notice
+// tells the architect, naming the approval set aside. A person's approval of the head, its commit_id
+// given, then ends the round. The control is that same approval with its commit_id from the start:
+// it decides the round, which ends at the reviewer's completion.
+func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
+	t.Parallel()
+	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		commit string
+	}{
+		{name: "the approval names no commit", commit: ""},
+		{name: "the approval names the head", commit: headOne},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedReviewOf(t, pool, headOne, "green")
+			var logs bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+			apply := applyFacts(t, pool, engine)
+			apply("a person's approval", personApprovalAt(tc.commit, submitted))
+			got := reviewerDecision(t, pool)
+			logged := strings.Count(logs.String(), headlessApprovalLine)
+			if tc.commit != "" {
+				if got == nil || got.State != "approved" || got.Head != headOne || !got.Person || logged != 0 {
+					t.Fatalf("the round's decision = %+v and %d set-aside lines, want the person's approval of %s and none", got, logged, headOne)
+				}
+				if result := complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne)); result.Refusal != nil {
+					t.Fatalf("the reviewer's completion at %s is refused: %+v", headOne, result.Refusal)
+				}
+				if at := issuePhase(t, pool); at != phase.Accepting {
+					t.Fatalf("after the reviewer's completion the issue is in %s, want accepting: the person approved the head it read", at)
+				}
+				return
+			}
+			if got != nil && (got.State != "" || got.Head != "" || got.Person) {
+				t.Errorf("the round's decision = %+v, want none: an approval that names no commit approves no head", got)
+			}
+			if logged != 1 {
+				t.Errorf("logs = %s, want one line %q", logs.String(), headlessApprovalLine)
+			}
+			if result := complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne)); result.Refusal != nil {
+				t.Fatalf("the reviewer's completion at %s is refused: %+v", headOne, result.Refusal)
+			}
+			if at := issuePhase(t, pool); at != phase.Reviewing {
+				t.Fatalf("after the reviewer's completion the issue is in %s, want reviewing: nothing approved the head", at)
+			}
+			told := reviewStuckNotices(t, pool)
+			if len(told) != 1 || !strings.Contains(told[0].Reason, "with no review that decides it") ||
+				!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") {
+				t.Errorf("review-stuck notices %+v, want one telling that no review decides the round and naming the approval set aside", told)
+			}
+			if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 1 {
+				t.Errorf("%d set-aside lines after the completion, want the one the approval logged", logged)
+			}
+			again := personApprovalAt(headOne, submitted.Add(time.Minute))
+			again.ID = 2
+			apply("a person's approval of the head", again)
+			if at := issuePhase(t, pool); at != phase.Accepting {
+				t.Fatalf("after a person's approval of %s the issue is in %s, want accepting", headOne, at)
+			}
+		})
+	}
 }
