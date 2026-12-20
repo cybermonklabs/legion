@@ -62,6 +62,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -92,6 +93,13 @@ const (
 	renewalPendingLockFile = "pending.lock"
 	// renewalLogFile is the renewer's standard output and standard error.
 	renewalLogFile = "renewer.log"
+	// renewalRenewersDir holds one empty file for each renewer that holds the lock, named by its
+	// pid: the renewer writes it once it holds the lock and removes it as it exits, so a test or a
+	// person finds the renewer by its pid without reading every process on the machine. A renewer
+	// killed outright leaves its file, which names a renewer no longer running, and whose pid the
+	// kernel can later give to another process: a reader checks /proc/<pid>/cmdline before it acts
+	// on a pid.
+	renewalRenewersDir = "renewers"
 )
 
 // renewalLogLimit bounds the renewer's log: a command that starts a renewer empties a log that has
@@ -336,11 +344,11 @@ func writePendingNote(dir, requestID string, note pendingNote) error {
 	return nil
 }
 
-// prepare makes the renewal directory, its pending directory and its used file where they are not
-// there, each its owner's alone. Only a command makes them: the renewer makes nothing, so a
-// directory taken away with its sign-in, or a test's home, stays gone.
+// prepare makes the renewal directory, its pending and renewers directories and its used file
+// where they are not there, each its owner's alone. Only a command makes them: the renewer makes
+// no directory, so a directory taken away with its sign-in, or a test's home, stays gone.
 func (r keptSignIn) prepare() error {
-	for _, dir := range []string{r.dir, r.path(renewalPendingDir)} {
+	for _, dir := range []string{r.dir, r.path(renewalPendingDir), r.path(renewalRenewersDir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("make %s: %w", renewalName, redact.File(err))
 		}
@@ -530,6 +538,21 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	return runSignInRenewer(ctx, renewer)
 }
 
+// noteRenewer names this renewer in the renewal directory, a file of its pid in
+// renewalRenewersDir, and answers what removes it. Each renewer that holds the lock names itself,
+// so a person or a test finds the sign-in's renewers by reading that directory, not by reading
+// every process on the machine, and sees a second renewer beside the one that holds the lock. A
+// renewer whose record cannot be written says so and renews on: the record is for the reader, and
+// the lock, not it, keeps the one renewer.
+func (r *signInRenewer) noteRenewer() func() {
+	path := filepath.Join(r.renewal.path(renewalRenewersDir), strconv.Itoa(os.Getpid()))
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		r.logf("record this renewer in %s: %v", renewalName, redact.File(err))
+		return func() {}
+	}
+	return func() { _ = os.Remove(path) }
+}
+
 // tradeForRenewal is a renewer's trade of a sign-in at the broker base names (tradeSignIn): it
 // answers when the credential the trade moved now expires, the zero time where the broker named no
 // expiry, which keepCredential takes as an answer no retry mends (errNoLiveExpiry).
@@ -698,6 +721,7 @@ const (
 // (cmd/cipher-refgen, checkExitCodes).
 func runSignInRenewer(ctx context.Context, r *signInRenewer) int {
 	defer func() { r.release() }()
+	defer r.noteRenewer()()
 	// lease is the lease the broker's last renewal granted, 0 before the first: the first renewal
 	// is never in doubt, since a command used the sign-in just now. renewed is when a renewal last
 	// got through, and sure when the renewer last knew whether the machine needs the enrollment;

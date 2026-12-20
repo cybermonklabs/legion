@@ -5,7 +5,7 @@ package api
 // is where that decision is made on a request, how it is carried to every layer that resolves
 // the caller, what each refusal says, and what an open connection's heartbeat asks instead.
 //
-// A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
+// A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
 // times its handler resolves the caller, and callerStillResolves asks a connection's broker only
 // whether the token is still live, never checking the proof the upgrade already spent.
@@ -351,6 +351,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Session:       caller.Session,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
+			Delegated:     caller.Delegated,
+			ActingSession: caller.ActingSession,
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
@@ -358,8 +360,12 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
+			PersonPod:     caller.PersonPod,
 		},
 		Proven: true,
+	}
+	if caller.Delegated {
+		actor.Act = &model.ActorAct{Session: caller.ActingSession, SessionProven: true}
 	}
 	// A caller names a person or a service, never both and never neither (ciphertoken.Caller),
 	// and the two fields are set from the token alone, never from a body. whoami reports both.

@@ -251,10 +251,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
-	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
+	"first. A longer q names each issue whose key one of its plain words holds in the hyphen form, in any case, "+
+	"inside punctuation or inside a link (infra-1042 rollout, dispatch://INFRA-1042/spec), and puts those issues "+
+	"first, at the present in the order q writes their keys: a -word or -\"phrase\" names none, beside other "+
+	"words neither INFRA 1042, the number alone, a key numbered 0 nor a version (zlib-1.3.1) names an issue, and "+
+	"a q that writes an operator holds a named issue to what it matches, as every other hit. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
-	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR as alternatives, requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
@@ -262,10 +266,12 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured. %s A search of "+
+	"degraded. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
-	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
+	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
+	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
+	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+

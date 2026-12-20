@@ -658,17 +658,17 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
-		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
+		keys, readWords, err := w.served.searchOwnIssueKeys(ctx, parameters)
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
 		parameters.ownKeys = keys
 		query := r3Query{text: text, sent: true}
-		if len(keys) == 0 {
+		if readWords {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', $1)), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				"select numnode(websearch_to_tsquery('english', "+searchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				text, parameters.queryReading().words).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}

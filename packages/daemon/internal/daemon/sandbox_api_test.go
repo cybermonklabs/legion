@@ -69,13 +69,16 @@ type issueSandboxAPI struct {
 	deletes map[string]metav1.DeleteOptions
 	created []string
 	// onPodReady runs, off the API's lock, for every pod the controller created and reported
-	// Ready, with the pod's own uid and each of its roles' launcher tokens; onPodGone for every
-	// pod it deleted. Both are the rig's.
+	// Ready, with the pod's own uid and each of its roles' launcher tokens, once its launchers can
+	// be accepted (starting); onPodGone for every pod it deleted. Both are the rig's.
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
 	// Project a slot's Secret before starting launchers and whenever its version changes.
 	onSecret  func(pod, slot string, data map[string][]byte)
 	projected map[string]string // pod UID and Secret name to the last projected version
+	// starting is each pod made whose launchers wait for the launch that made it to bind them to
+	// it (startingPod), by pod name.
+	starting map[string]startingPod
 	// hold, when set, holds each watch at the first event it picks until release is closed, and
 	// every event behind it with it (holdWatches): a watch the API server is slow to deliver, while
 	// the API already answers the write that event carries.
@@ -103,6 +106,26 @@ func heldReleaseRecord(resource string, event kubeEvent) bool {
 type kubeEvent struct {
 	Type   string         `json:"type"`
 	Object map[string]any `json:"object"`
+}
+
+// launcherPodUID is the annotation by which a role Secret binds its launcher token to one pod
+// (runtime/sandbox's launcherPodUIDAnnotation): the daemon accepts a launcher's hello only from
+// the pod its role's Secret binds.
+const launcherPodUID = "legion.dev/launcher-pod-uid"
+
+// startingPod is a pod the controller made whose launchers have not started: uid is the pod's,
+// and unbound is each role whose Secret bound no pod when the pod was made. A launch writes those
+// Secrets before it sets its Sandbox running, and binds each of them to the new pod once its
+// informer has seen it (the runtime's bindLauncherSecrets). Only then does the daemon accept the
+// role's hello; one said before it is refused, and the launcher says hello again a second later
+// (internal/launcher's reconnectDelay). A kubelet starts a pod's container seconds after the pod
+// is made, so a deployment's launcher meets the binding already there, and the stand-in starts
+// the pod's launchers once every such Secret binds the pod, which is the same order. A Secret
+// that binds an earlier pod is one a pod the controller made again outside a launch projects:
+// its launcher's hello binds it (the runtime's bindAtHello), so it is waited for by nothing.
+type startingPod struct {
+	uid     string
+	unbound []string
 }
 
 // kubeResource is the plural resource name of one of the four kinds the API serves, and the kind
@@ -270,6 +293,13 @@ func (a *issueSandboxAPI) reconcile() {
 		switch {
 		case mode == "Running" && !hasPod:
 			uid := a.createPodLocked(name, object)
+			if unbound := a.unboundLaunchersLocked(name); uid != "" && len(unbound) > 0 {
+				if a.starting == nil {
+					a.starting = map[string]startingPod{}
+				}
+				a.starting[name] = startingPod{uid: uid, unbound: unbound}
+				break
+			}
 			todo = append(todo, work{pod: name, uid: uid, roles: a.launcherTokensLocked(name)})
 		case mode != "Running" && hasPod:
 			a.deleteLocked("pods", name)
@@ -291,6 +321,20 @@ func (a *issueSandboxAPI) reconcile() {
 		if _, live := a.objects["sandboxes"][name]; !live {
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
+		}
+	}
+	// A pod waiting for its launch's binding starts its launchers once that binding names it, and
+	// waits for nothing once it is gone or another pod stands in its place.
+	for name, pending := range a.starting {
+		pod, live := a.objects["pods"][name]
+		meta, _ := pod["metadata"].(map[string]any)
+		if uid, _ := meta["uid"].(string); !live || uid != pending.uid {
+			delete(a.starting, name)
+			continue
+		}
+		if a.launchersBoundLocked(name, pending) {
+			delete(a.starting, name)
+			todo = append(todo, work{pod: name, uid: pending.uid, roles: a.launcherTokensLocked(name)})
 		}
 	}
 	project := a.onSecret
@@ -392,6 +436,41 @@ func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 		roles[role] = string(token)
 	}
 	return roles
+}
+
+// unboundLaunchersLocked is every role of the pod whose role Secret holds a launcher token and
+// binds no pod.
+func (a *issueSandboxAPI) unboundLaunchersLocked(pod string) []string {
+	var unbound []string
+	for name, object := range a.objects["secrets"] {
+		role, ok := slotOfSecret(pod, name)
+		if !ok || !ownedBySandboxNamed(object, pod) || len(secretData(object)["LAUNCHER_TOKEN"]) == 0 {
+			continue
+		}
+		meta, _ := object["metadata"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		if bound, _ := annotations[launcherPodUID].(string); bound == "" {
+			unbound = append(unbound, role)
+		}
+	}
+	return unbound
+}
+
+// launchersBoundLocked is whether the role Secret of every role pending names as unbound now
+// binds the pod pending was made as.
+func (a *issueSandboxAPI) launchersBoundLocked(pod string, pending startingPod) bool {
+	for _, role := range pending.unbound {
+		object, ok := a.objects["secrets"][pod+"-"+role+"-boot"]
+		if !ok {
+			return false
+		}
+		meta, _ := object["metadata"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		if bound, _ := annotations[launcherPodUID].(string); bound != pending.uid {
+			return false
+		}
+	}
+	return true
 }
 
 func slotOfSecret(pod, name string) (string, bool) {
@@ -911,10 +990,12 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 	_ = json.NewEncoder(w).Encode(stored)
 }
 
-// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
-// `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
-// displaced pod), as outbox_issue_suspend_test.go's stand-in does.
-// Only a changed Sandbox spec bumps its generation, once per patch.
+// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, and the
+// gateway-class mark on its pod template, each with its `test` preconditions) or a JSON merge
+// patch (a role's address record, a suspension naming a displaced pod), as
+// outbox_issue_suspend_test.go's stand-in does.
+// Only a changed Sandbox spec bumps its generation, once per patch; the pod template, and so the
+// gateway-class mark on it, is part of that spec.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -954,9 +1035,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 			switch {
 			case op.Op == "test" && op.Path == "/metadata/uid" && op.Value == meta["uid"]:
 			case op.Op == "test" && op.Path == "/metadata/resourceVersion" && op.Value == meta["resourceVersion"]:
+			case op.Op == "test" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if value, ok := held[key]; !found || !ok || value != op.Value {
+					http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
+					return
+				}
 			case op.Op == "test":
 				http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
 				return
+			case op.Op == "add" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				field, token, keyed := strings.Cut(strings.TrimPrefix(op.Path, podTemplateMetadataPath), "/")
+				metadata := podTemplateMetadata(spec)
+				held, _ := metadata[field].(map[string]any)
+				switch {
+				case !keyed:
+					metadata[field] = op.Value
+				case held == nil:
+					metadata[field] = map[string]any{kubePointer(token): op.Value}
+				default:
+					held[kubePointer(token)] = op.Value
+				}
+				specPatched = true
+			case op.Op == "remove" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if _, ok := held[key]; !found || !ok {
+					http.Error(w, "unexpected patch: a remove of "+op.Path+", which the template does not hold", http.StatusConflict)
+					return
+				}
+				delete(held, key)
+				specPatched = true
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
 				specPatched = true
@@ -998,6 +1106,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 // kubePointer is one JSON Pointer token with its escapes undone.
 func kubePointer(token string) string {
 	return strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+}
+
+// podTemplateMetadataPath is the JSON pointer under which the runtime's patches of the
+// gateway-class mark name the pod template's labels and annotations, each map whole
+// (`.../labels`) or one key of it (`.../labels/legion.dev~1gateway-class`).
+const podTemplateMetadataPath = "/spec/podTemplate/metadata/"
+
+// podTemplateMetadata is spec's pod template metadata, made where the template has none.
+func podTemplateMetadata(spec map[string]any) map[string]any {
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		template = map[string]any{}
+		spec["podTemplate"] = template
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	return metadata
+}
+
+// podTemplateMetadataAt is the map of spec's pod template metadata that path, under
+// podTemplateMetadataPath, names one key of (its labels or annotations), and that key with its
+// escapes undone; found is false where path names a whole map, or a key of a map the template
+// does not hold.
+func podTemplateMetadataAt(spec map[string]any, path string) (held map[string]any, key string, found bool) {
+	field, token, keyed := strings.Cut(strings.TrimPrefix(path, podTemplateMetadataPath), "/")
+	held, _ = podTemplateMetadata(spec)[field].(map[string]any)
+	return held, kubePointer(token), keyed && held != nil
 }
 
 func kubeGeneration(meta map[string]any) float64 {

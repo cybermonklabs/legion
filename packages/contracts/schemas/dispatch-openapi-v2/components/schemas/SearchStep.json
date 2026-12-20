@@ -1,10 +1,19 @@
 {
   "additionalProperties": false,
   "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/components/schemas/SearchEmbedCall"
+      },
+      "type": "array"
+    },
     "name": {
       "type": "string"
     },
     "outcome": {
+      "type": "string"
+    },
+    "path": {
       "type": "string"
     },
     "us": {

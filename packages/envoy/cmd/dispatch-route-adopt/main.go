@@ -86,8 +86,8 @@
 //
 // The tool is for the branches open when the routes moved into files. Once each of them has
 // merged or closed, delete it: the file-name rule it writes names with is
-// internal/dispatch/routefile's, which package api's own test holds every route file to
-// (TestEachRouteIsDeclaredInTheFileItsNameNames), so nothing of the rule is lost with it.
+// internal/dispatch/routefile's, which the code-rule analyzer routefiles holds every route file
+// of package api to, so nothing of the rule is lost with it.
 package main
 
 import (

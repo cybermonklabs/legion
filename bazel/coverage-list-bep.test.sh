@@ -7,9 +7,11 @@
 # the targets job's manifest (.github/scripts/leg_selection.py, whose contract
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
-# without --run are refused; --from-graph puts each test in its class's unit and holds what each
-# wrapper runs (a deadline's src, a Go wrapper's inner test, a service owner's inner test or
-# harness).
+# without --run are refused; a pull request's run whose newest gate record
+# (ci-gate-<attempt>/gate.json) tested nothing covers nothing, and the same run without that record
+# is refused as partial; --from-graph puts
+# each test in its class's unit and holds what each wrapper runs (a deadline's src, a Go wrapper's
+# inner test, a service owner's inner test or harness).
 #
 # The fixture under testdata/coverage-list/bep/ is a pull-request run (`gh run download
 # 47158748266 -p 'bazel-bep-text-checks-*'`): the two legs of text-checks, each bep.json cut to its
@@ -212,6 +214,22 @@ check "lists a timed Bun owner's test file by the owner's label" \
   "$(has "$list" "bun${tab}bunpkg/b.test.ts${tab}test-arm64/arm64${tab}//bunpkg:timed_test")"
 check "lists no Bun runner or tools runner as a harness" "$(lacks "$list" "runner.sh\|with-tools.sh")"
 
+echo "case: a pull request's run whose gate tested nothing ran no leg, and reads as covering nothing"
+mkdir -p "$work/gated"
+STARTED="test-arm64 test-x86_64 test-browser" selected "$work/gated"
+mkdir -p "$work/gated/ci-gate-1"
+jq -n '{run_id: "1", run_attempt: "1", decision: "unapproved"}' > "$work/gated/ci-gate-1/gate.json"
+from_bep "$work/gated" 1 gated
+check "exits 0" "$(is "$status" 0)"
+check "says the gate's decision" "$(contains "$(cat "$work/err")" "gate decided unapproved, so it started no test job")"
+check "lists no test" "$(lacks "$(cat "$work/out")" "^go${tab}")"
+check "reports no missing leg" "$(lacks "$(cat "$work/err")" "UNKNOWN")"
+# The control: the same run without the gate record owes every started leg, and has none.
+rm -r "$work/gated/ci-gate-1"
+from_bep "$work/gated" 1 ungated
+check "without the gate record it is refused as partial" "$(is "$status" 2)"
+check "naming UNKNOWN" "$(contains "$(cat "$work/err")" "UNKNOWN")"
+
 echo "case: the BEP lists each service owner's tests under its public label"
 mkdir -p "$work/service-bep/bazel-bep-test-arm64-1/ordinary"
 cat > "$work/service-bep/bazel-bep-test-arm64-1/ordinary/bep.json" <<'JSON'
@@ -359,7 +377,7 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
 touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts" \
-  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts"
+  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts" "$root/pkg/check.sh" "$root/pkg/step.sh"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 wrap_graph > "$work/wrap.jsonl"
 
@@ -396,11 +414,15 @@ check "a with_tools_test that wraps the Bun runner holds the Bun files its args 
   "$(has "$list" "bun${tab}pkg/held.test.ts${tab}test-arm64/arm64${tab}//pkg:docker_bun_test")"
 check "a with_tools_test given a deadline that wraps harness.sh holds its harness" \
   "$(has "$list" "harness${tab}pkg/tool.test.sh${tab}test-arm64/arm64${tab}//pkg:tool_harness_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh")"
+check "a with_tools_test that wraps checkout.sh on a script holds that script" \
+  "$(has "$list" "harness${tab}pkg/check.sh${tab}test-arm64/arm64${tab}//pkg:tool_checkout_test")"
+check "a with_tools_test that wraps checkout.sh on a step holds the script the step runs" \
+  "$(has "$list" "harness${tab}pkg/step.sh${tab}test-arm64/arm64${tab}//pkg:tool_step_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh\|checkout.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "eleven Go and harness tests, and two Bun files, in all" \
-  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 11/2)"
+check "thirteen Go and harness tests, and two Bun files, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 13/2)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no

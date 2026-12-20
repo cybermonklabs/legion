@@ -1,3 +1,4 @@
+-- replaces: 20261119050003_word_questions.up.sql sha256:4c9c7305336cba112cfcf7c86672a97b5295ee20d2e05e843fe9298ddf0f33b3
 -- 20261119050003_word_questions.up.sql — the records of the words people ask agents about.
 --
 -- word_questions holds records of words people asked about, and
@@ -28,8 +29,10 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table (an event a test database truncates must not be held by a record), and
--- the release before this one neither reads nor writes them, so this rolls (cmd/dispatch/README.md,
--- "Database migrations") and the census answers 0. Its identifier is a UTC timestamp;
+-- the release before this one neither reads nor writes them, so this rolls
+-- (internal/dispatch/store/README.md, "A migration must leave the release before it able to read
+-- and write the schema"). Its identifier is a UTC timestamp;
+-- replaces: 20261119050003_word_questions.up.sql sha256:aaa3b53831609093f79e4e73762630880fb31a3cbef3b933531369eadfdec9e5
 -- `migrationid` requires such a timestamp, not an order: migrations main took since sort after it,
 -- and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its

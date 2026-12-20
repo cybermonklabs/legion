@@ -505,7 +505,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	// Capture real callers' statements and arguments on traced pools.
 	narrowTracer := &metricsStatementTracer{}
 	narrowPool := storetest.Traced(t, database.Pool, narrowTracer, nil)
-	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now); err != nil {
+	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now, nil); err != nil {
 		t.Fatalf("ReadIssues: %v", err)
 	}
 	narrowSessionIssues := narrowTracer.find(t, "ReadIssues", headReadSessionIssuesSQL)
