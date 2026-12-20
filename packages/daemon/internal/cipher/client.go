@@ -1154,13 +1154,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any, limit in
 	return c.send(ctx, method, path, encoded, limit, mutate)
 }
 
-// send sends one broker call whose JSON body is already encoded, nil for none, and reads its
-// answer through redact.ReadBounded: its status, its headers, its first limit bytes, and whether
-// the bound cut it, which a caller that must tell a whole answer from one cut short reads
-// (Carried), and so does refusal, which quotes a body that is not the contract's shape; every
-// other caller reads the cut body as its contract's shape or not. Of the callers only the token
-// login reads the headers (rateLimitWait). A read that fails is an error, keeping the status so
-// the caller can distinguish a broken answer from a call the broker never answered.
+// send sends one broker call whose JSON body is already encoded, nil for none, to c.URL+path on
+// c.HTTP, http.DefaultClient where c names none, and reads its answer (exchange).
 //
 // A call to a gated route (gatedRoute) has waited for the route already, before it signed or built
 // what it sends (awaitRoute), and is not sent while the route is closed: a 503 another call's
@@ -1175,11 +1170,33 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 			return 0, nil, nil, false, &notBeforeError{method: method, path: path, left: left, outage: outage, raced: true}
 		}
 	}
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	status, header, raw, cut, err := exchange(ctx, client, method, c.URL+path, path, body, limit, mutate)
+	if err == nil && gated {
+		c.closeRoute(path, status, header, raw, cut)
+	}
+	return status, header, raw, cut, err
+}
+
+// exchange sends one broker call to url on client, under ctx, with body, JSON already encoded or
+// nil for none, and mutate's changes to the request (a caller's own authentication), and reads its
+// answer through redact.ReadBounded: its status, its headers, its first limit bytes, and whether
+// the bound cut it, which a caller that must tell a whole answer from one cut short reads
+// (Carried), and so does refusal, which quotes a body that is not the contract's shape; every
+// other caller reads the cut body as its contract's shape or not. Of the callers only the token
+// login reads the headers (rateLimitWait). path is the route an error names, never with its query.
+// A read that fails is an error, keeping the status so the caller can distinguish a broken answer
+// from a call the broker never answered. The launcher's calls (Client.send) and a role's session
+// calls (Session.call) both go through it, each with its own client and authentication.
+func exchange(ctx context.Context, client *http.Client, method, url, path string, body []byte, limit int, mutate func(*http.Request)) (int, http.Header, []byte, bool, error) {
 	var payload io.Reader
 	if body != nil {
 		payload = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, url, payload)
 	if err != nil {
 		return 0, nil, nil, false, err
 	}
@@ -1189,10 +1206,6 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	if mutate != nil {
 		mutate(req)
 	}
-	client := c.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, nil, false, fmt.Errorf("broker %s %s: %w", method, path, err)
@@ -1201,9 +1214,6 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	raw, cut, err := redact.ReadBounded(resp.Body, limit)
 	if err != nil {
 		return resp.StatusCode, nil, nil, false, fmt.Errorf("broker %s %s: read the answer: %w", method, path, err)
-	}
-	if gated {
-		c.closeRoute(path, resp.StatusCode, resp.Header, raw, cut)
 	}
 	return resp.StatusCode, resp.Header, raw, cut, nil
 }
