@@ -1060,13 +1060,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
-	if keyed != nil && served.whole.Load() {
+	if keyed != nil && served.whole.Load() && !answerDelivered(served, r) {
 		// net/http writes an answer of no body (a dispatch's 204) only once the handler returns,
-		// so a copy of it to the command that fails would go unseen: it is flushed here, before
-		// the keyed write's attempt is settled, and a failed flush leaves the attempt undelivered.
-		if err := http.NewResponseController(served.ResponseWriter).Flush(); err != nil {
-			served.failed.Store(true)
-		}
+		// so a copy of it to the command that fails would go unseen: answerDelivered sends it
+		// before the keyed write's attempt is settled, and one that did not reach the command's
+		// connection leaves the attempt undelivered.
+		served.failed.Store(true)
 	}
 	keyed.finish(!refusedByCut && !served.failed.Load())
 	if refusedByCut {

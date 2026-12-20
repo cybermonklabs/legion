@@ -444,10 +444,12 @@ func TestUndeliveredAnswerIsReplayedToTheRerun(t *testing.T) {
 
 // TestBodylessAnswerIsReplayedNotResent: GitHub answers a workflow dispatch 204, with no body, and
 // the proxy's copy of that answer to gh fails. net/http writes an answer of no body only once the
-// handler returns, so the proxy flushes it before it settles the attempt, and the flush's failure
-// leaves the attempt undelivered: the same dispatch run again inside the window is answered the
-// kept 204, and GitHub sees one dispatch. Without the flush the attempt is settled done, and the
-// dispatch run again is a second run.
+// handler returns, so the proxy sends it before it settles the attempt (answerDelivered): over
+// HTTP/1.1 the flush's own error, over HTTP/2 the request's context ending while the stream is
+// held, since there the flush returns once the frame is buffered and the connection's failed write
+// comes after. Either leaves the attempt undelivered: the same dispatch run again inside the
+// window is answered the kept 204, and GitHub sees one dispatch. Settled without that check, the
+// attempt is done, and the dispatch run again is a second run.
 func TestBodylessAnswerIsReplayedNotResent(t *testing.T) {
 	const path, body = "/repos/acme/a/actions/workflows/ci.yml/dispatches", `{"ref":"main"}`
 	var armed atomic.Bool

@@ -1,6 +1,6 @@
-# proxy-keyed-bodyless-unflushed: an answer of no body is not flushed before its attempt is settled, so a
-# copy of it to gh that fails goes unseen, the attempt is settled done, and the dispatch run again is a
-# second run.
+# proxy-keyed-bodyless-unflushed: an answer of no body is settled with no check that it reached the
+# command, so a copy of it to gh that fails goes unseen, the attempt is settled done, and the
+# dispatch run again is a second run.
 # must fail: TestBodylessAnswerIsReplayedNotResent
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
@@ -9,8 +9,8 @@
  	}()
  	proxy.ServeHTTP(served, out)
  	returned = true
--	if keyed != nil && served.whole.Load() {
-+	if keyed != nil && served.whole.Load() && false { // MUTANT: never flushed.
+-	if keyed != nil && served.whole.Load() && !answerDelivered(served, r) {
++	if keyed != nil && served.whole.Load() && false { // MUTANT: never checked.
  		// net/http writes an answer of no body (a dispatch's 204) only once the handler returns,
- 		// so a copy of it to the command that fails would go unseen: it is flushed here, before
- 		// the keyed write's attempt is settled, and a failed flush leaves the attempt undelivered.
+ 		// so a copy of it to the command that fails would go unseen: answerDelivered sends it
+ 		// before the keyed write's attempt is settled, and one that did not reach the command's

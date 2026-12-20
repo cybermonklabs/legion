@@ -84,6 +84,9 @@ const (
 	// keyedBodyBound is the most of a write's body, and of an answer, the proxy holds: a larger
 	// write is carried unkeyed, and a larger answer is kept as its status alone.
 	keyedBodyBound = 1 << 20
+	// keyedFlushBound is how long an HTTP/2 stream is held open after a keyed write's answer of
+	// no body is flushed, for the connection's write of it to fail (answerDelivered).
+	keyedFlushBound = time.Second
 	// keyedAdmitTries bounds the admissions one write makes: once more after each open attempt
 	// it found had closed with nothing made, or had lapsed, or was claimed by another call first.
 	keyedAdmitTries = 4
@@ -598,3 +601,29 @@ var errKeyedRead = errors.New("GitHub's answer to the read could not be read")
 // with pages it left unread: the object could be on one of them, so the read found nothing it can
 // stand on, and the write is answered unknown rather than sent again.
 var errKeyedBound = fmt.Errorf("the read stopped at its bound of %d pages of %d with pages left unread", keyedPages, keyedPage)
+
+// answerDelivered sends an answer of no body (served.whole) to the command and says whether it
+// reached the command's connection. Over HTTP/1.1 the flush writes it to the connection and
+// returns that write's error. Over HTTP/2 the flush returns once the server has buffered the
+// frame, and the server writes its buffer to the connection afterwards: a write that fails there
+// closes the connection, which ends every stream on it and so the request's context. So the
+// stream is held open, its END_STREAM unsent, for keyedFlushBound or until that context ends,
+// whichever is first: a context that ends first is a connection that failed, or a command that
+// reset the stream, before the answer was whole. The bound costs an HTTP/2 command that latency on
+// each such answer, and HTTP/1.1, which gh speaks to the proxy, nothing.
+func answerDelivered(served *statusWriter, r *http.Request) bool {
+	if err := http.NewResponseController(served.ResponseWriter).Flush(); err != nil {
+		return false
+	}
+	if r.ProtoMajor < 2 {
+		return true
+	}
+	bound := time.NewTimer(keyedFlushBound)
+	defer bound.Stop()
+	select {
+	case <-r.Context().Done():
+		return false
+	case <-bound.C:
+		return true
+	}
+}
