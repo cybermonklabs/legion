@@ -168,7 +168,8 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
   ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
-    aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -193,7 +194,9 @@ def OldMovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
@@ -417,7 +420,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega

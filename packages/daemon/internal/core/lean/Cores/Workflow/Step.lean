@@ -475,36 +475,41 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed, waits for the verifying that holds its rejoin
-or its return (`WaitVerifying`), so its next move, the end of that verifying, is read from the task. A running task
-keeps its wait (LEGION's rule, INFRA-3570). -/
+/-- A task the verifying guard holds where it would move: one that passed, or that runs and waits for its attestation
+(Go's `waitVerifying` condition). -/
+def holdable (t : Task) : Bool := t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation
+
+/-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed or runs waiting for its attestation, waits for
+the verifying that holds its rejoin or its return (`WaitVerifying`), so its next move, the end of that verifying, is
+read from the task. Any other task keeps its wait. The settle that finds no task verifying ends the wait
+(`releaseVerifying`; LEGION's rule and ruling (a), INFRA-3570). -/
 def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
-  if ((st.s.tasks.getD ti default).state != TaskPassed || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  if (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
   then st
   else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
 
-/-- The wait for a verifying is the stepping as it was, or, where the task at `ti` passed, the stepping with that task
-waiting for the verifying and nothing else written. -/
+/-- The wait for a verifying is the stepping as it was, or, where the task at `ti` is holdable, the stepping with that
+task waiting for the verifying and nothing else written. -/
 theorem waitVerifying_cases (st : Stepping) (ti : Nat) :
-    waitVerifying st ti = st ∨ (st.s.tasks.getD ti default).state = TaskPassed ∧
+    waitVerifying st ti = st ∨ holdable (st.s.tasks.getD ti default) = true ∧
       waitVerifying st ti =
         { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } } := by
-  by_cases hc : ((st.s.tasks.getD ti default).state != TaskPassed ||
-      (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  by_cases hc : (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
   · left
     unfold waitVerifying
     rw [if_pos hc]
   · right
-    refine ⟨Classical.byContradiction fun hne => hc ?_, ?_⟩
-    · simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq]
-      exact Or.inl hne
+    refine ⟨?_, ?_⟩
+    · cases h : holdable (st.s.tasks.getD ti default)
+      · exact absurd (by rw [h]; rfl) hc
+      · rfl
     unfold waitVerifying
     rw [if_neg hc]
 
-/-- The wait for a verifying leaves each task as it was but the passed task at `ti`, which waits for the verifying. -/
+/-- The wait for a verifying leaves each task as it was but the holdable task at `ti`, which waits for the verifying. -/
 theorem waitVerifying_getD (st : Stepping) (ti j : Nat) :
     (waitVerifying st ti).s.tasks.getD j default = st.s.tasks.getD j default ∨
-      j = ti ∧ j < st.s.tasks.length ∧ (st.s.tasks.getD j default).state = TaskPassed ∧
+      j = ti ∧ j < st.s.tasks.length ∧ holdable (st.s.tasks.getD j default) = true ∧
         (waitVerifying st ti).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying } := by
   rcases waitVerifying_cases st ti with h | ⟨hp, h⟩
   · rw [h]
@@ -521,6 +526,29 @@ theorem waitVerifying_getD (st : Stepping) (ti j : Nat) :
       show (putTask st.s.tasks ti _).getD j default = _
       simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
 
+/-- A list whose tasks at each index keep their id and state keeps the ids and the states. -/
+theorem map_id_state_of_getD {a b : List Task} (hlen : b.length = a.length)
+    (h : ∀ k, k < a.length → (b.getD k default).id = (a.getD k default).id ∧
+      (b.getD k default).state = (a.getD k default).state) :
+    b.map (·.id) = a.map (·.id) ∧ b.map (·.state) = a.map (·.state) := by
+  refine ⟨?_, ?_⟩
+  · apply List.ext_getElem (by simp [hlen])
+    intro k h1 h2
+    have hk : k < a.length := by simpa using h2
+    have hk' : k < b.length := by rw [hlen]; exact hk
+    have := (h k hk).1
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
+      Option.getD_some] at this
+    simpa using this
+  · apply List.ext_getElem (by simp [hlen])
+    intro k h1 h2
+    have hk : k < a.length := by simpa using h2
+    have hk' : k < b.length := by rw [hlen]; exact hk
+    have := (h k hk).2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
+      Option.getD_some] at this
+    simpa using this
+
 /-- The wait for a verifying keeps the length of the list, and each task's id and state. -/
 theorem waitVerifying_tasks (st : Stepping) (ti : Nat) :
     (waitVerifying st ti).s.tasks.length = st.s.tasks.length ∧
@@ -529,28 +557,8 @@ theorem waitVerifying_tasks (st : Stepping) (ti : Nat) :
   have hlen : (waitVerifying st ti).s.tasks.length = st.s.tasks.length := by
     rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
     simp [putTask]
-  have hget : ∀ k, (k < st.s.tasks.length) →
-      ((waitVerifying st ti).s.tasks.getD k default).id = (st.s.tasks.getD k default).id ∧
-      ((waitVerifying st ti).s.tasks.getD k default).state = (st.s.tasks.getD k default).state := by
-    intro k _
-    rcases waitVerifying_getD st ti k with h | ⟨-, -, -, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
-  refine ⟨hlen, ?_, ?_⟩
-  · apply List.ext_getElem (by simp [hlen])
-    intro k h1 h2
-    have hk : k < st.s.tasks.length := by simpa using h2
-    have hk' : k < (waitVerifying st ti).s.tasks.length := by rw [hlen]; exact hk
-    have := (hget k hk).1
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
-      Option.getD_some] at this
-    simpa using this
-  · apply List.ext_getElem (by simp [hlen])
-    intro k h1 h2
-    have hk : k < st.s.tasks.length := by simpa using h2
-    have hk' : k < (waitVerifying st ti).s.tasks.length := by rw [hlen]; exact hk
-    have := (hget k hk).2
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, List.getElem?_eq_getElem hk',
-      Option.getD_some] at this
-    simpa using this
+  refine ⟨hlen, map_id_state_of_getD hlen fun k _ => ?_⟩
+  rcases waitVerifying_getD st ti k with h | ⟨-, -, -, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
 
 /-- `aTaskVerifies` reads the tasks' states alone. -/
 theorem aTaskVerifies_states (l : List Task) : aTaskVerifies l = (l.map (·.state)).any (· == TaskVerifying) := by
@@ -561,40 +569,126 @@ theorem waitVerifying_aTaskVerifies (st : Stepping) (ti : Nat) :
     aTaskVerifies (waitVerifying st ti).s.tasks = aTaskVerifies st.s.tasks := by
   rw [aTaskVerifies_states, aTaskVerifies_states, (waitVerifying_tasks st ti).2.2]
 
-/-- Where `st`'s task at `ti` has not passed, or already waits for a verifying, the wait for a verifying is `st`. -/
-theorem waitVerifying_of_not_passed (st : Stepping) (ti : Nat)
-    (h : (st.s.tasks.getD ti default).state ≠ TaskPassed ∨ (st.s.tasks.getD ti default).wait = WaitVerifying) :
+/-- Where `st`'s task at `ti` is not holdable, or already waits for a verifying, the wait for a verifying is `st`. -/
+theorem waitVerifying_of_not_holdable (st : Stepping) (ti : Nat)
+    (h : holdable (st.s.tasks.getD ti default) = false ∨ (st.s.tasks.getD ti default).wait = WaitVerifying) :
     waitVerifying st ti = st := by
-  have hc : ((st.s.tasks.getD ti default).state != TaskPassed ||
+  have hc : (!holdable (st.s.tasks.getD ti default) ||
       (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq]
-    exact h
+    rcases h with h | h
+    · rw [h]; rfl
+    · rw [h]; simp
   unfold waitVerifying
   rw [if_pos hc]
 
-/-- A task as the wait for a verifying leaves it: waiting for the verifying where it passed, else as it was. -/
-def verifyingHeld (T : Task) : Task := if T.state = TaskPassed then { T with wait := WaitVerifying } else T
+/-- A task as the wait for a verifying leaves it: waiting for the verifying where it is holdable, else as it was. -/
+def verifyingHeld (T : Task) : Task := if holdable T = true then { T with wait := WaitVerifying } else T
 
 /-- The task the wait for a verifying writes is the task it held (`verifyingHeld`). -/
 theorem waitVerifying_getD_self (st : Stepping) (ti : Nat) (hl : ti < st.s.tasks.length) :
     (waitVerifying st ti).s.tasks.getD ti default = verifyingHeld (st.s.tasks.getD ti default) := by
   unfold verifyingHeld
-  by_cases hp : (st.s.tasks.getD ti default).state = TaskPassed
+  by_cases hp : holdable (st.s.tasks.getD ti default) = true
   · rw [if_pos hp]
     by_cases hw : (st.s.tasks.getD ti default).wait = WaitVerifying
-    · rw [waitVerifying_of_not_passed st ti (Or.inr hw)]
+    · rw [waitVerifying_of_not_holdable st ti (Or.inr hw)]
       generalize st.s.tasks.getD ti default = T at hw ⊢
       cases T
-      simp_all
-    · have hc : ¬ ((st.s.tasks.getD ti default).state != TaskPassed ||
+      dsimp only at hw
+      subst hw
+      rfl
+    · have hc : ¬ (!holdable (st.s.tasks.getD ti default) ||
           (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_or, Decidable.not_not]
-        exact ⟨hp, hw⟩
+        rw [hp]
+        simpa using hw
       unfold waitVerifying
       rw [if_neg hc]
       show (putTask st.s.tasks ti _).getD ti default = _
       simp [putTask, List.getD_eq_getElem?_getD, hl]
-  · rw [if_neg hp, waitVerifying_of_not_passed st ti (Or.inl hp)]
+  · rw [if_neg hp, waitVerifying_of_not_holdable st ti (Or.inl (Bool.eq_false_iff.mpr hp))]
+
+/-- A task held twice for a verifying is held once: from the task as it was or as held, the wait set again where it is
+holdable is the held task. -/
+theorem verifyingHeld_step {old T : Task} (h : old = T ∨ old = verifyingHeld T) (hh : holdable old = true) :
+    { old with wait := WaitVerifying } = verifyingHeld T := by
+  rcases h with rfl | rfl
+  · unfold verifyingHeld
+    rw [if_pos hh]
+  · by_cases hT : holdable T = true
+    · unfold verifyingHeld
+      rw [if_pos hT]
+    · unfold verifyingHeld at hh
+      rw [if_neg hT] at hh
+      exact absurd hh hT
+
+/-- A task's wait for a verifying given back: a running task waits for its attestation again, a passed one for
+nothing (Go's `releaseVerifying`, for one task). Any other task is as it was. -/
+def releasedWait (t : Task) : Task :=
+  if t.wait == WaitVerifying then { t with wait := if t.state == TaskRunning then WaitAttestation else "" } else t
+
+/-- Go's `releaseVerifying` (`attest.go`), the first pass of a `Settle`: where no task verifies, each task that waits for
+a verifying waits again as it did before the hold (`releasedWait`), so the passes after it do what the verifying held
+back (LEGION's ruling (a), INFRA-3570). -/
+def releaseVerifying (st : Stepping) : Stepping :=
+  if aTaskVerifies st.s.tasks then st else { st with s.tasks := st.s.tasks.map releasedWait }
+
+/-- The release is the stepping as it was, or, where no task verifies, the stepping with each task's wait given back
+and nothing else written. -/
+theorem releaseVerifying_cases (st : Stepping) :
+    releaseVerifying st = st ∨ aTaskVerifies st.s.tasks = false ∧
+      releaseVerifying st = { st with s.tasks := st.s.tasks.map releasedWait } := by
+  unfold releaseVerifying
+  cases h : aTaskVerifies st.s.tasks
+  · exact Or.inr ⟨rfl, rfl⟩
+  · exact Or.inl rfl
+
+/-- A wait given back keeps everything of the task but its wait. -/
+theorem releasedWait_eq (t : Task) : ∃ w, releasedWait t = { t with wait := w } := by
+  unfold releasedWait
+  split
+  · exact ⟨_, rfl⟩
+  · exact ⟨t.wait, rfl⟩
+
+/-- The release keeps the length of the list, and each task's id and state. -/
+theorem releaseVerifying_tasks (st : Stepping) :
+    (releaseVerifying st).s.tasks.length = st.s.tasks.length ∧
+      (releaseVerifying st).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+      (releaseVerifying st).s.tasks.map (·.state) = st.s.tasks.map (·.state) := by
+  rcases releaseVerifying_cases st with h | ⟨-, h⟩ <;> rw [h]
+  · exact ⟨rfl, rfl, rfl⟩
+  · refine ⟨by simp, ?_, ?_⟩
+    · show (st.s.tasks.map releasedWait).map (·.id) = st.s.tasks.map (·.id)
+      rw [List.map_map]
+      congr 1
+      funext t
+      obtain ⟨w, hw⟩ := releasedWait_eq t
+      simp [hw]
+    · show (st.s.tasks.map releasedWait).map (·.state) = st.s.tasks.map (·.state)
+      rw [List.map_map]
+      congr 1
+      funext t
+      obtain ⟨w, hw⟩ := releasedWait_eq t
+      simp [hw]
+
+/-- The task at each index after the release: as it was, or, where no task verifies, its wait given back. -/
+theorem releaseVerifying_getD (st : Stepping) (j : Nat) :
+    (releaseVerifying st).s.tasks.getD j default = st.s.tasks.getD j default ∨
+      aTaskVerifies st.s.tasks = false ∧ j < st.s.tasks.length ∧
+        (releaseVerifying st).s.tasks.getD j default = releasedWait (st.s.tasks.getD j default) := by
+  rcases releaseVerifying_cases st with h | ⟨hv, h⟩
+  · rw [h]; exact Or.inl rfl
+  · rw [h]
+    by_cases hl : j < st.s.tasks.length
+    · exact Or.inr ⟨hv, hl, by simp [List.getD_eq_getElem?_getD, hl]⟩
+    · left
+      have hl' : st.s.tasks.length ≤ j := Nat.le_of_not_lt hl
+      show (st.s.tasks.map releasedWait).getD j default = _
+      simp [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_none hl']
+
+/-- A task verifies after the release exactly where one did before it. -/
+theorem releaseVerifying_aTaskVerifies (st : Stepping) :
+    aTaskVerifies (releaseVerifying st).s.tasks = aTaskVerifies st.s.tasks := by
+  rw [aTaskVerifies_states, aTaskVerifies_states, (releaseVerifying_tasks st).2.2]
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
@@ -1214,10 +1308,11 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `settle` (`settle.go`). -/
+/-- Go's `settle` (`settle.go`): where no task verifies, the end of each wait for a verifying (`releaseVerifying`)
+first, then the attestation settle and the passes after it. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

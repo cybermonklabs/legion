@@ -6709,7 +6709,7 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         ((pre.s.tasks.getD j default).state = TaskPassed ∧
+         (holdable (pre.s.tasks.getD j default) = true ∧
           out.1.tasks.getD j default = { pre.s.tasks.getD j default with wait := WaitVerifying })
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
