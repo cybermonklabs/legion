@@ -67,7 +67,9 @@ func readGeneratorTestLines(t *testing.T, dir string) []generatorTestLine {
 	return lines
 }
 
-// copyGeneratorTestCorpus copies the committed corpus into a directory of the test's own.
+// copyGeneratorTestCorpus copies the committed corpus into a directory of the test's own. A test
+// that replays the corpus reads a copy: Bazel's runfiles hold each committed file as a symlink out
+// of the directory, which the replay's os.Root refuses.
 func copyGeneratorTestCorpus(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -270,7 +272,7 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 
 	// One delivery a second for as many seconds as there are lines sends each line once.
 	clock := &replayTestClock{now: time.Now().UTC()}
-	result, err := ReplayCorpus(context.Background(), generatorTestCorpus, ReplayConfig{
+	result, err := ReplayCorpus(context.Background(), copyGeneratorTestCorpus(t), ReplayConfig{
 		BaseURL: server.URL, GitHubSecret: githubSecret, SlackSecret: slackSecret,
 		RatePerSec: float64(len(lines)), Duration: time.Second, Seed: 1, Client: server.Client(),
 		Now: clock.Now, Sleep: clock.Sleep,
@@ -610,7 +612,7 @@ func TestTheReplayAndReduceTakeOnlyTheGeneratorsDeliveriesAtTheMix(t *testing.T)
 		defer mu.Unlock()
 		return result, bodies
 	}
-	plain, _ := replay(generatorTestCorpus)
+	plain, _ := replay(copyGeneratorTestCorpus(t))
 	result, sent := replay(dir)
 	if result.Sent != sends || len(sent) != sends || plain.Sent != sends {
 		t.Fatalf("sent %d in %d requests, and %d without the supplement; want %d each", result.Sent, len(sent), plain.Sent, sends)

@@ -639,7 +639,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}
 					t.Cleanup(rig.conn.Close)
 					nodes.conn = rig.conn
-					rig.js, err = rig.conn.JetStream(nats.MaxWait(500 * time.Millisecond))
+					rig.js, err = rig.conn.JetStream(nats.MaxWait(workloadTestJetStreamWait))
 					if err != nil {
 						return err
 					}
@@ -1231,6 +1231,11 @@ type workloadTestRun struct {
 	meta *RunMeta
 }
 
+// workloadTestJetStreamWait bounds the rig's own JetStream calls, the stub listener's registration
+// write among them. A file-store write on a runner busy with the package's parallel tests can take
+// longer than half a second, which no test means to fail.
+const workloadTestJetStreamWait = 5 * time.Second
+
 func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEvent) *workloadTestRun {
 	t.Helper()
 	r := &workloadTestRun{store: newMemoryStore(), rig: &workloadTestRig{registrations: map[string]listenerwire.SubscribeRequest{}, roles: map[string]string{}}}
@@ -1316,7 +1321,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			}
 			t.Cleanup(r.rig.conn.Close)
 			nodes.conn = r.rig.conn
-			if r.rig.js, err = r.rig.conn.JetStream(nats.MaxWait(500 * time.Millisecond)); err != nil {
+			if r.rig.js, err = r.rig.conn.JetStream(nats.MaxWait(workloadTestJetStreamWait)); err != nil {
 				return err
 			}
 			ready, stop := context.WithTimeout(ctx, 10*time.Second)
