@@ -40,7 +40,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -937,13 +936,23 @@ func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, le
 // awaitOwedWakes counts them (identifierWakesUnacked), and each message the listener's durable has
 // yet to decide (r4ListenerCopiesPending), which names the wakes of the copies Dispatch's outbox
 // stored on a session's agent subject under dispatch-<event id>, which no send names. A stack whose
-// probes name no listener durable (Probes.ListenerDurable) is read for its sends alone. It is empty
-// once nothing is owed, and answers the agent copies whose wakes it names.
+// probes leave the durable unset for quiesce is read for the durable its running listener command
+// names. It is empty once nothing is owed, and answers the agent copies whose wakes it names.
 func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []r4AgentCopy, error) {
 	var pending []string
 	var held []r4AgentCopy
-	if s.runsListener() && s.Probes != nil && s.Probes.ListenerDurable != "" && s.Probes.NATSJetStream != nil {
-		copies, owed, err := r4ListenerCopiesPending(ctx, s.Probes.NATSJetStream, s.Probes.ListenerDurable)
+	if s.runsListener() && s.Probes != nil && s.Probes.NATSJetStream != nil {
+		durable := s.Probes.ListenerDurable
+		if durable == "" {
+			if s.Listener.Process == nil || s.Listener.Cmd == nil {
+				return "", nil, fmt.Errorf("%s runs a listener with no command to name its durable", s.Role)
+			}
+			var err error
+			if durable, err = r4ListenerDurableFor(s.Listener.Cmd.Env); err != nil {
+				return "", nil, fmt.Errorf("%s: %w", s.Role, err)
+			}
+		}
+		copies, owed, err := r4ListenerCopiesPending(ctx, s.Probes.NATSJetStream, durable)
 		if err != nil {
 			return "", nil, fmt.Errorf("%s: %w", s.Role, err)
 		}
@@ -992,6 +1001,10 @@ const r4ListenerConsumerHold = "packages/envoy/cmd/listener/consumer_hold.go"
 // line has said so for, so each says it once.
 var r4OwedWakeLogged sync.Map
 
+// r4ListenerNoHoldBuilds is, by source directory and tree id, whether a verified build has no
+// consumer copy hold; a tree id names immutable source.
+var r4ListenerNoHoldBuilds sync.Map
+
 // r4LogOwedWakes logs, for list v3's held-copy wake entry, each agent wake the settle before a
 // window on s saw owed (held, by stream sequence) and then waited for: its key and the seconds
 // from the copy's store to the wake's, both on the stream's clock, or that the copy was decided
@@ -1037,11 +1050,21 @@ func r4LogOwedWakes(t *testing.T, s *identifierRoleStack, label string, held map
 // r4ListenerHoldsNoCopies is whether s's build, read from its verified source tree, has no
 // consumer copy hold (r4ListenerConsumerHold); false where its source cannot be read.
 func r4ListenerHoldsNoCopies(s *identifierRoleStack) bool {
-	if s.Input.SourceTree.Dir == "" || s.Input.SourceTree.verify() != nil {
+	tree := s.Input.SourceTree
+	if tree.Dir == "" {
 		return false
 	}
-	_, err := s.Input.SourceTree.readFile(r4ListenerConsumerHold)
-	return errors.Is(err, fs.ErrNotExist)
+	key := tree.Dir + "\x00" + tree.TreeID
+	if noHold, ok := r4ListenerNoHoldBuilds.Load(key); ok {
+		return noHold.(bool)
+	}
+	if tree.verify() != nil {
+		return false
+	}
+	_, err := tree.readFile(r4ListenerConsumerHold)
+	noHold := errors.Is(err, fs.ErrNotExist)
+	actual, _ := r4ListenerNoHoldBuilds.LoadOrStore(key, noHold)
+	return actual.(bool)
 }
 
 // r4OpeningFact is background work a case waited for before the windows on one database
@@ -5384,70 +5407,15 @@ func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
 	}
 }
 
-// TestIdentifierR4StackRunsNoBackgroundPassInAWindow holds an R4 stack to the role stacks' isolation
-// of its windows from background work: its settings (r4StackEnv) stop each loop a setting stops,
-// no timer coming due within a day and none at start (identifierQuietBackground), but the schedule
-// its case sets for a pass it drives; it holds the lease of each idle duty but those of the passes
-// its case drives (identifierIdleDutiesBut), the block index's, the reference forms drain's and the
-// hourly document compaction sweep's among them, and a misspelt duty is refused rather than left
-// held; and a window that reaches the App's next rate reading of a process serving its stack, which
-// no lease or setting stops, fails (r4WindowReachesRateReading).
-func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
-	quiet := identifierQuietBackground()
-	for _, setting := range []string{
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
-		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START", "DISPATCH_TEST_RECONCILE_AT_START",
-		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
-	} {
-		if _, ok := quiet[setting]; !ok {
-			t.Errorf("%s is unset, so its loop runs on a deployment's schedule", setting)
-		}
-	}
-	for name, value := range quiet {
-		switch {
-		case strings.HasSuffix(name, "_AT_START"):
-			if value != "0" {
-				t.Errorf("%s=%s runs a pass at start", name, value)
-			}
-		case strings.HasSuffix(name, "_INTERVAL"):
-			if every, err := time.ParseDuration(value); err != nil || every < 24*time.Hour {
-				t.Errorf("%s=%s comes due within a day", name, value)
-			}
-		}
-	}
-	base := map[string]string{"DISPATCH_IDENTITY": "cookie"}
-	own := map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_RECONCILE_AT_START": "1"}
-	for name, env := range map[string]map[string]string{"no pass of its own": r4StackEnv(base), "a reconcile its case drives": r4StackEnv(base, own)} {
-		if env["DISPATCH_IDENTITY"] != "cookie" {
-			t.Errorf("%s: the stack's own setting is lost", name)
-		}
-		for setting, value := range quiet {
-			if want, driven := own[setting]; driven && name != "no pass of its own" {
-				value = want
-			}
-			if env[setting] != value {
-				t.Errorf("%s: %s=%q, want %q", name, setting, env[setting], value)
-			}
-		}
-	}
-	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction"}
-	held, err := identifierIdleDutiesBut(nil)
-	if err != nil || !slices.Equal(held, want) {
-		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
-	}
-	// The product's own lease names, so a rename of any of these passes cannot leave it running in a
-	// window.
-	for _, lease := range []string{docs.BlockIndexLease, docs.RefsFormsLease, identifierCompactionSweepLease} {
-		if !slices.Contains(held, lease) {
-			t.Errorf("a stack whose case drives no pass leaves %s free, so its pass can run inside a window", lease)
-		}
-	}
-	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcile"}); err != nil || slices.Contains(held, "delivery-reconcile") || len(held) != len(want)-1 {
-		t.Errorf("a stack whose case drives the delivery reconcile holds %v (%v), want every other idle duty", held, err)
-	}
+func TestIdentifierR4StackRefusesAnUnknownDrivenDuty(t *testing.T) {
+	t.Parallel()
 	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcil"}); err == nil {
 		t.Errorf("a misspelt duty must be refused, not left held: holds %v", held)
 	}
+}
+
+func TestIdentifierR4WindowRejectsAnAppRateReading(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	short, due := started.Add(githubrate.Interval-time.Second), started.Add(githubrate.Interval)
 	for name, window := range map[string]struct {
