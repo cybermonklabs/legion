@@ -96,6 +96,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/runner:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -166,6 +167,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
     ],
     visibility = ["//visibility:public"],
 )

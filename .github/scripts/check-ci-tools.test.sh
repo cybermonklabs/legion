@@ -14,8 +14,8 @@
 # image-publish.yaml's ci-images job and is the only judge of a copy's state.
 #
 # No case runs the gate over this repository's own tree: the Bazel test
-# //.github/scripts:check_ci_tools does, on every change, so a case here would only reach that
-# same verdict a second time in the same CI run.
+# //.github/scripts:check_ci_tools does, on every change to a file it reads, so a case here would
+# only reach that same verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
@@ -316,6 +316,27 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the six words the helper serves" \
   "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
+
+echo "case: ar-remote is not a manifest source"
+root=$(fixture shape-ar-remote)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: remote
+    version: 1.0.0
+    digest: $BUN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ar-remote
+    max_time: 60
+YAML
+run_gate "$root"
+check "refuses ar-remote as a row source" "$(is "$status" 1)"
+check "names the rejected source" \
+  "$(contains "$out" "the remote row's second_source is ar-remote")"
 
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
