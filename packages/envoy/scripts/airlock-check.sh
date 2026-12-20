@@ -3525,15 +3525,21 @@ check_routed() {
 	# stored token to acme-org/a and beta-org/b, which the stand answers 404; but at upstream/u that
 	# guess and the chooser agree. These two carry acme-org's slot placeholder instead, so the guess
 	# would send acme-org's token to beta-org/b and to upstream/u, and both must come out otherwise.
+	# Each is the second read of its repository, so the proxy may send it with the If-None-Match its
+	# cache holds from the first (proxy/github_conditional.go), which the stand answers 304 only to
+	# the credential it gave that ETag (proxyrulestest.GitHubStand's conditional): a recorded 304
+	# names the same token as surely as a 200, and gh is answered 200 either way.
 	local control_beta control_upstream beta_status upstream_status
 	control_beta="$(routed_read control_beta GET "/repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")"
 	control_upstream="$(routed_read control_upstream GET "/repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")"
 	beta_status="$(routed_status control_beta)"
 	upstream_status="$(routed_status control_upstream)"
 	control "carrying ${out[acme_placeholder]:-nothing read}: gh api repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_beta]:-none, it did not run}, HTTP ${beta_status:-none}, and the stand recorded ${control_beta:-nothing}; gh api repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_upstream]:-none, it did not run}, HTTP ${upstream_status:-none}, and the stand recorded ${control_upstream:-nothing}"
-	judge "$([[ "${out[acme_placeholder]:-}" == *" $AIRLOCK_GITHUB_OWNER slot placeholder" ]] && [ "${ROUTED_EXIT[control_beta]:-}" = 0 ] && [ "$beta_status" = 200 ] && [[ "$control_beta" == "calls=1 installation=$AIRLOCK_SECOND_GITHUB_INSTALLATION status=200 minted=true token="* ]] \
-		&& [ "${ROUTED_EXIT[control_upstream]:-}" = 0 ] && [ "$upstream_status" = 200 ] && [ "$control_upstream" = "$want" ] && echo 0 || echo 1)" \
-		"${ROUTED_PROPERTIES[6]}" "carrying ${out[acme_placeholder]:-nothing read}: beta-org/b recorded ${control_beta:-nothing}, where installation $AIRLOCK_SECOND_GITHUB_INSTALLATION is wanted; upstream/u recorded ${control_upstream:-nothing}, where $want is wanted"
+	judge "$([[ "${out[acme_placeholder]:-}" == *" $AIRLOCK_GITHUB_OWNER slot placeholder" ]] && [ "${ROUTED_EXIT[control_beta]:-}" = 0 ] && [ "$beta_status" = 200 ] \
+		&& [[ "$control_beta" =~ ^calls=1\ installation=$AIRLOCK_SECOND_GITHUB_INSTALLATION\ status=(200|304)\ minted=true\ token= ]] \
+		&& [ "${ROUTED_EXIT[control_upstream]:-}" = 0 ] && [ "$upstream_status" = 200 ] \
+		&& { [ "$control_upstream" = "$want" ] || [ "$control_upstream" = "${want/status=200/status=304}" ]; } && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[6]}" "carrying ${out[acme_placeholder]:-nothing read}: gh was answered ${beta_status:-nothing} at beta-org/b, where the stand recorded ${control_beta:-nothing} and installation $AIRLOCK_SECOND_GITHUB_INSTALLATION answering 200 or 304 is wanted; gh was answered ${upstream_status:-nothing} at upstream/u, where the stand recorded ${control_upstream:-nothing} and $want, or the same answered 304, is wanted"
 
 	# The record itself: the call the guess would make of beta-org/b, made at the plain stand with an
 	# acme-org token minted there, as the broker's minter mints one. It shows that the reading above,
