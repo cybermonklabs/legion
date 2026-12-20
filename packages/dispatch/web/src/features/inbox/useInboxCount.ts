@@ -83,14 +83,25 @@ function useInboxListDrawn(): boolean {
   const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const countHash = hashKey(myInboxCountQuery().queryKey);
+      // The four reads the snapshot below reads, and no other: an inline option of any read
+      // (`refetchOnWindowFocus` here, a `select` elsewhere) sends `observerOptionsUpdated` on
+      // each render of the read that holds it, across the whole app.
+      const watched = new Set([
+        hashKey(inboxThreadsQuery().queryKey),
+        hashKey(inboxQuery().queryKey),
+        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
+        hashKey(myInboxCountQuery().queryKey),
+      ]);
       return client.getQueryCache().subscribe((event) => {
         // A switch to Done or Blocked on you turns the threads half off by its options alone.
         if (
-          event.type === "observerAdded" ||
-          event.type === "observerRemoved" ||
-          event.type === "observerOptionsUpdated" ||
-          (event.type === "updated" && event.query.queryHash === countHash)
+          watched.has(event.query.queryHash) &&
+          (event.type === "observerAdded" ||
+            event.type === "observerRemoved" ||
+            event.type === "observerOptionsUpdated" ||
+            event.type === "added" ||
+            event.type === "removed" ||
+            event.type === "updated")
         ) {
           onChange();
         }
