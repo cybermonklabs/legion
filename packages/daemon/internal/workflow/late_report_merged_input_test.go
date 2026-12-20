@@ -15,9 +15,11 @@ import (
 // (TestARejectedReviewOfMergedWorkStandsAndRecordsADefect), never of a late one.
 //
 // The controls keep A open for the late report, and merge A before the rejection so the report is
-// current. A late report must not create a defect for a return already made; a current report must,
-// and C then stands as a pass of its review leaves it: C's line ends in Legion's merge, so the merge's
-// gate holds it at its review step, waiting for the read of its own head.
+// current. A late report must not create a defect for a return already made; a current report that
+// names A's failure must, and C then stands as a pass of its review leaves it: C's line ends in
+// Legion's merge, so the merge's gate holds it at its review step, waiting for the read of its own
+// head. The request for changes alone records no defect of work on main (spec v135, "A review round");
+// the current report names A (TestARequestForChangesOfMergedWorkRecordsNoDefect is the one naming none).
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,7 +61,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		pr := f.pulls["c"]
 		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
 			State: "changes_requested", CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
-		mustTake(t, "C's reviewer's current report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+		mustTake(t, "C's reviewer's current report naming A", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
 		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
 			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
 				"Its report (record review-report): done"})

@@ -86,11 +86,12 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
 // takes no approval back. A push delivered before a merge that names its head takes none back
 // either: the merge drops the pushes the record holds. A push to the branch after the merge is not
-// recorded. On a merged record that holds the stored deletion, an approval of another head is set
-// aside: once its reviewer has completed, the round is stuck on other code, and the architect is
-// told once, by the completion. A merged record at a head its merge did not name, holding a push
-// from that head, keeps the round open and tells no one: a merge the release before recorded, or a
-// merge that names no head, leaves that push on its way.
+// recorded. On a merged record that holds the stored deletion, an approval of another head no longer
+// holds the round: the task's own work is on main, so its reviewer's report alone decides (INFRA-3570
+// spec v135, "A review round"), and its completion moves the issue on, as a pass does. A merged record
+// at a head its merge did not name, holding a push from that head, keeps the round open and tells no
+// one: a merge the release before recorded, or a merge that names no head, leaves that push on its
+// way.
 //
 // A merge at a head the record does not hold ends no round: GitHub merged a head whose
 // synchronize and push the record has not applied, and the reviewer approved the head before it.
@@ -167,7 +168,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
-			want: phase.Reviewing, notices: []record.NoticeKind{"review-stuck"}, held: storedDeletion(headTwo), head: headTwo, stuckBy: byCompletion},
+			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, held: storedDeletion(headTwo), head: headTwo},
 		{name: "a merged record at a head its merge did not name, holding a push from it", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: heldPush, reviewer: reviewer, facts: []intake.Fact{approval},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
