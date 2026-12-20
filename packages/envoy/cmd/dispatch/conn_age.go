@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // maxConnAge is how old a client connection may grow before the server closes it after its next
@@ -42,13 +44,22 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 }
 
 // newHTTPServer is the server main runs: handler behind the connection age limit, with every
-// connection stamped with its accept time as now reads it.
-func newHTTPServer(handler http.Handler, now func() time.Time) *http.Server {
-	return &http.Server{
+// connection stamped with its accept time as now reads it. Where observer is not nil, the server's
+// base context carries it (accesslog.WithObserver), set once for the server, so every request's
+// line times its request into the request series and no request pays to carry it; nil times
+// nothing.
+func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer) *http.Server {
+	server := &http.Server{
 		Handler:           maxConnAgeHandler(handler, maxConnAge, now),
 		ConnContext:       connAcceptTime(now),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		// WriteTimeout remains zero because the event stream is long-lived.
 	}
+	if observer != nil {
+		server.BaseContext = func(net.Listener) context.Context {
+			return accesslog.WithObserver(context.Background(), observer)
+		}
+	}
+	return server
 }
