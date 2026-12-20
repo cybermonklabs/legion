@@ -277,7 +277,11 @@ else
     if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
       from=$scratch
+      # No automatic maintenance: a fetch can start it in the background, writing into the
+      # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+      # make the removal fail, which then replaces the run's exit code.
       if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" config maintenance.auto false &&
         git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
         echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
           "scratch repository of its own"

@@ -112,6 +112,61 @@ func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, 
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
+// mergerRetryState is what a retry of the merger's completion must leave as it found it: the
+// issue's record, the merger's phases row, the issue's outbox rows by kind, the merger's processed
+// API completions and its receipt's generation.
+type mergerRetryState struct {
+	issue       record.Issue
+	row         record.PhaseRow
+	outbox      map[string]int
+	completions []string
+	receipt     uint64
+}
+
+func mergerRetryStateOf(t *testing.T, h *harness, merger liveClaim) mergerRetryState {
+	t.Helper()
+	issue, row := readIssue(t, h, statusRoot), phaseRowOf(t, h, statusRoot, claim.RoleMerger)
+	if issue == nil || row == nil {
+		t.Fatalf("the record of %s = %+v and its merger's row = %+v, want both recorded", statusRoot, issue, row)
+	}
+	return mergerRetryState{issue: *issue, row: *row, outbox: outboxRows(t, h, statusRoot),
+		completions: apiMergerCompletions(t, h), receipt: mergerReceipt(t, h, merger)}
+}
+
+// apiMergerCompletions is each merger's completion of statusRoot the route's fact intake marked
+// processed under source api.
+func apiMergerCompletions(t *testing.T, h *harness) []string {
+	t.Helper()
+	var keys []string
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "select event_id from processed_events where source = 'api' and event_id like $1 order by event_id",
+			"handoff:"+statusRoot+":%:"+string(claim.RoleMerger)+":%")
+		if err != nil {
+			return err
+		}
+		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's processed API completions: %v", err)
+	}
+	return keys
+}
+
+// mergerReceipt is the generation of the receipt of the merger's completion at defectHead
+// (record.ReadMergerCompletion), 0 for none.
+func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
+	t.Helper()
+	var generation uint64
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, _, err = record.ReadMergerCompletion(ctx, tx, statusRoot, merger.token, defectHead)
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's completion receipt: %v", err)
+	}
+	return generation
+}
+
 // unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
 // task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
 // (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
