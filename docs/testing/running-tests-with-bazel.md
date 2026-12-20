@@ -63,7 +63,7 @@ A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocat
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
 One exception (`bazel/go/services.bzl`'s `service_test_tags`): an owner tagged `no-sandbox` keeps it and stays external, cacheable or not.
-It is for a test whose servers are its own while it still builds or runs host programs from the checkout; once those reads are declared inputs, the test drops `no-sandbox` and runs in the sandbox.
+It is for a test whose servers are its own while it still builds or runs host programs from the checkout, or drives the host's Docker, whose socket the sandbox blocks (`daemon_nats_grant_servers_test`); once its checkout reads are declared inputs, and the grant rows start their servers without the host's Docker, the test drops `no-sandbox` and runs in the sandbox.
 `.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
 This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
