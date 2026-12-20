@@ -172,6 +172,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         # The rows by name, one assignment each, so a reader of the manifest finds each row read
         # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
         machine=$(uname -m)
@@ -219,22 +220,18 @@ runs:
         printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-linux-$bazel_machine"
         # BAZELISK_VERIFY_SHA256 holds a download bazelisk would make after all, for a version
         # this cache does not hold, to the row's digest, so that download fails rather than runs.
-        {
-          echo "BAZELISK_HOME=$home"
-          echo "BAZELISK_VERIFY_SHA256=$digest"
-        } >> "$GITHUB_ENV"
+        ci_file_env BAZELISK_HOME "$home"
+        ci_file_env BAZELISK_VERIFY_SHA256 "$digest"
         if [ "$EXPORT_GO_ENV" = true ]; then
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          ci_file_env GOCACHE "$(go env GOCACHE)"
+          ci_file_env GOMODCACHE "$(go env GOMODCACHE)"
+          ci_file_env GOROOT "$(go env GOROOT)"
         fi
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"
         fi
-        echo "$bin" >> "$GITHUB_PATH"
+        ci_file_path "$bin"
         # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
         # job reads, bazel-diff's in the detached base worktree among them.
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
@@ -256,6 +253,7 @@ runs:
         TEST_DOCKER: ${{ inputs.test-docker }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         if ! unshare --user --map-root-user true; then
           echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
@@ -281,7 +279,7 @@ runs:
         if [ "$TEST_DOCKER" = true ]; then
           settings=$(bash "$GITHUB_ACTION_PATH/test-docker.sh" start)
           if [ -n "$settings" ]; then
-            printf '%s\n' "$settings" >> "$GITHUB_ENV"
+            printf '%s\n' "$settings" | ci_file_env_lines LEGION_TEST_DOCKER_HOST LEGION_TEST_NET_CGROUP
             cgroup=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
             echo "build --sandbox_writable_path=/sys/fs/cgroup$cgroup" >> "$HOME/.bazelrc"
             printf 'setup-bazel: the test Docker answers on %s; %s\n' \
@@ -358,6 +356,7 @@ runs:
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         started=$(date +%s%N)
         . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
         binary=$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
         execution_root=$(bazel info --config=ci execution_root)
@@ -371,7 +370,7 @@ runs:
           echo "setup-bazel: the warm-up was still reading"
         fi
         ran=$(date +%s%N)
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner | ci_file_env_lines LEGION_RUNNER_TOOLS LEGION_SERVICE_IMAGES LEGION_SERVICE_SETTINGS
         echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache

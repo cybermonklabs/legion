@@ -17,7 +17,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         elan_home="$RUNNER_TEMP/elan"
-        echo "ELAN_HOME=$elan_home" >> "$GITHUB_ENV"
-        echo "$elan_home/bin" >> "$GITHUB_PATH"
+        ci_file_env ELAN_HOME "$elan_home"
+        ci_file_path "$elan_home/bin"
         bash "$GITHUB_ACTION_PATH/install.sh" "$elan_home"

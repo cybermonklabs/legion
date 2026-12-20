@@ -364,3 +364,16 @@ def ci_run_targets():
         ],
         tools = ["pyyaml"],
     )
+
+    # Job test-arm64: real file-command step bodies, with planted values and
+    # helper-removed controls, decoded with the runner's env/PATH file rules.
+    tool_harness_test(
+        name = "ci_file_command_test",
+        src = "ci-file-command.test.sh",
+        data = [
+            ":all_files",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
+    )

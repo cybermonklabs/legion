@@ -19,6 +19,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         machine=$(uname -m)
         case "$machine" in
           x86_64) row=helm arch=amd64 ;;
@@ -33,4 +34,4 @@ runs:
         mkdir -p "$RUNNER_TEMP/helm"
         # The tarball holds the binary at linux-<arch>/helm, beside its licence and README.
         tar -xzf "$tarball" -C "$RUNNER_TEMP/helm" --strip-components=1 "linux-$arch/helm"
-        echo "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
+        ci_file_path "$RUNNER_TEMP/helm"

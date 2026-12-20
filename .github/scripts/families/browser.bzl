@@ -43,6 +43,7 @@ def browser_targets():
         name = "dispatch_e2e_prepare_test",
         src = "dispatch-e2e-prepare.test.sh",
         data = [
+            "ci-file-command.sh",
             "ci-log-guard.sh",
             "dispatch-e2e-prepare.sh",
             "test-lib.sh",

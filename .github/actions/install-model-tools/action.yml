@@ -13,17 +13,19 @@ runs:
         MODEL_TOOLS_JAVA: ${{ inputs.java }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
+        names=(QUINT QUINT_VERSION QUINT_HOME QUINT_EVALUATOR_VERSION)
         args=()
         case "$MODEL_TOOLS_JAVA" in
-          true) args+=(--java) ;;
+          true) args+=(--java); names+=(JAVA_HOME APALACHE_VERSION) ;;
           false) ;;
           *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
         esac
         tools_dir="$RUNNER_TEMP/model-tools"
         installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
-        printf '%s\n' "$installed" >> "$GITHUB_ENV"
+        printf '%s\n' "$installed" | ci_file_env_lines "${names[@]}"
         while IFS='=' read -r name value; do
           if [[ $name == QUINT ]]; then
-            printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
+            ci_file_path "${value%/*}"
           fi
         done <<< "$installed"

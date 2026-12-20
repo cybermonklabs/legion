@@ -67,9 +67,11 @@ jobs:
           BROWSER_CONTAINER_OPTIONS: *browser_options
         run: |
           . .github/scripts/ci-log-guard.sh
+          . .github/scripts/ci-file-command.sh
           ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
           runtime_inputs="$(ci_log_guard_stderr bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
-          "$runtime_inputs" browser full >> "$GITHUB_ENV"
+          identities=$("$runtime_inputs" browser full)
+          printf '%s\n' "$identities" | ci_file_env_lines LEGION_SERVICE_IMAGES LEGION_SERVICE_SETTINGS
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" full

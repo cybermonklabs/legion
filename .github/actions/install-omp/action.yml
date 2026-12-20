@@ -24,6 +24,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         dockerfile=packages/daemon/docker/worker.Dockerfile
         pin=$(<.omp-pin)
         # Each part of the pin — owner, repository, version — is one or more of [A-Za-z0-9._-] and
@@ -67,4 +68,4 @@ runs:
         omp="$dir/bin/omp"
         "$omp" --version
         echo "installed $pin (sha256 $got) in $(( $(date +%s) - started ))s"
-        echo "LEGION_TEST_OMP=$omp" >> "$GITHUB_ENV"
+        ci_file_env LEGION_TEST_OMP "$omp"

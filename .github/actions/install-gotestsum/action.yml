@@ -16,6 +16,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         machine=$(uname -m)
         case "$machine" in
           x86_64) row=gotestsum ;;
@@ -29,5 +30,5 @@ runs:
         ci_tools_fetch "$row" "$tarball"
         mkdir -p "$RUNNER_TEMP/gotestsum"
         tar -xzf "$tarball" -C "$RUNNER_TEMP/gotestsum" gotestsum
-        echo "$RUNNER_TEMP/gotestsum" >> "$GITHUB_PATH"
+        ci_file_path "$RUNNER_TEMP/gotestsum"
         "$RUNNER_TEMP/gotestsum/gotestsum" --version

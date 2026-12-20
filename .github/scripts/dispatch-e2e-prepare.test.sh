@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/root
 mkdir -p "$root/.github/scripts" "$root/packages/contracts" "$root/packages/dispatch" "$root/docs/site" "$work/bin" "$root/node_modules"
-cp "$script_dir/dispatch-e2e-prepare.sh" "$script_dir/ci-log-guard.sh" "$root/.github/scripts/"
+cp "$script_dir/dispatch-e2e-prepare.sh" "$script_dir/ci-log-guard.sh" "$script_dir/ci-file-command.sh" "$root/.github/scripts/"
 # Each stand-in logs its name, its arguments and the directory it runs in.
 for name in bun bunx docker go weed; do
   cat > "$work/bin/$name" <<'STUB'
@@ -44,11 +44,12 @@ check "generates the documents the checkout reads" "$(contains "$calls" '^bun pa
 check "builds the contracts bundle" "$(contains "$calls" '^bun run build:dispatch (in contracts)$')"
 check "installs packages/dispatch's Chromium" "$(contains "$calls" '^bunx playwright install chromium (in dispatch)$')"
 check "pulls the Postgres image by its literal reference" "$(contains "$calls" "^$pg_pull")"
-check "exports the Postgres image to later steps" "$(contains "$(cat "$GITHUB_ENV")" '^DISPATCH_E2E_PG_IMAGE=ghcr.io/')"
+check "exports the Postgres image to later steps" "$(is "$(grep -Ec '^DISPATCH_E2E_PG_IMAGE<<ghadelimiter_[0-9a-f]{32}$' "$GITHUB_ENV" || true)" 1)"
+check "exports the pinned Postgres image value" "$(contains "$(cat "$GITHUB_ENV")" "^${pg_pull#docker pull }$")"
 check "installs no docs Chromium" "$(is "$(grep -c '(in site)$' <<<"$calls" || true)" 0)"
 check "does not build the graph-provided dashboard" "$(is "$(grep -c 'build:web' <<<"$calls" || true)" 0)"
 check "does not run host Go or start a shared file store" "$(is "$(grep -Ec '^(go|weed) ' <<<"$calls" || true)" 0)"
-check "does not export a shared store or connections value" "$(is "$(grep -Ec '^DISPATCH_E2E_(FILE_STORE_ENDPOINT|PG_CONNECTIONS)=' "$GITHUB_ENV" || true)" 0)"
+check "does not export a shared store or connections value" "$(is "$(grep -Ec '^DISPATCH_E2E_(FILE_STORE_ENDPOINT|PG_CONNECTIONS)(=|<<)' "$GITHUB_ENV" || true)" 0)"
 
 echo "case: a host fact with no e2e data reach still gets the contracts bundle"
 prepare '["//new:host_only_test"]' false true false
@@ -61,7 +62,7 @@ prepare '["//packages/dispatch:e2e_multiprocess"]' true false false
 check "exits 0" "$(is "$status" 0)"
 check "builds the contracts bundle" "$(contains "$calls" '^bun run build:dispatch (in contracts)$')"
 check "installs no host Chromium and pulls no Postgres" "$(is "$(grep -Ec '^(bunx|docker|go|weed) ' <<<"$calls" || true)" 0)"
-check "exports no Postgres image" "$(is "$(grep -c '^DISPATCH_E2E_PG_IMAGE=' "$GITHUB_ENV" || true)" 0)"
+check "exports no Postgres image" "$(is "$(grep -Ec '^DISPATCH_E2E_PG_IMAGE(=|<<)' "$GITHUB_ENV" || true)" 0)"
 
 echo "case: a part whose facts name no preparation, its labels the old switch's"
 prepare '["//packages/dispatch:e2e_ask_card", "//docs/site:build", "//packages/dispatch:e2e_full_shard_1"]' false false false
@@ -73,7 +74,7 @@ echo "case: the docs site's Chromium, under another name"
 prepare '["//docs/other:screenshots_test"]' false false true
 check "exits 0" "$(is "$status" 0)"
 check "installs docs/site's Chromium" "$(is "$calls" 'bunx playwright install chromium (in site)')"
-check "exports no Postgres image" "$(is "$(grep -c '^DISPATCH_E2E_PG_IMAGE=' "$GITHUB_ENV" || true)" 0)"
+check "exports no Postgres image" "$(is "$(grep -Ec '^DISPATCH_E2E_PG_IMAGE(=|<<)' "$GITHUB_ENV" || true)" 0)"
 
 echo "case: all three facts at once"
 prepare '["//a:one_test", "//b:two_test"]' true true true

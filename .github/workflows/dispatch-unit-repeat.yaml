@@ -223,12 +223,13 @@ jobs:
       - name: Start PostgreSQL for the harness rows that need a database
         if: matrix.lane == 'harness'
         run: |
+          . .github/scripts/ci-file-command.sh
           sudo systemctl start postgresql.service
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 \
             -c "create role legion_test login createdb password 'ci'" \
             -c 'create database legion_test owner legion_test'
           LEGION_TEST_PG_DSN='postgres://legion_test:ci@127.0.0.1:5432/legion_test?sslmode=disable'
-          echo "LEGION_TEST_PG_DSN=$LEGION_TEST_PG_DSN" >> "$GITHUB_ENV"
+          ci_file_env LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN"
           psql "$LEGION_TEST_PG_DSN" -c 'select 1'
       # The step runs the tool under `timeout`: at deadline_seconds `timeout` sends `bun run` alone
       # a SIGTERM, which `bun run` passes on to the tool (measured on Bun 1.4.4, through a

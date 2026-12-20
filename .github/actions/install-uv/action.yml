@@ -20,6 +20,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         dir="$RUNNER_TEMP/uv-$(ci_tools_digest uv)"
         mkdir -p "$dir"
         # The row names a `primary_member`, so what reaches this path is the uv binary itself,
@@ -27,4 +28,4 @@ runs:
         ci_tools_fetch uv "$dir/uv"
         chmod 0755 "$dir/uv"
         "$dir/uv" --version
-        echo "LEGION_TEST_UV=$dir/uv" >> "$GITHUB_ENV"
+        ci_file_env LEGION_TEST_UV "$dir/uv"
