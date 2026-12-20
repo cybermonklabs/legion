@@ -101,7 +101,7 @@ type Readiness struct {
 //     contain only merges of the base, whatever tree each records
 //     (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
-//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
+//     The before_merge checks that apply to the pull request pass at this head (LeftOutIssueResultsNotPassed).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)

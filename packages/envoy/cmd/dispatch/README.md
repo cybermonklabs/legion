@@ -7,6 +7,9 @@ Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
+For a pull request, a `before_merge` check applies when its `branches` names that branch, or, when it names no branches, when no check of the issue names that branch.
+The results route, check states settler and merge bot gate use the same rule, with each check restricted to its `ci_repo` where it names a valid repository.
+
 ## Required configuration
 
 Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.
