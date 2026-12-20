@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A stalled reconcile pass no longer logs that its independent registration refresh succeeded
+  before the listener answers. An accepted refresh logs the session and topics; a failed refresh
+  logs the error and, for a listener refusal, its HTTP status; the next heartbeat still retries.
+time: 2026-12-20T16:09:38Z
+custom:
+    Issue: pr11241
