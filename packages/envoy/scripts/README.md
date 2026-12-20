@@ -1076,7 +1076,8 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
-hooks, which read that version's own fields). It then runs
+hooks, which read that version's own fields, and the last-sequence reads and block helpers that
+`internal/lastseqfault` calls). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
@@ -1106,6 +1107,12 @@ hook releases every hold on that server at the first and parks none of its gorou
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
 or fails. 2.15.4's lame duck closes its clients first and leaves JetStream to `Shutdown`, and the
 report comes as the lame duck begins, before it moves its Raft leaders.
+On 2.15.4, `lastseq.check` and `lastseq.read` are a read of a subject's last sequence that has
+loaded one block's per-subject state: the read of a publish's expected-last-subject-sequence
+check (`LoadLastSeq`) and the read of a message get by subject (`LoadLastMsg`).
+`testnats.Hooks.Fail` makes one such load fail, which is how `internal/lastseqfault` puts its
+transient fault on the check alone; `-drop` takes neither, since neither has a hook call that names
+it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
@@ -1132,6 +1139,11 @@ They run on the linked server alone and need the job's Postgres service and `DIS
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
+`./internal/lastseqfault/` is in no target: its rows run Envoy's own writes through nats-server
+2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), skip as root, and fail where Envoy shows
+harm, which is the finding they exist to report.
+Run them as a user that is not root, with the report's file and the commit named:
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m ./internal/lastseqfault/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
