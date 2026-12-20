@@ -91,6 +91,18 @@ For Codex it also prints the thread's id and rollout, `CODEX_HOME`, the plugin's
 It needs `ANTHROPIC_BASE_URL`, and it is not given with `--conversation-fixtures`, `--native-attachments` or `--codex`.
 With `--plugins-from <rev>`, every session's plugin is built from `<rev>`, codex-envoy's too.
 
+`--pi-sql-session`, which only `--real-sessions` takes, adds a second Oh My Pi session, `pi-sql`, beside the default one.
+It runs as the `--real-sessions` Oh My Pi runs, with the same plugin, argv, model, tools, thinking, skills, rules and LSP and no settings overlay, in a home, working directory, stdin fifo, NATS proxy and role of its own under `sessions/pi-sql/`.
+It keeps its session in SQL storage, as a deployed pod's Oh My Pi does: it gets `OMP_SESSION_STORAGE=sql` and `OMP_SESSION_SQL_DSN_FILE`, the two variables a pod's runtime sets (`packages/daemon/internal/runtime/sandbox/manifest.go`), and no other storage setting.
+That file, `sessions/pi-sql/config/session-dsn` with mode 0600, holds the `postgres://` URL of a database of the run's own, `<Dispatch's database>_omp_sessions`, made beside Dispatch's on the server `LEGION_TEST_PG_DSN` names.
+The URL is built from the keywords libpq reads back from the connection string [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh) rewrites, since Bun's SQL client takes no keyword/value string, and `setup` refuses a DSN that sets a keyword such a URL would not carry.
+Oh My Pi makes its tables there, and its CLI claims every session it writes (`claims: true` in the pinned release's `session-storage-config.ts`), so the session is rows of `omp_session_files` held by a lease row of `omp_session_leases`, and the session file `get_state` names is that row's key, not a file.
+A resume carries `OMP_SESSION_EXCLUSIVE=1`, as a pod's resume does, so it keeps the session's id or exits.
+The session gets the default session's setup prompt and registers at listener `shared` with the run's Dispatch on, as the other sessions do.
+The banner names it, and the run writes `conversation.json`, as `--conversation-fixtures` does, naming the session as `piSql`: its `id`, `transcript` (the row's key), `home`, `fifo`, `rpcLog`, `stderr`, `storage`, `database` and `dsnFile`, with its launch count as `launches.piSql`.
+`touch <evidence>/pi-sql-restart` SIGKILLs it and resumes it under the same id, done at `Oh My Pi on SQL restart complete:`, and writes the manifest again.
+Teardown drops its database with Dispatch's and removes the DSN file.
+
 `--codex-plugins-from <rev>[,<rev>...]`, which only `--real-sessions` takes, runs the one Codex thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in turn: the one built from each `<rev>` in order, then the plugins tree's.
 `touch <evidence>/codex-next` stops Codex and installs the next plugin, leaving Codex stopped so that the state directory can be changed between two plugins.
 Each install, the first among them, writes which stage's build is installed, and why it failed where it did, to `<evidence>/codex-plugins.json` ([lib/session-delivery-codex.sh](./lib/session-delivery-codex.md#libsession-delivery-codexsh)).
