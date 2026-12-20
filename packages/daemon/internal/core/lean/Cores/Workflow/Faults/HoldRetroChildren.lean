@@ -33,6 +33,24 @@ theorem refutes : ¬ FactKeepsNoObsoleteHoldExcept plant :=
   refutes_of s0_contract (by decide) (by decide +kernel) (by decide) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) fires.2
 
+/-- The same retro hold when Dispatch still shows an open child. -/
+def childOpenPlant : State → Event → State × List Effect := stepToday { openChildren := ["LEG-5"] }
+
+/-- The retro is held by the open-child branch, not by the phase-start hold. -/
+theorem fires_child_open :
+    ((fact1 childOpenPlant s0 (pullAt "t")).tasks.getD 0 default).state = TaskHeldForChildren ∧
+    ¬ NoObsoleteHoldExcept (fact1 childOpenPlant s0 (pullAt "t")) := by
+  decide +kernel
+
+theorem refutes_child_open : ¬ FactKeepsNoObsoleteHoldExcept childOpenPlant :=
+  refutes_of s0_contract (by decide) (by decide +kernel) (by decide) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) fires_child_open.2
+
+/-- info: 'Workflow.Faults.HoldRetroChildren.fires_child_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fires_child_open
+/-- info: 'Workflow.Faults.HoldRetroChildren.refutes_child_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_child_open
+
 /-- info: 'Workflow.Faults.HoldRetroChildren.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.HoldRetroChildren.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

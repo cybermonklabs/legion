@@ -5,9 +5,12 @@ import Cores.Workflow.NoObsoleteHoldContractAgents
 /-!
 # Every event keeps the loader's contract (`ContractKept`)
 
-Each event meeting the runner's guard and the `ForeignRow` exclusion keeps the loader's contract. Its time is nonzero
-and its effects have positive identifiers. The report and pull request cases use the exclusion to read the task's own
-step row; the remaining cases use the contract walk directly.
+`contract_kept`: every event of the copy's `step` the second exclusion leaves (`ForeignRow`), from a state that meets
+`HoldContract`, under the runner's guard, at a time of the runner, whose ids are above 0, leaves a state that meets
+`HoldContract`. A taken current report and a pull request event move a task on its own step's row, which the exclusion
+gives (`reportStepStands`, `pull_moveStands`); the boot's conversion of a legacy merge enters a task running and
+waiting for nothing (`CK.convertLegacyMerge`). Each event's stepping meets `CK` (`NoObsoleteHoldContractWalk.lean`),
+whose state meets the contract once the effects' ids are above 0 (`CK.contract`).
 -/
 
 namespace Workflow.NoObsoleteHold
@@ -51,6 +54,29 @@ theorem CK.report (s : State) (at_ : Core.Time) (r : Report) (h : HoldContract s
   · rw [report_afterTaken h1]
     exact CK.retime (CK.settleAttestations (CK.afterTaken h hat h1 hR))
 
+/-- The boot's conversion of a legacy merge (`convertLegacyMerge`, G1HOBootEvent): where it applies, the task it
+names stands in the plan running and waiting for nothing, and its merge is entered as a move enters it; elsewhere
+nothing changes. -/
+theorem CK.convertLegacyMerge (s : State) (at_ : Core.Time) (p : StartPlace) (h : HoldContract s) :
+    CK { s := (Workflow.convertLegacyMerge s at_ p).1, effects := (Workflow.convertLegacyMerge s at_ p).2,
+      «at» := at_ } := by
+  have h0 := CK.of_contract h [] at_
+  unfold Workflow.convertLegacyMerge
+  split
+  · rename_i hc
+    have hc' := hc
+    unfold convertsLegacyMerge at hc'
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc'
+    obtain ⟨⟨⟨⟨⟨⟨⟨hf, -⟩, -⟩, -⟩, -⟩, hw⟩, -⟩, -⟩ := hc'
+    have hlt := SettleFrame.taskIndex_bound hf
+    have hid := SettleFrame.taskIndex_found hf
+    have hm : s.tasks.getD (taskIndex s.tasks p.task).1 default ∈ s.tasks := getD_mem_task hlt
+    have hpre : EnterPre { s, effects := [], «at» := at_ } (s.tasks.getD (taskIndex s.tasks p.task).1 default).id :=
+      ⟨by rw [hid]; exact hf, fun u hu he _ => by rw [eq_of_id h.ids hu hm he]; exact hw⟩
+    dsimp only
+    exact CK.retime (CK.enter h0 hpre)
+  · exact h0
+
 /-- Every event meeting the runner's guard and the foreign-row exclusion keeps the loader's contract. -/
 theorem contract_kept : ContractKept := by
   intro s e hs hg hx hat hpos
@@ -82,11 +108,16 @@ theorem contract_kept : ContractKept := by
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h5, h6, h7, h8, Bool.false_eq_true, ↓reduceIte] at hpos ⊢
     exact (CK.agentAvailable s e.«at» s.generation (some e.point) hs).contract hpos
-  · simp only [h1, h2, h3, h4, h5, h6, h7, h8, Bool.false_eq_true, ↓reduceIte] at hpos ⊢
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, Bool.false_eq_true, ↓reduceIte] at hpos ⊢
+    exact (CK.convertLegacyMerge s e.«at» e.starting hs).contract hpos
+  · simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, Bool.false_eq_true, ↓reduceIte] at hpos ⊢
     exact hs
 
 /-- info: 'Workflow.NoObsoleteHold.CK.report' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms CK.report
+/-- info: 'Workflow.NoObsoleteHold.CK.convertLegacyMerge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CK.convertLegacyMerge
 /-- info: 'Workflow.NoObsoleteHold.contract_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms contract_kept
 

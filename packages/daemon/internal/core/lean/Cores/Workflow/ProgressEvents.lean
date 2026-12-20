@@ -392,7 +392,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.1 hk
   -- the predicate the event's answer meets, held opaque so that `split` does not reach under its binder
   obtain ⟨Q, hQ⟩ : ∃ Q : State × List Effect → Prop,
       ∀ R, Q R ↔ ∃ st : Stepping, R = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := ⟨_, fun _ => Iff.rfl⟩

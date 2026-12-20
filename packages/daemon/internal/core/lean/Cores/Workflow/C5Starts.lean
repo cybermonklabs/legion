@@ -1063,6 +1063,15 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
+/-- The boot's conversion of a task held for its children at its merge changes nothing, or is the live entry of that
+task (`enter`). -/
+theorem keptBy_convertLegacyMerge (s : State) (t : Core.Time) (p : StartPlace) :
+    KeptBy s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.enter (KeepsStarts.refl _)) rfl
+  · exact keptBy_same rfl
+
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1093,8 +1102,11 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    exact keptBy_same rfl
+  · by_cases h10 : (e.kind == EventConvertLegacyMerge) = true
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact keptBy_convertLegacyMerge _ _ _
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
 theorem held_starts_kept : HeldStartsKept step := fun s e => (step_keptBy s e).1
