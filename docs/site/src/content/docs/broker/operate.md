@@ -3960,9 +3960,13 @@ at most two minutes, and gets the answer GitHub gave it; it gets the kept answer
 GitHub answered whose answer never reached gh. The proxy keeps an answer of at most 1 MiB; a
 joined write whose attempt's answer was larger is answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN`,
 never its status with no body. An answer with no body, such as a workflow dispatch's `204`, is
-flushed to gh before the attempt is settled, so a copy of it that fails leaves the attempt
-undelivered too. Once GitHub's answer to an attempt has reached gh, the attempt is closed, and the
-same write after it is a deliberate repeat, sent as a new attempt.
+sent to gh before the attempt is settled, so a copy of it that fails leaves the attempt
+undelivered too. Over HTTP/1.1, which gh speaks to the proxy, the send returns the connection's
+error. Over HTTP/2 the send returns once the server has buffered the answer, so the proxy holds
+the stream open for up to a second after it: a connection that fails, or a command that resets
+the stream, in that time leaves the attempt undelivered. Once GitHub's answer to an attempt has
+reached gh, the attempt is closed, and the same write after it is a deliberate repeat, sent as a
+new attempt.
 
 An attempt whose outcome GitHub's answer does not say (a 5xx, GraphQL's own timeout, a connection
 lost after the send) is resolved by the next identical write, no earlier than 15 s after its last
