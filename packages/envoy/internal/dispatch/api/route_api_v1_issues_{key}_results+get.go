@@ -267,8 +267,9 @@ var _ = declareRoute(routeDecl{
 		"repairs of them and the backfill. It sends GitHub no request for CI. Each distinct repository and head " +
 		"is read once, whichever checks read it. One selection decides each check at each head, as the " +
 		"check-state settler and the merge bot gate decide it from the same record. A run Dispatch writes " +
-		"itself (the merge window's own run, legion-verdict and Legion verification, each by its App) is never " +
-		"CI evidence. A run of a name counts only by the CI App of that name: the App that the " +
+		"itself is never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the " +
+		"server names one, and the merge window's approval check by its App where the server names both. " +
+		"A run of a name counts only by the CI App of that name: the App that the " +
 		"repository's .dispatch/ci-checks.yaml names for the name under apps, else the file's app_id, else " +
 		"GitHub Actions (App 15368); a run of that name by any other App proves nothing. The run of the " +
 		"check's own name decides where the head holds one; else each name that the file's checks member maps " +

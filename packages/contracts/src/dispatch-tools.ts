@@ -3289,8 +3289,9 @@ export const dispatchToolSpecs = [
       "each head, as the check-state settler and the merge bot's gate decide it from the same " +
       "record. A run " +
       "Dispatch writes itself proves no check: the merge window's own runs (merge-window, Legion " +
-      "merge order and merge-bot), legion-verdict by the verdict App, and the merge window's " +
-      "approval check, such as Legion verification, by its App. A name whose only runs are those " +
+      "merge order and merge-bot), legion-verdict by the verdict App where the server names one, " +
+      "and the merge window's approval check, such as Legion verification, by its App where the " +
+      "server names both its check and its App. A name whose only runs are those " +
       "reads absent, and the reading says that a run Dispatch writes proves no check. A name that " +
       "a gap of the record touches reads no result with the case read_failed, whatever its runs " +
       "say, and the reading names the gap: two completed states of a run that no read of GitHub " +
