@@ -13,11 +13,12 @@ body: |-
     refused write or a restart could lose it: the request is answered the window's wait with
     nothing written, and whoever asked makes it again at the window's end — the outbox for a
     workflow start, the daemon for the boot's relaunch, the person for a retry or a fresh session,
-    which stops nothing in the window. A refusal is
-    still not retried, even when a later call of the same launch gets no answer, such as retiring
-    the refused start's old task. A relaunch waiting with no process that the tree's lifecycle
-    refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session and
-    leaves it queued, as a reserved cleanup already did, instead of retrying every
+    which stops nothing in the window. An operator's or the controller's stop of a role whose
+    start the outbox makes again now ends that start too: when it runs again it launches nothing.
+    A refusal is still not retried, even when a later call of the same launch gets no answer, such
+    as retiring the refused start's old task. A relaunch waiting with no process that the tree's
+    lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session
+    and leaves it queued, as a reserved cleanup already did, instead of retrying every
     `probe_interval_seconds` without end. Where the tree reopened at a later epoch and a start of
     the reopened run left its task on the waiting role — a task of the reopened run's work that the
     issue's record still holds — the role is admitted at the open epoch and launched for that task
@@ -33,6 +34,13 @@ body: |-
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
     admission at the open epoch waits; trying the relaunch again at the probe interval`.
+    Two store migrations add the claim columns this needs: `20261220164132_claims_relaunch_owed`
+    (`claims.relaunch_owed_at`) and `20261220190713_claims_stopped_start_row`
+    (`claims.stopped_start_row`). A rollback past this release runs the way back in each one's header,
+    which drops its column and deletes its version row, with every daemon on the database stopped
+    and before the release before starts. That release keeps either column's value through every
+    write, so without the way back the roll forward relaunches a role an operator stopped
+    meanwhile, or refuses a start row that an older stop still fences.
 time: 2026-12-19T18:45:52Z
 custom:
     Issue: INFRA-3570
