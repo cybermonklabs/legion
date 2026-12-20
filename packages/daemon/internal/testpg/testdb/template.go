@@ -137,9 +137,9 @@ func (s *Template) dropInBackground(name string) {
 		ctx, cancel := templateTeardownContext()
 		defer cancel()
 		var sessions, commits, hits, reads int64
-		var sessionTime float64
-		if err := s.admin.QueryRow(ctx, "select sessions, xact_commit, blks_hit, blks_read, session_time from pg_stat_database where datname = $1", name).Scan(&sessions, &commits, &hits, &reads, &sessionTime); err == nil {
-			fmt.Fprintf(os.Stderr, "PROFILE dbstat sessions=%d commits=%d hits=%d reads=%d session_ms=%.0f\n", sessions, commits, hits, reads, sessionTime)
+		var sessionTime, activeTime float64
+		if err := s.admin.QueryRow(ctx, "select sessions, xact_commit, blks_hit, blks_read, session_time, active_time from pg_stat_database where datname = $1", name).Scan(&sessions, &commits, &hits, &reads, &sessionTime, &activeTime); err == nil {
+			fmt.Fprintf(os.Stderr, "PROFILE dbstat sessions=%d commits=%d hits=%d reads=%d session_ms=%.0f active_ms=%.0f\n", sessions, commits, hits, reads, sessionTime, activeTime)
 		}
 		if err := Drop(ctx, s.admin, name); err != nil {
 			s.dropMu.Lock()
