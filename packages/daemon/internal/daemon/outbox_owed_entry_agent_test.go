@@ -13,10 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -170,8 +172,8 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
 
 				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateOff.Steps()}, quietLogger())
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
+				if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					fctx := engine.OpenFact(ctx)
 					standing, err := records.Issue(fctx, tx, key)
 					if err != nil {
@@ -228,6 +230,8 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
 					}},
+					owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+					now: time.Now,
 				}
 				if err := runner.execute(ctx, start.row); err != nil {
 					t.Fatalf("run the owed-entry start row: %v", err)

@@ -600,11 +600,31 @@ check "a git log that exits 0 with one record of the 1001 exits 2" "$(is "$statu
 check "says UNKNOWN, naming both counts" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
 failing_git "$work/git-log-fails" log -z
-PATH="$work/git-log-fails:$PATH" run_pr_text
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+PATH="$work/git-log-fails:$PATH" GIT_TRACE="$work/git-trace" run_pr_text
 check "a git log that fails exits 2" "$(is "$status" 2)"
 check "says UNKNOWN, naming the commits" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} (fatal: the case refuses this read)")"
 check "and scans nothing" "$(is "$(contains "$out" '^check-private-names:')" false)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(< "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the fetch of the pull request's ref, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch -q --filter=tree:0 --no-tags origin +refs/pull/7/head:refs/pull/7/head\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and that fetch starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
 # A jq that fails whenever it is handed -R and -s, which only the reading of git's records is.
 mkdir -p "$work/records-jq"
 {

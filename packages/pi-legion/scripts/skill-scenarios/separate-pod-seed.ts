@@ -18,9 +18,10 @@
 //     implementer's claim is live: Dispatch stores, as a result's role, the role its recording
 //     session holds on the issue, and "" for a session that holds none. The subject has no other
 //     role holder at this point, since separatePodIssues publishes none, so the published set is
-//     that one pair. Then implement.json with its head <head>, as `dispatch handoff-write` records
-//     it under SEPARATE_POD_IMPLEMENTER, and its passing result on the subject's check k1 at
-//     <head>, as `dispatch result` records it, which Dispatch stores under the role implementer.
+//     that one pair. Then implement.json with its head <head>, as the daemon records the
+//     implementer's report under SEPARATE_POD_IMPLEMENTER, and its passing result on the
+//     subject's check k1 at <head>, as `dispatch result` records it, which Dispatch stores under
+//     the role implementer.
 //     Writes the fixture with the record, the session, the head and the pull request <pr> to
 //     <file>.
 import { readFileSync, writeFileSync } from "node:fs";

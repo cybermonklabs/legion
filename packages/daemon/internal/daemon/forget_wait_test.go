@@ -238,7 +238,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				}
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }}
+					now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
 				err := runner.execute(context.Background(), row)
