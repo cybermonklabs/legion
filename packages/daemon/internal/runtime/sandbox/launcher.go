@@ -1015,7 +1015,9 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		if !ok {
 			return unboundLaunchers, nil
 		}
-		l.gitHubDefault = string(recorded)
+		if !r.proxiesGitHubIn(&pod.Spec, role) {
+			l.gitHubDefault = string(recorded)
+		}
 		if len(secret.Data[LauncherTokenFile]) > 0 {
 			r.cacheLauncherCredential(s, secret)
 		}
@@ -1097,6 +1099,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	if l.enrolls(r) {
 		shim = append(shim, "--agent-secrets-key-dir", AgentSecretsKeyDir, "--pod-token-file", AgentSecretsTokenDir+"/"+AgentSecretsTokenFile, "--"+shimwire.AgentSecretsBinFlag, r.tools.AgentSecrets)
+		if l.proxiesGitHub() {
+			shim = append(shim, "--github-forwarder", dir+"/"+gitHubForwarderFile)
+		}
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
@@ -1106,6 +1111,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
+	if l.enrolls(r) && l.proxiesGitHub() {
+		files[gitHubForwarderFile] = r.forwarderFile(l)
+	}
 	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {
