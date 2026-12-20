@@ -48,7 +48,7 @@ func routedRead(value string) string {
 // that account's part of GITHUB_ROUTED's; and GITHUB_PLAIN, GITHUB_ROUTED with no serves, an
 // installations profile the proxy does not route.
 var routedProfiles = policytest.KindsFile(
-	`{"name": "GITHUB_ROUTED", "source": "`+routedSource+`", "requesters": ["`+checkOperator+`"], "proxy": "github", `+routedRead("installations")+`, "serves": ["acme/*", "beta/*"]}`,
+	`{"name": "GITHUB_ROUTED", "source": "`+routedSource+`", "requesters": ["`+checkOperator+`"], `+routedRead("installations")+`, "serves": ["acme/*", "beta/*"]}`,
 	`{"name": "GITHUB_BARE", "source": "`+routedSource+`", `+routedRead("token")+`}`,
 	`{"name": "GITHUB_PLAIN", "source": "`+routedSource+`", `+routedRead("installations")+`}`,
 )
@@ -56,7 +56,7 @@ var routedProfiles = policytest.KindsFile(
 // someProfiles is GITHUB_SOME alone, a routed App profile of ROUTED_APP on acme, ada and beta that
 // serves one repository of acme and every repository of beta, and none of ada.
 var someProfiles = policytest.KindsFile(
-	`{"name": "GITHUB_SOME", "source": "` + routedSource + `", "requesters": ["` + checkOperator + `"], "proxy": "github", ` +
+	`{"name": "GITHUB_SOME", "source": "` + routedSource + `", "requesters": ["` + checkOperator + `"], ` +
 		`"github": {"accounts": ["acme", "ada", "beta"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme/proofs", "beta/*"]}`,
 )
 
