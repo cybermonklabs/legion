@@ -96,11 +96,12 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     the file each ends at, and each file under a directory among them; and the files and tools
 //     executed by the staging CI, since changes there change how the target runs. A target whose
 //     own build failed also has class (the category and code of Bazel's failure detail, as
-//     bazel-cache verdict writes it), infrastructure (whether the writer lists that class as a
-//     failure that does not come from the target's own action exiting with an error) and log (the
-//     first line of the failing action's stderr). The reader names no member from a
-//     FAILED_TO_BUILD target that is infrastructure or has no class or no log: its cause is
-//     unknown. A file of a writer before these fields has none, so the same holds of it.
+//     bazel-cache verdict writes it), infrastructure (whether the writer reads that class as a
+//     failure that does not come from the target's own action exiting with an error: every class
+//     but spawn.NON_ZERO_EXIT) and log (the first line of the failing action's stderr). The reader
+//     names no member from a FAILED_TO_BUILD target that is infrastructure or has no class or no
+//     log: its cause is unknown. A file of a writer before these fields has none, so the same holds
+//     of it.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`

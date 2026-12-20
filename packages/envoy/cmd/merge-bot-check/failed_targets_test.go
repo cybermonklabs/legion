@@ -479,10 +479,12 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 }
 
 // A target that failed to build carries the verdict's failure class and log line into the file,
-// with whether its class is one failed-targets lists as infrastructure (infrastructureClasses), such
-// as those of Bazel's exits 34, 36 and 39 and the out-of-memory and lost-input failures. A test that
-// failed carries none. The reader names the member a compile error reaches, and none for an
-// infrastructure failure.
+// with whether its class is infrastructure: every class but the action's own error,
+// spawn.NON_ZERO_EXIT. That holds Bazel's exit-1 failures that are no action's own, such as a
+// persistent worker that gave no response or could not be borrowed or prepared, a lost input and a
+// Docker sandbox's failure, beside those of exits 34, 36 and 39, and a class Bazel 8.9.0 does not
+// name. Each is read with its log line kept, so a stderr that reads like an error still names no
+// member. A test that failed carries none. The reader names the member a compile error reaches.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -512,16 +514,10 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
 		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
 	}
-	for _, class := range []string{"spawn.EXECUTION_FAILED", "spawn.REMOTE_CACHE_FAILED", "spawn.EXEC_IO_EXCEPTION", "spawn.REMOTE_CACHE_EVICTED",
-		"spawn.OUT_OF_MEMORY", "filesystem.REMOTE_FILE_EVICTED", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "remoteExecution.TOPLEVEL_OUTPUTS_DOWNLOAD_FAILURE"} {
-		if !slices.Contains(infrastructureClasses, class) {
-			t.Errorf("infrastructure classes %q omit %s", infrastructureClasses, class)
-		}
-	}
-	if slices.Contains(infrastructureClasses, "spawn.NON_ZERO_EXIT") {
-		t.Fatal("infrastructure classes hold spawn.NON_ZERO_EXIT, an action's own exit with an error")
-	}
-	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_READ_IO_EXCEPTION"} {
+	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_READ_IO_EXCEPTION", "worker.NO_RESPONSE",
+		"worker.BORROW_FAILURE", "worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE", "execution.ACTION_INPUT_LOST",
+		"sandbox.DOCKER_COMMAND_FAILURE", "spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES",
+		"spawn.A_CODE_BAZEL_ADDS_LATER"} {
 		infra := built(t, class)
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)

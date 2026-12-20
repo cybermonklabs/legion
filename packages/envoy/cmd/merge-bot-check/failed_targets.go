@@ -38,7 +38,8 @@ no input shows (outside the sandbox, on the network, on a server the job's tests
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
 with a failed status goes in, and only when its files all read; every other target is left out,
 as a reason. A target whose own build failed keeps the verdict's failure class and log line, and
-whether its class is infrastructure (infrastructureClasses), from which the reader names no member.
+whether its class is infrastructure (every class but the action's own error, ownFailureClasses),
+from which the reader names no member.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
 are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
@@ -74,51 +75,23 @@ type legVerdict struct {
 	DeletedPackages *[]string `json:"deleted_packages"`
 }
 
-// infrastructureClasses are the classes of a failed build (the verdict's failure class: Bazel's
-// failure detail category and code, or the category alone for its zero code, UNKNOWN) that do not
-// come from the target's own action exiting with an error, so FindCause names no member from one.
-// They are, of the categories an action's failure carries, the codes that Bazel 8.9.0's
-// src/main/protobuf/failure_details.proto gives an exit other than 1, a build failure: 34 (a remote
-// error), 36 (the local environment), 37 (an unknown or internal failure), 39 (a remote cache's
-// eviction), 33 (out of memory) and 8 (interrupted); and four it gives exit 1 that are still no
-// action's own error: an action killed for memory or for time, and an input or output the remote
-// cache lost more often than rewinding recovers. Any other class, spawn.NON_ZERO_EXIT among them,
-// is the action's own.
-var infrastructureClasses = []string{
-	"spawn", "spawn.EXECUTION_FAILED", "spawn.REMOTE_CACHE_FAILED", "spawn.EXEC_IO_EXCEPTION", "spawn.REMOTE_CACHE_EVICTED",
-	"spawn.SPAWN_LOG_IO_EXCEPTION", "spawn.OUT_OF_MEMORY", "spawn.TIMEOUT",
-	"actionRewinding", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "actionRewinding.LOST_OUTPUT_TOO_MANY_TIMES",
-	"remoteExecution", "remoteExecution.CAPABILITIES_QUERY_FAILURE", "remoteExecution.LOG_DIR_CLEANUP_FAILURE",
-	"remoteExecution.CLIENT_SERVER_INCOMPATIBLE", "remoteExecution.DOWNLOADED_INPUTS_DELETION_FAILURE",
-	"remoteExecution.INCOMPLETE_OUTPUT_DOWNLOAD_CLEANUP_FAILURE", "remoteExecution.TOPLEVEL_OUTPUTS_DOWNLOAD_FAILURE",
-	"execution", "execution.EXECUTION_LOG_WRITE_FAILURE", "execution.EXECROOT_CREATION_FAILURE",
-	"execution.TEMP_ACTION_OUTPUT_DIRECTORY_DELETION_FAILURE", "execution.TEMP_ACTION_OUTPUT_DIRECTORY_CREATION_FAILURE",
-	"execution.PERSISTENT_ACTION_OUTPUT_DIRECTORY_CREATION_FAILURE", "execution.LOCAL_OUTPUT_DIRECTORY_SYMLINK_FAILURE",
-	"execution.LOCAL_TEMPLATE_EXPANSION_FAILURE", "execution.INPUT_DIRECTORY_CHECK_IO_EXCEPTION",
-	"execution.EXTRA_ACTION_OUTPUT_CREATION_FAILURE", "execution.TEST_RUNNER_IO_EXCEPTION", "execution.FILE_WRITE_IO_EXCEPTION",
-	"execution.TEST_OUT_ERR_IO_EXCEPTION", "execution.SYMLINK_TREE_MANIFEST_COPY_IO_EXCEPTION",
-	"execution.SYMLINK_TREE_MANIFEST_LINK_IO_EXCEPTION", "execution.SYMLINK_TREE_CREATION_IO_EXCEPTION",
-	"execution.SYMLINK_TREE_CREATION_COMMAND_EXCEPTION", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
-	"execution.DISCOVERED_INPUT_DOES_NOT_EXIST", "execution.SYMLINK_TREE_DELETION_IO_EXCEPTION",
-	"filesystem", "filesystem.EMBEDDED_BINARIES_ENUMERATION_FAILURE", "filesystem.SERVER_PID_TXT_FILE_READ_FAILURE",
-	"filesystem.SERVER_FILE_WRITE_FAILURE", "filesystem.FILESYSTEM_JNI_NOT_AVAILABLE", "filesystem.FAILED_TO_LOCK_INSTALL_BASE",
-	"filesystem.REMOTE_FILE_EVICTED",
-	"localExecution",
-	"actionCache", "actionCache.INITIALIZATION_FAILURE",
-	"sandbox", "sandbox.INITIALIZATION_FAILURE", "sandbox.EXECUTION_IO_EXCEPTION", "sandbox.SUBPROCESS_START_FAILED",
-	"sandbox.COPY_INPUTS_IO_EXCEPTION", "sandbox.COPY_OUTPUTS_IO_EXCEPTION",
-	"includeScanning", "includeScanning.INITIALIZE_INCLUDE_HINTS_ERROR", "includeScanning.SCANNING_IO_EXCEPTION",
-	"includeScanning.INCLUDE_HINTS_FILE_NOT_IN_PACKAGE", "includeScanning.INCLUDE_HINTS_READ_FAILURE",
-	"includeScanning.SYSTEM_PACKAGE_LOAD_FAILURE",
-	"javaCompile", "javaCompile.JDEPS_READ_IO_EXCEPTION", "javaCompile.REDUCED_CLASSPATH_FALLBACK_CLEANUP_FAILURE",
-	"cppCompile", "cppCompile.FIND_USED_HEADERS_IO_EXCEPTION", "cppCompile.COPY_OUT_ERR_FAILURE", "cppCompile.D_FILE_READ_FAILURE",
-	"starlarkAction", "starlarkAction.UNUSED_INPUT_LIST_READ_FAILURE",
-	"ninjaAction", "ninjaAction.INVALID_DEPFILE_DECLARED_DEPENDENCY", "ninjaAction.D_FILE_PARSE_FAILURE",
-	"dynamicExecution", "dynamicExecution.XCODE_RELATED_PREREQ_UNMET",
-	"failAction", "symlinkAction", "symlinkAction.LINK_LOG_IO_EXCEPTION", "cppLink", "ltoAction", "testAction",
-	"worker", "worker.PREFETCH_FAILURE",
-	"crash", "crash.CRASH_OOM",
-	"interrupted", "interrupted.INTERRUPTED",
+// ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
+// detail category and code) that come from the target's own action exiting with an error:
+// spawn.NON_ZERO_EXIT, a process that ran on its inputs and exited nonzero, as a compile error does.
+// Every other class is infrastructure (infrastructureClass), and FindCause names no member from it:
+// a remote, cache, file-system, sandbox, worker, out-of-memory, timeout or lost-input failure, an
+// internal error, and a class that Bazel 8.9.0's src/main/protobuf/failure_details.proto does not
+// hold, whose meaning no list can know. Of Bazel's codes, many that are no action's own error still
+// end a build with exit 1 (worker.NO_RESPONSE, execution.ACTION_INPUT_LOST, sandbox's Docker
+// failures), so the exit code cannot draw the line. A class read as infrastructure that was a
+// member's fault splits a group whose member could have left alone; a class read as the member's
+// that was infrastructure would remove a member that broke nothing.
+var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
+
+// infrastructureClass says a failed build's class is infrastructure: a class, and none of
+// ownFailureClasses. A failure with no class is neither, and the reader names no member from it.
+func infrastructureClass(class string) bool {
+	return class != "" && !slices.Contains(ownFailureClasses, class)
 }
 
 type failedTargetsInput struct {
@@ -249,7 +222,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		}
 		target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
 		if f := t.Failure; f != nil {
-			target.Class, target.Log, target.Infrastructure = f.Class, f.Log, slices.Contains(infrastructureClasses, f.Class)
+			target.Class, target.Log, target.Infrastructure = f.Class, f.Log, infrastructureClass(f.Class)
 		}
 		file.Targets = append(file.Targets, target)
 	}

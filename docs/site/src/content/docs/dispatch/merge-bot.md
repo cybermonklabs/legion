@@ -320,9 +320,11 @@ Missing, unreadable, incomplete or inconsistent job artifacts and changed-file r
 unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
 targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
 A target that failed to build names no member where the file marks its failure class as
-infrastructure (a remote, environment, cache-eviction, internal, out-of-memory, timeout or
-lost-input failure, `infrastructureClasses` in `merge-bot-check`'s `failed_targets.go`), or gives
-it no class or no log line: the cause is unknown, and the group splits. A member's own compile
+infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
+Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
+(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
+sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
+adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
 A leg whose Bazel exit is other than 0, 1 or 3 gives incomplete evidence.
 
