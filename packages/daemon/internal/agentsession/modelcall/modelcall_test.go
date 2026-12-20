@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,8 +47,8 @@ func TestACutStreamFallsBackToTheNextModel(t *testing.T) {
 
 	var recorded []event.Event
 	var requestsAtRecord []int
-	out, err := client.Call(t.Context(), routes, request(), func(a Attempt) error {
-		ev, err := ReplyEvent(3, 1, a)
+	out, err := client.Call(t.Context(), routes, same(request()), func(a Attempt) error {
+		ev, err := ReplyEvent(3, 1, 7, a)
 		if err != nil {
 			return err
 		}
@@ -72,7 +73,7 @@ func TestACutStreamFallsBackToTheNextModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed.Fault == nil || len(failed.Items) != 0 || recorded[0].Raw != nil || failed.Provider != "p1" || failed.Turn != 3 {
+	if failed.Fault == nil || len(failed.Items) != 0 || recorded[0].Raw != nil || failed.Provider != "p1" || failed.Turn != 3 || failed.RequestSeq != 7 {
 		t.Errorf("the cut attempt's record %+v, raw %d bytes; want its fault from p1 and no reply", failed, len(recorded[0].Raw))
 	}
 	reply, err := event.Decode[event.ModelReply](recorded[1].Body)
@@ -190,7 +191,7 @@ func TestEachFailureEndsItsTurnWithItsCode(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			out, err := Client{}.Call(ctx, routes, request(), nil)
+			out, err := Client{}.Call(ctx, routes, same(request()), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,11 +219,51 @@ func TestARecordThatFailsEndsTheCall(t *testing.T) {
 	second := newStandIn(t, textAndCall("m2"))
 	_, routes := deployment(t, newStandIn(t, status(529, "overloaded_error", "Overloaded")), second)
 	fenced := errors.New("fenced")
-	_, err := Client{}.Call(t.Context(), routes, request(), func(Attempt) error { return fenced })
+	_, err := Client{}.Call(t.Context(), routes, same(request()), func(Attempt) error { return fenced })
 	if !errors.Is(err, fenced) {
 		t.Errorf("Call = %v; want the record's error", err)
 	}
 	if second.requests() != 0 {
 		t.Errorf("the second model got %d requests after the record failed; want none", second.requests())
+	}
+}
+
+// same is a build that sends every route req.
+func same(req Request) func(Route) (Request, error) {
+	return func(Route) (Request, error) { return req, nil }
+}
+
+// TestEachRouteGetsItsOwnRequest falls back from m1 to m2 of the same API kind with a window that
+// holds m1's signed thinking: the request m2 is sent holds none of it.
+func TestEachRouteGetsItsOwnRequest(t *testing.T) {
+	t.Parallel()
+	first := newStandIn(t, status(529, "overloaded_error", "Overloaded"))
+	second := newStandIn(t, textAndCall("m2"))
+	_, routes := deployment(t, first, second)
+	build := func(r Route) (Request, error) {
+		req := request()
+		earlier := agentloop.Message{Role: agentloop.Assistant, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "Earlier."}}}
+		if r.Model.ID == "m1" {
+			earlier.Blocks = append([]agentloop.Block{{Kind: agentloop.ThinkingBlock, Text: "m1 thought", Signature: "m1-signature"}}, earlier.Blocks...)
+		}
+		req.History = []agentloop.Message{req.Input[0], earlier}
+		req.Input = []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "Go on."}}}}
+		return req, nil
+	}
+	out, err := Client{}.Call(t.Context(), routes, build, nil)
+	if err != nil || out.Answer == nil || out.Answer.Route.Model.ID != "m2" {
+		t.Fatalf("Call = %+v, %v; want m2's reply", out, err)
+	}
+	first.mu.Lock()
+	defer first.mu.Unlock()
+	second.mu.Lock()
+	defer second.mu.Unlock()
+	if !strings.Contains(string(first.bodies[0]), "m1-signature") {
+		t.Errorf("m1's request holds no m1 signature: %s", first.bodies[0])
+	}
+	for _, body := range second.bodies {
+		if strings.Contains(string(body), "m1-signature") {
+			t.Errorf("m2's request holds m1's signed thinking: %s", body)
+		}
 	}
 }

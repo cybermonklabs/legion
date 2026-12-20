@@ -186,11 +186,15 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 }
 
 // abort ends a tool that never got the go line: closing the gate makes its read fail before any
-// exec, and the record goes with it.
+// exec. The record stays, exited as not started, so a call some driver was told is live gets the
+// outcome that its tool never ran; an executor whose own fenced write failed removes the record.
 func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
-	_ = removeFile(w.spec.Record)
+	w.rec.State, w.rec.Ended = StateExited, EndedNotStarted
+	if err := writeRecord(w.spec.Record, &w.rec); err != nil {
+		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
+	}
 }
 
 // release makes the record running, then opens the gate. In that order, a record still starting

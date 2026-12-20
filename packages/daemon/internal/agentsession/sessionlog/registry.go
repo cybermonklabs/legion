@@ -73,18 +73,11 @@ func (l *PG) AgentDefinition(ctx context.Context, digest string) (string, []byte
 	return name, body, nil
 }
 
-// HashToken is the hash an executor's record keeps of the bearer token it accepts: the hex
-// SHA-256 of the token.
-func HashToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
 // RegisterExecutor records e, replacing an earlier record of its id.
 func (l *PG) RegisterExecutor(ctx context.Context, e Executor) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`insert into executors (id, url, token_hash) values ($1, $2, $3)
-			on conflict (id) do update set url = excluded.url, token_hash = excluded.token_hash`, e.ID, e.URL, e.TokenHash))
+		_, err := tx.Exec(ctx, pg.Write(`insert into executors (id, url, token) values ($1, $2, $3)
+			on conflict (id) do update set url = $2, token = $3`, e.ID, e.URL, e.Token))
 		return err
 	})
 	if err != nil {
@@ -97,7 +90,7 @@ func (l *PG) RegisterExecutor(ctx context.Context, e Executor) error {
 func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	e := Executor{ID: id}
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select url, token_hash from executors where id = $1`, id)).Scan(&e.URL, &e.TokenHash)
+		err := tx.QueryRow(ctx, pg.Read(`select url, token from executors where id = $1`, id)).Scan(&e.URL, &e.Token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoExecutor
 		}

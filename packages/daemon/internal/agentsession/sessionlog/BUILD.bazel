@@ -7,6 +7,7 @@ go_library(
         "log.go",
         "pg.go",
         "read.go",
+        "registry.go",
         "wake.go",
     ],
     # The migrations by the package's own //go:embed pattern, so a new migration needs no line here.
@@ -25,7 +26,10 @@ go_library(
 
 go_test(
     name = "sessionlog_test",
-    srcs = ["log_test.go"],
+    srcs = [
+        "contract_test.go",
+        "log_test.go",
+    ],
     deadline = 900,  # keep
     embed = [":sessionlog"],
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
@@ -35,9 +39,11 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

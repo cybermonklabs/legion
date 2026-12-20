@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,19 +27,28 @@ import (
 // openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
+	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
+	return l
+}
+
+// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
+// test's, and the buffer.
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Lease: lease})
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if n, err := l.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("migrate an empty database: applied %d, %v; want 1, nil", n, err)
+	if n, err := l.Migrate(ctx); err != nil || n > 1 {
+		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
 	}
-	return l
+	return l, lines
 }
 
 func newSession(t *testing.T, l *PG) uuid.UUID {
@@ -491,6 +503,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		history   = 200 << 20
@@ -619,7 +634,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor,
 		Args: json.RawMessage("{\"nul\":\"\\u0000\",\"lone\":\"\\ud800\",\"byte\":\"\xff\",\"ok\":\"\\ud83d\\ude00\"}"),
 	})
-	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, Model: "m", RequestSeq: 41, Fault: &event.Fault{Detail: "cut", Status: 502},
+	})
 	reply.Raw = odd
 	if _, err := l.Write(ctx, sid, epoch, planned, reply); err != nil {
 		t.Fatal(err)
@@ -651,6 +668,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 	if !bytes.Equal(evs[1].Raw, odd) {
 		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	}
+	if back, err := event.Decode[event.ModelReply](evs[1].Body); err != nil || back.RequestSeq != 41 || back.Fault == nil || back.Fault.Status != 502 {
+		t.Fatalf("the faulted reply read back %+v, %v; want request_seq 41 and its fault", back, err)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {
@@ -771,6 +791,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return now
 	}
+	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
+	// notification restarted would never run.
+	stop := make(chan struct{})
+	var chatter sync.WaitGroup
+	chatter.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+				t.Errorf("chatter: %v", err)
+				return
+			}
+		}
+	})
 	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
 		if id != third {
 			return false
@@ -780,12 +817,26 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+	close(stop)
+	chatter.Wait()
 
 	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	childEpoch := acquire(t, l, child, "driver")
+	// A wake input that arrives during the child's last turn and that its turn_ended does not take
+	// stays in pending_wake after the end; only the state gate keeps it from being unfinished work.
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+		event.TurnEnded{Turn: 1, Code: event.CodeDone})); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
 		event.SessionEnded{Code: event.CodeDone})); err != nil {
 		t.Fatal(err)
@@ -814,5 +865,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil || unfinished {
+		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
 	}
 }

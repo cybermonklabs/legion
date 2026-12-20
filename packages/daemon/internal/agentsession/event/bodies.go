@@ -23,6 +23,8 @@ const (
 	SourceEnvoy    Source = "envoy"
 	SourceDispatch Source = "dispatch"
 	SourceChildEnd Source = "child_end"
+	// SourceParent is the task a parent's driver gives its child.
+	SourceParent Source = "parent"
 )
 
 // TurnStarted is the body of KindTurnStarted.
@@ -46,6 +48,8 @@ type ModelReply struct {
 	Usage       Usage  `json:"usage"`
 	Finish      string `json:"finish"`
 	Fault       *Fault `json:"fault,omitempty"`
+	// RequestSeq is the highest seq the request's window held, set on a faulted reply too.
+	RequestSeq int64 `json:"request_seq"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
@@ -131,8 +135,31 @@ type OutputChunk struct {
 }
 
 // CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
-// the turn running when it reads it.
-type CancelRequested struct{}
+// the turn running when it reads it. Like an input, it is kept once per delivery id.
+type CancelRequested struct {
+	DeliveryID string `json:"delivery_id"`
+}
+
+// CompactionFailed is the body of KindCompactionFailed, written once when no method of Order
+// produced a checkpoint: each method's attempt, what they spent together, and why it ended.
+// Every compact_requested ends in a checkpoint or one of these.
+type CompactionFailed struct {
+	Order    []Method  `json:"order"`
+	Attempts []Attempt `json:"attempts"`
+	Usage    Usage     `json:"usage"`
+	Reason   string    `json:"reason"`
+}
+
+// ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
+// after the newest checkpoint.
+const ReasonNothingToCompact = "nothing_to_compact"
+
+// Attempt is one compaction method that fell through, why, and what it spent.
+type Attempt struct {
+	Method Method `json:"method"`
+	Reason string `json:"reason"`
+	Usage  Usage  `json:"usage"`
+}
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
 // empty for the agent definition's order. Like an input, it is kept once per delivery id.
@@ -171,10 +198,23 @@ type WorkspaceRef struct {
 	Dir        string `json:"dir"`
 }
 
-// CancelApplied is the body of KindCancelApplied.
+// CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
+// calls, for Code, which is CodeCancelled, CodeCostLimit or CodeContextOverflow. A body with no
+// code, one written before Code existed or with Code left empty, reads as CodeCancelled.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`
+	Code   TurnCode `json:"code,omitempty"`
+}
+
+func (c *CancelApplied) UnmarshalJSON(data []byte) error {
+	type plain CancelApplied
+	read := plain{Code: CodeCancelled}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*c = CancelApplied(read)
+	return nil
 }
 
 // TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
@@ -215,6 +255,8 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
+	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	Attempts []Attempt `json:"attempts,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the

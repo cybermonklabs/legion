@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// Request is what one model call sends, the same for every route it tries: History is the
-// previous request's messages in this window and Input what was added since, so the provider's
-// cache mark falls where the previous request wrote its entry.
+// Request is what one model call sends to one route: History is the previous request's messages in
+// this window and Input what was added since, so the provider's cache mark falls where the previous
+// request wrote its entry.
 type Request struct {
 	System       string
 	History      []agentloop.Message
@@ -120,13 +120,15 @@ type Client struct {
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 
-// Call tries routes in order until one answers. After each attempt, and before the next, it hands
-// the attempt to record, so the attempt is in the log before another model is called; an error
-// from record ends the call with that error, since a driver that lost its lease must call no more.
-// A context overflow and a cancelled context end the call at once: another model would not fit the
-// context either, and nobody waits for the reply. A refusal and a provider failure fall through to
-// the next route, and the last attempt's code is the turn's.
-func (c Client) Call(ctx context.Context, routes []Route, req Request, record func(Attempt) error) (Outcome, error) {
+// Call tries routes in order until one answers, sending each the request build makes for it: a
+// reply's opaque items go only to the API kind and model that wrote them, so two routes' requests
+// can differ. After each attempt, and before the next, it hands the attempt to record, so the
+// attempt is in the log before another model is called; an error from build or record ends the
+// call with that error, since a driver that lost its lease must call no more. A context overflow
+// and a cancelled context end the call at once: another model would not fit the context either,
+// and nobody waits for the reply. A refusal and a provider failure fall through to the next route,
+// and the last attempt's code is the turn's.
+func (c Client) Call(ctx context.Context, routes []Route, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
 	}
@@ -140,6 +142,10 @@ func (c Client) Call(ctx context.Context, routes []Route, req Request, record fu
 	}
 	var out Outcome
 	for _, route := range routes {
+		req, err := build(route)
+		if err != nil {
+			return out, err
+		}
 		a := c.attempt(ctx, tracer, call, route, req)
 		out.Attempts = append(out.Attempts, a)
 		if record != nil {
@@ -239,13 +245,15 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
-// ReplyEvent is the model_reply event that records attempt a of a turn's step: its items and raw
-// provider output when it answered, and its fault, with no items, when it did not, so no partial
-// reply is saved. Its model is the route's model id, the one the definition lists and the key a
-// reply is replayed by, and its served model the one the provider says served the call.
-func ReplyEvent(turn, step int, a Attempt) (event.Event, error) {
+// ReplyEvent is the model_reply event that records attempt a of a turn's step, whose request held
+// the log up to requestSeq: its items and raw provider output when it answered, and its fault, with
+// no items, when it did not, so no partial reply is saved. Its model is the route's model id, the
+// one the definition lists and the key a reply is replayed by, and its served model the one the
+// provider says served the call.
+func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error) {
 	r := a.Result
 	body := event.ModelReply{
+		RequestSeq:  requestSeq,
 		Turn:        turn,
 		Step:        step,
 		Provider:    a.Route.Provider,

@@ -24,7 +24,8 @@ type Log interface {
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
 	// request), unfenced. One whose delivery id the session already holds appends nothing: it
-	// answers dup and the first one's seq, before any check of opts.
+	// answers dup and the first one's seq, before any other check. An ended session takes no input
+	// (ErrEnded), and then opts are judged.
 	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
@@ -68,19 +69,20 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
-	// RegisterExecutor records where an executor serves and the hash of the token it accepts,
-	// replacing an earlier record of its id.
+	// RegisterExecutor records where an executor serves and the bearer token it accepts, which a
+	// driver sends; it replaces an earlier record of its id.
 	RegisterExecutor(ctx context.Context, e Executor) error
 	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
 }
 
-// AppendOpts are AppendInput's conditions. IfIdle refuses the input with ErrBusy while a turn is
-// open or a wake input waits for a turn. WakeWhenAllOf makes an input wake the session only when
-// every listed delivery id, its own counting as present, is already in the session; otherwise it
-// is kept quiet.
+// AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
+// input with ErrBusy while a turn is open or a wake input waits for a turn; IfBusy refuses it with
+// ErrIdle otherwise. WakeWhenAllOf makes an input wake the session only when every listed delivery
+// id, its own counting as present, is already in the session; otherwise it is kept quiet.
 type AppendOpts struct {
 	IfIdle        bool
+	IfBusy        bool
 	WakeWhenAllOf []string
 }
 
@@ -102,12 +104,12 @@ type SessionSpec struct {
 	Env         map[string]string
 }
 
-// Executor is an executor's record: where it serves, and the hash of the bearer token it accepts
-// (HashToken).
+// Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
+// driver's role may read the token.
 type Executor struct {
-	ID        string
-	URL       string
-	TokenHash string
+	ID    string
+	URL   string
+	Token string
 }
 
 // State is a session's state on its head row.
@@ -119,8 +121,9 @@ const (
 )
 
 // Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the inputs no turn has taken, and OpenCalls the planned
-// calls with no result.
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
+// calls with no result, CompactPending a compaction request that no checkpoint or
+// compaction_failed has answered, and ClosePending a close request.
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
@@ -134,6 +137,8 @@ type Head struct {
 	PendingInputs     []int64
 	OpenCalls         []string
 	ChildEndPublished bool
+	CompactPending    bool
+	ClosePending      bool
 	CreatedAt         time.Time
 }
 
@@ -158,6 +163,14 @@ var (
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
 	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
 	ErrBusy = errors.New("sessionlog: the session is busy")
+	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
+	ErrIdle = errors.New("sessionlog: the session is idle")
+	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
+	// binary embeds: run Migrate (legion harness migrate) first.
+	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
+	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
+	// answered with its first entry.
+	ErrEnded = errors.New("sessionlog: the session has ended")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
 	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
