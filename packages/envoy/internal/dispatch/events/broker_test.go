@@ -139,7 +139,9 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		// A check state a release that withheld check.state_changed stored before the settler
-		// started is quiet; a change of a check's state is not.
+		// started is quiet, and so is a check's state of no result, which a push to a pull request
+		// gives each check of its issue at the new head; a state with a result, and a head's set
+		// of checks, are not.
 		{
 			name:  "a check state of the backlog",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
@@ -151,13 +153,48 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: true,
 		},
 		{
-			name:  "a change of a check's state",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1"}},
+			name:  "a check's state of no result",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "no_result"}},
+			quiet: true,
+		},
+		{
+			name:  "that state as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
+			quiet: true,
+		},
+		{
+			name:  "a check's pass",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("yes")}},
 			quiet: false,
 		},
 		{
-			name:  "that change as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1"}},
+			name:  "that pass as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "yes", "reason": ""}},
+			quiet: false,
+		},
+		{
+			name:  "a check's fail",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "fail"}},
+			quiet: false,
+		},
+		{
+			name:  "that fail as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "fail"}},
+			quiet: false,
+		},
+		{
+			name:  "a check's state a failed read leaves unknown",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("unknown"), Reason: "read_failed"}},
+			quiet: false,
+		},
+		{
+			name:  "a head's set of checks",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Checks: []string{"k1", "k2"}}},
+			quiet: false,
+		},
+		{
+			name:  "that set as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "checks": []any{"k1", "k2"}, "check": nil, "state": nil, "reason": ""}},
 			quiet: false,
 		},
 	}

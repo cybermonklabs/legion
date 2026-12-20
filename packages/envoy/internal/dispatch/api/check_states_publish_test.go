@@ -47,6 +47,48 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 	wantEvents(t, "the tester's fail of k1 at H1", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "fail"})
 }
 
+// TestAPushShowsAFollowerNoCheckThatHoldsNoResult: ACME-1's Verification document holds five
+// `before_merge` checks, and its pull request #70 opens at H1, where the implementer passes k1. A
+// push moves #70 to H2, and the settle publishes the five checks' states at H2, each no for
+// no_result: every one of them is quiet as the outbox puts it on the wire (events.Quiet of the
+// payload the log stored), so a session that follows ACME-1's topic, its owner among them, is shown
+// none of them as a card. Then the tester's pass of k1 at H2 and fail of k2 there each publish one
+// event, and neither is quiet. It fails at an events.Quiet that reads no check's state, where the
+// push shows a follower all five events.
+func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
+	t.Parallel()
+	checks := []string{"k1", "k2", "k3", "k4", "k5"}
+	var verification strings.Builder
+	for _, check := range checks {
+		verification.WriteString(checkStatesBlock(check, ciCheckOrdinary, "The server keeps the rule "+check+" names.") + "\n")
+	}
+	rig := newCheckStatesRig(t, verification.String())
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	settleOwed(t, rig)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+	wantEvents(t, "the implementer's pass of k1 at H1", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "yes", ""})
+
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	pushed := settleOwed(t, rig)
+	reset := make([]stateWant, 0, len(checks))
+	for _, check := range checks {
+		reset = append(reset, stateWant{check, eachHeadH2, "no", "no_result"})
+	}
+	wantEventSet(t, "the push to H2", pushed, reset...)
+	if shown := shownToFollowers(t, pushed); len(shown) != 0 {
+		t.Fatalf("the push to H2 shows a follower of %s %d of its %d events, want none: %v", rig.issue, len(shown), len(pushed), eventLines(shown))
+	}
+
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH2)
+	eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "fail", eachHeadH2)
+	tested := settleOwed(t, rig)
+	wantEventSet(t, "the tester's pass of k1 and fail of k2 at H2", tested,
+		stateWant{"k1", eachHeadH2, "yes", ""}, stateWant{"k2", eachHeadH2, "no", "fail"})
+	if shown := shownToFollowers(t, tested); len(shown) != len(tested) {
+		t.Fatalf("the tester's results at H2 show a follower %d of their %d events, want each: %v", len(shown), len(tested), eventLines(shown))
+	}
+}
+
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
 // back the event and the set of the head before it, so the issue's log holds no new
@@ -569,12 +611,14 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 // settler reads them as its backlog. (1) After the start the tester's fail of k2 at H1 changes
 // k2's state. The first settle publishes k1 no for no_result quiet, the backlog's as stored, and
 // k2 no for fail not quiet; both carry H1's set, so no set form comes. (2) Such a release, still
-// running, stores k1 again with no event after the start: the next settle publishes k1 not quiet,
-// since the first settle's commit dropped ACME-1 from the backlog. (3) A process that read no
-// backlog marks nothing quiet. Each event is read as its payload holds it and as events.Quiet,
-// which the outbox puts on the wire, reads the payload the log stored. It fails at a settler that
-// marks no event quiet (k1 in (1)), at one that marks quiet every row no event carried (k2 in (1),
-// k1 in (2) and in (3)), and at one that keeps an issue in its backlog after its settle (k1 in (2)).
+// running, stores k1 again with no event after the start: the next settle publishes k1 with no
+// backlog mark in its payload, since the first settle's commit dropped ACME-1 from the backlog,
+// though the wire carries it quiet all the same, as it carries every state of no result. (3) A
+// process that read no backlog marks no payload quiet. Each event is read as its payload holds it
+// and as events.Quiet, which the outbox puts on the wire, reads the payload the log stored. It
+// fails at a settler that marks no event quiet (k1 in (1)), at one that marks quiet every row no
+// event carried (k2 in (1), k1's payload in (2) and in (3)), and at one that keeps an issue in its
+// backlog after its settle (k1's payload in (2)).
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -592,17 +636,17 @@ func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	first := settleBy(t, rig, started)
 	wantEvents(t, "the first settle after the start", first,
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "fail"})
-	wantQuiet(t, "the first settle after the start", first, true, false)
+	wantQuiet(t, "the first settle after the start", first, quietWant{payload: true, wire: true}, quietWant{payload: false, wire: false})
 
 	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
 	again := settleBy(t, rig, started)
 	wantEvents(t, "the settle of k1 stored with no event after the start", again, stateWant{"k1", eachHeadH1, "no", "no_result"})
-	wantQuiet(t, "the settle of k1 stored with no event after the start", again, false)
+	wantQuiet(t, "the settle of k1 stored with no event after the start", again, quietWant{payload: false, wire: true})
 
 	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
 	unread := settleBy(t, rig, rig.settler)
 	wantEvents(t, "the settle of a process that read no backlog", unread, stateWant{"k1", eachHeadH1, "no", "no_result"})
-	wantQuiet(t, "the settle of a process that read no backlog", unread, false)
+	wantQuiet(t, "the settle of a process that read no backlog", unread, quietWant{payload: false, wire: true})
 }
 
 // TestABacklogWaitsWhileAProcessOfAnotherBuildLives: the outbox's publisher marks an event quiet on
@@ -640,26 +684,52 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	published := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "the pass once every process serves this build", published,
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
-	wantQuiet(t, "the pass once every process serves this build", published, true, true)
+	wantQuiet(t, "the pass once every process serves this build", published, quietWant{payload: true, wire: true}, quietWant{payload: true, wire: true})
+}
+
+// quietWant is how quiet a test expects one event to be: whether its payload marks it a backlog
+// state, and whether events.Quiet, which the outbox puts on the wire, reads it quiet.
+type quietWant struct {
+	payload, wire bool
 }
 
 // wantQuiet fails the test unless each of got is quiet as want says, in order: in its payload, and
-// as events.Quiet, which the outbox puts on the wire, reads the payload the log stored.
-func wantQuiet(t *testing.T, what string, got []checkStatesEvent, want ...bool) {
+// on the wire (wireQuiet).
+func wantQuiet(t *testing.T, what string, got []checkStatesEvent, want ...quietWant) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("%s: %d events %v, want %d", what, len(got), eventLines(got), len(want))
 	}
 	for i, event := range got {
-		var stored map[string]any
-		if err := json.Unmarshal(event.Raw, &stored); err != nil {
-			t.Fatalf("%s: decode %s: %v", what, event.Raw, err)
-		}
-		wire := events.Quiet(model.Event{Type: model.CheckStateChangedEventType, Actor: event.Actor, Payload: stored})
-		if event.Payload.Quiet != want[i] || wire != want[i] {
-			t.Fatalf("%s: %s is quiet %t in its payload and %t on the wire, want %t", what, event.line(), event.Payload.Quiet, wire, want[i])
+		if wire := wireQuiet(t, event); event.Payload.Quiet != want[i].payload || wire != want[i].wire {
+			t.Fatalf("%s: %s is quiet %t in its payload and %t on the wire, want %t and %t", what, event.line(), event.Payload.Quiet, wire, want[i].payload, want[i].wire)
 		}
 	}
+}
+
+// wireQuiet is events.Quiet of event as the outbox reads it, from the payload the log stored:
+// whether the outbox puts it on the wire quiet, so that no session that follows the issue's topic
+// is shown it as a card.
+func wireQuiet(t *testing.T, event checkStatesEvent) bool {
+	t.Helper()
+	var stored map[string]any
+	if err := json.Unmarshal(event.Raw, &stored); err != nil {
+		t.Fatalf("decode %s: %v", event.Raw, err)
+	}
+	return events.Quiet(model.Event{Type: model.CheckStateChangedEventType, Actor: event.Actor, Payload: stored})
+}
+
+// shownToFollowers is the events of got that the outbox puts on the wire not quiet (wireQuiet):
+// those a session that follows the issue's topic is shown as cards.
+func shownToFollowers(t *testing.T, got []checkStatesEvent) []checkStatesEvent {
+	t.Helper()
+	var shown []checkStatesEvent
+	for _, event := range got {
+		if !wireQuiet(t, event) {
+			shown = append(shown, event)
+		}
+	}
+	return shown
 }
 
 // wantStoredSeqs fails the test unless the rows of the rig's issue at head name exactly the event
