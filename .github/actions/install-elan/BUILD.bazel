@@ -1,3 +1,19 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The fill's cache key changes with the selected elan pin and not with unrelated tools.
+harness_test(
+    name = "cache_key_test",
+    src = "cache-key.test.sh",
+    data = [
+        "cache-key.sh",
+        "//:.github/ci-tools.yaml",
+        "//:github_workflows",
+        "//.github/actions/restore-elan:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

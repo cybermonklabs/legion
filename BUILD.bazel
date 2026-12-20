@@ -550,14 +550,14 @@ filegroup(
 # must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
 # merge group, and no job would run what it built.
 
-# Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# Every workflow, for the harnesses of .github/scripts, the elan cache-key test, and the
+# spec-check guard (//packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
     visibility = [
+        "//.github/actions/install-elan:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
@@ -1429,13 +1429,13 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
-# runs the pinned jj reads.
+# The paths the model manifest names, the tool list the CI harnesses and elan cache-key test read,
+# and fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
+        "//.github/actions/install-elan:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",

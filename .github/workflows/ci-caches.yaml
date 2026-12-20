@@ -820,7 +820,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash prepush-strace
 
-  # The elan home ci.yaml's test legs restore, keyed on the airlock model's Lean toolchain pin.
+  # The elan home ci.yaml's test legs restore, keyed on the elan and Lean toolchain pins.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -833,11 +833,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - id: elan-pin
+        run: bash .github/actions/install-elan/cache-key.sh .github/ci-tools.yaml packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain >> "$GITHUB_OUTPUT"
+
       - id: elan-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ steps.elan-pin.outputs.pin }}
           lookup-only: true
 
       - if: steps.elan-cache.outputs.cache-hit != 'true'

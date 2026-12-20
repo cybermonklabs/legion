@@ -610,7 +610,7 @@ seven to ten minutes a leg.
 ## The entries that are no Go family
 
 The entries ci-caches.yaml fills outside the Go families include the elan home the test-arm64 legs
-restore, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
+restore, keyed on the elan and Lean toolchain pins, and the earlier Dispatch builds that the
 release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder (`prepush-strace`) is described in [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).
@@ -759,17 +759,16 @@ same reasons (cache-superseded.sh).
 ## The elan home
 
 One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
-ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
-key to the restore and to the elan job.
+run. The restore and ci-caches.yaml's elan job key the cache on the airlock's `lean-toolchain`
+and the version and checksum of the runner's elan row in `.github/ci-tools.yaml`. If a second
+model needs another Lean toolchain, add its key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
 
-The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
-nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a
-toolchain the pin moved off: GitHub evicts it once no run has read it for 7 days.
+The key changes when either pin changes, and a run that finds the key saves nothing. Nothing
+deletes an old entry: GitHub evicts it once no run has read it for 7 days.
 
 ## The zsh packages
 

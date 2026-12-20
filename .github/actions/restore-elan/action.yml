@@ -1,0 +1,12 @@
+name: Restore the elan home
+description: Restore the elan and Lean toolchain cache for the pinned versions.
+runs:
+  using: composite
+  steps:
+    - id: elan-pin
+      shell: bash
+      run: bash .github/actions/install-elan/cache-key.sh .github/ci-tools.yaml packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/elan
+        key: elan-${{ runner.os }}-${{ runner.arch }}-${{ steps.elan-pin.outputs.pin }}
