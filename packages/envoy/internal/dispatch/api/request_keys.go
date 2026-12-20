@@ -209,7 +209,8 @@ type keyedRoute struct {
 	// answers) names the running request's point whatever the repeat's body; elsewhere a point is
 	// passed only once the digest matched. recovery is nil where the layer read none, where the
 	// row is another request's (KEY_REUSED), and where it is past its window. A nil refuse answers
-	// as every route does (refuseKeyed).
+	// as every route does (refuseKeyed). It takes the server it is called with rather than binding
+	// one, so error logging reads the handler's call site, not a binding closure's (handlerSite).
 	refuse func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	// reread is the route's Reread, which keyedWrites sets; nil for a route that
 	// rereads no post.
@@ -229,19 +230,16 @@ func uploadReplayV1(s *server) keyedReplay {
 	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
 
-// A refusal stays unbound so error logging reads the handler's call site, not a binding closure.
-func (declaration routeDecl) keyed(s *server) keyedRoute {
-	route := keyedRoute{resumes: declaration.Resumes, reread: declaration.Reread, refuse: declaration.RefuseKey}
-	if declaration.Replay != nil {
-		route.replay = declaration.Replay(s)
-	}
-	return route
+// keyed is the keyed facts the row states: how a repeat is answered, whether its steps resume, how
+// it rereads a post, and how the keyed layer refuses in the route's shape.
+func (row routeRow) keyed() keyedRoute {
+	return keyedRoute{replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey}
 }
 
 // statusChangeKeyedRoute is the status change's keyed facts as its own declaration states them,
 // which the issue PATCH's status-change form is keyed by too.
 func (s *server) statusChangeKeyedRoute() keyedRoute {
-	return packageRegistries().declaration(routePostV1IssuesKeyStatusChange).keyed(s)
+	return v1Route(s, packageRegistries().declaration(routePostV1IssuesKeyStatusChange)).keyed()
 }
 
 // refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
@@ -445,7 +443,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := mounted.keyed()
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {

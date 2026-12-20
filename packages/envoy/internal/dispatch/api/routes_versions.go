@@ -683,8 +683,10 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	keyed := declaration.keyed(s)
-	row.Replay, row.RefuseKey = keyed.replay, keyed.refuse
+	if declaration.Replay != nil {
+		row.Replay = declaration.Replay(s)
+	}
+	row.RefuseKey = declaration.RefuseKey
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,

@@ -14,25 +14,26 @@ import (
 // that declares an unversioned mount (package api's, package routes', and cmd/dispatch's, which
 // declares the process mux's), and fails, naming the file and the expression, for a route's
 // Pattern or a mount's path that is not a string literal: a reader finds each route by the path it
-// is served at, and a named constant hides it from a search of the tree. It fails as well for a
-// file in which it checks no path, and for a call of routing.Mount whose arguments are not the
-// five it reads the path as the fourth of, so a change of either form cannot leave it passing
-// with nothing checked.
+// is served at, and a named constant hides it from a search of the tree. It fails as well where no
+// route file matches the file-name rule, for a file in which it checks no path, and for a call of
+// routing.Mount whose arguments are not the five it reads the path as the fourth of, so a change of
+// any of those forms cannot leave it passing with nothing checked.
 func TestEveryRoutePatternIsALiteral(t *testing.T) {
 	t.Parallel()
 	routeFiles, err := filepath.Glob(filepath.Join(apiDir, "route_*+*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(routeFiles) == 0 {
+		t.Fatalf("no file of %s matches route_*+*.go, so the walk would read no route file", apiDir)
+	}
 	var faults []string
-	checked := 0
 	check := func(file, what string, paths func(ast.Node) ([]ast.Expr, string)) {
 		found, inFile := nonLiteralPaths(t, file, paths)
 		faults = append(faults, found...)
 		if inFile == 0 {
 			faults = append(faults, file+": holds no "+what+" the walk checks")
 		}
-		checked += inFile
 	}
 	for _, file := range routeFiles {
 		if strings.HasSuffix(file, "_test.go") {
@@ -71,9 +72,6 @@ func TestEveryRoutePatternIsALiteral(t *testing.T) {
 			}
 			return []ast.Expr{call.Args[3]}, ""
 		})
-	}
-	if checked == 0 {
-		t.Fatal("the walk checked no path")
 	}
 	if len(faults) > 0 {
 		t.Errorf("%d paths are not string literals or were not checked:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
