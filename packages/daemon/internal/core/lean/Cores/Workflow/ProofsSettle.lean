@@ -787,11 +787,11 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
   -- `Same.refl` only at reducible transparency: where it fails, default transparency unfolds the step functions first.
-  -- The merge's branch is matched at reducible transparency too, so no other branch is unfolded against it.
+  -- The merge's branch is matched at reducible transparency too, so no other branch is unfolded against it. Each
+  -- `repeat'` is closed in parentheses: unclosed, it would take the `done` into its own loop, which then never fails.
   all_goals first
-    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
-    | ((with_reducible refine frame_takeMerge_of_same hti ?_); repeat' same_step;
-        try with_reducible exact Same.refl _; done)
+    | (refine Frame.same (Frame.refl j st) ?_; (repeat' same_step); (try with_reducible exact Same.refl _); done)
+    | ((with_reducible refine frame_takeMerge_of_same hti ?_); (repeat' same_step); (try with_reducible exact Same.refl _); done)
 
 theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
     taskIndex l id = taskIndex l' id := by
@@ -811,7 +811,7 @@ theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   repeat' frame_split
   -- The ready entry is matched at reducible transparency, so no other branch is unfolded against it.
   all_goals first
-    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
+    | (refine Frame.same (Frame.refl j st) ?_; (repeat' same_step); (try with_reducible exact Same.refl _); done)
     | ((with_reducible apply frame_enterReady) <;> exact hti)
 
 theorem frame_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) (j : Nat) :

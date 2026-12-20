@@ -1094,10 +1094,14 @@ theorem enterReady_eq (q : Stepping) (t : Task) (step : LineStep) (claim : Strin
     ↓reduceIte, Bool.not_false]
   by_cases h : (enteredRow (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
       else mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true
-  · simp only [h, ↓reduceIte]
-    split <;> rfl
-  · simp only [h, Bool.false_eq_true, ↓reduceIte]
-    split <;> rfl
+  -- The reviewer's linked decisions are the one `if` left on both sides; the group's `if`s are the same on both.
+  all_goals
+    simp only [h, Bool.false_eq_true, ↓reduceIte]
+    by_cases hrv : (step.role == Reviewer) = true
+    · simp only [hrv, ↓reduceIte]
+      all_goals rfl
+    · simp only [hrv, Bool.false_eq_true, ↓reduceIte]
+      all_goals rfl
 
 /-- Of a wait of a task at another place than the task's own, either the member of the task's group at the wait's
 place stands (`memberStanding`, so `JoinRules.memberWait_valid` reads the wait valid where it names that member's
@@ -1165,8 +1169,8 @@ theorem readyTail_shape (X : Stepping) (t : Task) (step : LineStep) (claim : Str
 tasks owed at its place and role, the owed start with its open, and the move's phase-finished notice. -/
 theorem readyAfter_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (Y : Stepping) (F : List AgentWaiter) (ws : List Effect)
-    (hY : Y = { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
-      effects := q.effects ++ ws })
+    (hY : Y = { q with
+      s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length, effects := q.effects ++ ws })
     (hws : ∀ x ∈ ws, MootOf q t step x) :
     let out := readyTail (mootOwed (rowsIf Y t step)
       (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
@@ -1570,8 +1574,8 @@ theorem busyBlock_counts (st : Stepping) (t : Task) (step : LineStep) (c : Hando
 /-- A ready entry's counts after a withdrawal of held starts `ws` that leaves the queue `F`, no longer than it was. -/
 theorem readyAfter_counts (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (Y : Stepping) (F : List AgentWaiter) (ws : List Effect)
-    (hY : Y = { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
-      effects := q.effects ++ ws })
+    (hY : Y = { q with
+      s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length, effects := q.effects ++ ws })
     (hws : ws.length ≤ q.s.agentWaiters.length) (hF : F.length ≤ q.s.agentWaiters.length) :
     let out := readyTail (mootOwed (rowsIf Y t step)
       (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
@@ -1837,7 +1841,8 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     rw [hcases, ite_eq_right (fun h => hc (hch.2 h)), ite_eq_right (fun h => hb (hbusy.2 h)), hra]
     obtain ⟨ms, ot, op, tail, e1, e2, e3, e4, e5, e6, f1, f2, f3⟩ :=
       enterReady_shape { st with s.runningAgents := ra } t step step.claim true c reason ended hm
-    refine ⟨?_, ms, ot, op, tail, ?_, e2, e3, e4, e5, e6, f1, f3⟩
+    refine ⟨?_, ms, ot, op, tail, ?_, e2, e3, e4, e5, e6,
+      by simpa only [hG, Bool.false_eq_true, ↓reduceIte] using f1, f3⟩
     · rw [f2]
       exact hget
     · rw [e1]
