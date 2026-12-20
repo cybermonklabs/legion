@@ -164,7 +164,7 @@ daemon_go_snapshot() { git -C "$root" rev-list --objects --no-walk "$1" | git -C
 # module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
 daemon_go_modules() {
-  local tree=$work/modules proxy dir want
+  local tree=$work/modules proxy dir want work_file
   mkdir -p "$tree" "$work/gomod/cache/download"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
   proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
@@ -175,15 +175,19 @@ daemon_go_modules() {
   done
   # The Go release the tested tree asks for, so a worker image with an older Go switches to it from
   # the cache and not from the module proxy. A client on that release downloads no toolchain above.
-  if [ -f "$tree/go.work" ]; then
-    want=$(go work edit -json "$tree/go.work") || return 1
-  else
-    want=$(go mod edit -json "$tree/${module_dirs[0]}/go.mod") || return 1
-  fi
-  # Go runs the higher of the go line's release and the toolchain line's, where that line is not
-  # "default"; a go line of two numbers is that release's .0.
-  want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
-  GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+  # Each step's release is read from the go.work its go uses, or its own go.mod without one. Go runs
+  # the higher of the go line's release and the toolchain line's, where that line is not "default";
+  # a go line of two numbers is that release's .0.
+  for dir in "${module_dirs[@]}"; do
+    work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
+    if [ -n "$work_file" ] && [ "$work_file" != off ]; then
+      want=$(go work edit -json "$work_file") || return 1
+    else
+      want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
+    fi
+    want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
+    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+  done
   tar -C "$work/gomod/cache" -cf "$1" download
 }
 if [ "$dry" = false ]; then
@@ -258,7 +262,7 @@ if [ "$dry" = false ]; then
   source_gen=$(gcloud storage objects describe "$input/legion.pack" --format='value(generation)')
   # The Job's Go module cache comes from the bucket too, one copy per set of the tested tree's
   # go.work and go.mod files and step directories.
-  mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- go.work go.work.sum ':(glob)**/go.mod' ':(glob)**/go.sum')
+  mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
   mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
