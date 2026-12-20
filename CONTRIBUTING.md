@@ -9,11 +9,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
-  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
+  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`, once an approving review stands on it (below).
   A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it; the tag alone places the test, and no step holds the tag to the table.
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  Labels do not change what runs.
+  Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run tests nothing.
+
+- A pull request's test jobs run only on a head that asks to merge: one where an approving review stands, as GitHub reads the ruleset's required review, and the merge window does not hold the pull request.
+  Before that, each push runs `gate`, `targets` and `pr-title`, and the run posts no `ci-ok`: its job is named `ci-ok (not tested: needs an approving review at this head)` (or `ci-ok (not tested: a draft)`), and main's required `ci-ok` reads "Expected", which neither a merge nor the queue accepts.
+  An approval re-runs the head's run (`.github/workflows/ci-approved.yaml`), which then tests it; the repository keeps an approval through later pushes, so each later push, a merge of `main` among them, tests at once.
+  So check each push yourself with the commands of the jobs it reaches, and review a head on its diff and those checks: CI's tests report one run after the approval, and the merge queue still needs them green.
+  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
@@ -26,8 +32,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
-  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
-  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
+  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that tests runs it.
+  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, but for a pull request's run that tests nothing, and in the `targets` job on a release or other named dispatch.
   On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
@@ -56,5 +62,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists.
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

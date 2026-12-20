@@ -57,7 +57,8 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.triggering_actor|github\.job"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
-                      r"|github\.event\.merge_group\.base_sha"
+                      r"|github\.event\.pull_request\.head\.sha|github\.event\.action|github\.event\.label\.name"
+                      r"|github\.event\.merge_group\.base_sha|github\.workflow"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
@@ -357,10 +358,12 @@ class Evaluator:
 
     def lookup(self, path):
         parts = path.split(".")
-        # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
-        # unset one as empty.
+        # A repository variable reads from the context's vars where the caller gives them, and
+        # otherwise as unset, as on a repository that sets none: GitHub reads an unset one as empty.
         if parts[0].lower() == "vars":
-            return ""
+            given = (self.context.get("vars") or {}) if isinstance(self.context, dict) else {}
+            name = ".".join(parts[1:]).lower()
+            return next((str(value) for key, value in given.items() if str(key).lower() == name), "")
         value = self.context
         for at, part in enumerate(parts):
             if isinstance(value, Unknown):

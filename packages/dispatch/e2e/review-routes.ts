@@ -100,7 +100,7 @@ const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 /** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
  *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
  *  it, so the number lives here and a change to the breakpoint is one edit. */
-const WIDE_LAYOUT_MIN_PX = 1280;
+export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
  *  wait for: the phone projects draw neither of the two elements above. */
@@ -554,7 +554,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "pipeline",
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
+    ready: (page) => [
+      page.getByRole("heading", { level: 1, name: "Pipeline" }),
+      page.getByRole("table", { name: "PR CI: slowest jobs" }),
+      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
+    ],
   },
   {
     kind: "reviewed",

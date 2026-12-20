@@ -7,9 +7,11 @@
 # the targets job's manifest (.github/scripts/leg_selection.py, whose contract
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
-# without --run are refused; --from-graph puts each test in its class's unit and holds what each
-# wrapper runs (a deadline's src, a Go wrapper's inner test, a service owner's inner test or
-# harness).
+# without --run are refused; a pull request's run whose newest gate record
+# (ci-gate-<attempt>/gate.json) tested nothing covers nothing, and the same run without that record
+# is refused as partial; --from-graph puts
+# each test in its class's unit and holds what each wrapper runs (a deadline's src, a Go wrapper's
+# inner test, a service owner's inner test or harness).
 #
 # The fixture under testdata/coverage-list/bep/ is a pull-request run (`gh run download
 # 47158748266 -p 'bazel-bep-text-checks-*'`): the two legs of text-checks, each bep.json cut to its
@@ -211,6 +213,22 @@ check "lists a Bun owner's test file by the owner's label" \
 check "lists a timed Bun owner's test file by the owner's label" \
   "$(has "$list" "bun${tab}bunpkg/b.test.ts${tab}test-arm64/arm64${tab}//bunpkg:timed_test")"
 check "lists no Bun runner or tools runner as a harness" "$(lacks "$list" "runner.sh\|with-tools.sh")"
+
+echo "case: a pull request's run whose gate tested nothing ran no leg, and reads as covering nothing"
+mkdir -p "$work/gated"
+STARTED="test-arm64 test-x86_64 test-browser" selected "$work/gated"
+mkdir -p "$work/gated/ci-gate-1"
+jq -n '{run_id: "1", run_attempt: "1", decision: "unapproved"}' > "$work/gated/ci-gate-1/gate.json"
+from_bep "$work/gated" 1 gated
+check "exits 0" "$(is "$status" 0)"
+check "says the gate's decision" "$(contains "$(cat "$work/err")" "gate decided unapproved, so it started no test job")"
+check "lists no test" "$(lacks "$(cat "$work/out")" "^go${tab}")"
+check "reports no missing leg" "$(lacks "$(cat "$work/err")" "UNKNOWN")"
+# The control: the same run without the gate record owes every started leg, and has none.
+rm -r "$work/gated/ci-gate-1"
+from_bep "$work/gated" 1 ungated
+check "without the gate record it is refused as partial" "$(is "$status" 2)"
+check "naming UNKNOWN" "$(contains "$(cat "$work/err")" "UNKNOWN")"
 
 echo "case: the BEP lists each service owner's tests under its public label"
 mkdir -p "$work/service-bep/bazel-bep-test-arm64-1/ordinary"

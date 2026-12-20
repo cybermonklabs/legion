@@ -34,7 +34,7 @@
   "runs": [
     {
       "id": 201,
-      "event": "push",
+      "event": "workflow_dispatch",
       "head_sha": "staged-c",
       "conclusion": "success",
       "status": "completed",
@@ -83,7 +83,7 @@
       "evidence": {
         "run": {
           "id": 201,
-          "event": "push",
+          "event": "workflow_dispatch",
           "head_sha": "staged-c",
           "conclusion": "failure",
           "status": "completed",
@@ -99,7 +99,7 @@
         ],
         "failed_targets": {
           "31": {
-            "version": 1,
+            "version": 2,
             "complete": true,
             "global_names": [],
             "global_suffixes": [],

@@ -11,12 +11,13 @@
 -- does not know. The store held the same list a
 -- second time: the check outbox_kind_check, which each migration that added a kind wrote again
 -- whole, and from 20261203030347_outbox_kinds the table outbox_kinds, the forty-one kinds of that
--- migration, the row of cap_prompt 20261204085751_cap_prompt inserted and the rows of
+-- migration, the row of cap_prompt 20261204085751_cap_prompt inserted, the rows of
 -- pull_request_link_read and pull_request_branch_read
--- 20261204192929_pull_requests_by_repository_and_number inserted, which the foreign key
--- outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration beside its
--- constant. This migration drops the foreign key and then the table: the store takes a row of any
--- kind, and a new kind is its constant, with no migration.
+-- 20261204192929_pull_requests_by_repository_and_number inserted and, on a store that applied
+-- 20261203093000_outbox_kind_agent_message before this migration, its row of agent_message, which
+-- the foreign key outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration
+-- beside its constant. This migration drops the foreign key and then the table: the store takes a
+-- row of any kind, and a new kind is its constant, with no migration.
 --
 -- It rewrites no row, and every row the outbox holds stays. The release before reads neither the
 -- table nor the key, and it queues rows only of its own constants, each a kind the table held, so a
@@ -30,9 +31,11 @@
 -- 20261204085751_cap_prompt, which deletes the row of cap_prompt from outbox_kinds, and before the
 -- way back of 20261203030347_outbox_kinds, which writes outbox_kind_check again from the rows of
 -- the table and drops it: both need the table this way back puts back. It creates outbox_kinds as
--- 20261203030347 created it, inserts the forty-four kinds the table held at this migration, the
--- forty-one of 20261203030347, cap_prompt and the two of 20261204192929, adds outbox_kind_fkey
--- again, and deletes this migration's schema_version row, so the roll forward applies this file
+-- 20261203030347 created it and inserts that migration's forty-one kinds, cap_prompt and the two
+-- of 20261204192929. It restores agent_message only while 20261203093000 remains recorded. If that
+-- migration arrived after the table drop, its way back runs first and removes its version row,
+-- so restoring the table must not restore its rolled-back kind. The block adds outbox_kind_fkey
+-- again and deletes this migration's schema_version row, so the roll forward applies this file
 -- again. This block is the one place that list of kinds is written. The foreign key checks every
 -- row the outbox holds as it is added: a row of a kind the list does not hold, which only a
 -- release after this one can have queued, makes it refuse with SQLSTATE 23503, naming the kind,
@@ -55,6 +58,10 @@
 --   ('state_change'), ('state_admission'), ('state_boot'), ('retro_bound'),
 --   ('project_controller_publish'), ('close_read'), ('close_wait_publish'), ('merge_read'),
 --   ('task_branch'), ('cap_prompt'), ('pull_request_link_read'), ('pull_request_branch_read')
+-- on conflict do nothing;
+-- insert into outbox_kinds (kind)
+-- select 'agent_message'
+-- where exists (select 1 from schema_version where version = 20261203093000)
 -- on conflict do nothing;
 -- alter table outbox drop constraint if exists outbox_kind_fkey;
 -- alter table outbox add constraint outbox_kind_fkey foreign key (kind) references outbox_kinds (kind);

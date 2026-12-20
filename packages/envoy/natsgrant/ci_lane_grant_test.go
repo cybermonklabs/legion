@@ -93,16 +93,12 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		}
 	}
 	held := testwait.Until(t, "the CI events stream to hold the webhook listeners' and Dispatch's messages", func() ([]string, bool) {
-		info, err := js.StreamInfo(topology.CIEventsStream)
+		stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 		if err != nil {
 			return nil, false
 		}
 		var held []string
-		for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-			msg, err := js.GetMsg(topology.CIEventsStream, seq)
-			if err != nil {
-				return nil, false
-			}
+		for _, msg := range stored {
 			held = append(held, string(msg.Data))
 		}
 		for _, body := range want {
