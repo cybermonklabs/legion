@@ -84,10 +84,23 @@ func ParseOutboxKey(key string) (int64, bool) {
 	return id, found && err == nil && id > 0 && OutboxKey(id) == key
 }
 
-// Posted is the message the runner posts for row id: the body, then the row's marker.
+// Posted is the post the runner makes for row id: the body, a backslash before the colon of each
+// party address it writes (partyAddresses), then the row's marker.
 func (m MessagePost) Posted(id int64) string {
-	return m.Body + messageSeparator + MessageMarker(id)
+	return partyAddresses.Replace(m.Body) + messageSeparator + MessageMarker(id)
 }
+
+// partyAddresses writes `dispatch\://` for the scheme of each address by which a Dispatch comment
+// mentions a party, an agent's, a role's or a person's (the party kinds of
+// packages/envoy/internal/dispatch/text's references): Dispatch reads a mention in a comment's
+// body as a delivery to that party, and an address it cannot route as a refusal of the whole post,
+// and a notice names a party only to say who acted. A reader of the rendered comment sees the
+// address, since markdown drops a backslash before punctuation.
+var partyAddresses = strings.NewReplacer(
+	"dispatch://agent/", `dispatch\://agent/`,
+	"dispatch://role/", `dispatch\://role/`,
+	"dispatch://person/", `dispatch\://person/`,
+)
 
 // LongestPost is the longest text the runner could ever post for body: the post Posted composes,
 // for the largest row id a row can carry (outbox ids are a bigserial, so math.MaxInt64 is the

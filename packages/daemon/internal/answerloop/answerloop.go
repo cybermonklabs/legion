@@ -309,11 +309,11 @@ const (
 	ReasonUnmetered    Reason = Reason(answer.Unmetered)
 	// ReasonPostRefused is a reply Dispatch or the listener refused for good.
 	ReasonPostRefused Reason = "post_refused"
-	// ReasonNoRoute is a reply that every send met a Dispatch process serving no route for
+	// ReasonPostNoRoute is a reply that every send met a Dispatch process serving no route for
 	// (dispatch.NoRoute), through each wait of noRouteRetryDelays: an older build of Dispatch
 	// answered every one while a release rolled out. The reply is not posted, and its question
 	// ends, holding no later question of its conversation.
-	ReasonNoRoute Reason = "no_route"
+	ReasonPostNoRoute Reason = "post_no_route"
 )
 
 // Config is the loop's configuration and collaborators.

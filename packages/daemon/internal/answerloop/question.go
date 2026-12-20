@@ -663,7 +663,7 @@ func exitText(exit *int) string {
 // refused for good drops the question and passes it on. A post to Dispatch that meets a process
 // serving no route for it is sent again after each wait of noRouteRetryDelays
 // (sendThroughNoRoute), and one that meets no route at every send ends as a refused post does,
-// passed on as ReasonNoRoute, so it holds no later question of its conversation. It posts while
+// passed on as ReasonPostNoRoute, so it holds no later question of its conversation. It posts while
 // the project is paused as while it runs. A reply posted on Dispatch is cut, where it must be, so
 // its body with the question's marker fits whole in the Dispatch event of it (withinEvent); the row
 // keeps it whole.
@@ -695,16 +695,18 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	if origin.Kind == KindEnvoy {
 		err = l.cfg.Envoy.Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
 	} else {
-		err = l.sendThroughNoRoute(ctx, func() error { return l.postOnDispatch(ctx, q, origin, body) })
+		err = l.sendThroughNoRoute(ctx, q, func() error { return l.postOnDispatch(ctx, q, origin, body) })
 	}
 	if refusedForGood(err) {
 		reason := ReasonPostRefused
-		if dispatch.NoRoute(err) {
-			reason = ReasonNoRoute
-		}
 		wake := l.wakes(q)
-		l.cfg.Log.Error("answers: the reply was not posted: refused for good, or met no route at every send", "question", q.ID, "session", q.Session,
-			"released", wake, "reason", reason, "error", err)
+		if dispatch.NoRoute(err) {
+			reason = ReasonPostNoRoute
+			l.cfg.Log.Warn("answers: the reply met no route at Dispatch at every send; it is not posted, and the question is passed on", "question", q.ID,
+				"session", q.Session, "released", wake, "sends", len(noRouteRetryDelays)+1, "error", err)
+		} else {
+			l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
+		}
 		if q.PassReason != string(reason) || q.Wake != wake {
 			q.PassReason, q.Wake = string(reason), wake
 			if err := l.move(ctx, &q, store.QuestionAppended, store.QuestionAppended); err != nil {
@@ -754,19 +756,22 @@ func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origi
 // exports, so the two change together.
 var noRouteRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
-// sendThroughNoRoute is send's answer, made again after each wait of noRouteRetryDelays, each
-// jittered by a quarter, while it is the answer of a Dispatch process that serves no route for the
-// request (dispatch.NoRoute): while a release of Dispatch rolls out, an older build answers too,
-// and the next send may reach the build that serves the route. No handler ran, so the send is the
-// same request each time. After the last wait it answers the last send's answer, and an end of
-// ctx during a wait answers that end.
-func (l *Loop) sendThroughNoRoute(ctx context.Context, send func() error) error {
+// sendThroughNoRoute is send's answer, the post of q's reply, made again after each wait of
+// noRouteRetryDelays, each jittered by a quarter and logged, while it is the answer of a Dispatch
+// process that serves no route for the request (dispatch.NoRoute): while a release of Dispatch
+// rolls out, an older build answers too, and the next send may reach the build that serves the
+// route. No handler ran, so the send is the same request each time. After the last wait it answers
+// the last send's answer, and an end of ctx during a wait answers that end.
+func (l *Loop) sendThroughNoRoute(ctx context.Context, q store.AnswerQuestion, send func() error) error {
 	err := send()
-	for _, delay := range noRouteRetryDelays {
+	for i, delay := range noRouteRetryDelays {
 		if !dispatch.NoRoute(err) {
 			return err
 		}
-		if err := l.cfg.Sleep(ctx, time.Duration(float64(delay)*(0.75+rand.Float64()/2))); err != nil {
+		wait := time.Duration(float64(delay) * (0.75 + rand.Float64()/2))
+		l.cfg.Log.Info("answers: Dispatch served no route for the reply; it is sent again after a wait", "question", q.ID, "session", q.Session,
+			"send", i+1, "wait", wait, "error", err)
+		if err := l.cfg.Sleep(ctx, wait); err != nil {
 			return err
 		}
 		err = send()

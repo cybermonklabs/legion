@@ -1459,7 +1459,7 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 // 404) is a wait, not a refusal: while a release of Dispatch rolls out, an older build answers too.
 // The loop sends it again after 1, 2 and 4 seconds, each jittered by a quarter. Met with no route
 // once and served the next time, the reply is posted once and nothing is passed on. Met with no
-// route at every send, the question is passed on to the controller as no_route with its reply
+// route at every send, the question is passed on to the controller as post_no_route with its reply
 // unposted, and ends, so the next question of the same conversation is answered and posted.
 func TestAReplyThatMeetsNoRouteIsSentAgainAndThenPassedOnUnposted(t *testing.T) {
 	mention := func(id string) intake.Handoff {
@@ -1517,10 +1517,10 @@ func TestAReplyThatMeetsNoRouteIsSentAgainAndThenPassedOnUnposted(t *testing.T) 
 				return
 			}
 			switch {
-			case early.State != store.QuestionDropped || early.PassReason != string(ReasonNoRoute):
-				t.Errorf("the first question = %s, pass_reason %q; want it ended as no_route", early.State, early.PassReason)
-			case len(r.rec.passed) != 1 || r.rec.passed[0].ID != early.ID || r.rec.passed[0].Reason != string(ReasonNoRoute):
-				t.Errorf("passed on = %+v; want the first question passed on once as no_route", r.rec.passed)
+			case early.State != store.QuestionDropped || early.PassReason != string(ReasonPostNoRoute):
+				t.Errorf("the first question = %s, pass_reason %q; want it ended as post_no_route", early.State, early.PassReason)
+			case len(r.rec.passed) != 1 || r.rec.passed[0].ID != early.ID || r.rec.passed[0].Reason != string(ReasonPostNoRoute):
+				t.Errorf("passed on = %+v; want the first question passed on once as post_no_route", r.rec.passed)
 			}
 		})
 	}

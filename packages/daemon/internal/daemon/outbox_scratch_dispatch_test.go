@@ -145,6 +145,49 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
+// A notice whose body names a party by its address, an agent's, a role's or a person's, is posted
+// with a backslash before the colon of each (record.MessagePost.Posted), so Dispatch reads no
+// mention in the comment: the row finishes, the comment delivers to nobody, and its body still
+// holds each address.
+func TestANoticeThatNamesAPartyMentionsNobodyAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := createScratchDispatchIssue(t, baseURL)
+	now := time.Now().UTC()
+	parties := []string{"dispatch://role/legion-legion-legion-1-reviewer", "dispatch://agent/ses_reviewer", "dispatch://person/smoke"}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: "Asked " + strings.Join(parties, ", ") + "."}, now))
+	runner := &outbox{
+		dispatchProject: "LEGION", log: quietLogger(),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	if remaining := outboxRows(t, pool); remaining != 0 {
+		t.Fatalf("outbox rows after the run = %d, want the notice posted and finished", remaining)
+	}
+	var comments []struct {
+		Body     string            `json:"body"`
+		Mentions []json.RawMessage `json:"mentions"`
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &comments)
+	if len(comments) != 1 {
+		t.Fatalf("the issue holds %d comments, want the notice's one", len(comments))
+	}
+	if len(comments[0].Mentions) != 0 {
+		t.Errorf("the notice's comment mentions %s, want nobody", comments[0].Mentions)
+	}
+	for _, address := range parties {
+		if escaped := strings.Replace(address, "://", `\://`, 1); !strings.Contains(comments[0].Body, escaped) {
+			t.Errorf("the notice's comment %q holds no %q", comments[0].Body, escaped)
+		}
+	}
+}
+
 // A post Dispatch refuses the same way on every attempt — one block of the body over Dispatch's
 // own block bound — is no retry's to repair. The row finishes and its issue's architect is told
 // Dispatch's own refusal, rather than the row climbing its backoff for ever and telling nobody.
