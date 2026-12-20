@@ -145,7 +145,9 @@ mkdir "$scratch/bin" "$scratch/real-tools" "$scratch/wrappers" "$scratch/source"
 export CARRY_NATIVE_CLOCK_TOOLS="$scratch/real-tools"
 export CARRY_NATIVE_CLOCK_POLICY="$scratch/native.bazelrc"
 export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
-printf 'build --jobs=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
+# Local actions run two CPUs at a time, which bounds a cold run's compiles; --jobs stays the home
+# rc's, so remote cache lookups, which use no local CPU, wait in parallel.
+printf 'build --local_resources=cpu=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
 cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
 cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
 # The runner's HOME remains intact. The scenario requires its repository-cache configuration and
