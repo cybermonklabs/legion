@@ -2879,17 +2879,6 @@ func identifierRecordRoutesHit(t testing.TB, role, label, raw string) {
 	}
 }
 
-// identifierFileLabel is label as a file name of the evidence keeps it: its letters, digits, '.',
-// '_' and '-', and '_' in place of each other rune.
-func identifierFileLabel(label string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
-			return r
-		}
-		return '_'
-	}, label)
-}
-
 // protectTokens records tokens as the side tokens of a lone-CR identifier the run sent or seeded,
 // so each enforcement build's stop scans its whole stderr for them. sendBuiltWitnessed records a
 // request's own (protectSent); a case records what it seeds another way: a stored row, listener
