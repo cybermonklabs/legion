@@ -442,20 +442,38 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact absurd ⟨Nat.lt_succ_self _, Or.inr hu⟩ hnot
           · rw [hothers j hjn']
             exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-      · -- the pass leaves the task at `n`
+      · -- the pass leaves the task at `n`, asking at most the read of whether only merges of main lead from its head
+        -- to its pull request's head (`readForward`), which writes no task and removes no start
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hu
-        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = x := by
+        have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
+            (∀ i, Rows.starts i x ≤ Rows.starts i y) := by
           unfold lackingStep
           simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
-        rw [hstepEq]
-        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst⟩
-        · by_cases hjn' : j = n
+          split
+          · refine ⟨_, rfl, readForward_tasks _ _ _, fun i => ?_⟩
+            rcases readForward_eq x (st.s.tasks.getD n default) (forwardWaits st.s (st.s.tasks.getD n default)).1 with
+              e | ⟨f, e, -⟩ <;> rw [e]
+            · exact Nat.le_refl _
+            · simp only [Rows.starts, Rows.count, emit, List.countP_append]
+              omega
+          · exact ⟨x, rfl, rfl, fun _ => Nat.le_refl _⟩
+        obtain ⟨y, hy, hyt, hys⟩ := hstepEq
+        rw [hy]
+        have hgy : ∀ j, y.s.tasks.getD j default = x.s.tasks.getD j default := fun j => by rw [hyt]
+        have hcy := contract_congr (b := y.s) hcx (by rw [hyt]) fun j _ => by rw [hgy]; exact ⟨rfl, rfl⟩
+        refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
+          fun i => Nat.le_trans (hst i) (hys i)⟩
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact absurd hrj hr
-          · exact (hall j hj).1 (by omega) hrj
-        · by_cases hjn' : j = n
+          · obtain ⟨h1, h2, h3⟩ := (hall j hj).1 (by omega) hrj
+            exact ⟨h1, Nat.lt_of_lt_of_le h2 (hys _), h3⟩
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact absurd huj hu
           · exact (hall j hj).2.1 (by omega) huj
-        · by_cases hjn' : j = n
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact hxn
           · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 

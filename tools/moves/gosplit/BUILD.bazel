@@ -21,6 +21,7 @@ go_test(
     # the sandbox, which mounts the runner's HOME read-only (.bazelrc).
     tags = ["no-sandbox"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/carry",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
