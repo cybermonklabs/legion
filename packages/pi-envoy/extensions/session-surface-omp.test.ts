@@ -7,9 +7,11 @@ import { SHELL_OUTPUT_MAX } from "@legion/contracts/shell-command-report";
 import {
   type Block,
   type Cleanup,
+  call,
   deleteRelayCapturingStreams,
   isSummarization,
   messageStream,
+  newestMessage,
   ompRoot,
   type Request,
   type Rpc,
@@ -1782,6 +1784,189 @@ test.skipIf(skip)(
     expect(await instructionEntries()).toEqual(markers);
   }
 );
+
+/** One row a view draws from the stream: a `message` frame's message, or a `tool-result` frame's
+ *  result, by its id, its place (`at`), its role and the text it shows. */
+interface Row {
+  readonly id: string;
+  readonly at: number;
+  readonly role: string;
+  readonly text: string;
+}
+
+/** The rows `frames` draw, each id once, as its newest frame draws it, in the order of their
+ *  places. */
+function rowsOf(frames: readonly Record<string, unknown>[]): Row[] {
+  const rows = new Map<string, Row>();
+  for (const frame of frames) {
+    if (frame.kind === "message") {
+      const message = frame.message as Record<string, unknown>;
+      const id = String(message.id);
+      rows.set(id, {
+        id,
+        at: Number(message.at),
+        role: String(message.role),
+        text: frameText(message),
+      });
+    } else if (frame.kind === "tool-result") {
+      const result = frame.result as Record<string, unknown>;
+      const id = `t:${String(result.toolCallId)}`;
+      rows.set(id, { id, at: Number(result.at), role: "tool-result", text: String(result.output) });
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.at - b.at);
+}
+
+// An Envoy card that reaches a person's prompt while its run is held goes to the host as an aside
+// with `triggerTurn` (src/card-wake.ts, `CardWake.deliveryFor`: hand-over `run-active`), and the
+// person then interrupts the prompt with RPC `abort`. The pinned Oh My Pi gives the queued card a
+// turn of its own (agent-session.ts `#strandedRecordWakes`) and writes its entry with
+// `startedTurn: true`, so pi-envoy's fold wake (src/card-wake.ts, `CardWake`) finds no unread card
+// to wake for. A host that folded the card with no turn would write the entry without
+// `startedTurn`, and the wake would add a hidden notice that the replay draws as an "Envoy notice"
+// row. A person sees the card as one row: one frame on the wire, after the rows of the prompt the
+// interrupt ended and before the reply of its own turn by place (`at`), and that row, at the same
+// id and place, in the relay's replay and in the replay after a restart, which reads the card back
+// from the transcript (src/transcript-messages.ts, `transcriptMessage`). The two holds are those of
+// card-delivery-omp.test.ts's interrupt cases.
+for (const hold of ["model request", "tool call"] as const) {
+  test.skipIf(skip)(
+    `a card an interrupt of a held ${hold} leaves a turn of its own is one row, after the interrupted prompt and before its reply, live, in the replay and after a restart`,
+    async () => {
+      const session = await startSession({ teardown: caseCleanup });
+      await session.arm();
+      const prompt = `Start the case interrupted during a held ${hold}.`;
+      await session.command({ type: "prompt", message: prompt });
+      const first = await session.nextTurn("the prompt's model request");
+      if (hold === "tool call") {
+        // A shell that runs until the case releases it or the workspace is gone; its marker says
+        // it is in its loop.
+        caseCleanup.push(async () => {
+          await Bun.write(path.join(session.workspace, "tool-release"), "");
+        });
+        first.reply([
+          call("bash", {
+            command:
+              ": > tool-started; while [ ! -f tool-release ] && [ -f tool-started ]; do sleep 0.1; done; echo released",
+          }),
+        ]);
+        await session.until("the held tool call to start", async () =>
+          (await Bun.file(path.join(session.workspace, "tool-started")).exists()) ? true : undefined
+        );
+      }
+      const label = `card-${randomUUID()}`;
+      const note = `Please read the card ${label}.`;
+      await session.relay(
+        JSON.stringify({
+          event_id: `evt-${label}`,
+          source: "envoy",
+          source_event_id: `source-${label}`,
+          topic: "notifications.role.alice-acme-1",
+          dedupe_key: `envoy.role.forward.publish.${randomUUID().replaceAll("-", "")}`,
+          issued_at: Date.now(),
+          payload: note,
+          payload_summary: note,
+          expects_reply: false,
+          trace_id: `trace-${label}`,
+        }),
+        "the card"
+      );
+      await session.command({ type: "abort" });
+
+      const woken = await session.nextTurn("the turn the card starts after the interrupt");
+      expect(woken.index).toBe(first.index + 1);
+      expect(newestMessage(woken.request.body)).toContain(note);
+      woken.reply([text("The card's answer.")]);
+      // A wake would start one more turn: the session settles with none after the card's.
+      await session.until("the session to settle with no turn after the card's", async () => {
+        const extra = session.turns[woken.index + 1];
+        if (extra !== undefined) {
+          throw new Error(`a turn followed the card's, on ${newestMessage(extra.request.body)}`);
+        }
+        const state = RpcStateSchema.parse((await session.command({ type: "get_state" })).data);
+        return state.isSettled ? true : undefined;
+      });
+      await session.flushed();
+
+      // The file the host wrote: the card started its turn, and pi-envoy handed it over while the
+      // prompt's run was active, as a card the wake covers. The wake is a hidden `envoy-message`.
+      const entries = (await session.entries())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const cardEntries = entries.filter(
+        (entry) => entry.type === "custom_message" && JSON.stringify(entry.content).includes(note)
+      );
+      expect(cardEntries).toHaveLength(1);
+      expect(cardEntries[0]).toMatchObject({
+        customType: "envoy-message",
+        display: true,
+        startedTurn: true,
+        details: { handOver: "run-active", wake: "fold" },
+      });
+      expect(
+        entries.filter(
+          (entry) =>
+            entry.type === "custom_message" &&
+            entry.customType === "envoy-message" &&
+            entry.display !== true
+        )
+      ).toEqual([]);
+
+      const cardText = `Envoy message from envoy:\n\n${note}`;
+      const published = messageFrames(session.frames).filter((each) =>
+        frameText(each.message).includes(note)
+      );
+      expect(published).toHaveLength(1);
+      const card = published[0]?.message ?? {};
+      expect(String(card.id)).toStartWith("c");
+      expect(card).toMatchObject({ role: "user", streaming: false });
+      expect(frameText(card)).toBe(cardText);
+      const cardRow: Row = {
+        id: String(card.id),
+        at: Number(card.at),
+        role: "user",
+        text: cardText,
+      };
+
+      /** The card's one row, and no "Envoy notice" row, among `rows`. */
+      const drawnOnce = (rows: readonly Row[]): void => {
+        expect(rows.filter((row) => row.text.includes(note))).toEqual([cardRow]);
+        expect(rows.filter((row) => row.text.startsWith("Envoy notice:"))).toEqual([]);
+      };
+      /** The conversation's rows from the prompt on, without the session's event rows (a date
+       *  reminder, a notice), which `drawnOnce` reads. */
+      const turnOf = (rows: readonly Row[]): Row[] => {
+        const from = rows.findIndex((row) => row.role === "user" && row.text === prompt);
+        expect(from).toBeGreaterThanOrEqual(0);
+        return rows.slice(from).filter((row) => !row.id.startsWith("e:"));
+      };
+
+      const liveRows = rowsOf(session.frames.map((each) => each.frame));
+      drawnOnce(liveRows);
+      const turn = turnOf(liveRows);
+      // The interrupted prompt's rows: the prompt and its aborted reply, and for the tool, the
+      // call and its aborted result before that reply.
+      expect(turn.map((row) => row.role)).toEqual(
+        hold === "model request"
+          ? ["user", "assistant", "user", "assistant"]
+          : ["user", "assistant", "tool-result", "assistant", "user", "assistant"]
+      );
+      expect(turn.at(-2)).toEqual(cardRow);
+      expect(turn.at(-1)).toMatchObject({ role: "assistant", text: "The card's answer." });
+
+      const replayed = rowsOf((await session.replay()).frames);
+      drawnOnce(replayed);
+      expect(turnOf(replayed)).toEqual(turn);
+
+      await session.restart();
+      await session.arm();
+      const resumed = rowsOf((await session.replay()).frames);
+      drawnOnce(resumed);
+      // A notice the new process shows as it starts comes after every row before it.
+      expect(turnOf(resumed).slice(0, turn.length)).toEqual(turn);
+    }
+  );
+}
 
 // A take-up of a session this process is already serving — a `/new` and a `/resume` back onto it
 // here, a rollback or a move the heartbeat's pass learns of late on a pod — happens with the ring
