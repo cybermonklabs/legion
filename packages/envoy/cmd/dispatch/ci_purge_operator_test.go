@@ -61,6 +61,7 @@ func verifyPurgeToken(_ context.Context, raw string) (string, bool, time.Time, t
 // the server publishes after the fixture is made.
 type purgeHub struct {
 	hub    *testnatscallout.Hub
+	admin  *nats.Conn
 	js     nats.JetStreamContext
 	audits *nats.Subscription
 }
@@ -93,7 +94,7 @@ func startPurgeHub(t *testing.T) purgeHub {
 	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	return purgeHub{hub: hub, js: js, audits: audits}
+	return purgeHub{hub: hub, admin: admin, js: js, audits: audits}
 }
 
 // apiAudit is the part of nats-server's JetStream API audit (server.JSAPIAudit) these tests read:
@@ -105,6 +106,7 @@ type apiAudit struct {
 		Name string `json:"name"`
 	} `json:"client"`
 	Subject  string `json:"subject"`
+	Request  string `json:"request"`
 	Response string `json:"response"`
 }
 
@@ -122,7 +124,10 @@ func (h purgeHub) nextAudit(t *testing.T) apiAudit {
 }
 
 // commandAudits reads the audits of the command's requests, those of the connection it names
-// (purgeConnectionName), until each of want has been audited, and returns them all.
+// (purgeConnectionName), until each of want has been audited, and returns them all. nats-server
+// v2.15.4 audits every JetStream API answer but a stored-message get that found its message
+// (jetstream_api.go, jsMsgGetRequest, "Don't send response through API layer"), so want names no
+// such get.
 func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	t.Helper()
 	var audits []apiAudit
@@ -136,19 +141,24 @@ func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	return audits
 }
 
+// purgeSentinel is the request body of the admin's stream info that ends commandAuditsBefore's
+// read, which no other request sends.
+const purgeSentinel = `{"subjects_filter":"ci-purge-test.sentinel"}`
+
 // commandAuditsBefore reads the audits of the command's requests up to a stream info the admin
-// sends now, and returns them. The server queues every audit on one queue, in order, so the
-// admin's audit arrives after every audit queued before its request; an audit that request
-// overtook is not read, so a test reads the stream's state rather than trust an absent audit.
+// sends now with purgeSentinel, and returns them. The server queues every audit on one queue, in
+// order, so the sentinel's audit arrives after every audit queued before its request; an audit that
+// request overtook is not read, so a test reads the stream's state rather than trust an absent
+// audit.
 func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 	t.Helper()
-	if _, err := h.js.StreamInfo(bus.Stream); err != nil {
+	if _, err := h.admin.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, []byte(purgeSentinel)); err != nil {
 		t.Fatal(err)
 	}
 	var audits []apiAudit
 	for {
 		audit := h.nextAudit(t)
-		if slices.Contains(h.hub.StaticKeys(), audit.Client.User) && audit.Subject == "$JS.API.STREAM.INFO."+bus.Stream {
+		if audit.Request == purgeSentinel && slices.Contains(h.hub.StaticKeys(), audit.Client.User) {
 			return audits
 		}
 		if audit.Client.Name == purgeConnectionName {
@@ -158,11 +168,13 @@ func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 }
 
 // envoy-dispatch ci-purge, run with the operator's platform token, is admitted by the hub's real
-// auth service as the operator and holds the operator's grant (natsgrant.Operator): every request
-// it sends, the purge among them, is audited under the operator's user, and the purge removes the
-// two copies dispatch-ci has not acknowledged below --seq 3 after the command committed their gap
-// row. Each other row is refused without a purge: a token no issuer signed and a token of an
-// account no entry lists are refused by the auth service at the connect; Dispatch's token is
+// auth service as the operator and holds the operator's grant (natsgrant.Operator): its stream
+// info, dispatch-ci's info and the purge are each audited under the operator's user; its
+// stored-message gets, which nats-server does not audit, found the two copies dispatch-ci has not
+// acknowledged below --seq 3, since the gap row names them; and the purge removes those two after
+// the command committed their gap row. Each other row is refused without a purge: a token no
+// issuer signed and a token of an account no entry lists are refused by the auth service at the
+// connect; Dispatch's token is
 // admitted with Dispatch's grant, which may not subscribe the operator's inbox prefix, so the
 // command's first request fails with the server's refusal; and the operator whose gap commit
 // Postgres refuses never purges. A refused row writes no gap row, reports no purge and leaves the
@@ -266,8 +278,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 
 			if row.wantSuccess {
 				purge := "$JS.API.STREAM.PURGE." + bus.Stream
-				audits := h.commandAudits(t, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.CONSUMER.INFO."+bus.Stream+".dispatch-ci",
-					"$JS.API.STREAM.MSG.GET."+bus.Stream, purge)
+				audits := h.commandAudits(t, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.CONSUMER.INFO."+bus.Stream+".dispatch-ci", purge)
 				for _, audit := range audits {
 					if audit.Client.User != purgeOperatorUser {
 						t.Errorf("the command's %s was sent as %q, want the operator, %q", audit.Subject, audit.Client.User, purgeOperatorUser)
