@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -109,12 +110,8 @@ func (s *NodeSupervisor) Start() error {
 		}
 		cmd.Env = workloadEnv(os.Environ(), env)
 	}
-	if s.ProxyFile != "" && s.proxies == nil {
-		proxies, err := startReplicaProxies(s.ProxyFile)
-		if err != nil {
-			return err
-		}
-		s.proxies = proxies
+	if err := s.startProxiesLocked(); err != nil {
+		return err
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("node: starting %s: %w", s.Args[0], err)
@@ -166,6 +163,142 @@ func startReplicaProxies(path string) ([]replicaProxy, error) {
 		proxies = append(proxies, replicaProxy{server: route.Server, proxy: proxy})
 	}
 	return proxies, nil
+}
+
+// startProxiesLocked starts the delay proxies of ProxyFile, where it names one, unless they run.
+// s.mu is held.
+func (s *NodeSupervisor) startProxiesLocked() error {
+	if s.ProxyFile == "" || s.proxies != nil {
+		return nil
+	}
+	proxies, err := startReplicaProxies(s.ProxyFile)
+	if err != nil {
+		return err
+	}
+	s.proxies = proxies
+	return nil
+}
+
+// reachTimeout bounds each reach of an address (reachAddress).
+const reachTimeout = 10 * time.Second
+
+// reachTarget is one address a reach request names: a NATS server's client, cluster or control
+// port.
+type reachTarget struct {
+	Server  string `json:"server"`
+	Port    string `json:"port"`
+	Address string `json:"address"`
+}
+
+// NATSReach is one reach of a NATS pod's address: from where (driver, or a replica's instance id),
+// the server, its port (client_via_proxy where a replica dialed its delay proxy to the client
+// port) and the address dialed, when the reach began, whether the address answered as its port
+// does, how long the answer took, and the error where it did not answer.
+type NATSReach struct {
+	From    string    `json:"from"`
+	Server  string    `json:"server"`
+	Port    string    `json:"port"`
+	Address string    `json:"address"`
+	At      time.Time `json:"at"`
+	OK      bool      `json:"ok"`
+	MS      float64   `json:"ms"`
+	Error   string    `json:"error,omitempty"`
+}
+
+// reachAddress dials address and waits, within reachTimeout, for it to answer as port does: a
+// client or cluster port greets with an INFO line, and a control answers a status request. The time
+// runs from the dial to the answer.
+func reachAddress(ctx context.Context, server, port, address string) NATSReach {
+	r := NATSReach{Server: server, Port: port, Address: address, At: time.Now().UTC()}
+	ctx, cancel := context.WithTimeout(ctx, reachTimeout)
+	defer cancel()
+	start := time.Now()
+	var err error
+	if port == "control" {
+		err = reachControl(ctx, address)
+	} else {
+		err = reachGreeting(ctx, address)
+	}
+	r.MS = float64(time.Since(start)) / float64(time.Millisecond)
+	if err != nil {
+		r.Error = err.Error()
+	} else {
+		r.OK = true
+	}
+	return r
+}
+
+// reachGreeting dials address and reads its first line, which a NATS client or cluster port sends
+// unasked: INFO and the server's JSON.
+func reachGreeting(ctx context.Context, address string) error {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	line, err := bufio.NewReader(io.LimitReader(conn, 64<<10)).ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("no greeting: %w", err)
+	}
+	if !strings.HasPrefix(line, "INFO ") {
+		return fmt.Errorf("greeted with %q, not INFO", strings.TrimSpace(line[:min(len(line), 40)]))
+	}
+	return nil
+}
+
+// reachControl posts status to the supervisor control at address and checks its answer.
+func reachControl(ctx context.Context, address string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/status", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var a nodeAnswer
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil || a.Command != "status" {
+		return fmt.Errorf("the control answered %d with no status answer (%v)", resp.StatusCode, err)
+	}
+	return nil
+}
+
+// reach reaches each target of body, a JSON object {"targets": [reachTarget]}, and each client
+// target's server through the delay proxy ProxyFile names for it, which it starts where no start
+// has yet.
+func (s *NodeSupervisor) reach(ctx context.Context, body []byte) ([]NATSReach, error) {
+	var request struct {
+		Targets []reachTarget `json:"targets"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil || len(request.Targets) == 0 {
+		return nil, fmt.Errorf("node: the reach request names no target (%v)", err)
+	}
+	s.mu.Lock()
+	err := s.startProxiesLocked()
+	proxies := s.proxies
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	var reach []NATSReach
+	for _, target := range request.Targets {
+		if target.Port == "client" {
+			for _, p := range proxies {
+				if p.server == target.Server {
+					reach = append(reach, reachAddress(ctx, target.Server, "client_via_proxy", p.proxy.Addr()))
+				}
+			}
+		}
+		reach = append(reach, reachAddress(ctx, target.Server, target.Port, target.Address))
+	}
+	return reach, nil
 }
 
 // recordRequests starts keeping the requests through each proxy (DelayProxy.Record).
@@ -422,8 +555,8 @@ func (p *nodeProcess) exit() *WaitResult {
 
 // nodeAnswer is the answer to one control request: the <tag>.done file, or the body of an HTTP
 // control's answer. Exit is how the current process ended, where it has; Requests is what a
-// replica's delay proxies kept (take-requests); Log is the server log a NATS pod uploaded on
-// stop-supervisor (NodeSupervisor.Finish).
+// replica's delay proxies kept (take-requests); Reach is each reach of a reach request; Log is the
+// server log a NATS pod uploaded on stop-supervisor (NodeSupervisor.Finish).
 type nodeAnswer struct {
 	Command     string          `json:"command"`
 	At          time.Time       `json:"at"`
@@ -436,6 +569,7 @@ type nodeAnswer struct {
 	Cgroup      *CgroupSnapshot `json:"cgroup,omitempty"`
 	Proc        *ProcSnapshot   `json:"proc,omitempty"`
 	Requests    []ProxyRequest  `json:"requests,omitempty"`
+	Reach       []NATSReach     `json:"reach,omitempty"`
 	Log         *ObjectRef      `json:"log,omitempty"`
 }
 
@@ -508,7 +642,8 @@ func RunNodeCommand(args []string) error {
 // writes, over its own environment, behind the delay proxies of <control-dir>/proxy.json, which
 // the driver writes too; the program's standard output and error go to the -log file. A term
 // request ends the program with SIGTERM, and SIGKILL after -grace, and answers how it ended;
-// record-requests and take-requests read what the proxies relay.
+// record-requests and take-requests read what the proxies relay, and a reach request, whose
+// targets follow its command's line, reaches NATS addresses through the proxies and directly.
 func RunReplicaCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-replica", flag.ContinueOnError)
 	name := fs.String("name", "", "the replica's instance id, as fanoutproto-0")
@@ -577,17 +712,19 @@ func (s *NodeSupervisor) serveControl(ctx context.Context, dir, stopFile string,
 	}
 }
 
-// answer takes the request base+".req", runs its command and writes base+".done".
+// answer takes the request base+".req", runs its command, the file's first line, with the rest of
+// the file as its body, and writes base+".done".
 func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err error) {
 	if err := os.Rename(base+".req", base+".taken"); err != nil {
 		return false, err
 	}
-	body, err := os.ReadFile(base + ".taken")
+	data, err := os.ReadFile(base + ".taken")
 	if err != nil {
 		return false, err
 	}
-	a, end := s.do(ctx, strings.TrimSpace(string(body)), nil)
-	data, err := json.Marshal(a)
+	command, body, _ := strings.Cut(string(data), "\n")
+	a, end := s.do(ctx, strings.TrimSpace(command), []byte(body))
+	data, err = json.Marshal(a)
 	if err != nil {
 		return false, err
 	}
@@ -666,6 +803,8 @@ func (s *NodeSupervisor) do(ctx context.Context, command string, body []byte) (a
 		cmdErr = s.recordRequests()
 	case "take-requests":
 		a.Requests, cmdErr = s.takeRequests()
+	case "reach":
+		a.Reach, cmdErr = s.reach(ctx, body)
 	case "read-cgroup":
 		cgroup, cgroupErr := s.ReadCgroup()
 		proc, procErr := s.ReadProc()

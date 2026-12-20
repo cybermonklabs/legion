@@ -97,7 +97,7 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 		if rf.Native.StoppedReplicas < 0 {
 			c.add("native.stopped_replicas %d is below 0", rf.Native.StoppedReplicas)
 		}
-		native.Setup, native.StoppedReplicas = rf.Native.NativeSetup, rf.Native.StoppedReplicas
+		native.Setup, native.StoppedReplicas, native.GateOnly = rf.Native.NativeSetup, rf.Native.StoppedReplicas, rf.Native.GateOnly
 	}
 	var fanout, server bool
 	for i, b := range rf.Builds {

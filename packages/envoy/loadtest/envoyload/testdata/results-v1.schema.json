@@ -807,11 +807,6 @@
       ],
       "properties": {
         "nats_server_version": { "type": "string", "minLength": 1 },
-        "production_nats_server_version": {
-          "$comment": "A native run's: the nats-server version production's hub served when the deciding run's inputs were recorded, beside the version the run ran (nats_server_version), testnats.HubImage's.",
-          "type": "string",
-          "minLength": 1
-        },
         "native_jobs": { "$ref": "#/$defs/native_jobs" },
         "chart_archive": {
           "type": "object",
@@ -862,13 +857,46 @@
       }
     },
     "native_jobs": {
-      "$comment": "A native run's four Jobs: the bound the driver waited for every NATS pod's address from wait_from, the round trip each fan-out replica's delay proxy added between fan-out and each NATS server, each NATS pod's address as the driver read it with the log it uploaded at its supervisor's stop (null before it or where it uploaded none), and the launcher's record of each Job's admission and its first pod's Ready time (null where the run's cluster folder holds none).",
+      "$comment": "A native run's four Jobs: the bound the driver waited for every NATS pod's address from wait_from, the round trip each fan-out replica's delay proxy added between fan-out and each NATS server, each NATS pod's address as the driver read it with the log it uploaded at its supervisor's stop (null before it or where it uploaded none), production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve and Jobs that do not stand in production's zones), whether the run was gate-only, each reach of a NATS pod's client, cluster and control address from the driver and from each replica's supervisor, through its delay proxy and directly (reach; a gate-only run's), and the launcher's record of each Job's admission, its first pod's Ready time, node and zone (null where the run's cluster folder holds none).",
       "type": "object",
-      "required": ["wait_bound_s", "wait_from", "fanout_nats_round_trip_ms", "pods", "admission"],
+      "required": ["wait_bound_s", "wait_from", "fanout_nats_round_trip_ms", "pods", "production", "gate_only", "reach", "admission"],
       "properties": {
         "wait_bound_s": { "type": "number", "minimum": 0 },
         "wait_from": { "$ref": "#/$defs/time" },
         "fanout_nats_round_trip_ms": { "type": "number", "minimum": 0 },
+        "production": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["read_at", "namespace", "nats", "listeners"],
+              "properties": {
+                "read_at": { "$ref": "#/$defs/time" },
+                "namespace": { "type": "string", "minLength": 1 },
+                "nats": { "type": "array", "items": { "$ref": "#/$defs/production_pod" } },
+                "listeners": { "type": "array", "items": { "$ref": "#/$defs/production_pod" } }
+              }
+            }
+          ]
+        },
+        "gate_only": { "type": "boolean" },
+        "reach": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "server", "port", "address", "at", "ok", "ms"],
+            "properties": {
+              "from": { "type": "string", "minLength": 1 },
+              "server": { "type": "string", "minLength": 1 },
+              "port": { "enum": ["client", "client_via_proxy", "cluster", "control"] },
+              "address": { "type": "string", "minLength": 1 },
+              "at": { "$ref": "#/$defs/time" },
+              "ok": { "type": "boolean" },
+              "ms": { "type": "number", "minimum": 0 },
+              "error": { "type": "string" }
+            }
+          }
+        },
         "pods": {
           "type": "array",
           "items": {
@@ -918,14 +946,16 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod"],
+                    "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod", "node", "zone"],
                     "properties": {
                       "name": { "type": "string", "minLength": 1 },
                       "role": { "type": "string", "minLength": 1 },
                       "created_at": { "$ref": "#/$defs/nullable_time" },
                       "admitted_at": { "$ref": "#/$defs/nullable_time" },
                       "ready_at": { "$ref": "#/$defs/nullable_time" },
-                      "pod": { "type": "string" }
+                      "pod": { "type": "string" },
+                      "node": { "type": "string" },
+                      "zone": { "type": "string" }
                     }
                   }
                 }
@@ -933,6 +963,18 @@
             }
           ]
         }
+      }
+    },
+    "production_pod": {
+      "$comment": "One production pod as the launcher read it: its node and its node's zone, and a hub NATS pod's image with the version its tag names.",
+      "type": "object",
+      "required": ["pod", "node", "zone"],
+      "properties": {
+        "pod": { "type": "string", "minLength": 1 },
+        "node": { "type": "string", "minLength": 1 },
+        "zone": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
       }
     },
     "program": {

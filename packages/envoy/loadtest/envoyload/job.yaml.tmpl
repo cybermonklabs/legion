@@ -87,6 +87,20 @@ spec:
       # registrations from about 20 to about 5 a second on each listener (2026-12-10), so a run's
       # measurements would carry the other run's load on the node's disk and network.
       affinity:
+{{- if .Native}}
+        # The replicas stand in the zones of production's listener pods, the nearest stand-in for
+        # fan-out's own, which the launcher checks against production at the submission.
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+{{- range .ReplicaZones}}
+                      - {{q .}}
+{{- end}}
+{{- end}}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
@@ -267,8 +281,15 @@ spec:
       nodeSelector:
         cloud.google.com/compute-class: build-nosandbox-c4d
       # No two harness pods share a node, as for the driver's: each NATS server of a run has a node
-      # of its own, as production's do.
+      # of its own, as production's do, in the zone of production's server of its index.
       affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values: [{{q .Zone}}]
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:

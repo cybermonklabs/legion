@@ -131,8 +131,11 @@ var (
 // where it is nil. A native run's external inputs are Profiles, the measured profiles file
 // (ProfilesFile its name), BenchmarkCommit, the commit whose cmd/fanoutproto it builds, NATSImage
 // and NATSVersion, the NATS image and the version it runs (benchmarkNATSImage and
-// benchmarkNATSVersion where empty; stageNativeInputs), and Worker, the cluster its four Jobs are
-// pinned to.
+// benchmarkNATSVersion where empty; stageNativeInputs), Worker, the cluster its four Jobs are
+// pinned to, NATSZones, the zone of each of production's hub servers in server order, where each
+// NATS Job stands, ReplicaZones, the zones of production's listener pods, where the replicas' Job
+// stands (RunJobCommand reads both from production), and GateOnly, which stops the run after the
+// gate.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -158,6 +161,9 @@ type JobRenderOptions struct {
 	NATSImage        string
 	NATSVersion      string
 	Worker           string
+	NATSZones        []string
+	ReplicaZones     []string
+	GateOnly         bool
 }
 
 // planJob reads and checks the run file as the driver will apply it, with the render's
@@ -415,12 +421,15 @@ type jobTemplateData struct {
 	NATSVersion             string
 	ClusterPrefix           string
 	NATSControlPort         int
+	// ReplicaZones are the zones the driver's Job, which holds the replicas, stands in.
+	ReplicaZones []string
 }
 
-// nativeNATSJobData is one NATS server's Job of a native run.
+// nativeNATSJobData is one NATS server's Job of a native run and the zone it stands in.
 type nativeNATSJobData struct {
 	Job    string
 	Server string
+	Zone   string
 }
 
 // RenderJobManifest fills the Jobs of one run: the listener's one Job, or a native run's four. It
@@ -501,12 +510,12 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		for i := range plan.Native.Settings.Replicas {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
-		data.Native, data.Worker, data.Servers = true, opts.Worker, nil
+		data.Native, data.Worker, data.Servers, data.ReplicaZones = true, opts.Worker, nil, opts.ReplicaZones
 		data.PodsReadyTimeoutSeconds = int64(NativeNATSWaitBound.Seconds())
 		data.NATSEphemeral, data.NATSImage, data.NATSVersion = nativeNATSEphemeral, opts.NATSImage, opts.NATSVersion
 		data.ClusterPrefix, data.NATSControlPort = ClusterPrefix(opts.ResultsFolder, opts.RunID), natsControlPort
-		for _, server := range jobServers {
-			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobPrefix(opts.RunID, server), Server: server})
+		for i, server := range jobServers {
+			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobPrefix(opts.RunID, server), Server: server, Zone: opts.NATSZones[i]})
 		}
 	}
 	var out bytes.Buffer
@@ -633,6 +642,7 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.NATSImage, "nats-image", "", "a native run's NATS image by its digest (testnats.HubImage's where empty)")
 	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version of -nats-image ("+benchmarkNATSVersion+" where empty)")
 	fs.StringVar(&opts.Worker, "worker", "", "the cluster a native run's four Jobs are pinned to (required for driver native)")
+	fs.BoolVar(&opts.GateOnly, "gate-only", false, "a native run that stops once every NATS pod is up and reached, before any phase")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")
@@ -654,6 +664,13 @@ func RunJobCommand(args []string) error {
 		if opts.Profiles, err = os.ReadFile(opts.ProfilesFile); err != nil {
 			return fmt.Errorf("envoy-job render: -profiles: %w", err)
 		}
+	}
+	if runFileDriver(data) == DriverNative {
+		spread, err := ReadProductionSpread(context.Background(), runKubectl)
+		if err != nil {
+			return fmt.Errorf("envoy-job render: production's zones: %w", err)
+		}
+		opts.NATSZones, opts.ReplicaZones = spread.natsZones(), spread.listenerZones()
 	}
 	opts.BaselineResolver = func(program string) (string, error) {
 		return ResolveBaselineCommit(context.Background(), "", baselineMainRef, opts.HarnessCommit, program)

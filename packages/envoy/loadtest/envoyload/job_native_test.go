@@ -26,8 +26,9 @@ var nativeTestImage = "registry.example/nats@sha256:" + strings.Repeat("cd", 32)
 var nativeTestBenchmarkCommit = strings.Repeat("be", 20)
 
 // nativeTestOptions are the render's options for the committed run file name, with the synthetic
-// profiles file of testdata, a benchmark commit, an image and a version, and the worker the four
-// Jobs are pinned to.
+// profiles file of testdata, a benchmark commit, an image and a version, the worker the four Jobs
+// are pinned to, and production's zones: a hub NATS server in each of three, and the listener in
+// one of them.
 func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -43,6 +44,7 @@ func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	opts.ProfilesFile, opts.Profiles = "profiles-native-synthetic.yaml", profiles
 	opts.NATSImage, opts.NATSVersion, opts.BenchmarkCommit = nativeTestImage, "2.15.3", nativeTestBenchmarkCommit
 	opts.Worker = "worker-1"
+	opts.NATSZones, opts.ReplicaZones = []string{"us-west1-c", "us-west1-b", "us-west1-a"}, []string{"us-west1-b"}
 	return opts
 }
 
@@ -74,6 +76,9 @@ func TestANativeRenderRefusesEachMissingInputByName(t *testing.T) {
 				{"-benchmark-commit", func(o *JobRenderOptions) { o.BenchmarkCommit = "" }},
 				{"-worker", func(o *JobRenderOptions) { o.Worker = "" }},
 				{"-worker", func(o *JobRenderOptions) { o.Worker = "not a cluster" }},
+				{"zone", func(o *JobRenderOptions) { o.NATSZones = nil }},
+				{"zone", func(o *JobRenderOptions) { o.NATSZones = []string{"us-west1-c", "us-west1-b"} }},
+				{"zone", func(o *JobRenderOptions) { o.ReplicaZones = nil }},
 			} {
 				opts := nativeTestOptions(t, name)
 				missing.drop(&opts)
@@ -284,6 +289,15 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 					}
 				}
 			}
+			// The driver's Job, which holds the replicas, runs in the listeners' zones, and each NATS
+			// Job in the zone of production's server of its index.
+			for i, want := range [][]string{opts.ReplicaZones, {opts.NATSZones[0]}, {opts.NATSZones[1]}, {opts.NATSZones[2]}} {
+				term := yamlAt(t, jobs[i], "spec", "template", "spec", "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms", 0)
+				wantTerm := map[string]any{"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "In", "values": toAnySlice(want)}}}
+				if !reflect.DeepEqual(term, wantTerm) {
+					t.Errorf("Job %d's node affinity is %v, want the zones %v", i, term, want)
+				}
+			}
 			containers := yamlAt(t, job, "spec", "template", "spec", "containers").([]any)
 			replicas := []string{"fanoutproto-0", "fanoutproto-1", "fanoutproto-2"}
 			var names []string
@@ -385,6 +399,74 @@ func containerEnv(container map[string]any) map[string]any {
 		env[e.(map[string]any)["name"].(string)] = e.(map[string]any)["value"]
 	}
 	return env
+}
+
+// toAnySlice is values as a decoded YAML list holds them.
+func toAnySlice(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}
+
+// A gate-only render stages native.gate_only in the run file, so the driver brings the four Jobs
+// up, checks every NATS pod's addresses and stops before any phase; a run file that writes it
+// itself is refused, and a listener run takes no gate-only mode.
+func TestANativeGateOnlyRenderStagesTheMode(t *testing.T) {
+	t.Parallel()
+	opts := nativeTestOptions(t, nativeTestRunFiles[0])
+	opts.GateOnly = true
+	jobs := renderJobsForTest(t, opts)
+	staged, err := base64.StdEncoding.DecodeString(driverEnv(t, jobs[0])["RUN_FILE_B64"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf, err := ParseRunFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf.Harness.Commit = testHarnessCommit
+	eff, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.Native == nil || !eff.Native.GateOnly {
+		t.Errorf("the staged run is %+v, want gate-only", eff.Native)
+	}
+	plain := nativeTestOptions(t, nativeTestRunFiles[0])
+	if eff := renderNativeRun(t, plain); eff.Native.GateOnly {
+		t.Error("a run rendered with no -gate-only is gate-only")
+	}
+	written := nativeTestOptions(t, nativeTestRunFiles[0])
+	written.RunFileData = []byte(strings.Replace(string(written.RunFileData), "native:\n", "native:\n  gate_only: true\n", 1))
+	if _, err := RenderJobManifest(written); err == nil || !strings.Contains(err.Error(), "gate_only") {
+		t.Errorf("a run file that writes gate_only renders: %v, want a refusal naming it", err)
+	}
+	listener := jobTestOptions(jobTestLoadRun)
+	listener.GateOnly = true
+	if _, err := RenderJobManifest(listener); err == nil || !strings.Contains(err.Error(), "-gate-only") {
+		t.Errorf("a gate-only listener run renders: %v, want a refusal naming -gate-only", err)
+	}
+}
+
+// renderNativeRun is the run the driver's Job of opts stages, as the driver validates it.
+func renderNativeRun(t *testing.T, opts JobRenderOptions) *EffectiveRun {
+	t.Helper()
+	staged, err := base64.StdEncoding.DecodeString(driverEnv(t, renderJobsForTest(t, opts)[0])["RUN_FILE_B64"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf, err := ParseRunFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf.Harness.Commit = testHarnessCommit
+	eff, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eff
 }
 
 // A native run's NATS containers run at the deciding run's recorded limits alone: a run file that

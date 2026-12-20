@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -39,16 +40,24 @@ func runFileDriver(data []byte) string {
 
 // nativeInputProblems names each of a native run's external inputs the render lacks or cannot
 // take, and refuses them beside a run on the listener: the measured profiles file (-profiles),
-// the benchmark commit (-benchmark-commit), the worker its Jobs are pinned to (-worker), and the
-// NATS image (-nats-image) and the version it runs (-nats-version), which RenderJobManifest
-// defaults before it asks.
+// the benchmark commit (-benchmark-commit), the worker its Jobs are pinned to (-worker), the NATS
+// image (-nats-image) and the version it runs (-nats-version), which RenderJobManifest defaults
+// before it asks, production's zones, which RunJobCommand reads from production, and the
+// gate-only mode (-gate-only).
 func (o JobRenderOptions) nativeInputProblems() []error {
 	var errs []error
 	if runFileDriver(o.RunFileData) != DriverNative {
-		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" || o.Worker != "" {
-			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image and -nats-version are a native run's inputs, and the run file names driver listener"))
+		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" || o.Worker != "" ||
+			o.GateOnly || len(o.NATSZones) > 0 || len(o.ReplicaZones) > 0 {
+			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image, -nats-version, -gate-only and production's zones are a native run's inputs, and the run file names driver listener"))
 		}
 		return errs
+	}
+	if len(o.NATSZones) != len(jobServers) || slices.Contains(o.NATSZones, "") {
+		errs = append(errs, fmt.Errorf("the zone of each of production's %d NATS servers is required for a native run, whose NATS Jobs stand in them; it has %v", len(jobServers), o.NATSZones))
+	}
+	if len(o.ReplicaZones) == 0 || slices.Contains(o.ReplicaZones, "") {
+		errs = append(errs, fmt.Errorf("the zones of production's listener pods are required for a native run, whose replicas' Job stands in them; it has %v", o.ReplicaZones))
 	}
 	for _, r := range []struct{ flag, value, what string }{
 		{"-profiles", o.ProfilesFile, "the measured profiles file, with each input's source and capture"},
@@ -93,6 +102,9 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 	if rf.MeasuredProfiles != nil {
 		return nil, errors.New("run file: measured_profiles is the render's -profiles, never a committed value")
 	}
+	if rf.Native != nil && rf.Native.GateOnly {
+		return nil, errors.New("run file: native.gate_only is the render's -gate-only, never a committed value")
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("run file: %w", err)
@@ -120,6 +132,14 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 				}
 			}
 		}
+	}
+	if o.GateOnly {
+		native := mappingValue(root, "native")
+		if native == nil || native.Kind != yaml.MappingNode {
+			return nil, errors.New("run file: native is not a mapping the render can stage gate_only in")
+		}
+		native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "gate_only"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
 	}
 	if len(o.Profiles) > 0 {
 		staged := &yaml.Node{Kind: yaml.MappingNode}

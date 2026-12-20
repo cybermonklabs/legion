@@ -246,11 +246,14 @@ type loadWorkload struct {
 	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
 	recordMu      sync.Mutex
 	lastConsumers json.RawMessage // the last consumer read, as its consumers line holds it
-	// natsPods is each NATS pod of a native run as the driver found it (awaitNATSPods), and
-	// cluster the record's cluster section once a server answered, which the end of the run fills
-	// with each pod's log and the launcher's admission record (stopNATSPods).
-	natsPods []NativeNATSPod
-	cluster  map[string]any
+	// natsPods is each NATS pod of a native run as the driver found it (awaitNATSPods), production
+	// the launcher's reading of production, natsReach each reach of the pods' addresses
+	// (reachNATSPods), and cluster the record's cluster section once a server answered, which the
+	// end of the run fills with each pod's log and the launcher's admission record (stopNATSPods).
+	natsPods   []NativeNATSPod
+	production *ProductionSpread
+	natsReach  []NATSReach
+	cluster    map[string]any
 	// abandoned is the sessions the run abandoned at its cut, in a run whose driver is observed,
 	// whose records the record so far keeps (recordedSessions); roleSends is each role send such a
 	// run made (DriverRecord.RoleSends).
@@ -781,12 +784,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
 				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
 			}
-			if w.native != nil {
-				cluster["production_nats_server_version"] = productionNATSVersion
-			}
 			if w.opts.NATSPods != nil {
 				w.recordMu.Lock()
-				cluster["native_jobs"] = w.opts.NATSPods.record(w.natsPods, nil)
+				cluster["native_jobs"] = w.nativeJobsRecord(nil)
 				w.cluster = cluster
 				w.recordMu.Unlock()
 			}
@@ -1615,11 +1615,16 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 // request writes command as a request to the supervisor of the control directory dir, envoy-node
 // or envoy-replica, and answers its answer once it is whole; an answer's error is the request's.
 func (w *loadWorkload) request(ctx context.Context, dir, command string) (nodeAnswer, error) {
+	return w.requestBody(ctx, dir, command, nil)
+}
+
+// requestBody is request with body, which the request file holds after its command's line.
+func (w *loadWorkload) requestBody(ctx context.Context, dir, command string, body []byte) (nodeAnswer, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nodeAnswer{}, err
 	}
 	base := filepath.Join(dir, fmt.Sprintf("driver-%08d", w.nodeID.Add(1)))
-	if err := os.WriteFile(base+".next", []byte(command+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(base+".next", append([]byte(command+"\n"), body...), 0o600); err != nil {
 		return nodeAnswer{}, err
 	}
 	if err := os.Rename(base+".next", base+".req"); err != nil {
@@ -3571,6 +3576,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	cluster, err = w.prepareCluster(workCtx)
 	if err != nil {
 		return out, err
+	}
+	// A gate-only run ends once every NATS pod serves and its addresses were reached from the driver
+	// and each replica's container, before the broker, any program and any phase.
+	if w.native != nil && w.native.run.GateOnly {
+		return out, w.reachNATSPods(workCtx)
 	}
 	broker, _, err := w.startBroker()
 	if err != nil {

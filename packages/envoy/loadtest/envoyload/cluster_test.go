@@ -86,9 +86,10 @@ func TestTheNATSPodGateFailsPastItsBoundNamingEachMissingJob(t *testing.T) {
 
 // A native run's record holds its four Jobs: the bound the driver waited for the NATS pods, the
 // round trip each replica's delay proxy adds, each NATS pod's address as the driver read it with
-// the log it uploaded at its stop, and the launcher's admission and Ready time of each Job; and it
-// names production's served NATS version beside the one the run ran. The driver refuses a NATS pod
-// whose nats-server is not the run's build.
+// the log it uploaded at its stop, production's spread and served NATS version as the launcher read
+// them, and the launcher's admission, Ready time, node and zone of each Job. The driver refuses a
+// NATS pod whose nats-server is not the run's build, a run whose launcher wrote no reading of
+// production, and one whose NATS version is not the one production serves.
 func TestTheNativeRecordHoldsTheDelayTheGateBoundAndEachJobsAdmission(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -114,12 +115,28 @@ func TestTheNativeRecordHoldsTheDelayTheGateBoundAndEachJobsAdmission(t *testing
 	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {
 		t.Fatal(err)
 	}
+	production := ProductionSpread{Namespace: "envoy", ReadAt: submitted.Add(-time.Second),
+		NATS: []ProductionPod{{Pod: "envoy-nats-0", Node: "node-c", Zone: "us-west1-c", Image: "nats:2.15.4-alpine", Version: "2.15.4"},
+			{Pod: "envoy-nats-1", Node: "node-b", Zone: "us-west1-b", Image: "nats:2.15.4-alpine", Version: "2.15.4"},
+			{Pod: "envoy-nats-2", Node: "node-a", Zone: "us-west1-a", Image: "nats:2.15.4-alpine", Version: "2.15.4"}},
+		Listeners: []ProductionPod{{Pod: "envoy-listener-1", Node: "node-l", Zone: "us-west1-b"}}}
 	waitFrom := time.Now().UTC()
-	w := &loadWorkload{oc: &ObserverContext{WorkDir: workDir}, native: &nativeWorkload{},
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: workDir}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.4"}},
 		opts: WorkloadRuntimeOptions{NATSPods: &NativeNATSPods{Store: store, Run: "run-1", WaitFrom: waitFrom, Bound: NativeNATSWaitBound, Poll: 10 * time.Millisecond}}}
 	for _, server := range jobServers {
 		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: server, ClientPort: 14220})
 	}
+	if err := w.awaitNATSPods(ctx); err == nil || !strings.Contains(err.Error(), "production") {
+		t.Errorf("a gate with no reading of production answers %v, want a refusal", err)
+	}
+	if _, err := store.InsertOnce(ctx, productionObject, "application/json", workloadRaw(production)); err != nil {
+		t.Fatal(err)
+	}
+	w.native.run.NATSVersion = "2.15.3"
+	if err := w.awaitNATSPods(ctx); err == nil || !strings.Contains(err.Error(), "2.15.4") || !strings.Contains(err.Error(), "2.15.3") {
+		t.Errorf("a run of 2.15.3 beside production's 2.15.4 answers %v, want a refusal naming both", err)
+	}
+	w.native.run.NATSVersion = "2.15.4"
 	if err := w.awaitNATSPods(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -135,20 +152,19 @@ func TestTheNativeRecordHoldsTheDelayTheGateBoundAndEachJobsAdmission(t *testing
 	for i := range w.opts.Servers {
 		w.opts.Servers[i].ControlURL = control.URL + "/" + w.opts.Servers[i].Name
 	}
-	w.cluster = map[string]any{"nats_server_version": "2.15.4", "production_nats_server_version": productionNATSVersion}
+	w.cluster = map[string]any{"nats_server_version": "2.15.4"}
 	var load LoadSections
 	if failures := w.stopNATSPods(ctx, &load); len(failures) != 0 {
 		t.Fatalf("the stop of the NATS pods fails %v", failures)
 	}
 	var cluster struct {
-		Production string           `json:"production_nats_server_version"`
-		Jobs       NativeJobsRecord `json:"native_jobs"`
+		Jobs NativeJobsRecord `json:"native_jobs"`
 	}
 	if err := json.Unmarshal(load.Cluster, &cluster); err != nil {
 		t.Fatal(err)
 	}
-	if cluster.Production != "2.15.3" {
-		t.Errorf("the record names production's served version %q, want 2.15.3", cluster.Production)
+	if p := cluster.Jobs.Production; p == nil || len(p.NATS) != 3 || p.NATS[1].Zone != "us-west1-b" || p.NATS[2].Version != "2.15.4" || len(p.Listeners) != 1 {
+		t.Errorf("the record's production reading is %+v, want the launcher's", p)
 	}
 	got := cluster.Jobs
 	if got.WaitBoundS != 1800 || !got.WaitFrom.Equal(waitFrom) || got.FanoutNATSRoundTripMS != 45 {

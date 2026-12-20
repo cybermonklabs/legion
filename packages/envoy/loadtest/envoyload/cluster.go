@@ -41,12 +41,11 @@ const (
 	nativeFanoutNATSRoundTrip = 45 * time.Millisecond
 	// benchmarkNATSImage and benchmarkNATSVersion are a native run's NATS image and version where
 	// the render is given none: testnats.HubImage, the clustered hub's next image, which the fence
-	// proof runs on too (TestANativeRunsNATSImageDefaultsToTheHubImage holds them equal).
+	// proof runs on too (TestANativeRunsNATSImageDefaultsToTheHubImage holds them equal). The
+	// launcher and the driver's gate refuse a run whose version production does not serve
+	// (ProductionSpread.check), read at the run.
 	benchmarkNATSImage   = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 	benchmarkNATSVersion = "2.15.4"
-	// productionNATSVersion is the nats-server version production's hub served when the deciding
-	// run's inputs were recorded, which the record names beside the version the run ran.
-	productionNATSVersion = "2.15.3"
 	// admissionObject is the launcher's record of each Job's admission and Ready times, under the
 	// cluster folder (LaunchJobs).
 	admissionObject = "admission.json"
@@ -155,14 +154,18 @@ func awaitNATSPods(ctx context.Context, store ObjectReader, run string, servers 
 // NativeJobsRecord is a native run's record of its four Jobs (the record's cluster.native_jobs):
 // the bound the driver waited for the NATS pods from WaitFrom, the round trip each replica's delay
 // proxy added, each NATS pod's address as the driver read it with the log it uploaded at its end,
-// and the launcher's record of each Job's admission and Ready times, null where the cluster folder
-// holds none.
+// production's spread and served NATS version as the launcher read them, whether the run was
+// gate-only and each reach of a NATS pod's addresses (reachNATSPods), and the launcher's record of
+// each Job's admission, Ready time, node and zone, null where the cluster folder holds none.
 type NativeJobsRecord struct {
-	WaitBoundS            float64          `json:"wait_bound_s"`
-	WaitFrom              time.Time        `json:"wait_from"`
-	FanoutNATSRoundTripMS float64          `json:"fanout_nats_round_trip_ms"`
-	Pods                  []NativeNATSPod  `json:"pods"`
-	Admission             *AdmissionRecord `json:"admission"`
+	WaitBoundS            float64           `json:"wait_bound_s"`
+	WaitFrom              time.Time         `json:"wait_from"`
+	FanoutNATSRoundTripMS float64           `json:"fanout_nats_round_trip_ms"`
+	Pods                  []NativeNATSPod   `json:"pods"`
+	Production            *ProductionSpread `json:"production"`
+	GateOnly              bool              `json:"gate_only"`
+	Reach                 []NATSReach       `json:"reach"`
+	Admission             *AdmissionRecord  `json:"admission"`
 }
 
 // NativeNATSPod is one NATS pod as the driver found it, and the log it uploaded on its supervisor's
@@ -186,7 +189,7 @@ type AdmissionRecord struct {
 
 // JobAdmission is one Job's: its name and role (driver, or the NATS server it runs), when the
 // manager created it, when Kueue admitted its Workload, and when its first pod was Ready, each
-// null where it has not been.
+// null where it has not been, and that pod's node and the node's zone.
 type JobAdmission struct {
 	Name       string     `json:"name"`
 	Role       string     `json:"role"`
@@ -194,6 +197,8 @@ type JobAdmission struct {
 	AdmittedAt *time.Time `json:"admitted_at"`
 	ReadyAt    *time.Time `json:"ready_at"`
 	Pod        string     `json:"pod"`
+	Node       string     `json:"node"`
+	Zone       string     `json:"zone"`
 }
 
 // readAdmission reads the launcher's record from store, the cluster folder; nil where it wrote
@@ -316,15 +321,19 @@ func checkServerVersion(cmd *exec.Cmd, bin, want string) (string, error) {
 	return got, nil
 }
 
-// record is the record's cluster.native_jobs of pods, the pods found, with admission.
-func (p *NativeNATSPods) record(pods []NativeNATSPod, admission *AdmissionRecord) NativeJobsRecord {
+// nativeJobsRecord is the record's cluster.native_jobs of the pods found, production's reading,
+// the reaches made and admission. w.recordMu is held.
+func (w *loadWorkload) nativeJobsRecord(admission *AdmissionRecord) NativeJobsRecord {
+	p := w.opts.NATSPods
 	return NativeJobsRecord{WaitBoundS: p.Bound.Seconds(), WaitFrom: p.WaitFrom.UTC(),
-		FanoutNATSRoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond), Pods: nonNilSlice(pods), Admission: admission}
+		FanoutNATSRoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond), Pods: nonNilSlice(w.natsPods),
+		Production: w.production, GateOnly: w.native != nil && w.native.run.GateOnly, Reach: nonNilSlice(w.natsReach), Admission: admission}
 }
 
 // awaitNATSPods waits for the address of each server's pod (awaitNATSPods), checks that each runs
-// the nats-server the driver fetched for the record, and makes each server's host its pod's IP and
-// its control its pod's supervisor.
+// the nats-server the driver fetched, reads the launcher's reading of production and refuses a run
+// whose NATS version is not the one production serves, and makes each server's host its pod's IP
+// and its control its pod's supervisor.
 func (w *loadWorkload) awaitNATSPods(ctx context.Context) error {
 	p := w.opts.NATSPods
 	names := make([]string, len(w.opts.Servers))
@@ -346,16 +355,26 @@ func (w *loadWorkload) awaitNATSPods(ctx context.Context) error {
 	}
 	want := sha256Hex(binary)
 	pods := make([]NativeNATSPod, 0, len(names))
-	for i, name := range names {
+	for _, name := range names {
 		a := addresses[name]
 		if a.NATSServerSHA256 != want {
 			return fmt.Errorf("load cluster: %s's pod %s runs a nats-server of SHA-256 %s, not the run's build %s", name, a.PodName, a.NATSServerSHA256, want)
 		}
-		w.opts.Servers[i].Host, w.opts.Servers[i].ControlURL = a.PodIP, a.controlURL()
 		pods = append(pods, NativeNATSPod{NATSPodAddress: a, AddressReadAt: readAt})
 	}
+	var production ProductionSpread
+	if err := readJSON(ctx, p.Store, productionObject, "", &production); err != nil {
+		return fmt.Errorf("load cluster: the launcher's reading of production (envoy-job launch writes it before the submission): %w", err)
+	}
+	if err := production.versionCheck(w.native.run.NATSVersion); err != nil {
+		return fmt.Errorf("load cluster: the run does not start: %w", err)
+	}
+	for i, name := range names {
+		a := addresses[name]
+		w.opts.Servers[i].Host, w.opts.Servers[i].ControlURL = a.PodIP, a.controlURL()
+	}
 	w.recordMu.Lock()
-	w.natsPods = pods
+	w.natsPods, w.production = pods, &production
 	w.recordMu.Unlock()
 	return nil
 }
@@ -479,10 +498,64 @@ func (w *loadWorkload) stopNATSPods(ctx context.Context, load *LoadSections) []F
 		w.natsPods[i].Log = logs[i]
 	}
 	if w.cluster != nil {
-		w.cluster["native_jobs"] = w.opts.NATSPods.record(w.natsPods, admission)
+		w.cluster["native_jobs"] = w.nativeJobsRecord(admission)
 		if load != nil {
 			load.Cluster = workloadRaw(w.cluster)
 		}
 	}
 	return failures
+}
+
+// reachNATSPods reaches each NATS pod's client, cluster and control address from the driver, and
+// from each replica's supervisor, which reaches each through the replica's delay proxies and
+// directly (NodeSupervisor.reach), and keeps each reach for the record (NativeJobsRecord.Reach). It
+// fails naming each address that one of them did not reach.
+func (w *loadWorkload) reachNATSPods(ctx context.Context) error {
+	var targets []reachTarget
+	for _, server := range w.opts.Servers {
+		targets = append(targets,
+			reachTarget{Server: server.Name, Port: "client", Address: server.hostPort(server.ClientPort)},
+			reachTarget{Server: server.Name, Port: "cluster", Address: server.hostPort(server.ClusterPort)},
+			reachTarget{Server: server.Name, Port: "control", Address: strings.TrimPrefix(server.ControlURL, "http://")})
+	}
+	var reach []NATSReach
+	for _, target := range targets {
+		r := reachAddress(ctx, target.Server, target.Port, target.Address)
+		r.From = "driver"
+		reach = append(reach, r)
+	}
+	body, err := json.Marshal(map[string]any{"targets": targets})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for i := range w.native.run.Settings.Replicas {
+		id := fanoutInstanceID(i)
+		dir := w.replicaControlDir(id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		proxies, _ := w.replicaProxies(i)
+		if err := os.WriteFile(filepath.Join(dir, "proxy.json"), workloadRaw(proxies), 0o600); err != nil {
+			return err
+		}
+		answer, err := w.requestBody(ctx, dir, "reach", body)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("load cluster: %s's reach: %w", id, err))
+			continue
+		}
+		for _, r := range answer.Reach {
+			r.From = id
+			reach = append(reach, r)
+		}
+	}
+	for _, r := range reach {
+		if !r.OK {
+			errs = append(errs, fmt.Errorf("load cluster: %s did not reach %s's %s at %s: %s", r.From, r.Server, r.Port, r.Address, r.Error))
+		}
+	}
+	w.recordMu.Lock()
+	w.natsReach = append(w.natsReach, reach...)
+	w.recordMu.Unlock()
+	return errors.Join(errs...)
 }
