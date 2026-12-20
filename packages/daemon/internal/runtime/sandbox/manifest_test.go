@@ -245,7 +245,12 @@ func (c manifestCase) apply(r *Runtime) {
 // applied.
 func manifestOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) any {
 	t.Helper()
-	l := launchOf(t, r, spec)
+	return launchManifest(t, r, launchOf(t, r, spec))
+}
+
+// launchManifest is manifestOf for the launch l, which a test may have changed after prepare.
+func launchManifest(t *testing.T, r *Runtime, l launch) any {
+	t.Helper()
 	s := r.sandboxManifest(l)
 	s.Spec.PodTemplate, s.Spec.OperatingMode = r.podTemplate(l), modeRunning
 	u, err := encodeSandbox(s)

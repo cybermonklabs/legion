@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -476,10 +478,11 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 // vwsSidecar is the vws container of a pod that mounts a virtual workspace: a native sidecar,
 // started before workspace-init and running for the pod's life, that runs vwsd as root with every
 // privilege, which mounting the raw block device, FUSE and an overlay with trusted xattrs in the
-// guest's kernel needs. It reads objects from the repository cache over TLS with the bearer and CA
-// of the provisioning Secret, and shares its mounts with the pod through VWSRoot. Its startup
-// probe holds workspace-init until vwsd answers on its admin socket, ready or unavailable. Its
-// reservation is its own, on top of the issue pod's (vwsResources).
+// guest's kernel needs. It reads objects from the issue's store over TLS with the CA of the
+// provisioning Secret and the token that store takes (vwsTokenKey), and shares its mounts with the
+// pod through VWSRoot. Its startup probe holds workspace-init until vwsd answers on its admin
+// socket, ready or unavailable. Its reservation is its own, on top of the issue pod's
+// (vwsResources).
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
 	return corev1.Container{
@@ -488,7 +491,7 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Command: []string{
 			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
 			"--cache-store", l.cacheURL, "--cache-ca-file", ProvisionDir + "/" + cacheCAKey,
-			"--cache-token-file", ProvisionDir + "/" + cacheTokenKey, "--repo", l.spec.Repository.String(),
+			"--cache-token-file", ProvisionDir + "/" + vwsTokenKey(l.cacheURL), "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
@@ -504,6 +507,19 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
+}
+
+// vwsTokenKey is the provisioning Secret's key of the token the store vwsd reads takes. vwsd
+// tells a git server from the repository cache by the store's address alone (lattice's cmd/vwsd,
+// openStore): a git+ URL, or an https URL with a path, is a git server, the git cache, which
+// checks a GitHub token that may read the repository, sent as HTTP Basic, so it takes the pod's
+// lease (provisionTokenKey); an https URL with no path is the repository cache, which takes its
+// own bearer (cacheTokenKey).
+func vwsTokenKey(store string) string {
+	if u, err := url.Parse(store); strings.HasPrefix(store, "git+") || err == nil && u.Path != "" && u.Path != "/" {
+		return provisionTokenKey
+	}
+	return cacheTokenKey
 }
 
 // vwsMount is the shared volume at VWSRoot: Bidirectional in the sidecar, whose mounts there reach
