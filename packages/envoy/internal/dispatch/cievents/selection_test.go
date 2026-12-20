@@ -35,9 +35,14 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 				StartedAt: started, URL: codeQLURL, CheckSuiteID: 9002,
 			},
 		},
+		Suites: []Suite{
+			{ID: 9001, AppID: 15368, Status: "completed", Workflow: &Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 77,
+				Attempts: []Attempt{{Number: 1, StartedAt: started, Completed: true}}}},
+			{ID: 9002, AppID: 57789, Status: "in_progress"},
+		},
 		Missing: []Gap{{SuiteID: 9001, Name: "unit-tests", Reason: GapUnresolved}},
 	}
-	input := SelectionInput(head)
+	input := SelectionInput(head, nil)
 	want := []cichecks.Run{
 		{
 			ID: 100, Name: "unit-tests", AppID: 15368, AppSlug: "github-actions", SuiteID: 9001, Status: "completed",
@@ -51,6 +56,11 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	if !reflect.DeepEqual(input.Runs, want) {
 		t.Errorf("SelectionInput carries the runs\n%+v\nwant\n%+v", input.Runs, want)
 	}
+	wantSuites := map[int64]cichecks.Suite{9001: {State: cichecks.SuiteKnown, Path: ".github/workflows/ci.yaml", Event: "pull_request",
+		WorkflowRunID: 77, Attempts: []cichecks.Attempt{{Number: 1, StartedAt: started}}}}
+	if !reflect.DeepEqual(input.Suites, wantSuites) {
+		t.Errorf("SelectionInput carries the suites\n%+v\nwant each GitHub Actions suite's workflow facts alone\n%+v", input.Suites, wantSuites)
+	}
 	if input.Unread == nil {
 		t.Fatal("SelectionInput gives no gap of any name")
 	}
@@ -60,11 +70,47 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	if reason, touched := input.Unread("CodeQL"); touched {
 		t.Errorf("CodeQL, which no gap touches, reads touched for %q", reason)
 	}
-	empty := SelectionInput(Head{})
+	empty := SelectionInput(Head{}, nil)
 	if empty.Unread == nil {
 		t.Fatal("SelectionInput of a head with no row gives no gap")
 	}
 	if reason, touched := empty.Unread("unit-tests"); !touched || reason == "" {
 		t.Errorf("a head the record holds no row of reads touched %t for %q; want every name touched, with a reason", touched, reason)
+	}
+}
+
+// A run Dispatch writes itself is no CI evidence: a `Legion verification` success of App 5341240,
+// the App the approval check names, at a head does not make that name pass, though the CI checks
+// map gives the name that App, and the merge window's own run and legion-verdict are left out the
+// same way; a run of a listed name by another App, and every other run, stay. Mutant: the list not
+// applied (SelectionInput keeps every run; the name passes).
+func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
+	t.Parallel()
+	const legionApp, verdictApp, windowApp = 5341240, 5341305, 1027519
+	written := NewWritten(windowApp, verdictApp, "Legion verification", legionApp)
+	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	run := func(id int64, name string, app int64) cievidence.CheckRun {
+		return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
+			StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
+	}
+	head := Head{Known: true, Runs: []cievidence.CheckRun{
+		run(1, "Legion verification", legionApp),
+		run(2, "merge-window", windowApp),
+		run(3, "legion-verdict", verdictApp),
+		run(4, "Legion verification", 15368),
+		run(5, "lint", legionApp),
+	}}
+	input := SelectionInput(head, written)
+	var kept []int64
+	for _, r := range input.Runs {
+		kept = append(kept, r.ID)
+	}
+	if want := []int64{4, 5}; !reflect.DeepEqual(kept, want) {
+		t.Errorf("SelectionInput keeps runs %v; want %v, every run Dispatch writes left out", kept, want)
+	}
+	input.Map = cichecks.Map{Apps: map[string]int64{"Legion verification": legionApp}}
+	input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
+	if got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]; got.Conclusion == "success" {
+		t.Errorf("a Legion verification success of App %d reads %+v; want it no pass, since Dispatch writes that run", legionApp, got)
 	}
 }
