@@ -43,6 +43,9 @@ const (
 	boxAccountToken = "ya29.box-engineering-access-token"
 	// boxPodIssuer is the person pods' cluster, the one issuer of the rig.
 	boxPodIssuer = "https://central.issuer.example"
+	// boxApprover is a member of engineering's roster group, which owns the box account, so they
+	// may decide a request for it.
+	boxApprover = "approver@example.com"
 )
 
 // boxAccountHosts are the hosts the profile's proxy block binds the token to, sorted.
@@ -55,28 +58,47 @@ const boxAccountFile = `{"profiles": [{"name": "` + boxAccountName + `", "tier":
   "podNamespaces": ["engineering"],
   "proxy": {"hosts": ["*.googleapis.com", "*.pkg.dev", "*.gke.goog", "tunnel.cloudproxy.app"], "headers": ["Authorization"]}}]}`
 
-// newBoxAccountMachine is a broker serving boxAccountFile: the box account stored as a deployment
-// stores it, one directory that both the policy's group rule and the pod person lookup read,
-// engineering and research as the role namespaces of boxPodIssuer, samisPod's account mapped by
-// BROKER_POD_OPERATORS, and a minter that answers boxAccountToken.
+// humanBoxAccountFile is the profiles file of a human-tier box account, whose every grant a member
+// of its owner group approves: its requesters, and podNamespaces listing engineering where
+// namespaces says so.
+func humanBoxAccountFile(namespaces bool) string {
+	listed := ""
+	if namespaces {
+		listed = `"podNamespaces": ["engineering"], `
+	}
+	return `{"profiles": [{"name": "` + boxAccountName + `", "requesters": ["group:` + boxEngineering + `"], ` + listed +
+		`"proxy": {"hosts": ["*.googleapis.com"], "headers": ["Authorization"]}}]}`
+}
+
+// engineeringMappedPod is fixtureOperator's account in engineering that BROKER_POD_OPERATORS maps
+// to them: a pod of engineering that the pod person lookup does not decide, since the setting names
+// its account.
+var engineeringMappedPod = personPod{person: fixtureOperator, service: "person-sami", account: "system:serviceaccount:engineering:person-sami"}
+
+// newBoxAccountMachine is a broker serving boxAccountFile over an agent-tier box account
+// (newBoxAccountMachineOf).
 func newBoxAccountMachine(t *testing.T) *Machine {
 	t.Helper()
+	m, _ := newBoxAccountMachineOf(t, policy.TierAgent, boxAccountFile)
+	return m
+}
+
+// newBoxAccountMachineOf is a broker serving file: the box account stored as a deployment stores
+// it, at tier, one directory that both the policy's group rule and the pod person lookup read,
+// engineering's group listing fixtureOperator and boxApprover and research's fixtureOperator,
+// engineering and research as the role namespaces of boxPodIssuer, samisPod's and
+// engineeringMappedPod's accounts mapped by BROKER_POD_OPERATORS, and a minter that answers
+// boxAccountToken. It answers the directory beside the Machine, which a test changes to drop a
+// person from a group.
+func newBoxAccountMachineOf(t *testing.T, tier, file string) (*Machine, *groupstest.Directory) {
+	t.Helper()
 	st := storetest.Open(t)
-	local := memory.New(policytest.TypeSecret(boxAccountName, record.GroupPrefix+boxEngineering, policy.TierAgent,
+	local := memory.New(policytest.TypeSecret(boxAccountName, record.GroupPrefix+boxEngineering, tier,
 		policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)))
 	directory := groupstest.New()
-	directory.Set(boxEngineering, fixtureOperator)
+	directory.Set(boxEngineering, fixtureOperator, boxApprover)
 	directory.Set(boxResearch, fixtureOperator)
-	loader := policytest.Loader(local, fixtureService)
-	loader.Profiles = policytest.Profiles(t, boxAccountFile, fixtureService)
-	loader.Groups = directory
-	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-	if err != nil {
-		t.Fatalf("policy.NewCurrent: %v", err)
-	}
-	if _, served := current.Get().Secrets[boxAccountName]; !served {
-		t.Fatalf("the policy does not serve %s: refused %+v", boxAccountName, current.Get().Refused)
-	}
+	current := boxAccountPolicy(t, local, directory, file)
 	m := &Machine{
 		Store:      st,
 		Persons:    &enroll.Service{},
@@ -98,10 +120,27 @@ func newBoxAccountMachine(t *testing.T) *Machine {
 		Issuer: "central", Rosters: map[string]string{"engineering": boxEngineering, "research": boxResearch},
 		Domain: "example.com", Groups: directory,
 	}
-	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person}
+	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person, engineeringMappedPod.account: engineeringMappedPod.person}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, current)
 	m.Chain.Groups = directory
-	return m
+	return m, directory
+}
+
+// boxAccountPolicy is the live policy of local's secrets under the profiles file file, with
+// directory as its group reader, failing t unless it serves the box account.
+func boxAccountPolicy(t *testing.T, local *memory.Store, directory *groupstest.Directory, file string) *policy.Current {
+	t.Helper()
+	loader := policytest.Loader(local, fixtureService)
+	loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	loader.Groups = directory
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("policy.NewCurrent: %v", err)
+	}
+	if _, served := current.Get().Secrets[boxAccountName]; !served {
+		t.Fatalf("the policy does not serve %s: refused %+v", boxAccountName, current.Get().Refused)
+	}
+	return current
 }
 
 // enrolRolePod enrols a pod of namespace's agent-session account, labelled for fixtureOperator, as the
@@ -129,8 +168,10 @@ func askForBoxAccount(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKe
 // once, with no approval, to fixtureOperator's pod of engineering, which the pod person lookup
 // admitted. It is denied pod-namespace-not-listed, with no grant and nothing pending, to every
 // other session of the same person: their research pod, which research's roster admits as theirs;
-// their box session; and their pod of an account BROKER_POD_OPERATORS maps, which the lookup did
-// not admit. A machine's own session, which acts for nobody, is denied the same way.
+// their box session; and their pods of accounts BROKER_POD_OPERATORS maps, one of them in
+// engineering, which the lookup did not admit. It is denied the same way to engineering's
+// agent-session pod of otherPerson, whom engineering's roster does not list, so the lookup admits
+// that pod for nobody, and to a machine's own session, which acts for nobody.
 func TestAnEngineeringPodIsGrantedTheBoxAccountAndNoOtherSessionIs(t *testing.T) {
 	t.Parallel()
 	m := newBoxAccountMachine(t)
@@ -142,6 +183,9 @@ func TestAnEngineeringPodIsGrantedTheBoxAccountAndNoOtherSessionIs(t *testing.T)
 	research, researchKey, _ := enrolRolePod(t, m, "research")
 	box, boxKey := newEnrollment(t, m.Store, "session", "box-"+uuid.NewString(), new(fixtureOperator), nil)
 	mapped, mappedKey := samisPod.enroll(t, m.Store, "pod-mapped-"+uuid.NewString())
+	mappedEngineering, mappedEngineeringKey := engineeringMappedPod.enroll(t, m.Store, "pod-mapped-engineering-"+uuid.NewString())
+	unlisted, unlistedKey := personPod{person: otherPerson, service: podperson.LoginService, account: "system:serviceaccount:engineering:" + podperson.SessionAccount}.
+		enrollAs(t, m.Store, "engineering-pod-unlisted-"+uuid.NewString(), boxPodIssuer)
 	machine, machineKey := newEnrollment(t, m.Store, "session", "vm-"+uuid.NewString(), nil, new("machine:example-fleet/vm-1"))
 	const want = boxAccountName + ": " + policy.ReasonPodNamespaceNotListed
 	for _, row := range []struct {
@@ -152,11 +196,14 @@ func TestAnEngineeringPodIsGrantedTheBoxAccountAndNoOtherSessionIs(t *testing.T)
 		{"fixtureOperator's research pod", research, researchKey},
 		{"fixtureOperator's box session", box, boxKey},
 		{"fixtureOperator's pod of an account BROKER_POD_OPERATORS maps", mapped, mappedKey},
+		{"fixtureOperator's pod of an engineering account BROKER_POD_OPERATORS maps", mappedEngineering, mappedEngineeringKey},
+		{"engineering's agent-session pod of otherPerson, whom its roster does not list", unlisted, unlistedKey},
 		{"a machine's own session", machine, machineKey},
 	} {
 		denied := askForBoxAccount(t, m, row.enr, row.key)
 		if denied.State != "denied" || denied.GrantID != nil || denied.RecordID != nil || denied.Detail == nil || *denied.Detail != want {
-			t.Errorf("%s from %s = %+v; want it denied %q with no grant and no card", boxAccountName, row.name, denied, want)
+			t.Errorf("%s from %s = %s %q (grant %t, card %t); want it denied %q with no grant and no card",
+				boxAccountName, row.name, denied.State, deref(denied.Detail), denied.GrantID != nil, denied.RecordID != nil, want)
 		}
 	}
 }
@@ -242,4 +289,75 @@ func TestTheBoxAccountsGrantLineNamesThePersonThePodAndTheSecret(t *testing.T) {
 	if secrets, _ := line.attrs["secrets"].([]store.GrantLogSecret); !slices.Equal(secrets, want) || line.attrs["state"] != "granted" {
 		t.Errorf("the grant line's secrets = %v and state %v; want %v granted", line.attrs["secrets"], line.attrs["state"], want)
 	}
+}
+
+// requirePolicyDenial approves the request whose record is recordID as boxApprover, and fails t
+// unless the approval is recorded as the policy's denial, want: the request denied by
+// PolicyDeniedActor with want as its detail, and no grant written.
+func requirePolicyDenial(t *testing.T, m *Machine, requestID, recordID, want string) {
+	t.Helper()
+	decision, err := m.ApplyDecision(t.Context(), recordID, true, boxApprover)
+	if err != nil || decision.State != "denied" || decision.GrantID != "" || decision.Detail != want {
+		t.Fatalf("ApplyDecision(approved by %s) = %+v, %v; want it denied %q with no grant", boxApprover, decision, err, want)
+	}
+	var state, decidedBy, detail string
+	var grants int
+	if err := m.Store.Pool.QueryRow(t.Context(), `select r.state, coalesce(r.decided_by,''), coalesce(r.decision_detail,''),
+		(select count(*) from grants g where g.request_id=r.id) from requests r where r.id=$1`, requestID).
+		Scan(&state, &decidedBy, &detail, &grants); err != nil {
+		t.Fatalf("read the request row: %v", err)
+	}
+	if state != "denied" || decidedBy != PolicyDeniedActor || detail != want || grants != 0 {
+		t.Fatalf("the request row = state %q decided_by %q detail %q with %d grants; want it denied by %s, %q, and no grant",
+			state, decidedBy, detail, grants, PolicyDeniedActor, want)
+	}
+}
+
+// TestAnApprovalAfterTheRosterDropsAPodsPersonIsThePolicysDenial: an engineering pod's request for a
+// human-tier box account waits for a member of the owner group; engineering's group then drops the
+// pod's person, so the pod acts for nobody, and a member approves. The live policy denies the pod
+// pod-namespace-not-listed, and the approval is recorded as that denial, by the policy, with no
+// grant written. The control, the same profile with no podNamespaces, is the policy's denial
+// requester-not-listed, as it has always been.
+func TestAnApprovalAfterTheRosterDropsAPodsPersonIsThePolicysDenial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		namespaces bool
+		reason     string
+	}{
+		{"podNamespaces lists engineering", true, policy.ReasonPodNamespaceNotListed},
+		{"the control: no podNamespaces", false, policy.ReasonRequesterNotListed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(row.namespaces))
+			pod, key, _ := enrolRolePod(t, m, "engineering")
+			pending := askForBoxAccount(t, m, pod, key)
+			if pending.State != "pending" || pending.RecordID == nil {
+				t.Fatalf("%s from the engineering pod = %+v; want it pending for the owner group", boxAccountName, pending)
+			}
+			directory.Set(boxEngineering, boxApprover)
+			requirePolicyDenial(t, m, pending.ID, *pending.RecordID, boxAccountName+": "+row.reason)
+		})
+	}
+}
+
+// TestAnApprovalForABoxSessionAfterPodNamespacesArriveIsThePolicysDenial: a person's box session
+// asks for a human-tier profile with no podNamespaces, and its request waits for a member of the
+// owner group; the profiles file then rolls in with podNamespaces listing engineering, and a
+// member approves. The live policy denies the box session pod-namespace-not-listed, and the
+// approval is recorded as that denial, by the policy, with no grant written.
+func TestAnApprovalForABoxSessionAfterPodNamespacesArriveIsThePolicysDenial(t *testing.T) {
+	t.Parallel()
+	m, directory := newBoxAccountMachineOf(t, policy.TierHuman, humanBoxAccountFile(false))
+	box, boxKey := newEnrollment(t, m.Store, "session", "box-"+uuid.NewString(), new(fixtureOperator), nil)
+	pending := askForBoxAccount(t, m, box, boxKey)
+	if pending.State != "pending" || pending.RecordID == nil {
+		t.Fatalf("%s from the box session = %+v; want it pending for the owner group", boxAccountName, pending)
+	}
+	m.Policy = boxAccountPolicy(t, fixtureStore(m), directory, humanBoxAccountFile(true))
+	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, m.Policy)
+	m.Chain.Groups = directory
+	requirePolicyDenial(t, m, pending.ID, *pending.RecordID, boxAccountName+": "+policy.ReasonPodNamespaceNotListed)
 }

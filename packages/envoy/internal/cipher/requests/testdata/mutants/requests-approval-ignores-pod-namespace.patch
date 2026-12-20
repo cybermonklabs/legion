@@ -1,0 +1,20 @@
+# requests-approval-ignores-pod-namespace: an approval of a pending request that the live policy
+# denies pod-namespace-not-listed is let through, so a member's approval writes a grant, a granted
+# request and a request.granted line for a pod whose roster dropped its person, or for a box
+# session once its profile gained podNamespaces, where it is recorded as the policy's denial.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAnApprovalAfterTheRosterDropsAPodsPersonIsThePolicysDenial
+# must fail: TestAnApprovalForABoxSessionAfterPodNamespacesArriveIsThePolicysDenial
+
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -3302,7 +3302,8 @@
+ 			// as the request's own denial, which a fresh read could prove wrong.
+ 			return fmt.Errorf("%w: %w: %s; it stays pending until the group is read", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
+ 		}
+-		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonPodNamespaceNotListed ||
++		// MUTANT: an approval the live policy denies pod-namespace-not-listed is let through.
++		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed ||
+ 			d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
+ 			return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}
+ 		}

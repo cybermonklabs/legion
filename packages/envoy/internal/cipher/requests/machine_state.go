@@ -3228,10 +3228,12 @@ const PolicyDeniedActor = "broker:policy"
 // secret), whoever the record waits on. A denial releases nothing, so ApplyPageDecision does
 // not ask. A name the current policy grants at once, denies or no longer serves names no
 // approver, so it leaves the approval to the record's approver; Values refuses a grant of the last
-// two at its first read. The one deny it answers for is a name the requesters tag no longer lists
-// this session for (*policyDenial): no owner change could put it back in the session's reach, so
-// ApplyPageDecision records the request denied rather than leaving a card no one can answer. That
-// deny is read in a pass of its own over every name, ahead of every refusal below, because a
+// two at its first read. The denials it answers for (*policyDenial) are a name the requesters tag
+// no longer lists this session for, a profile whose podNamespaces lists no namespace this session
+// is an admitted pod of, a restricted member's session and a private project's rule: no owner
+// change could put such a name back in the session's reach, so ApplyPageDecision records the
+// request denied rather than leaving a card no one can answer. These denials are read in a pass of
+// their own over every name, ahead of every refusal below, because a
 // request holding such a name has to be answered however its other names read: in one pass the
 // first name that cannot be admitted wins, and both of the refusals below can come first — a
 // name that is withheld as well as dropped from the list, and, in a request of several names, an
@@ -3300,7 +3302,8 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 			// as the request's own denial, which a fresh read could prove wrong.
 			return fmt.Errorf("%w: %w: %s; it stays pending until the group is read", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
 		}
-		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
+		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonPodNamespaceNotListed ||
+			d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
 			return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}
 		}
 	}

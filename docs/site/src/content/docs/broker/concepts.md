@@ -1435,7 +1435,9 @@ person's pod of another role namespace, of a person whom both roles' groups list
 policy still holds for a listed pod: its person must be one the profile's `requesters` admit, and
 the source's owner and tier decide whether the grant needs an approval. A pod whose roster group
 drops its person acts for nobody from its next call, and its grant of the account stops releasing
-with its other grants.
+with its other grants. A person's approval of a pending request for the account that the live
+policy now denies `pod-namespace-not-listed`, such a pod's or a box session's once the profile
+gained the list, is recorded as the policy's denial and writes no grant.
 
 The token never reaches the pod. Such a profile is served behind a kind alone, by its source's
 `proxy` tag, by its own `proxy` string or, in a file that declares no kinds, by its proxy block;

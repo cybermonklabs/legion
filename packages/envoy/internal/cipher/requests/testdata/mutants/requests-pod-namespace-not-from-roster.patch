@@ -1,0 +1,22 @@
+# requests-pod-namespace-not-from-roster: every pod is given its account's namespace whether or not
+# the pod person lookup admits it, so a role's box account is granted at once to a person's pod of
+# an engineering account BROKER_POD_OPERATORS maps, and engineering's pod of a person its roster does
+# not list is denied requester-not-listed rather than pod-namespace-not-listed. Applied with patch
+# -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAnEngineeringPodIsGrantedTheBoxAccountAndNoOtherSessionIs
+
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -755,10 +755,8 @@
+ // the namespaces it lists alone (policy.Requester.PodNamespace), so it reaches a pod exactly while
+ // the pod acts for its person, and the namespace is the one of the account the pod's token proved.
+ func (m *Machine) podNamespaceOf(e enrollmentRow) string {
+-	if snapshot, rostered := m.rosterOf(e); !rostered || snapshot.Err() != nil {
+-		return ""
+-	}
+-	return podperson.Namespace(*e.Subject)
++	// MUTANT: every pod is given its account's namespace, whoever its person is.
++	return podperson.Namespace(deref(e.Subject))
+ }
+ 
+ // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
