@@ -25,7 +25,7 @@ const (
 
 // serviceTokenIssuer is the shared local issuer plus the two conveniences these
 // tests want: a token for one audience, and a verifier for the audience
-// Dispatch runs with.
+// Dispatch runs with, as Dispatch builds it for one bare issuer URL.
 type serviceTokenIssuer struct {
 	*oidctest.Issuer
 	signing *oidctest.Key
@@ -44,15 +44,11 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-// verifier is the verifier oidc.New builds, over keys armed at the test's give-up: New takes no
-// wait arm, so it is built here from oidc.NewKeys and oidc.NewWithKeys, as New builds it.
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
+// verifier is the verifier set the server builds for one issuer, with its keys armed at the test's
+// give-up.
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	keys, err := oidc.NewKeys(context.Background(), ti.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
-	if err != nil {
-		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
-	}
-	return oidc.NewWithKeys(ti.URL(), serviceTokenAudience, keys)
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
 // seedServiceTokenIssue gives a service-token test an issue to write on.
@@ -177,11 +173,11 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 }
 
 // issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *oidc.LazyVerifier answers before its issuer is discovered.
+// *oidc.VerifierSet answers before a token's issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
-	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+func (issuerDownVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
 }
 
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
