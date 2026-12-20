@@ -1712,34 +1712,21 @@ theorem MergedNeverBack.signedOff_facts {s : State} {l : List Task} {i : Nat}
     rw [hd0, stepAt_nil rfl] at h1
     exact absurd h1 (by decide)
 
-/-- **The owner's sign-offs** (`settleSignOffs`), from a stepping the walk reached, the reference's lines shorter than
-`2 ^ 62` steps: each task signed off runs at a step of its line, so the reference does not hold it on main and passed,
-and it moves one place on. -/
-theorem KeepsMerged.settleSignOffs {a x : Stepping} (h : KeepsMerged a x)
-    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) : KeepsMerged a (settleSignOffs x) := by
-  unfold Workflow.settleSignOffs
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine forIn_range_inv (KeepsMerged a) h fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  obtain ⟨hlt, hrun, hok, -⟩ := MergedNeverBack.signedOff_facts hs
-  have hlow : Low a.s ti := TaskOK.low_of (hb.task ti) (stepsPassed_running hrun)
-  have hN : (b.s.tasks.getD ti default).line.length < 2 ^ 62 := by
-    rw [(core_eq (hb.task ti).1.1).2.2]
-    exact hL _ (Rows.getD_mem (by rw [← hb.2.1]; exact hlt))
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  try dsimp only [ForInStep.value]
-  exact KeepsMerged.acceptedMove (KeepsMerged.moveOn hb hlt hlow hok hN)
+/-- **The owner's sign-off pass's loop** (`signOffLoop`), from a stepping the walk reached, the reference's lines
+shorter than `2 ^ 62` steps: each task signed off runs at a step of its line, so the reference does not hold it on
+main and passed, and it moves one place on. -/
+theorem KeepsMerged.signOffLoop {a x : Stepping} (h : KeepsMerged a x)
+    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) : KeepsMerged a (signOffLoop x) :=
+  SignOffResettle.signOffLoop_signed (KeepsMerged a)
+    (fun b ti t hb hlt _ hcur hs => by
+      obtain ⟨-, hrun, hok, -⟩ := MergedNeverBack.signedOff_facts (l := b.s.tasks) (i := ti) (by rw [hcur]; exact hs)
+      have hlow : Low a.s ti := TaskOK.low_of (hb.task ti) (stepsPassed_running hrun)
+      have hN : (b.s.tasks.getD ti default).line.length < 2 ^ 62 := by
+        rw [(core_eq (hb.task ti).1.1).2.2]
+        exact hL _ (Rows.getD_mem (by rw [← hb.2.1]; exact hlt))
+      rw [← hcur]
+      exact KeepsMerged.acceptedMove (KeepsMerged.moveOn hb hlt hlow hok hN))
+    x h.nodup h
+
 
 end Workflow
