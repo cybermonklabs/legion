@@ -1002,10 +1002,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // contractWord is the form of every word the event's contract closes a field of a
 // check.state_changed to, its states and its CI cases: lower-case letters and underscores, one to
 // 32 of them. A word of this form outside the list this release knows is read as one a later
@@ -1028,14 +1024,16 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head and moves a tested issue by; a null
-// check artifact and check version are "" and 0. If the payload does not read as JSON, names
-// another issue or has no serial from 1 up, the live consumer terminates the event as poison:
-// the decoder cannot tie a serial to the issue. If only the rest of the payload is unreadable, a
-// field of another JSON type among it, the fact holds the issue, event mark, serial and reason,
-// and the reason is named in unread. The serial counts toward the tester's fence, but the event
-// supplies no set or state. An unknown state word returns ErrUnknownCheckStateWord only if the
-// rest reads: when another part is unreadable, no release that learns the word could apply that
-// payload as a state.
+// check artifact and check version are "" and 0. A head is a full commit id (record.IsCommitID):
+// 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as Dispatch stores a pull
+// request's head from GitHub's. If the payload does not read as JSON, names another issue or has
+// no serial from 1 up, the live consumer terminates the event as poison: the decoder cannot tie a
+// serial to the issue. If only the rest of the payload is unreadable, a field of another JSON type
+// or a head that is no full commit id among it, the fact holds the issue, event mark, serial and
+// reason, and the reason is named in unread. The serial counts toward the tester's fence, but the
+// event supplies no set or state. An unknown state word returns ErrUnknownCheckStateWord only if
+// the rest reads: when another part is unreadable, no release that learns the word could apply
+// that payload as a state.
 //
 // A reason outside the closed list the event's schema accepts (checkStateReasons) is such an
 // unreadable part, even where it is a word of the contract's form: the list is four of the
@@ -1099,8 +1097,8 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		return unreadable(decodeErr.Error())
 	case payload.Repo == "":
 		return unreadable("payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return unreadable(fmt.Sprintf("payload head %q is not 40 lowercase hex digits", payload.Head))
+	case !record.IsCommitID(payload.Head):
+		return unreadable(fmt.Sprintf("payload head %q is no full commit id: 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one", payload.Head))
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return unreadable(fmt.Sprintf("payload reason %q is no reason the event's schema accepts", payload.Reason))
 	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):

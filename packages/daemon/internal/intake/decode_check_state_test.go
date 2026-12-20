@@ -87,7 +87,8 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // issue's event log. The fact has one field for each key of the payload Envoy's golden writes,
 // beside Mark and the decoder's own Unreadable, and the cases below give each such field a value
 // that is not its zero. Both forms of the shared fixture decode, the set form with no check, no
-// check version, no state and no check artifact. An event of another project's issue is no fact.
+// check version, no state and no check artifact. A head of a SHA-256 repository, 64 lowercase hex
+// digits, decodes as a SHA-1 repository's 40 do. An event of another project's issue is no fact.
 // A CI case outside contracts' closed list that is a word of the list's form is one a later
 // contract added, kept as Dispatch wrote it and named unread. Each reason the event's schema
 // accepts decodes as itself, and any other reason, a word of the list's form included, leaves the
@@ -108,6 +109,10 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	if fields := reflect.TypeFor[DispatchCheckState]().NumField() - 2; len(keys) != fields {
 		t.Fatalf("the payload has %d keys and DispatchCheckState %d fields beside Mark and Unreadable, want one field for each key of the payload", len(keys), fields)
 	}
+	// sha256Head is a commit of a SHA-256 repository, which GitHub names a pull request's head there
+	// by and Dispatch publishes as it is (Dispatch's migration
+	// 20261217175329_check_states_sha256_heads).
+	const sha256Head = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b"
 	type decodeCase struct {
 		form    string
 		key     string
@@ -133,6 +138,10 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 				Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
 				Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, Results: []string{checkResult},
 				CICase: "not_completed", Serial: 7}},
+		{"the check form at a head of a SHA-256 repository", "ACME-1", 47, withPayloadField(t, fixture.CheckForm, "head", sha256Head), DispatchCheckState{
+			Key: "ACME-1", Mark: record.EventMark{Seq: 47, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+			Head: sha256Head, PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 1}},
 	}
 	for field := range reflect.TypeFor[DispatchCheckState]().NumField() {
 		// The unreadable cases below set and compare Unreadable, which no readable payload sets.
@@ -197,6 +206,12 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	}{
 		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
+		{"a SHA-256 head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.ToUpper(sha256Head)), "head"},
+		// Only the two lengths of a full commit id are a head: 40 digits and 64, nothing between
+		// or past them.
+		{"a head one digit past a SHA-1 commit", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 41)), "head"},
+		{"a head one digit short of a SHA-256 commit", withPayloadField(t, fixture.CheckForm, "head", sha256Head[:63]), "head"},
+		{"a head one digit past a SHA-256 commit", withPayloadField(t, fixture.CheckForm, "head", sha256Head+"a"), "head"},
 		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
 		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
 		{"a repo that is no string", withPayloadField(t, fixture.CheckForm, "repo", 3), "repo"},

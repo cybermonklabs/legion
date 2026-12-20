@@ -122,7 +122,12 @@ hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `Settle
 `LoadContract` (`loadContract_of_inv`: `WaitersRunNothing` and `HeldStartsOwned`), which asks nothing of two held
 starts of one task (`Twin.inv_two_held_starts`).
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
-writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
+writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame. The
+engine's review handler and its settle of a review round are the writes `EngineWrite.reviewHandler` and `roundSettle`,
+on the engine's copy of `review.go` ([ReviewHandler.lean](ReviewHandler.lean)); every write theorem's case for them is
+proved (`Writes.ledger_reviewHandler`, `Holds.reviewHandler_unheld`, `reviewHandler_passReadHead`, and their
+`roundSettle` twins), and a rejection of a task whose own pull request merged returns nothing and tells its reviewer
+once, as the core's rejection does (`handler_cases`, case 9).
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
@@ -178,13 +183,12 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
 | same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
-| same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |
+| same | `WorkNotStanding` | Review handler… / the unstood rejoin (INFRA-6532 plan task t-g1-rhb) | `Stalls.workNotStanding_stalls`, `Stalls.reviewHandler_stalls` |
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
-| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
-| same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
+| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
