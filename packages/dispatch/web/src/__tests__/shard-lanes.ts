@@ -1,31 +1,20 @@
 import { readFileSync } from "node:fs";
 
-/** The script whose `case "$lane"` arms name what each lane runs. */
+/** The script whose `projects="..."` assignment names the full lane's projects. */
 const LANE_SCRIPT = new URL(
   "../../../../../.github/scripts/dispatch-browser-shard-suite.sh",
   import.meta.url
 );
 
-/** The body of the script's `<lane>)` arm, its comments and indentation dropped. */
-export function laneArm(lane: string): string {
-  const script = readFileSync(LANE_SCRIPT, "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && !line.startsWith("#"))
-    .join("\n");
-  return new RegExp(`^${lane}\\)$(.*?)^;;$`, "msu").exec(script)?.[1] ?? "";
-}
-
-/** The value of an arm's `<name>="..."` assignment as the shell reads it, with each `\\`, `\$` and
- *  `` \` `` read as the one character it escapes, or undefined when the arm makes no such
- *  assignment. */
-export function laneValue(arm: string, name: string): string | undefined {
-  return new RegExp(`^${name}="([^"]*)"`, "mu").exec(arm)?.[1]?.replace(/\\([$`\\])/gu, "$1");
-}
-
-/** The `--project=` names of an arm's `projects` assignment. */
-export function laneProjects(arm: string): string[] {
-  return [...(laneValue(arm, "projects") ?? "").matchAll(/--project=(\S+)/gu)].map(
-    (match) => match[1]
-  );
+/** The `--project=` names of the script's one `projects="..."` assignment, the full lane's
+ *  projects. A script that assigns none, or more than one, is an error rather than an empty
+ *  list, which would hold the lane to nothing. */
+export function fullLaneProjects(): string[] {
+  const assignments = [...readFileSync(LANE_SCRIPT, "utf8").matchAll(/^projects="([^"]*)"/gmu)];
+  if (assignments.length !== 1) {
+    throw new Error(
+      `${LANE_SCRIPT.pathname} assigns projects="..." ${assignments.length} times, not once`
+    );
+  }
+  return [...assignments[0][1].matchAll(/--project=(\S+)/gu)].map((match) => match[1]);
 }

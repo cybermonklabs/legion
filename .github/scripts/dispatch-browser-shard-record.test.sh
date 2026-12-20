@@ -420,12 +420,12 @@ check "and writes no manifest" "$([ ! -e "$dir/restored/leg-report/rows/shard-6.
 
 echo "case: a label that is no group target of the lane is refused by name"
 dir=$(outputs_fixture other-lane-label full executed 7+)
-printf '%s\n' //packages/dispatch:e2e_pull_request_shard_5 //packages/dispatch:e2e_full_shard_7 \
+printf '%s\n' //packages/dispatch:e2e_ask_card //packages/dispatch:e2e_full_shard_7 \
   >> "$dir/targets.txt"
 run_outputs "$dir" 2 full
 check "fails" "$(is "$status" 1)"
-check "names the other lane's label" \
-  "$(contains "$out" "leg 2: $dir/targets.txt names '//packages/dispatch:e2e_pull_request_shard_5', which is no full group target")"
+check "names the label that is no group target" \
+  "$(contains "$out" "leg 2: $dir/targets.txt names '//packages/dispatch:e2e_ask_card', which is no full group target")"
 check "and the label listed twice" \
   "$(contains "$out" "leg 2: $dir/targets.txt names //packages/dispatch:e2e_full_shard_7 twice")"
 check "while the manifest names the lane's group once" \
@@ -435,7 +435,7 @@ check "and restores it" "$([ -s "$dir/restored/leg-report/blob-report/report-ful
 echo "case: the arguments are checked"
 dir=$(outputs_fixture arguments full executed 7+)
 run_outputs "$dir" 1 pull-request
-check "the pull-request lane, which no nightly leg runs, fails" "$(is "$status" 1)"
+check "a lane other than full, such as the deleted pull-request lane, fails" "$(is "$status" 1)"
 check "naming the invalid lane" "$(contains "$out" 'invalid browser lane: pull-request')"
 run_outputs "$dir" 0 full
 check "a leg that is no positive number fails" "$(is "$status" 1)"

@@ -693,17 +693,17 @@ _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
 _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 
-# The browser spec groups, the full lane's and the pull-request lane's rows of the parallel
-# projects: one Bazel test a group and lane, each declaring the specs it runs, their import
-# closure and the fixtures they open, so a change to one spec reaches its group's two targets and
-# no other. The real-stack groups are browser-groups.bzl's, packed by measured time so each runs
-# about six minutes of tests in the full lane and its start (its file store, database and servers,
-# about 90 s) once; the stub specs are one group, the layout rows among them; the concurrent-edit
-# witness, the lane's longest spec, runs in parts of its own with Playwright's --shard.
+# The browser spec groups, the full lane's rows of the parallel projects: one Bazel test a group,
+# each declaring the specs it runs, their import closure and the fixtures they open, so a change to
+# one spec reaches its group's target and no other. The real-stack groups are browser-groups.bzl's,
+# packed by measured time so each runs about six minutes of tests and its start (its file store,
+# database and servers, about 90 s) once; the stub specs are one group, the layout rows among them;
+# the concurrent-edit witness, the lane's longest spec, runs in parts of its own with Playwright's
+# --shard.
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which pull-request-lane.test.ts holds to each lane's selection).
+# (e2e/browser-step-specs.bzl, which full-lane.test.ts holds to the full lane's selection).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
@@ -730,10 +730,10 @@ _REAL_GROUP_OF = {
     for spec in group["specs"]
 }
 
-# Each group's number is its e2e-shard tag and names its targets, e2e_<lane>_shard_<number>: the
+# Each group's number is its e2e-shard tag and names its target, e2e_full_shard_<number>: the
 # real-stack groups 11 up, the stub group 101, the parts of a split spec 201 up, so a group added
 # to one kind renumbers no other, and no group takes the label of one of the six all-spec shard
-# targets these replaced (e2e_<lane>_shard_1 to _6), whose measured times would otherwise attach to
+# targets these replaced (e2e_full_shard_1 to _6), whose measured times would otherwise attach to
 # it. `seconds` is a group's measured full-lane test time, which places it on the nightly's legs.
 _BROWSER_GROUPS = [
     {
@@ -803,7 +803,7 @@ _E2E_READERS = {
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
 
-# Each group's import closure and what its modules open by path, a directory its two targets take
+# Each group's import closure and what its modules open by path, a directory its target takes
 # as data, which a build action computes from the harness's modules (:e2e_closure_srcs) and the
 # group's specs (e2e/import-closure.bzl). The shard reporter reads the row-time table only to place
 # a run of more than one shard (e2e/shard-reporter.ts), which only a split spec's parts are.
@@ -919,31 +919,27 @@ _REAL_BROWSER_DATA = [
     "//scripts/e2e/lib:held-port.py",
 ]
 
-# The group targets, two a group: e2e_full_shard_<n> and e2e_pull_request_shard_<n>. Each runs its
-# group with four Playwright workers (cpu:4; exclusive runs it alone in its leg), the full lane in
-# merge groups (merge-group-placement) and the pull-request lane on pull requests
-# (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
-# identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
-# job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
-# import closure with what the closure's modules open by path (its :e2e_<id>_closure directory), its
-# stub specs' recordings and its stack's built app and programs.
+# The group targets, one a group: e2e_full_shard_<n>. Each runs its group with four Playwright
+# workers (cpu:4; exclusive runs it alone in its leg), in merge groups (merge-group-placement).
+# browser: the browser image's container class. e2e-lane and e2e-shard: the identity ci-ok's
+# browser row reader expects its records under, `<lane>-shard-<n>`, where the lane is `full`. They
+# key the job-supplied browser runtime, so Bazel may reuse their results and reports. A group's
+# data is its import closure with what the closure's modules open by path (its
+# :e2e_<id>_closure directory), its stub specs' recordings and its stack's built app and programs.
 [
     with_tools_test(
-        name = "e2e_%s_shard_%d" % (
-            lane.replace("-", "_"),
-            group["number"],
-        ),
+        name = "e2e_full_shard_%d" % group["number"],
         timeout = "long",
         args = [shell.quote(word) for word in [
             "--in",
             "packages/dispatch",
             "--",
             _RUN_IDENTITY,
-        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else []) + [
+        ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
-            lane,
+            "full",
             group["mode"],
         ] + ([
             "--web-dist",
@@ -962,7 +958,7 @@ _REAL_BROWSER_DATA = [
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
@@ -974,11 +970,12 @@ _REAL_BROWSER_DATA = [
         tags = [
             "browser",
             "cpu:4",
-            "e2e-lane:" + lane,
+            "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive",
+            "merge-group-placement",
             "no-sandbox",
-        ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
+        ],
         test = ":e2e_group_command",
         tools = [
             "bun",
@@ -989,10 +986,6 @@ _REAL_BROWSER_DATA = [
             "bun_checkout",
         ],
     )
-    for lane in [
-        "full",
-        "pull-request",
-    ]
     for group in _BROWSER_GROUPS_RUN
 ]
 
@@ -1246,7 +1239,7 @@ step_test(
     ],
 )
 
-# The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
+# The embedder job (the full lane): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
@@ -1283,7 +1276,8 @@ step_test(
 
 # Job test-x86_64: the ask-card suite. Its run writes under
 # e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
-# merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
+# It carries neither slow nor merge-group-placement, so it runs wherever a change reaches it: on
+# pull requests, in merge groups and on the schedule.
 step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
@@ -1310,7 +1304,6 @@ step_test(
     tags = [
         "exclusive",
         "leg-prepare:dispatch-host",
-        "merge-group-excluded",
         "no-sandbox",
         "requires-network",
         "x86_64",

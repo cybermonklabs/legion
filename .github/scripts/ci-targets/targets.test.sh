@@ -482,22 +482,19 @@ class Routes(unittest.TestCase):
         self.assertNotIn("//a:rig_binary", placed)
         self.assertIn("//a:independent_manual_test", placed)
 
-    def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
+    def test_a_one_spec_change_runs_full_browser_shards_in_the_group_alone(self):
         full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]
-        fast = "//packages/dispatch:e2e_pull_request_shard_1"
         fixture = dict(GRAPH)
         for i, label in enumerate(full, 1):
             fixture[label] = {"kind": "sh_test", "tags": [
                 "browser", "merge-group-placement", "e2e-lane:full", f"e2e-shard:{i}"]}
-        fixture[fast] = {"kind": "sh_test", "tags": ["browser", "e2e-lane:pull-request", "e2e-shard:1"]}
         # The graph's reverse dependencies for the changed spec may include all shards.
-        impacted = full + [fast]
         pr = Graph(fixture)
-        self.assertEqual(pr.select("pull_request", impacted=impacted).returncode, 0, pr.stderr)
-        self.assertEqual(pr.labels("test-browser"), [fast])
+        self.assertEqual(pr.select("pull_request", impacted=full).returncode, 0, pr.stderr)
+        self.assertEqual(pr.labels("test-browser"), [])
         group = Graph(fixture)
-        self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
-        self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
+        self.assertEqual(group.select("group", impacted=full, event="merge_group").returncode, 0, group.stderr)
+        self.assertTrue(set(full).issubset(group.labels("test-browser")))
 
     def test_group_routes_keep_e2e_ask_card_and_slow(self):
         # Every test a change reaches runs before it lands: a merge group and the train leave out no

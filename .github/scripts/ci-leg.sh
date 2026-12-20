@@ -150,12 +150,12 @@
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
-#             browser container), the two identities of `runtime-inputs browser <lane>` in their
+#             browser container), the two identities of `runtime-inputs browser full` in their
 #             place instead: the bytes those targets run that no target declares (the contracts
 #             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
 #             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
 #             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
+#             each shard, on every route, since the full lane is the one lane the shards run,
 #             built and run from the checkout's root, which it reads, so they enter the shards'
 #             keys; a failed run, or an output other than the two assignments, fails the leg by
 #             name. In a test-arm64 leg,
@@ -680,12 +680,11 @@ export_prepared() {
 }
 
 # browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
-# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
+# full` (the header's service step), on every route: the full lane is the one lane the browser
+# shards run. The program reads the checkout from its working directory, which `bazel run` would
 # set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
   local lane=full
-  [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
@@ -724,7 +723,7 @@ cmd_service() {
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # Playwright browser leg's by `runtime-inputs browser full`, its container's image and
   # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,

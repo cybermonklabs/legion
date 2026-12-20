@@ -1081,7 +1081,7 @@ class Shape(unittest.TestCase):
             self.assertIn(option, options)
 
     def test_the_browser_producer_reads_the_containers_own_image_and_options(self):
-        # ci-leg.sh's service step runs `runtime-inputs browser <lane>` with BROWSER_IMAGE and
+        # ci-leg.sh's service step runs `runtime-inputs browser full` with BROWSER_IMAGE and
         # BROWSER_CONTAINER_OPTIONS, whose identities key the cacheable shards. Each is an alias of
         # the container's own value, so a change to a container option reaches the shards' keys,
         # and a change elsewhere in the workflow leaves both as they were.

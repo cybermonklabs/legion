@@ -12,9 +12,9 @@
 # (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
 # prove the read does not confuse them or match just a caller's prefix. The last cases hold it to
 # the shard legs' manifests: a leg of several groups, a group its manifest names that left
-# nothing, a pull-request group with no @pr row, a blob report no manifest names, one group in
-# two manifests, a shard leg with no manifest, and a manifest that names no group or holds a line
-# that is no group's identity.
+# nothing, a group whose row lists are empty, a blob report no manifest names, one group in two
+# manifests, a shard leg with no manifest, and a manifest that names no group or holds a line that
+# is no group's identity.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -832,39 +832,25 @@ check "the table marks its blob MISSING" \
   "$(is "$(table_rows "$root" '^| full-shard-301 | not read | MISSING |$')" 1)"
 check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
 
-# pr_groups <root> <count>: the pull-request lane's two legs, where shard-1 ran groups 5 and 201
-# and shard-2 ran group 3. Group 201's two lists are empty and its count is <count>.
-pr_groups() {
-  two_legs "$1"
-  manifest "$1" shard-1 pull-request-shard-5 pull-request-shard-201
-  manifest "$1" shard-2 pull-request-shard-3
-  group "$1" pull-request-shard-5 2
-  group "$1" pull-request-shard-201 "$2"
-  : > "$1/temp/selected-blobs/rows/pull-request-shard-201.selection.jsonl"
-  : > "$1/temp/selected-blobs/rows/pull-request-shard-201.ran.jsonl"
-  group "$1" pull-request-shard-3 1
-  merged "$1" "$((3 + $2))" 0 0 0
-}
-
-echo "case: a pull-request group with no @pr row writes a count of 0 and two empty lists"
-caller=dispatch-browser-pr
-root=$(fixture pr-group-empty)
-pr_groups "$root" 0
-run_rows "$root" success success
-check "exits 0" "$(is "$status" 0)"
-check "prints no ::error:: line" "$(is "$(errors)" 0)"
-check "and hands its empty lists to leg-rows with the rest" \
-  "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows pull-request-shard-5 pull-request-shard-201 pull-request-shard-3")"
-# The control: the same empty lists beside a count of 1 are refused.
-root=$(fixture pr-group-empty-counted)
-pr_groups "$root" 1
-run_rows "$root" success success
-check "empty lists beside a count of 1 fail the step" "$(is "$status" 1)"
-check "naming the group and its selection list" \
-  "$(contains "$(error_line)" '::error::pull-request-shard-201 wrote no nonempty selection row list')"
-check "and its ran list" "$(contains "$(error_line)" '::error::pull-request-shard-201 wrote no nonempty ran row list')"
-check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
-caller=dispatch-browser
+echo "case: a group whose row lists are empty fails the step, whatever its count says"
+# Every group selects rows, or its target fails (dispatch-browser-shard-suite.sh), so empty lists
+# are a group whose rows cannot be read, even beside a count of 0. The merged report agrees with
+# the counts, so the lists alone fail the step.
+for count in 0 1; do
+  root=$(fixture "group-empty-lists-$count")
+  several "$root"
+  printf '%s\n' "$count" > "$root/temp/selected-blobs/rows/full-shard-301.txt"
+  : > "$root/temp/selected-blobs/rows/full-shard-301.selection.jsonl"
+  : > "$root/temp/selected-blobs/rows/full-shard-301.ran.jsonl"
+  merged "$root" "$((6 + count))" 0 0 0
+  run_rows "$root" success success
+  check "count $count: fails the step" "$(is "$status" 1)"
+  check "count $count: naming the group and its selection list" \
+    "$(contains "$(error_line)" '::error::full-shard-301 wrote no nonempty selection row list')"
+  check "count $count: and its ran list" \
+    "$(contains "$(error_line)" '::error::full-shard-301 wrote no nonempty ran row list')"
+  check "count $count: and reads no row list" "$(is "$(bun_calls "$root")" "")"
+done
 
 echo "case: a blob report no manifest names"
 root=$(fixture report-unnamed)
@@ -934,13 +920,16 @@ check "naming the manifest and its leg" \
   "$(contains "$(error_line)" "::error::$root/temp/selected-blobs/rows/shard-2.targets names no group, so what shard-2 ran is unknown$")"
 
 echo "case: a manifest line that is no group's identity"
-root=$(fixture manifest-not-an-identity)
-several "$root"
-manifest "$root" shard-2 references-shard-12
-run_rows "$root" success success
-check "fails the step" "$(is "$status" 1)"
-check "naming the line" \
-  "$(contains "$(error_line)" "rows/shard-2.targets names 'references-shard-12', which is no group's identity")"
+# references and pull-request are lanes the suite once ran and no longer has.
+for identity in references-shard-12 pull-request-shard-12; do
+  root=$(fixture "manifest-not-an-identity-$identity")
+  several "$root"
+  manifest "$root" shard-2 "$identity"
+  run_rows "$root" success success
+  check "$identity: fails the step" "$(is "$status" 1)"
+  check "$identity: naming the line" \
+    "$(contains "$(error_line)" "rows/shard-2.targets names '$identity', which is no group's identity")"
+done
 
 echo "case: the script given one conclusion"
 root=$(fixture one-argument)

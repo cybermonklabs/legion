@@ -168,7 +168,7 @@ fi
 # rows would be in the merged report and in no count. Where either step did not succeed, a
 # manifest is read as far as it reads, for what the table can say of the legs.
 shard_leg='^shard-[1-9][0-9]*$'
-identity_pattern='^(full|pull-request)-shard-[1-9][0-9]*$'
+identity_pattern='^full-shard-[1-9][0-9]*$'
 manifest_fault() {
   [ "$input" = read ] || return 0
   echo "::error::$1"
@@ -377,16 +377,14 @@ fi
 # ran - it is missing from the groups' count and from the merged report alike - nor a file two
 # groups ran, which both count twice. One call takes every group:
 # packages/dispatch/e2e/tools/leg-rows.ts clusters the groups whose selections share a row, checks
-# each cluster alone, says why and prints one line per fault, naming the rows and groups. A
-# group's two lists may be empty only where its count is 0, a pull-request group with no @pr row;
-# the alone legs write no list. It runs before the counts so both readings print, and the step
-# fails on either: each way out below carries its status.
+# each cluster alone, says why and prints one line per fault, naming the rows and groups. Every
+# group writes both lists with rows in them, since a group that selects no row fails its target
+# (dispatch-browser-shard-suite.sh); the alone legs write no list. It runs before the counts so
+# both readings print, and the step fails on either: each way out below carries its status.
 lists=0
 for group in "${groups[@]}"; do
   for list in selection ran; do
-    if [ ! -f "$counts/$group.$list.jsonl" ] ||
-      { [ ! -s "$counts/$group.$list.jsonl" ] &&
-        [ "$(cat "$counts/$group.txt" 2>/dev/null || true)" != 0 ]; }; then
+    if [ ! -s "$counts/$group.$list.jsonl" ]; then
       echo "::error::$group wrote no nonempty $list row list, so what it ran cannot be read"
       lists=1
     fi

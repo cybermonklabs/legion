@@ -76,16 +76,15 @@ func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	if code := run([]string{"services", "--images-json", string(imagesJSON), "--settings-json", string(settingsJSON)}, &want, &stderr); code != 0 {
 		t.Fatalf("services: exit %d, stderr %q", code, &stderr)
 	}
-	for _, lane := range []string{"full", "pull-request"} {
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"browser", lane}, &stdout, &stderr)
-		if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
-			t.Errorf("lane %s: exit %d, stdout %q, stderr %q; want services' stdout %q", lane, code, &stdout, &stderr, &want)
-		}
-		if read.Lane != lane || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
-			read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
-			t.Errorf("lane %s: BrowserService read %+v", lane, read)
-		}
+	var stdout bytes.Buffer
+	stderr.Reset()
+	code := run([]string{"browser", "full"}, &stdout, &stderr)
+	if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q; want services' stdout %q", code, &stdout, &stderr, &want)
+	}
+	if read.Lane != "full" || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
+		read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
+		t.Errorf("BrowserService read %+v", read)
 	}
 }
 
@@ -172,11 +171,13 @@ func TestCommandUsageErrors(t *testing.T) {
 	}
 }
 
-func TestBrowserCommandRejectsObsoleteLane(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"browser", "references"}, &stdout, &stderr)
-	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "browser <lane> (full or pull-request)") {
-		t.Errorf("exit %d, stdout %q, stderr %q; want usage error naming supported lanes", code, &stdout, &stderr)
+func TestBrowserCommandRejectsEveryLaneButFull(t *testing.T) {
+	for _, lane := range []string{"references", "pull-request"} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"browser", lane}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "browser <lane> (full)") {
+			t.Errorf("lane %s: exit %d, stdout %q, stderr %q; want usage error naming the one lane", lane, code, &stdout, &stderr)
+		}
 	}
 }
 
@@ -284,8 +285,8 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 		lane, want string
 		unset      []string
 	}{
-		{"pull-request", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
-		{"pull-request", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
+		{"full", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
+		{"full", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
 		// Every variable is set; the empty working directory holds none of the prepared contracts.
 		{"full", "browser runtime input is missing or empty: packages/contracts/dist", nil},
 	} {

@@ -262,19 +262,9 @@ export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
-
-/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
- *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
- *  one such as `@phones`, `x@phone` or `@pr-only`. */
+/** A title tag as this suite selects one: `@phone`, `@phone-only`, `@webkit`, `@firefox`. The
+ *  pattern is anchored so a tag matches only as a whole whitespace-separated token, never inside a
+ *  longer one such as `@phones`, `x@phone` or `@phone-onlyx`. */
 export function tagged(tag: string): RegExp {
   return new RegExp(`(^|\\s)@${tag}(\\s|$)`);
 }

@@ -31,13 +31,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { fullLaneProjects } from "../../web/src/__tests__/shard-lanes";
 import {
   busProjectNames,
   busSpecPattern,
   type Listing,
-  pullRequestLaneProjects,
   rowsOfListing,
-  tagged,
   titleSeparator,
 } from "../configurations";
 import { legRowFaults } from "../leg-rows";
@@ -319,12 +318,8 @@ function legsOf(listed: { sharded: readonly Listing[]; whole: Listing }) {
  *  only once both have ended, so the file holds at most two listings at once. */
 const selections = {
   "the default selection": retained(listedLegs("e2e/playwright.config.ts", [])),
-  "the pull-request lane": retained(
-    listedLegs("e2e/playwright.config.ts", [
-      ...projectArguments(pullRequestLaneProjects),
-      "--grep",
-      tagged("pr").source,
-    ])
+  "the full lane": retained(
+    listedLegs("e2e/playwright.config.ts", projectArguments(fullLaneProjects()))
   ),
 };
 

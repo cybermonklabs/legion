@@ -22,8 +22,8 @@
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
-#     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
-#     on a group), built and run from the checkout's root with the container's image and options,
+#     identities of `runtime-inputs browser full` (the one lane, on a pull request and on a
+#     group), built and run from the checkout's root with the container's image and options,
 #     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
 #     service, and a browser leg with no Playwright target identifies its container's image and
 #     options, and fails without BROWSER_IMAGE;
@@ -1006,23 +1006,22 @@ check "the job's services are no input: runtime-inputs reads no --services-json"
   "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
-# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
-# options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
+# `runtime-inputs browser full` on every route, run from the checkout's root with the container's
+# image and options, so the browser bytes enter the shards' keys; other legs take
+# `runtime-inputs services`.
 browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
 browser_options='--user 1001 --ipc=host'
 browser_rc="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 4)"
 for route in pull_request group; do
-  lane=full
-  [ "$route" != pull_request ] || lane=pull-request
-  new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
+  new_case "a Playwright browser leg on the $route route freezes the full lane's browser identities"
   select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
     ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
   export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
   leg service test-browser 1
   check "exits 0" "$(is "$status" 0)"
-  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
-    "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
+  check "runs the built runtime-inputs over the full lane from the checkout's root, with the container's image and options" \
+    "$(has "$calls" "runtime-inputs browser full in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
   check "builds it rather than running it under bazel run, whose directory is its runfiles" \
     "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
   check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
@@ -1074,7 +1073,7 @@ for refusal in missing partial failed; do
   case $refusal in
     missing)
       export STUB_BROWSER_OUTPUT=''
-      browser_refused "no output" "runtime-inputs browser pull-request printed \"\", not the two assignments"
+      browser_refused "no output" "runtime-inputs browser full printed \"\", not the two assignments"
       ;;
     partial)
       STUB_BROWSER_OUTPUT="LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)"
@@ -1083,7 +1082,7 @@ for refusal in missing partial failed; do
       ;;
     failed)
       export STUB_BROWSER_EXIT=1
-      browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
+      browser_refused "a failed run" "runtime-inputs browser full failed (its error is above)"
       check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
       ;;
   esac

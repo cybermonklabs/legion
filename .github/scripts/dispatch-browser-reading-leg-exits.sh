@@ -30,7 +30,7 @@ set -euo pipefail
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 rows="$RUNNER_TEMP/selected-blobs/rows"
-identity_pattern='^(full|pull-request)-shard-[1-9][0-9]*$'
+identity_pattern='^full-shard-[1-9][0-9]*$'
 jobs="$RUNNER_TEMP/jobs.json"
 unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
 # The jobs reading one read: this attempt's snapshot of each job of this workflow,

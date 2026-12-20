@@ -7,8 +7,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
-// BrowserLanes are the lanes a Dispatch browser shard runs.
-var BrowserLanes = [...]string{"full", "pull-request"}
+// BrowserLanes are the lanes a Dispatch browser shard runs: the full lane alone, since the
+// pull-request lane was deleted.
+var BrowserLanes = [...]string{"full"}
 
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
 // stack of a browser leg starts.
@@ -51,7 +52,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 		known = known || b.Lane == lane
 	}
 	if !known {
-		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
+		return nil, nil, fmt.Errorf("unknown browser lane %q: want full", b.Lane)
 	}
 	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }

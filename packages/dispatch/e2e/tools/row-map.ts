@@ -1,5 +1,5 @@
-/** `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer, what stayed
- *  on the real stack and what left the pull-request lane. The tool prints the map, and `--write`
+/** `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer and what
+ *  stayed on the real stack. The tool prints the map, and `--write`
  *  writes it to `e2e/row-map.md`, which git ignores.
  *
  *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and
@@ -21,9 +21,9 @@
  *    `e2e/stub/moved-row-notes.ts`. The `@stack stub` text in its file says why it may be stubbed.
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
- *  - **A row that left the pull-request lane** is a row with no `@pr` tag. Except for the
- *    manual-only view-switch timing rows, it runs on the full lane, which the merge queue and
- *    the nightly run, so it still gates `main`.
+ *
+ *  Except for the manual-only view-switch timing rows, every row runs on the full lane, which the
+ *  merge queue and the nightly run, so it gates `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -217,11 +217,8 @@ It carries no counts, deliberately. Every tree that works on this suite adds and
 and a map that counted them would change with each of their pull requests, for a change that
 has nothing to do with what this map says. What it names instead is stable under that: the rows
 this change moved, and the files whose rows stayed with the server behaviour those rows depend
-on, which is what k2 is read from. The real-stack rows the pull-request lane keeps are not
-listed either, for the same reason - every tree that tags or retitles one would change this
-map - and each of them carries its own \`// @pr: \` reason in the source, beside the tag, which
-is where a reviewer reads it. The counts a reader wants are measured rather than listed: they
-are in k1's recorded result and in the pull request's body.
+on, which is what k2 is read from. The counts a reader wants are measured rather than listed:
+they are in k1's recorded result and in the pull request's body.
 
 A row added to a file this map already names changes nothing here. Each spec file declares its
 choice in its own \`@stack\` tag. Before listing rows, the generation reads these declarations with
@@ -243,9 +240,8 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 One line per file, with the text of its \`@stack real\` declaration.
 The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
-Every other row of these files that the last table does not name runs on the full lane alone:
-at the merge queue, which gates \`main\`, and on the nightly.
-What such a row loses is feedback on the pull request itself.
+Every other row of these files runs on the full lane: at the merge queue, which gates \`main\`,
+and on the nightly.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;
