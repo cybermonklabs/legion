@@ -237,6 +237,19 @@ type recorder struct {
 	// readShape is the form a route that reads in more than one form read the request in
 	// (NoteReadShape).
 	readShape string
+	// observer times the request into RequestDurationMetric (WithObserver), sharing the clock and
+	// start used by the line. streaming says whether the response streams (streams), set with
+	// status once its status and headers are fixed (startResponse). lastWrite is when the reply's
+	// last write ended, and observed that the request has been observed, at a streaming response's
+	// first byte. source is what ReadFrom hands the server's copy of a streaming response, so it
+	// observes at its source's first byte (sourceRead). All of them are the handler's goroutine's,
+	// as status is, and none is touched while observer is nil.
+	observer  *Observer
+	method    string
+	streaming bool
+	lastWrite time.Time
+	observed  bool
+	source    sourceRead
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -371,15 +384,29 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+	// An informational status other than 101 fixes nothing: the final one follows it.
+	first := rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols)
+	if first {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
+	if first && rec.observer != nil {
+		// A 101 is the upgrade's whole answer, so it is the response's first byte; the header of
+		// any other stream is not, its first Write, ReadFrom or Flush is.
+		if status == http.StatusSwitchingProtocols {
+			rec.observeNow()
+		}
+		rec.sent()
+	}
 }
 
-// startResponse records the first final status just before the response headers go out.
+// startResponse records the first final status just before the response headers go out, and
+// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	if rec.observer != nil {
+		rec.streaming = streams(status, rec.Header())
+	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
 	}
@@ -408,11 +435,13 @@ func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
+	rec.sending()
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
 	if written > 0 && rec.stream.streamed && rec.stream.firstByte.IsZero() {
 		rec.stream.firstByte = rec.clock.Now()
 	}
+	rec.sent()
 	if err != nil {
 		rec.browserTimingID = ""
 	}
@@ -431,10 +460,20 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
 		if rec.status == 0 {
-			rec.status = http.StatusOK
+			rec.startResponse(http.StatusOK)
 		}
-		written, err = from.ReadFrom(body)
+		source := body
+		if rec.observer != nil && rec.streaming && !rec.observed {
+			// A stream is observed at the first byte its source yields, before the copy sends it,
+			// not on entering the copy: a store's first answer is part of the stream's time, and a
+			// source that fails before it yields one leaves the request unobserved, to the line's
+			// own status.
+			rec.source = sourceRead{rec: rec, body: body}
+			source = &rec.source
+		}
+		written, err = from.ReadFrom(source)
 		rec.written += written
+		rec.sent()
 	}
 	if err != nil {
 		rec.browserTimingID = ""
@@ -452,11 +491,17 @@ type writerOnly struct{ io.Writer }
 // writes after it is still the answer's. It notes that the answer has been flushed, which
 // serveLogged's last flush reads.
 func (rec *recorder) FlushError() error {
-	if rec.status == 0 && flushes(rec.ResponseWriter) {
+	if !flushes(rec.ResponseWriter) {
+		return http.ErrNotSupported
+	}
+	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
 	rec.flushed = true
-	return http.NewResponseController(rec.ResponseWriter).Flush()
+	rec.sending()
+	err := http.NewResponseController(rec.ResponseWriter).Flush()
+	rec.sent()
+	return err
 }
 
 func (rec *recorder) Flush() {
@@ -479,7 +524,8 @@ func flushes(w http.ResponseWriter) bool {
 }
 
 // Hijack serves the websocket upgrade, which writes its own answer on the connection it takes.
-// The line records the upgrade as the 101 it is; the frames that follow are not its bytes.
+// The line records the upgrade as the 101 it is; the frames that follow are not its bytes, and
+// the request is timed to the upgrade (Observer).
 func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := rec.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -492,7 +538,51 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 			rec.status = http.StatusSwitchingProtocols
 		}
 	}
+	if err == nil && rec.observer != nil {
+		rec.streaming = true
+		rec.observeNow()
+	}
 	return conn, buffered, err
+}
+
+// sending is the start of a write of the response's bytes: a response that streams is observed at
+// its first.
+func (rec *recorder) sending() {
+	if rec.observer != nil && rec.streaming {
+		rec.observeNow()
+	}
+}
+
+// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
+func (rec *recorder) sent() {
+	if rec.observer != nil && !rec.observed {
+		rec.lastWrite = rec.clock.Now()
+	}
+}
+
+// observeNow observes a response that streams, at its first byte, once.
+func (rec *recorder) observeNow() {
+	if rec.observed {
+		return
+	}
+	rec.observed = true
+	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+}
+
+// sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
+// response at the first byte the body yields. It is a field of the recorder, so handing it to the
+// copy allocates nothing.
+type sourceRead struct {
+	rec  *recorder
+	body io.Reader
+}
+
+func (s *sourceRead) Read(p []byte) (int, error) {
+	n, err := s.body.Read(p)
+	if n > 0 {
+		s.rec.observeNow()
+	}
+	return n, err
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
@@ -577,6 +667,9 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		start:          clk.Now(),
 		logger:         logger,
 	}
+	if observer := observerOf(r.Context()); observer != nil {
+		rec.observer, rec.method = observer, r.Method
+	}
 	completed := false
 	defer func() { rec.write(r, address(r), clk.Now(), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
@@ -588,7 +681,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		completed = true
 		return
 	}
-	err := http.NewResponseController(rec.ResponseWriter).Flush()
+	err := rec.FlushError()
 	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient || MarkClosedByClient(rec) {
 		completed = true
 		return
@@ -1487,9 +1580,11 @@ const (
 	fieldMemberOf = "member_of"
 )
 
-// write writes the request's line, at end on the request's clock, aborted where its handler
-// panicked, except for a request marked closed by its client (MarkClosedByClient), whose line
-// reads 499 and carries no aborted.
+// write logs the request's line at end on the request's clock, and observes a reply not observed
+// at its first byte (Observer): at the end of its last write, or at end for a handler that wrote
+// nothing. A handler that panicked is observed as a 5xx whatever status it wrote, unless its
+// request was marked closed by its client (MarkClosedByClient), whose line reads 499 and carries
+// no aborted.
 func (rec *recorder) write(r *http.Request, address string, end time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -1517,6 +1612,13 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 		if aborted {
 			status = http.StatusInternalServerError
 		}
+	}
+	if rec.observer != nil && !rec.observed {
+		observedEnd, observed := cmp.Or(rec.lastWrite, end), status
+		if aborted && !rec.closedByClient {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
 	// Keep the fixed fields in the declaration order above, before every optional field;
 	// read_shape is the first optional field.
