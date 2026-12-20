@@ -67,7 +67,8 @@ import (
 )
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
-// unrepaired at most. One pass is bound to windowPassTimeout, inside it.
+// unrepaired at most. One pass is bound to windowPassTimeout, and its file reads to at most
+// windowFileReadsTimeout past that, both inside it.
 const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
