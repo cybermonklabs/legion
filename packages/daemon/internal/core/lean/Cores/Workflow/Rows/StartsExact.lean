@@ -262,6 +262,16 @@ theorem starts_enterGroup_exact (i : String) (st : Stepping) (t : Task) (mb : Bo
   rw [starts_enterMembers_exact i _ mb c reason _ _ ended hm, starts_mootAgentTask, hg, ha]
   rfl
 
+/-- Each member after a group's first stands at another place: the chain after the task's place starts one place on
+(`groupAfter`), at a step place, so it does not wrap round to the least `Int64`. -/
+theorem mem_groupAfter_ne {t : Task} {q : Int64} (hq : q ∈ groupAfter t t.«at») : q ≠ t.«at» := by
+  intro he
+  unfold groupAfter at hq
+  have h1 := le_of_mem_groupAfterLoop hq
+  have h2 := (isStepPlace_toInt (head_of_mem_groupAfterLoop hq)).1
+  rw [he] at h1
+  rcases toInt_add_one_cases t.«at» with h | ⟨-, h⟩ <;> omega
+
 /-! ## The start a return owes, field by field -/
 
 /-- What the rule names of the start owed for a task entered at a working step: its task, place, role,

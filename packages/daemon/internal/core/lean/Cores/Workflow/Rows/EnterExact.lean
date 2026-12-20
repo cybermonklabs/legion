@@ -1834,16 +1834,21 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       · simp only [h, Bool.false_eq_true, ↓reduceIte]
     · rfl
 
+/-- The start a busy member's wait holds (`enterMember`'s second case): its claim at its place, moved back as the move
+says, the report and reason it carries, the input a failure returned it for, and the group's reports. -/
+def memberWaitOwe (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (fd : FailedInput)
+    (carry : List GroupReport) : Owe :=
+  { (default : Owe) with
+    claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason, failed := fd,
+    groupReports := carry }
+
 /-- A member's entry where its agent is busy (`enterMember`'s second case): the row of its place, the withdrawals of
 the tasks owed there, the member's wait for its agent (`waitMember`), and the notice it is told. -/
 def memberBusyBlock (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (told : Notice)
     (fd : FailedInput) : Stepping :=
   let X := mootOwed (rowsIf st (memberView t p) (stepAt t p).1)
     (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded
-  tellEnded (waitMember X t p (stepAt t p).1
-    { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-      failed := fd, groupReports := X.carry }
-    X.«at») told
+  tellEnded (waitMember X t p (stepAt t p).1 (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
 
 /-- A member's entry (`enterMember`), by its cause: its acceptance puts a run; else a busy agent holds its start
 (`memberBusyBlock`); else it starts as a step does (`enterReady`), read at its place. -/
@@ -1851,8 +1856,8 @@ theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     (told : Notice) (fa : Bool) (fd : FailedInput) :
     enterMember st t p mb c reason told fa fd =
       if ((stepAt t p).1.phase == Accepting) = true then
-        tellEnded { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := p,
-          role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
+        tellEnded { st with s.runs := putRun st.s.runs { (default : Run) with
+          task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
       else if memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true then
         memberBusyBlock st t p mb c reason told fd
       else enterReady st (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) mb c reason told fa fd := by
@@ -1863,7 +1868,7 @@ theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
     · simp only [hb, ↓reduceIte]
-      unfold memberBusyBlock rowsIf
+      unfold memberBusyBlock memberWaitOwe rowsIf
       by_cases h : (enteredRow st.s (memberView t p) (stepAt t p).1).2 = true
       · simp only [h, ↓reduceIte]
       · simp only [h, Bool.false_eq_true, ↓reduceIte]
@@ -1890,11 +1895,9 @@ theorem memberBusyBlock_id (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
   generalize mootOwed (rowsIf st (memberView t p) (stepAt t p).1)
     (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded = X at h1e hXw ⊢
   obtain ⟨tail, t1, t2, -⟩ := tellEnded_shape (waitMember X t p (stepAt t p).1
-    { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-      failed := fd, groupReports := X.carry } X.«at») told
+    (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
   obtain ⟨ms2, aa, op, w1, -, w3, -, -⟩ := waitMember_id X t p (stepAt t p).1
-    { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-      failed := fd, groupReports := X.carry } X.«at»
+    (memberWaitOwe st t p mb c reason fd X.carry) X.«at»
   rw [hR] at h1e h1n
   refine ⟨ms1, ms2, aa, op, tail, ?_, t2, h1n, by rw [hXw] at w3; exact w3⟩
   rw [t1, w1, h1e]
@@ -1929,11 +1932,9 @@ theorem memberBusyBlock_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool
     generalize mootOwed { st with s.rows := rows }
       (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded = X at hmo ⊢
     obtain ⟨-, -, -, -, -, -, ho⟩ := tellEnded_shape (waitMember X t p (stepAt t p).1
-      { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-        failed := fd, groupReports := X.carry } X.«at») told
+      (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
     obtain ⟨-, -, -, -, -, -, -, hw⟩ := waitMember_id X t p (stepAt t p).1
-      { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-        failed := fd, groupReports := X.carry } X.«at»
+      (memberWaitOwe st t p mb c reason fd X.carry) X.«at»
     rw [ho, hw]
     exact hmo
   · unfold memberBusyBlock
@@ -1948,11 +1949,9 @@ theorem memberBusyBlock_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool
     generalize mootOwed (rowsIf st (memberView t p) (stepAt t p).1)
       (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded = X at hXw ⊢
     obtain ⟨-, -, -, -, t4, -⟩ := tellEnded_shape (waitMember X t p (stepAt t p).1
-      { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-        failed := fd, groupReports := X.carry } X.«at») told
+      (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
     obtain ⟨-, -, -, -, -, -, -, -, -, -, e6, -⟩ := waitMember_shape X t p (stepAt t p).1
-      { (default : Owe) with claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason,
-        failed := fd, groupReports := X.carry } X.«at»
+      (memberWaitOwe st t p mb c reason fd X.carry) X.«at»
     rw [t4, e6]
     refine Nat.le_trans (length_put _ _ _) (Nat.add_le_add_right ?_ 1)
     rw [← hXw]
@@ -1970,8 +1969,9 @@ theorem enterMember_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · simp only [ha, ↓reduceIte]
-    generalize hY : ({ st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := p,
-      role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } : Stepping) = Y
+    generalize hY : ({ st with s.runs := putRun st.s.runs { (default : Run) with
+      task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } :
+        Stepping) = Y
     have hYe : Y.effects = st.effects := by rw [← hY]
     have hYl : Y.s.lastEffect = st.s.lastEffect := by rw [← hY]
     have hYo : Y.s.owed = st.s.owed := by rw [← hY]
@@ -2043,15 +2043,18 @@ theorem enterGroup_counts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   dsimp only
   obtain ⟨g2, e2, o2, w2⟩ := enterMembers_counts { t with groupTaken := [], groupReturnTo := 0 } mb c reason
     (groupOf { t with groupTaken := [], groupReturnTo := 0 })
-    (mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-      { t with groupTaken := [], groupReturnTo := 0 } } t.id Core.EntrySuperseded) ended hm
+    (mootAgentTask { st with
+      s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
+      t.id Core.EntrySuperseded) ended hm
   rw [hg] at g2 e2 o2 w2 ⊢
-  have hX := mootAgentTask_spec { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-      { t with groupTaken := [], groupReturnTo := 0 } } t.id Core.EntrySuperseded
+  have hX := mootAgentTask_spec { st with
+      s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
+    t.id Core.EntrySuperseded
   have hle := startWithdrawals_length st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect
     st.s.agentWaiters
-  generalize mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-      { t with groupTaken := [], groupReturnTo := 0 } } t.id Core.EntrySuperseded = X at g2 e2 o2 w2 hX ⊢
+  generalize mootAgentTask { st with
+      s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
+    t.id Core.EntrySuperseded = X at g2 e2 o2 w2 hX ⊢
   generalize enterMembers X { t with groupTaken := [], groupReturnTo := 0 } mb c reason (groupOf t) ended = Y
     at g2 e2 o2 w2 ⊢
   have hXe : X.effects.length = st.effects.length +

@@ -350,8 +350,9 @@ theorem starts_enterGroup_lt (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
   simp only [hps, enterMembers]
   refine Nat.lt_of_lt_of_le ?_ (starts_enterMembers_ge _ _ _ _ _ _ _ _)
   have h := starts_enterMember_lt
-    (mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-      { t with groupTaken := [], groupReturnTo := 0 } } t.id Core.EntrySuperseded)
+    (mootAgentTask { st with
+      s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
+      t.id Core.EntrySuperseded)
     { t with groupTaken := [], groupReturnTo := 0 } t.«at» mb c reason ended false default ha hm
   rw [starts_mootAgentTask] at h
   exact h
