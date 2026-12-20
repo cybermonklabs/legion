@@ -21,7 +21,7 @@
  *
  * An audit that finds nothing of its kind under `roots` - no drawn element, no control, no icon,
  * no words - answers that it read nothing, never an empty list: a clean reading of nothing is no
- * pass (`e2e/design-audits.stub.e2e.ts` holds each audit to its own seeded fault and to its own
+ * pass (`e2e/design-audits-controls.ts` holds each audit to its own seeded fault and to its own
  * empty reading).
  */
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -362,6 +362,16 @@ export async function designFindings(
 
       if (audit === "overflow") {
         if (boxes.length === 0) return [`${nothing} no drawn box under ${roots}`];
+        // A design control's press square (`styles.css`, `.ds-control::after` and
+        // `.ds-press::after`): with a finger it is 44 px square, centred on a control that may be
+        // narrower, so it stands past the control's box by design (the 44 px press square,
+        // measured apart from the box) and counts in that box's `scrollWidth`. The reading is
+        // made with that one square switched off, so what is read is the box's own content and
+        // children; a label wider than its box is still read.
+        const pressSquareOff = document.createElement("style");
+        pressSquareOff.textContent =
+          ".ds-control:is(a, button, label, [role])::after, .ds-press::after { content: none !important; }";
+        document.head.append(pressSquareOff);
         for (const element of boxes) {
           const over = element.scrollWidth - element.clientWidth;
           if (element.clientWidth === 0 || over <= 2) continue;
@@ -378,6 +388,7 @@ export async function designFindings(
             );
           }
         }
+        pressSquareOff.remove();
         const { clientWidth, scrollWidth } = document.documentElement;
         if (scrollWidth - clientWidth > 2) {
           report(
@@ -516,6 +527,8 @@ export async function expectDesignAudits(
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
+    // Each row calls this once its surface has drawn and its own waits have passed, and an audit
+    // is a reading of that one drawing, so one read is the answer.
     const found = await designFindings(page, roots, audit);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {
