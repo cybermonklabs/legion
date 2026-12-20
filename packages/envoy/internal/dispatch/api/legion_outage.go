@@ -173,9 +173,7 @@ func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legi
 
 func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input legionOutageInput, writer issueWriter) {
 	ctx := r.Context()
-	// The project's and the issue's owner locks are held before the transaction begins, the
-	// project's first as a create takes them, so the transaction waits for neither.
-	tx, err := s.beginHolding(ctx, store.HoldOwners(store.ProjectOwner(project)), store.HoldOwners(store.IssueOwner(issue)))
+	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
