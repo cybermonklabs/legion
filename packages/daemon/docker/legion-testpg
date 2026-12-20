@@ -57,8 +57,9 @@
 # right reaches nothing but a backend's signal (start). It is granted pg_monitor too: diagnosing a
 # refused or slow connect needs the detail of other Postgres roles' backends and of background
 # processes, and settings only a superuser reads, which pg_monitor shows; it reads no file and runs
-# no program (start). It is granted SET on session_replication_role too, so a test that writes
-# with triggers off runs as it does in CI; it reaches that one setting (start). It is granted USAGE
+# no program (start). It is granted SET on session_replication_role and on deadlock_timeout too,
+# so a test that writes with triggers off, or that decides which waiter of a deadlock Postgres
+# ends, runs as it does in CI; each reaches that one setting (start). It is granted USAGE
 # on schema pg_toast in template1 too, which storetest's databases are made from, so Dispatch's
 # read-count tests can lock each TOAST table as they do in CI; it lets the role name a TOAST table
 # and reaches no row of a table the role does not own (start).
@@ -513,6 +514,15 @@ start() {
 	# and a server already serving keeps what it has.
 	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
+	# SET on deadlock_timeout lets the DSN's role set how long its own transaction waits before
+	# Postgres checks it for a deadlock. Dispatch's store test of the version-count fill
+	# (TestTheVersionCountEqualsTheLiveCountAfterEveryWriter in
+	# packages/envoy/internal/dispatch/store/version_count_test.go) sets it on the write it does
+	# not want ended, so the fill is the waiter Postgres ends whatever the timing; without the
+	# grant the test falls back to waiting out a margin, as a role that is no superuser must. The
+	# grant reaches that one setting, as the grant above does.
+	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
 	# USAGE on schema pg_toast lets the DSN's role name a TOAST table, pg_toast.pg_toast_<oid>;
 	# reading one still needs ownership of its table, which the role has for every table its
 	# migrations make. Dispatch's read-count tests (explainSearchSamples in

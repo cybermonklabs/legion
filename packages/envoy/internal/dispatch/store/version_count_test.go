@@ -641,11 +641,12 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	// the one that closes the cycle, and the write's check must not find it: where the fill waited
 	// first, its one check would run before a write slow to ask had closed the cycle, and the
 	// write's check would then end the write. A role that may set deadlock_timeout (a superuser,
-	// as CI's and Bazel's login is) sets the write's to the longest Postgres takes, for its
-	// transaction alone, so the write's check never runs while the test does. The pods'
-	// legion_test role may not, and there the third write commits only once the write's wait has
-	// lasted twice its deadlock_timeout on the server's clock, the second as a margin for the
-	// write's backend to run its check: that path rests on the margin, the other on nothing.
+	// as CI's and Bazel's login is, and the pods' legion_test, which legion-testpg grants SET on
+	// it) sets the write's to the longest Postgres takes, for its transaction alone, so the
+	// write's check never runs while the test does. A role that may not, such as a pod's before
+	// its test server restarts with that grant, commits the third write only once the write's
+	// wait has lasted twice its deadlock_timeout on the server's clock, the second as a margin for
+	// the write's backend to run its check: that path rests on the margin, the other on nothing.
 	// Before the third write commits, a fourth transaction queues for a share lock on
 	// artifact_version_counts, and the insert of the batch the fill runs again queues behind it, so that
 	// batch goes on only once the write has committed: one that went on while the write's insert
