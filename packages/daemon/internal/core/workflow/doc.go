@@ -541,14 +541,19 @@
 //     held (rule 17) until a pull request at the commit it reports moves T on. A failure that names
 //     work already on main is no refusal: it stands (rule 17, "To take a failure of work on main").
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
-//     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
-//     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
-//     failed is r.FailedTasks, each a distinct input, and the one input of a failure that names
-//     none. Refusals, each 409 and unspent, in this order: FAILED_TASKS_UNEXPECTED (failed tasks
-//     named where the step attests none), FAILED_TASKS_NEED_FAILURE (a pass names failed tasks),
-//     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
-//     several inputs names none) and FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
-//     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it);
+//     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its verdict
+//     is fail (verdictOf: a reviewer's verdict only where T's own work is on main, where its report
+//     alone decides the round; elsewhere none yet, which INFRA-3570 plan task p-mc-review-pass
+//     widens), or r.Role is the reviewer and it named failed tasks, or its row requested changes
+//     where GitHub decides the step (githubDecides: not where T's own work is on main, nor where
+//     every input it attests is). failed is r.FailedTasks, each a distinct input, and the one input
+//     of a failure that names none. Refusals, each 409 and unspent, in this order:
+//     FAILED_TASKS_UNEXPECTED (failed tasks named where the step attests none),
+//     FAILED_TASKS_NEED_FAILURE (a pass names failed tasks), FAILED_TASK_INVALID (a failed task is
+//     no distinct input), FAILED_TASKS_REQUIRED (a failure of several inputs names none) and
+//     FAILED_TASKS_NEED_REJECTION (an approval whose report fails an input, where GitHub decides the
+//     step for the inputs it fails: failed holds, whether r.FailedTasks named it or a fail verdict
+//     implied it);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
@@ -559,7 +564,8 @@
 //     proves it).
 //     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
 //     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
-//     reviewer and does not fail, else pass.
+//     reviewer, does not fail and T's own work is not on main (its round's approval passes it),
+//     else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
@@ -643,14 +649,19 @@
 // attests whose step attests inputs, the inputs its row names, or its one input where it names none
 // and fails; at a step that attests nothing, T itself where its row would send it back. For each
 // named task whose work is on main, record_defect names that task and holds the step's report (its
-// role, r.Commit, and the row's Record and Summary in its text); where every named task is such a
-// task, the failure holds no task: the row is marked recorded (MainFailureRecorded, with the entry
-// of its run, T's JoinAttempt and r.Key as ReportKey, which no unmarked row holds), T moves on as a
-// pass would (To move on), its run ending failed,
-// returning nowhere. Otherwise the failure returns the rest (To return), at reviewing where T's work
-// is on main as at a test, since no round sends back work on main. Every taken report clears the
-// mark of the row it writes; a current report that is not late also clears it on T's rows at
-// earlier places, whose reports stay.
+// role, r.Commit, and the row's Record and Summary in its text), with the key of the failure of
+// that task's work on main (failureKey: the issue, Generation, the task, its own pull request as
+// repo#number or empty, and its head on main, mainHead), by which the runner records one defect for
+// every fail of that work at that head, from any step, run or attester; where every named task is
+// such a task, the failure holds no task: the row is marked recorded (MainFailureRecorded, with the
+// entry of its run, T's JoinAttempt and r.Key as ReportKey, which no unmarked row holds), T moves on
+// as a pass would (To move on), its run ending failed, returning nowhere, and the agent of T's step
+// is told once that its fail stands and the work is on main, by role_message to r's claim where the
+// issue's key is an issue key, under the told mark "attestation-failure-on-main" keyed as a
+// rejection's tell below on T's own pull request at r.Commit. Otherwise the failure returns the rest
+// (To return), at reviewing where T's work is on main as at a test, since no round sends back work
+// on main. Every taken report clears the mark of the row it writes; a current report that is not
+// late also clears it on T's rows at earlier places, whose reports stay.
 // The loader sets the mark only from the stored defect the record_defect carrier linked to that
 // row's report.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
@@ -881,8 +892,8 @@
 // or an unread count wait quietly; open review requests are told (review-requested); else the
 // round ends.
 //
-// Settled by the reviewer's completion: rejected returns the work (To return, naming no ReturnTo)
-// with the round's reason, and approved moves on, each
+// Settled by the reviewer's completion where T's own work is not on main: rejected returns the work
+// (To return, naming no ReturnTo) with the round's reason, and approved moves on, each
 // only where what the round attests lets it (below), else nothing moves, and a rejection that
 // returns nothing tells the reviewer once where it says so (below); stuck on a merge state,
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
@@ -900,6 +911,11 @@
 // round's obligation (round) where T runs, its step waits for nothing and Owed holds no task of T,
 // with the words "task T's review round at place P has answered nothing: …".
 // A move on or a return asks for none.
+// Where T's own work is on main, the reviewer's report alone decides (INFRA-3570 spec v135, "A
+// review round"): its fail stands (rule 17, "To take a failure of work on main"), and its pass moves
+// on (To move on) whatever GitHub holds; a request for changes the round holds, on T's own pull
+// request or a linked one, decides nothing and is told T's reviewer once, under
+// "attestation-failure-on-main" keyed as below, and no round obligation is asked.
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for
@@ -922,9 +938,9 @@
 // issue, Generation, T, the entry of T's reviewer run, T's JoinAttempt, the pull request and the
 // head; the pull request is the linked one that rejected the round, at its decision's head, else its
 // head, or T's own, named "task T's pull request", at the row's decision's head):
-// "attestation-failure-on-main" where T's work is on main (the failure names T), or
-// where every input the rejection fails (its failed evidence where the row holds a decision, else the
-// one input it attests, the row holding a decision) is on main by its own pull request; and
+// "attestation-failure-on-main" where every input the rejection fails (its failed evidence where
+// the row holds a decision, else the one input it attests, the row holding a decision) is on main;
+// and
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
 // its step attests inputs, and T's own row holds no decision.
 //
