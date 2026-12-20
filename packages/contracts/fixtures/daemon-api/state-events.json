@@ -4943,9 +4943,9 @@
           {
             "name": "secrets",
             "status": "open",
-            "detail": "runtime.kubernetes.agent_secrets is not configured",
+            "detail": "the agent-secrets login has not run: the daemon's boot measures it",
             "configLine": "capabilities.decided.secrets: \"\u003creason\u003e\"",
-            "source": "configuration"
+            "source": "boot"
           },
           {
             "name": "model-fallback",
@@ -5034,6 +5034,7 @@
             "nats://nats.internal.example:4222"
           ],
           "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
               "slack_channels": [],
@@ -5075,7 +5076,6 @@
           "worker_background_hours": 4,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
-          "review_round_cap": 3,
           "controller": "operator",
           "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
@@ -5393,9 +5393,9 @@
           {
             "name": "secrets",
             "status": "open",
-            "detail": "runtime.kubernetes.agent_secrets is not configured",
+            "detail": "the agent-secrets login has not run: the daemon's boot measures it",
             "configLine": "capabilities.decided.secrets: \"\u003creason\u003e\"",
-            "source": "configuration"
+            "source": "boot"
           },
           {
             "name": "model-fallback",
@@ -5484,6 +5484,7 @@
             "nats://nats.internal.example:4222"
           ],
           "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
               "slack_channels": [],
@@ -5525,7 +5526,6 @@
           "worker_background_hours": 4,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
-          "review_round_cap": 3,
           "controller": "operator",
           "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
