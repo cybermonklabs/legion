@@ -379,7 +379,8 @@ type Verifier struct {
 	now       func() time.Time
 	// logger is Options.Logger, where join writes a panic it recovered.
 	logger *slog.Logger
-	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
+	// arm is Options.WaitArm; nil leaves each introspection bounded at introspectTimeout
+	// (introspect).
 	arm WaitArm
 
 	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
@@ -724,10 +725,11 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // socket opened from it.
 //
 // The introspection runs on a context of its own: the opener's values without its cancellation,
-// bounded by introspectTimeout and cancelled once the flight returns. So a waiter's deadline
-// bounds its own wait alone: one whose context ends stops waiting at once (ErrBrokerUnreachable)
-// while the introspection runs on for the others, and a live answer that comes after it left is
-// still remembered for the requests after it. A live socket's check that gives up at its deadline
+// bounded as introspect bounds every introspection (Options.WaitArm where a test gives one, else
+// introspectTimeout) and cancelled once it returns. So a waiter's deadline bounds its own wait
+// alone: one whose context ends stops waiting at once (ErrBrokerUnreachable) while the
+// introspection runs on for the others, and a live answer that comes after it left is still
+// remembered for the requests after it. A live socket's check that gives up at its deadline
 // therefore takes no answer from a request joined to the flight it opened.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
@@ -787,9 +789,7 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		introspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), introspectTimeout)
-		defer cancel()
-		answer, err := v.introspect(introspectCtx, token)
+		answer, err := v.introspect(context.WithoutCancel(ctx), token)
 		if err != nil {
 			return cachedAnswer{}, err
 		}

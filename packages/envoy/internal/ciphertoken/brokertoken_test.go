@@ -1292,35 +1292,49 @@ func heldBroker(rig *rig, caller *signer, token string) (release func()) {
 }
 
 // TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers: with no WaitArm, one
-// introspection gets five seconds. A broker that has taken it and holds its answer is the
-// unreachable outcome, never a refusal, reached no sooner than the bound. The broker answers at
-// the test's give-up (testwait.Context), so a verifier with no bound fails here on the caller it
-// was answered, not at the binary's deadline.
+// introspection gets five seconds, whatever client the verifier sends it with: the default one,
+// whose Timeout is that bound, and one that sets no Timeout of its own. A broker that has taken
+// it and holds its answer is the unreachable outcome, never a refusal, reached no sooner than the
+// bound. The broker answers at the test's give-up (testwait.Context), so a verifier with no bound
+// fails here on the caller it was answered, not at the binary's deadline.
 func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
 	t.Parallel()
-	rig := newRig(t)
-	caller := newSigner(t)
-	const token = "a-token-the-broker-holds-its-answer-on"
-	release := heldBroker(rig, caller, token)
-	t.Cleanup(release)
-	context.AfterFunc(testwait.Context(t), release)
+	for _, row := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{"the default client", nil},
+		{"a client with no Timeout of its own", &http.Client{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = row.client })
+			caller := newSigner(t)
+			const token = "a-token-the-broker-holds-its-answer-on"
+			release := heldBroker(rig, caller, token)
+			t.Cleanup(release)
+			context.AfterFunc(testwait.Context(t), release)
 
-	began := time.Now()
-	_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-	took := time.Since(began)
-	release()
-	if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
-		t.Fatalf("a broker holding its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
-	}
-	if took < 5*time.Second {
-		t.Fatalf("the introspection ended after %v, before its five-second bound", took)
+			began := time.Now()
+			_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+			took := time.Since(began)
+			release()
+			if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+				t.Fatalf("a broker holding its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
+			}
+			if took < 5*time.Second {
+				t.Fatalf("the introspection ended after %v, before its five-second bound", took)
+			}
+		})
 	}
 }
 
 // TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace: a verifier given a WaitArm hands it the
 // introspection's context and the five-second bound, waits as the arm says with no Timeout of
 // its own client beside it, and releases the arm once the introspection returns, answered or
-// not. An earlier deadline of the caller's context, which the arm keeps, still ends it.
+// not. The introspection runs on a context that no caller's deadline ends (Verifier.known), so a
+// caller whose own deadline passes stops waiting at it while the arm alone bounds the
+// introspection, for its opener and for every request joined to it after the opener left.
 func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 	t.Parallel()
 	type arming struct {
@@ -1363,7 +1377,7 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 			t.Fatalf("the arm was given the bounds %v and released %d times, want the five-second bound once, released once", arm.bounds, arm.released)
 		}
 	})
-	t.Run("the caller's own deadline still ends it", func(t *testing.T) {
+	t.Run("the caller's own deadline ends its wait, and the arm is released once the broker answers", func(t *testing.T) {
 		t.Parallel()
 		arm := &arming{}
 		rig := newRig(t, armed(arm))
@@ -1379,10 +1393,43 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
 			t.Fatalf("a caller's deadline passing while the broker held its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
 		}
-		arm.mu.Lock()
-		defer arm.mu.Unlock()
-		if arm.released != 1 {
-			t.Fatalf("the arm was released %d times after the introspection failed, want once", arm.released)
+		testwait.Until(t, "the arm to be released once, when the introspection returns", func() (int, bool) {
+			arm.mu.Lock()
+			defer arm.mu.Unlock()
+			return arm.released, arm.released == 1
+		})
+	})
+	t.Run("a request joined to the flight its opener left gets the answer past five seconds", func(t *testing.T) {
+		t.Parallel()
+		arm := &arming{}
+		rig := newRig(t, armed(arm))
+		caller := newSigner(t)
+		const token = "a-token-the-broker-answers-past-its-openers-deadline"
+		release := heldBroker(rig, caller, token)
+		t.Cleanup(release)
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		opened := make(chan error, 1)
+		go func() {
+			_, err := rig.verifier.Verify(ctx, caller.at(resourcePath, token))
+			opened <- err
+		}()
+		if err := testwait.Receive(t, "the opener to give up at its deadline", opened); !errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			t.Fatalf("the opener whose deadline passed while the broker held its answer answered %v, want ErrBrokerUnreachable", err)
+		}
+		joined := newFlightContext(t)
+		checked := make(chan error, 1)
+		go func() {
+			_, _, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+			checked <- err
+		}()
+		testwait.Receive(t, "the LiveKeptUntil caller to join the introspection its opener left", joined.joined)
+		time.AfterFunc(6*time.Second-time.Since(began), release)
+
+		if err := testwait.Receive(t, "the joined caller's answer", checked); err != nil {
+			t.Fatalf("a request joined to an armed introspection that the broker answered six seconds on answered %v, want the caller", err)
 		}
 	})
 }
