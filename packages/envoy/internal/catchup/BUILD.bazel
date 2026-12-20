@@ -137,14 +137,14 @@ go_test(
 
 # The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
 # in-process NATS cluster and dials it. They run one after another for longer than a 600 s deadline;
-# five shards keep the slowest shard, the one holding the thousand-cycle collection test, near 60%
+# ten shards keep the slowest shard, the one holding the thousand-cycle collection test, near half
 # of it.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
     deadline = 600,
-    shard_count = 5,
+    shard_count = 10,
     tag = "natslive",
     tags = [
         "no-sandbox",
