@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -730,12 +731,21 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, endedGrantOf(conn, ends)
 	}
 	enr.ID = conn.EnrollmentID
+	// The one roster reading this connection rests on: its stale refusal, its refusal of a pod
+	// that acts for nobody and the project rule over its names (proxyNamesOf) all read it.
+	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
 	if restricted {
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
+	}
+	if m.rolePodRosterStale(enr) {
+		return AirlockConnection{}, rolePodRosterUnavailable()
+	}
+	if m.rolePodActsForNobody(enr) {
+		return AirlockConnection{}, personPodActsForNobody()
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
@@ -868,6 +878,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
 	}
+	// The row the checks below read is complete once every placeholder row has been scanned, so
+	// the one roster reading this read rests on is taken here (rosterRead).
+	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return nil, err
@@ -879,6 +892,12 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 			}
 		}
 		return nil, restrictedMember()
+	}
+	if m.rolePodRosterStale(enr) {
+		return nil, rolePodRosterUnavailable()
+	}
+	if m.rolePodActsForNobody(enr) {
+		return nil, personPodActsForNobody()
 	}
 	withheld, err := m.withheldOf(ctx, enrollmentID)
 	if err != nil {
@@ -899,6 +918,35 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		}
 	}
 	return answered, nil
+}
+
+// rolePodActsForNobody reports whether enr is a person's pod of a role namespace (its login under
+// podperson.LoginService) that acts for no person now (unmappedPersonPod: its namespace's roster
+// group no longer admits its person). Every person's pod of the namespace runs as its one account,
+// which no setting gives a right of its own, so such a pod holds nothing the airlock may carry. A
+// pod of an account BROKER_POD_OPERATORS maps keeps its account's own grants once unmapped, as its
+// release paths keep them.
+func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
+	return deref(enr.Service) == podperson.LoginService && m.unmappedPersonPod(enr)
+}
+
+// rolePodRosterStale reports whether enr is a person's pod of a role namespace whose roster group
+// has no read two hours old or newer, as the decision's one reading of that group answers it
+// (rosterRead, podperson.ErrRosterUnavailable). Such a group admits nobody, so the airlock carries
+// none of the pod's grants, but its answer says nothing about the person, so the refusal is
+// unavailable (rolePodRosterUnavailable), not a grant that is not live, and the grant stays as it
+// is for the read that recovers. It and rolePodActsForNobody read that one reading, so a group
+// read afresh between them cannot answer a stale roster as a pod that acts for nobody.
+func (m *Machine) rolePodRosterStale(enr enrollmentRow) bool {
+	snapshot, rostered := m.rosterOf(enr)
+	return rostered && errors.Is(snapshot.Err(), podperson.ErrRosterUnavailable)
+}
+
+// rolePodRosterUnavailable is the airlock's refusal of a grant held by a person's pod whose roster
+// group has no fresh read (rolePodRosterStale): podperson.ErrRosterUnavailable, which the proxy
+// answers 503, naming nothing of the person.
+func rolePodRosterUnavailable() error {
+	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group has no read two hours old or newer", podperson.ErrRosterUnavailable)
 }
 
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when
