@@ -10,11 +10,11 @@ diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/e
 index d986e14465b..b2b6222885c 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -275,7 +275,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, body
+@@ -275,7 +275,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graphql
  		return githubAccount{}, refusal
  	}
  	if len(names) == 0 {
--		if names = nodeIDNames(body); len(names) > maxNodeRepositories {
+-		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
 +		// MUTANT: a request naming no account goes under the grant's first routed account, the old
 +		// checkout guess, and its node ids are never read.
 +		account, _, _ := githubname.SplitEntry(routed[0].Serves[0])
