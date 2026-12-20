@@ -101,7 +101,7 @@ func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Vi
 func readProjectVisibilities(ctx context.Context, pool *store.Pool, statement string) ([]telemetry.Visibility, error) {
 	ctx, cancel := context.WithTimeout(ctx, projectVisibilitiesTransactionTimeout+projectVisibilitiesClientMargin)
 	defer cancel()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: projectVisibilitiesBegin})
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin the read of each project's visibility: %w", err)
 	}
