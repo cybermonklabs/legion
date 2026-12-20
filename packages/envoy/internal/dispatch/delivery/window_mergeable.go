@@ -73,8 +73,8 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 		select f.repo, h.number, h.head_sha, h.base_ref
 		from pull_request_heads h
 		join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
-		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = h.number
-			and a.head_sha = h.head_sha and a.base_ref = h.base_ref
+		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number
+			and a.head_sha = f.head_sha
 		cross join cutoff
 		where cutoff.read_since is not null
 			and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
@@ -82,6 +82,7 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 			and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
 		-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
 		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
+		-- Every head row of one facts row shares its rank.
 		order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`,
 		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
 	if err != nil {
@@ -128,21 +129,22 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 
 func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) error {
 	numbers := make([]int, len(targets))
-	heads, bases := make([]string, len(targets)), make([]string, len(targets))
+	heads := make([]string, len(targets))
 	for i, target := range targets {
-		numbers[i], heads[i], bases[i] = target.number, target.head, target.base
+		numbers[i], heads[i] = target.number, target.head
 	}
 	// One write records the whole batch without marking any failed or omitted answer fresh. A
 	// pull request with head rows under two spellings of its repository is two targets of one
-	// facts row; it records one attempt, since one statement may not update a row twice.
+	// facts row at one commit; it records one attempt, since one statement may not update a row
+	// twice.
 	if _, err := r.pool.Exec(ctx, `
-		insert into merge_window_mergeable_attempts (repo, number, head_sha, base_ref, attempted_at)
-		select distinct on (target.number) $1, target.number, target.head, target.base, clock_timestamp()
-		from unnest($2::integer[], $3::text[], $4::text[]) as target(number, head, base)
+		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
+		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
+		from unnest($2::integer[], $3::text[]) as target(number, head)
 		order by target.number
 		on conflict (repo, number) do update set head_sha = excluded.head_sha,
-			base_ref = excluded.base_ref, attempted_at = excluded.attempted_at`,
-		repo.full, numbers, heads, bases); err != nil {
+			attempted_at = excluded.attempted_at`,
+		repo.full, numbers, heads); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}

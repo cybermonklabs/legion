@@ -10,12 +10,13 @@ create table merge_window_reconcile_attempts (
 );
 
 -- A refused mergeability read does not advance the fact's freshness. Keep its last attempt apart
--- so a repeatedly omitted alias cannot consume every batch ahead of another stale head.
+-- so a repeatedly omitted alias cannot consume every batch ahead of another stale head. An attempt
+-- belongs to a facts row at one commit, so every head row of the pull request, whatever its
+-- repository spelling or base branch, ranks by the same attempt.
 create table merge_window_mergeable_attempts (
     repo text not null,
     number integer not null,
     head_sha text not null,
-    base_ref text not null,
     attempted_at timestamptz not null,
     primary key (repo, number)
 );

@@ -335,9 +335,11 @@ func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
 }
 
 // The repair treats every spelling of a pull request's repository in its head rows alike, as
-// main does and as the evaluator does: a legacy second head row (acme/WIDGETS) open at the facts'
-// head is read and stamps the observation fresh whatever the first spelling's state; and where
-// both spellings are open, the batch's one attempt record does not fail the repository's batch.
+// main does and as the evaluator does. With a legacy second head row (acme/WIDGETS) beside the
+// first, both at the facts' head: where the row a sort by spelling puts first (whichever that is
+// under the database's collation) is closed, the other open row is read once and stamps the
+// observation fresh; where both are open, both are read and the batch's one attempt record does
+// not fail the repository's batch.
 func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 	t.Parallel()
 	for _, firstOpen := range []bool{false, true} {
@@ -349,10 +351,16 @@ func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
 				t.Fatal(err)
 			}
+			wantReads := 2
 			if !firstOpen {
-				if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = 'acme/widgets' and number = 7`); err != nil {
+				var first string
+				if err := r.pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = 'acme/widgets' and number = 7 order by repo limit 1`).Scan(&first); err != nil {
 					t.Fatal(err)
 				}
+				if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1 and number = 7`, first); err != nil {
+					t.Fatal(err)
+				}
+				wantReads = 1
 			}
 			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
 				on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
@@ -372,8 +380,8 @@ func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 			fake.mu.Lock()
 			reads := fake.initialReads[7]
 			fake.mu.Unlock()
-			if !stamped || reads == 0 {
-				t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want it read and stamped, as main does", reads, stamped)
+			if !stamped || reads != wantReads {
+				t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want %d reads, one per open spelling, and the stamp, as main does", reads, stamped, wantReads)
 			}
 		})
 	}
