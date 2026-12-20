@@ -352,7 +352,7 @@ theorem core_openRuns {P : List (String × Int64)} {a b : State} (h : ProgressEn
   have e2 : b.runs = a.runs := hS.runs
   have e3 : b.generation = a.generation := hS.generation
   have e4 : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_ (hS.mergedHead h.contract.mergedHead)
     (runsContract_eq h.contract.runs (key_of_view ht) hsub e3 e2), ?_, ?_, ?_⟩
   · intro o ho r hr h1 h2 h3 h4
     rw [e3]
@@ -503,9 +503,10 @@ theorem carried_with {a b : State} {u : Task} (h : Carried a u) (hat : b.attests
 /-- A write of the state's pull request keeps the invariant where every task at a merge step is exempt: no other task's
 history reads the pull request. -/
 theorem core_pr {P Q : List (String × Int64)} {a : State} (h : ProgressEntry.Core P a) (pr : PullRequest)
-    (hPQ : ∀ x ∈ P, x ∈ Q) (hm : ∀ u ∈ a.tasks, phaseAt u = Merging → (u.id, u.«at») ∈ Q) :
+    (hPQ : ∀ x ∈ P, x ∈ Q) (hm : ∀ u ∈ a.tasks, phaseAt u = Merging → (u.id, u.«at») ∈ Q)
+    (hmh : pr.state = PullRequestMerged → pr.head ≠ "") :
     ProgressEntry.Core Q { a with pullRequest := pr } where
-  contract := contract0_of h.contract rfl rfl rfl rfl rfl rfl rfl rfl
+  contract := contract0_of h.contract rfl rfl rfl rfl rfl rfl rfl rfl hmh
   noHolds := noHolds_tasks rfl rfl rfl rfl rfl rfl h.noHolds
   ledger := by
     refine ledger_mk (fun u hu => Ledger.always h.ledger u hu) fun u hu hq => ?_
@@ -541,7 +542,7 @@ the base where the run ends or no run stands, or it is entered (`enter_keeps`), 
 theorem atMergePull_keeps_new {P : List (String × Int64)} {s : State} (hI : InvAt P s) {ti : Nat}
     (hi : ti < s.tasks.length) (hstand : standing (s.tasks.getD ti default) = Merging) (pr : PullRequest)
     (hpr : pr.state = PullRequestOpen ∨ pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = true)
-    (at_ : Core.Time) :
+    (hmh : pr.state = PullRequestMerged → pr.head ≠ "") (at_ : Core.Time) :
     ProgressEntry.Keeps P
       (atMergePull { s := { s with pullRequest := pr }, effects := [], «at» := at_ } (s.tasks.getD ti default) pr) := by
   have hc := (invAt_iff.mp hI).1
@@ -553,7 +554,7 @@ theorem atMergePull_keeps_new {P : List (String × Int64)} {s : State} (hI : Inv
   -- the task at its merge exempt, the pull request written
   have hA : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { s := { s with pullRequest := pr }, effects := [], «at» := at_ } := by
-    refine Or.inr (invAt_iff.mpr ⟨core_pr hc pr (fun x hx => List.mem_cons_of_mem _ hx) fun u hu hp => ?_,
+    refine Or.inr (invAt_iff.mpr ⟨core_pr hc pr (fun x hx => List.mem_cons_of_mem _ hx) (fun u hu hp => ?_) hmh,
       (invAt_iff.mp hI).2⟩)
     have hu' : u = T :=
       C5Frames.eq_of_ids_nodup hN hu hTm (hc.contract.parts.1.2.2.1.1 u hu T hTm (merges_of_phaseAt hp) hmT)
@@ -635,7 +636,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.1 hk
   suffices H : ∃ st : Stepping, pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧
       ProgressEntry.Keeps P st by
     obtain ⟨st, heq, hK⟩ := H
@@ -648,6 +649,8 @@ theorem eventKeeps_pullRequest_of
   · exact ⟨_, rfl, h0⟩
   rename_i hown
   have hown' : e.pullRequest.own = true := by simpa using hown
+  have hmh6 : e.pullRequest.pullRequest.state = PullRequestMerged → e.pullRequest.pullRequest.head ≠ "" :=
+    hok.2.2.2.2.2 hk hown'
   have hpr' := hpr hown'
   generalize hti : taskIndex s.tasks e.pullRequest.task = q at hpr' ⊢
   obtain ⟨ti, found⟩ := q
@@ -662,10 +665,10 @@ theorem eventKeeps_pullRequest_of
     rcases hpr' with ⟨hps, hpb⟩ | ⟨-, hnew⟩
     · have h1 : ProgressEntry.Keeps P
           { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
-        h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => hmh6⟩
           (ProgressEntry.grows_of_eq rfl rfl)
       exact ⟨_, rfl, atMergePull_keeps h1 hltm hm'.2 _ rfl⟩
-    · exact ⟨_, rfl, atMergePull_keeps_new h hltm hm'.2 _ hnew _⟩
+    · exact ⟨_, rfl, atMergePull_keeps_new h hltm hm'.2 _ hnew hmh6 _⟩
   rename_i hnm
   obtain ⟨hps, hpb⟩ : e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase := by
@@ -674,11 +677,11 @@ theorem eventKeeps_pullRequest_of
     · exact absurd hm2 hnm
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
-    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => hmh6⟩
       (ProgressEntry.grows_of_eq rfl rfl)
   have h2 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest, movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
-    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => hmh6⟩
       (ProgressEntry.grows_of_eq rfl rfl)
   split
   · exact ⟨_, rfl, h1⟩

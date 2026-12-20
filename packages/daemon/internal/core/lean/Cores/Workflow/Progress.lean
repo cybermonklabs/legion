@@ -386,6 +386,19 @@ def ApprovalsHeaded (s : State) : Prop :=
 
 instance (s : State) : Decidable (ApprovalsHeaded s) := by unfold ApprovalsHeaded; infer_instance
 
+/-- The recorded own pull request, when merged, names a head (LEGION 2026-12-20 14:12:38Z). There is no intake check;
+the engine keeps the recorded head when a merge event names none (`workflow/pullrequest.go:1001-1006` at main c2d56297),
+pinned by `TestAMergeThatNamesNoHeadMergesAtTheHeadTheRecordHolds` on branch infra-6532/headless-approval-main. -/
+def MergedPullHeaded (s : State) : Prop :=
+  s.pullRequest.state = PullRequestMerged → s.pullRequest.head ≠ ""
+
+instance (s : State) : Decidable (MergedPullHeaded s) := by unfold MergedPullHeaded; infer_instance
+
+/-- `MergedPullHeaded` carries forward where a state keeps the recorded pull request's state and head. -/
+theorem mergedPullHeaded_of_eq {a b : State} (h : MergedPullHeaded a)
+    (hs : b.pullRequest.state = a.pullRequest.state) (hh : b.pullRequest.head = a.pullRequest.head) :
+    MergedPullHeaded b := fun hm => hh ▸ h (hs ▸ hm)
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
@@ -400,7 +413,7 @@ generation (`OpenRunsApart`), and every task of a plan named (`NamedTasks`, pend
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
+    MergedPullHeaded s ∧ (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
     RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
@@ -485,7 +498,11 @@ def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occup
 `OpenRunCurrent`, which no core event keeps (`RunsCurrentFindings.lean`). -/
 theorem inv_runs {s : State} (h : Inv s) :
     RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s :=
-  h.1.2.2.2.2.2.2.2.2.2.2
+  h.1.2.2.2.2.2.2.2.2.2.2.2
+
+/-- `Inv` gives that the recorded own pull request, when merged, names a head (`MergedPullHeaded`). -/
+theorem mergedPullHeaded_of_inv {s : State} (h : Inv s) : MergedPullHeaded s :=
+  h.1.2.2.2.2.2.2.2.2.2.1
 
 /-! ## The contract on a fact's events
 
@@ -532,7 +549,9 @@ def EventOK (s : State) (e : Event) : Prop :=
       ((taskIndex s.tasks e.pullRequest.task).2 &&
           standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Merging) = true ∧
         (e.pullRequest.pullRequest.state = PullRequestOpen ∨
-          e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true))
+          e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true)) ∧
+  (e.kind = EventPullRequest → e.pullRequest.own = true → e.pullRequest.pullRequest.state = PullRequestMerged →
+    e.pullRequest.pullRequest.head ≠ "")
 
 set_option synthInstance.maxHeartbeats 400000 in
 set_option synthInstance.maxSize 1024 in

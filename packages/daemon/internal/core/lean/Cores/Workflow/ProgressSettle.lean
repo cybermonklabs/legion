@@ -62,18 +62,19 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     (hra : b.runningAgents = a.runningAgents) (hl : b.lingers = a.lingers) (hb : b.beneath = a.beneath)
     (hres : b.resting = a.resting) (hc : b.openChildren = a.openChildren) (harch : b.ownArchitect = a.ownArchitect)
     (hatt : b.attests = a.attests) (hpr : b.pullRequest.state = a.pullRequest.state)
-    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase) (hch : b.closeHeld = a.closeHeld)
+    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase)
+    (hph : b.pullRequest.head = a.pullRequest.head) (hch : b.closeHeld = a.closeHeld)
     (ho : ∀ o ∈ b.owed, o ∈ a.owed) (hr : ∀ r ∈ b.openRuns, r ∈ a.openRuns)
     (hidle : ∀ t ∈ a.tasks, (t.«at» = t.«at» → (t.id, t.«at») ∉ Q) → Idle t → IdleCarried a t → IdleCarried b t) :
     Core Q b := by
-  obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, c9, c10, c11⟩, hN, hL, hO⟩ := h
+  obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, c9, cMH, c10, c11⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
   have hR : RunsContract b := runsContract_eq c11 (by rw [ht]) hr hg hu
   refine ⟨?_, noHolds_tasks htv hw hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
   · unfold Contract0 Contract
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
-      by rw [hw]; exact c6, ?_, ?_, ?_, by rw [ht]; exact c10, hR⟩
+      by rw [hw]; exact c6, ?_, ?_, ?_, mergedPullHeaded_of_eq cMH hpr hph, by rw [ht]; exact c10, hR⟩
     · intro o hom r hrm h1 h2 h3 h4
       rw [hg]
       exact c7 o (ho o hom) r (hr r hrm) h1 h2 h3 h4
@@ -180,7 +181,7 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
       A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)) := by rw [hE]
   refine core_shrink hi hPQ (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
     (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
-    (by rw [hE]) (by rw [hE]) (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_
+    (by rw [hE]) (by rw [hE]) (by rw [hE]) (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_
   intro t ht hq hidle hic
   have hq' : (t.id, t.«at») ∉ Q := hq rfl
   have hns : ∀ p, starting = some p → (p.task, p.place) ≠ (t.id, t.«at») := fun p hp he => hq' (he ▸ hs p hp)
@@ -261,7 +262,7 @@ theorem joinCarried_same (C : Stepping) : ProgressEntry.Same C.s (joinCarried C)
   obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
   cases hl : C.s.lingers
   · rw [h2 hl]
-    refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h => h⟩
     simp only [List.map_map]
     exact List.map_congr_left fun t _ => view_joinedTask t
   · rw [h1 hl]; exact ProgressEntry.Same.refl _
