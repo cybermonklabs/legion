@@ -39,6 +39,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupChangedEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",

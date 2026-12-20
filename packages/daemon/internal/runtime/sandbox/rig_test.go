@@ -842,6 +842,13 @@ func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceW
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
 }
 
+// withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
+// with what read answers for it: a read of a real workspace, which leaves out the request's merged
+// heads.
+func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return withWorkspaceReadOf(read)
+}
+
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
 // is closed.
 func withHeldStops(release <-chan struct{}) rigOption {

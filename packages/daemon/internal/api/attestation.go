@@ -32,7 +32,11 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, entry int64, role claim.Role) (*intake.AttestationRead, bool) {
+// The read is of the entry of role's run where the task stands (roleEntry), the run the workflow
+// core holds it to, never the entry the claim serves: a claim still on the entry before, whose
+// completion at the recorded head the core takes, would otherwise send a read no core accepts
+// (INFRA-9239).
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
@@ -44,8 +48,8 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, true
 	}
 	task, _ := p.plan.TaskOf(p.task)
-	row := p.roleRow(role)
-	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, p.roleEntry(role), head) {
+	row, run := p.roleRow(role), p.roleEntry(role)
+	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {
@@ -64,7 +68,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
 		return nil, false
 	}
-	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
+	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {

@@ -13,6 +13,7 @@ import type {
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
+  AccessGroupChangedEventPayload,
   ArchitectureSourceUpdatedEventPayload,
   ArchitectureSyncedEventPayload,
   ArchitectureSyncFailedEventPayload,
@@ -202,6 +203,12 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  /** A group's write: it names no owner, so `issue_key` is null and `project` empty, and it
+   *  never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
