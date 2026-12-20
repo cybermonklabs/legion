@@ -327,35 +327,42 @@ func placeOf(s State, task string) int64 {
 // decides it, not at the head of an approval GitHub holds (spec v135, "A review round": "The report of
 // the step's agent moves the commit that the review step read to the head at which the agent
 // reported"): m's reviewer passes at m1 beside an approval of m0, and its run ends at m1 and m's
-// joined head is m1. The control is the same approval at another head than the report's on work not
-// on main, which GitHub still decides, so it passes at the approval's head as before: m's join
-// holds m1 at m0, its reviewer reports at m0 beside an approval of m1, and the step ends at m1 and
-// m's joined head is m1.
+// joined head is m1.
+//
+// The controls are the same approval at another head than the report's on work not on main, which
+// GitHub still decides as before. Where the reviewer's completion meets it, the round is stuck on the
+// approval set aside and ends nothing. Where the step's wait is settled on its approval (x waits at
+// its gate, its reviewer's row reported at x0 and approved at x1, its pull request's head), the step
+// ends at the approval's head x1, not the report's.
 //
 // The faults it catches are the approval's head written over the report's for work on main (the
-// case), and the report's head written over the approval's where GitHub decides (the control).
+// case), and the report's head written over the approval's where GitHub decides (the second control).
 func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{msImplStep("i"), msReviewStep}
-	ended := func(s State, effects []Effect) (string, string) {
+	ended := func(s State, effects []Effect, task string) (string, string) {
 		commit := ""
 		for _, f := range effects {
-			if f.Kind == EffectEndStep && f.Step.Task == "m" {
+			if f.Kind == EffectEndStep && f.Step.Task == task {
 				commit = f.Step.Commit
 			}
 		}
-		m, _ := taskOf(s.Tasks, "m")
-		return commit, m.JoinedHead
+		x, _ := taskOf(s.Tasks, task)
+		return commit, x.JoinedHead
 	}
-	onMain := onMainFact(msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true), true, "m")
-	got, effects := Step(onMain, wovReview("m", "m1", VerdictPass))
-	if commit, joined := ended(got, effects); commit != "m1" || joined != "m1" {
+	start := msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true)
+	got, effects := Step(onMainFact(start, true, "m"), wovReview("m", "m1", VerdictPass))
+	if commit, joined := ended(got, effects, "m"); commit != "m1" || joined != "m1" {
 		t.Errorf("with m's work on main its reviewer's pass at m1 beside an approval of m0 ended at %q, joined %q; want both m1", commit, joined)
 	}
-	notOnMain := onMainFact(msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true), false, "m")
-	notOnMain.Tasks[0].JoinedHead = "m0"
-	got, effects = Step(notOnMain, wovReview("m", "m0", ""))
-	if commit, joined := ended(got, effects); commit != "m1" || joined != "m1" {
-		t.Errorf("the control's report at m0 beside an approval of m1 ended at %q, joined %q; want both m1, the approval's head", commit, joined)
+	got, effects = Step(onMainFact(start, false, "m"), wovReview("m", "m1", ""))
+	if commit, joined := ended(got, effects, "m"); commit != "" || joined != "m1" {
+		t.Errorf("the first control's completion at m1 beside an approval of m0 ended at %q, joined %q; want no end, joined m1", commit, joined)
+	}
+	gate := msWaitingOpen("x", line, 2, "x1",
+		Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x0", Completed: 250, Decision: msDecision(DecisionApproved, "x1")})
+	got, effects = Step(gate, NewSettle(300))
+	if commit, _ := ended(got, effects, "x"); commit != "x1" {
+		t.Errorf("the second control's step, reported at x0 and approved at x1, ended at %q; want x1, the approval's head", commit)
 	}
 }
