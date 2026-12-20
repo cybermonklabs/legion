@@ -76,6 +76,8 @@ func controllerNoticeSample(kind NoticeKind, at time.Time) ControllerNotice {
 		return ControllerNotice{Kind: kind, Role: claim.RoleTester, AgentDecision: &AgentDecision{ID: "dispatch:c-9", Issue: "LEGION-208", Text: "Use B."}}
 	case IntakeGaveUpNotice:
 		return ControllerNotice{Kind: kind, Count: 1, GiveUps: []NoticeGiveUp{{ID: 41, Consumer: "consumer", Subject: "subject"}}}
+	case CoreObligationControllerNotice, CoreObligationAlertNotice:
+		return ControllerNotice{Kind: kind, Reason: "the obligation is open", Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}}
 	}
 	return ControllerNotice{Kind: kind, Reason: "the reason the controller is told"}
 }
@@ -108,6 +110,13 @@ func predicateSamples(at time.Time) []OutboxPayload {
 		SuperviseRequest{Op: "retire_look", Role: claim.RoleTester, CheckLook: 1, CheckOpenedAt: at},
 		SuperviseRequest{Op: "pause_stop", Role: claim.RoleTester, Pause: 1},
 		Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{ID: "dispatch:34", Issue: "LEGION-208", Text: "Selected: B"}},
+		Notice{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect", Reason: "the obligation is open after its work point",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		CoreOutage{Project: "LEGION", Action: "end", Item: 1, Effect: 5},
+		CorePoint{Core: "workflow", Project: "LEGION", ID: 3, Due: at.UnixMilli(), Obligation: ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1},
+			Point: "alert"},
+		CorePoint{Core: "workflow", Project: "LEGION", ID: 4, Due: at.UnixMilli(), Obligation: ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1},
+			Point: "outage"},
 		TaskBranch{Generation: 2, Task: "b", Heads: map[string]string{"legion/LEGION-208.a": strings.Repeat("a", 40)}},
 		// A merge read that has read: its progress holds the base and the candidate rows whose
 		// source the build declares, which no other sample carries.

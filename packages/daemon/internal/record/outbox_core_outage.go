@@ -1,6 +1,9 @@
 package record
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // CoreOutage is the daemon's durable carrier of one composed-core outage obligation: the workflow
 // core's composed runner enqueues it inside the apply's transaction (it cannot make a blocking
@@ -26,26 +29,27 @@ type CoreOutage struct {
 
 func (CoreOutage) OutboxKind() OutboxKind { return OutboxKindCoreOutage }
 
+// coreOutageActions is every action a core_outage row carries, which CoreOutage.validate and the
+// predicate of readable rows (enumeratedFields) both read.
+var coreOutageActions = []string{"join", "end"}
+
 // validate is the row's own check, which validateOutboxPayload runs: a join names its obligation
 // and no "end" does, the identity is complete and positive, and the action is one of the two.
 func (o CoreOutage) validate() error {
 	if o.Project == "" || o.Item <= 0 || o.Effect <= 0 {
 		return fmt.Errorf("a core outage carrier requires its project and a positive item and effect")
 	}
-	switch o.Action {
-	case "join":
+	if !slices.Contains(coreOutageActions, o.Action) {
+		return fmt.Errorf("a core outage carrier's action is %q, want join or end", o.Action)
+	}
+	if o.Action == "join" {
 		if o.Obligation == nil {
 			return fmt.Errorf("a core outage join requires its obligation")
 		}
-		if err := o.Obligation.validate(); err != nil {
-			return err
-		}
-	case "end":
-		if o.Obligation != nil || o.LastError != "" {
-			return fmt.Errorf("a core outage end carries no obligation and no last error")
-		}
-	default:
-		return fmt.Errorf("a core outage carrier's action is %q, want join or end", o.Action)
+		return o.Obligation.validate()
+	}
+	if o.Obligation != nil || o.LastError != "" {
+		return fmt.Errorf("a core outage end carries no obligation and no last error")
 	}
 	return nil
 }

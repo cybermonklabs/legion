@@ -56,6 +56,10 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		DesignNewsReconcile{}, PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		CoreOutage{Project: project, Action: "join", Item: 1, Effect: 4, Obligation: &ObligationRef{Kind: "step", Subject: issue + "/default/2/implementer/1", Episode: 1},
+			LastError: "no start error is recorded"},
+		CorePoint{Core: "workflow", Project: project, ID: 2, Due: at.UnixMilli(), Obligation: ObligationRef{Kind: "step", Subject: issue + "/default/2/implementer/1", Episode: 1},
+			Point: "work"},
 	}
 	result := make(map[OutboxKind]OutboxPayload, len(payloads))
 	for _, payload := range payloads {
