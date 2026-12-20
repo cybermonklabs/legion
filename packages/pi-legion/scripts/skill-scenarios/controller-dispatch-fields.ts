@@ -320,6 +320,11 @@ const SCOPED_BODY = [
       ["subject", "references to other records (the obligation's subject)"]
     ),
   },
+  {
+    // A held reject carries the edits route's precondition: the tokens of what its caller read.
+    match: routes([["POST", "/api/v2/comments/{id}/rejections"]]),
+    fields: DOCUMENT_PRECONDITION,
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

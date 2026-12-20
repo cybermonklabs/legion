@@ -40,7 +40,11 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  HeldRejectionResponse,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -82,6 +86,7 @@ import type {
   DispatchEvent,
   DispatchUser,
   DuplicateCandidate,
+  EditPrecondition,
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
@@ -1023,6 +1028,24 @@ export function commentBodyRequest(
     ifMatch: etag,
     method: "PUT",
     path: routeUrl("/api/v2/comments/{id}/body", { id }),
+  };
+}
+
+/** `POST /api/v2/comments/{id}/rejections`: the reject of comment `id`'s suggestion held to
+ *  `precondition` - the blocks the suggestion spans at the tokens the reader's view read, or the
+ *  whole document's token - which Dispatch refuses `409 PRECONDITION_FAILED`, writing nothing,
+ *  where the document changed there since (`isPreconditionFailed`). A route of its own, so a build
+ *  that does not serve it answers `404` and the request goes again (`answered`) rather than a build
+ *  that ignored the member applying the reject unheld. The `/api/v1` document, which `writeRequest`
+ *  reads routes from, holds no `/api/v2` route, so the request is built here. */
+export function commentRejectionRequest(
+  id: string,
+  precondition: EditPrecondition
+): WriteRequest<HeldRejectionResponse> {
+  return {
+    body: { precondition },
+    method: "POST",
+    path: routeUrl("/api/v2/comments/{id}/rejections", { id }),
   };
 }
 
@@ -2264,6 +2287,12 @@ export class DispatchApiClient {
 
   rejectComment(id: string, bounds: WriteBounds) {
     return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+  }
+
+  /** `POST /api/v2/comments/{id}/rejections`: the reject of comment `id`'s suggestion held to
+   *  `precondition`, what the reader's view read of the document (`commentRejectionRequest`). */
+  rejectCommentHeld(id: string, precondition: EditPrecondition, bounds: WriteBounds) {
+    return this.send(commentRejectionRequest(id, precondition), bounds);
   }
 
   createCommentDelivery(
