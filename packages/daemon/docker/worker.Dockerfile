@@ -2461,8 +2461,13 @@ COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 # A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
 # wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
 # remains the original binary and explicit targets and credentials pass through unchanged.
+# COPY --chmod creates the destination directory with that mode, so uid 1000 cannot enter a 0644
+# one. Create the lib directory as root at 0755 first; the files stay root-owned and not writable.
+USER root
+RUN install -d -m 0755 /opt/legion/lib/kubectl-incluster
 COPY --chmod=0755 packages/daemon/docker/kubectl/kubectl /opt/legion/bin/kubectl
 COPY --chmod=0644 packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /opt/legion/lib/kubectl-incluster/
+USER 1000:1000
 # Run the real client against local TLS endpoints with fake tokens; the check is not copied into
 # the image. It checks the fallback, explicit server and token, kuberc and config writes.
 RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,target=/tmp/kubectl-image-check.go \
