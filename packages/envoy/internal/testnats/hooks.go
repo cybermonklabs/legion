@@ -27,6 +27,7 @@ package testnats
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -247,6 +248,10 @@ type Match struct {
 
 func (m Match) String() string { return m.what }
 
+// Accepts reports whether m takes e. A row uses it to tell what a read of the recorded events
+// selects (SetOnRead), whatever the match is called.
+func (m Match) Accepts(e Event) bool { return m.ok(e) }
+
 // Where is a Match of the test's own, described by what.
 func Where(what string, ok func(Event) bool) Match { return Match{what, ok} }
 
@@ -345,6 +350,8 @@ type Hooks struct {
 	// own mark.
 	stopping map[string]string
 	down     map[string]bool
+	// onRead is the test seam SetOnRead sets.
+	onRead atomic.Pointer[func(point Point, match []Match, found int)]
 }
 
 // Hook installs the process's hook for t and returns it. Call it after starting the servers the
@@ -452,6 +459,14 @@ func (h *Hooks) Mark() int {
 
 // Events are the events reported so far at point that every match accepts, oldest first.
 func (h *Hooks) Events(point Point, match ...Match) []Event {
+	read := h.onRead.Load()
+	found := h.recorded(point, match)
+	tell(read, point, match, len(found))
+	return found
+}
+
+// recorded are the events reported so far at point that every match accepts, oldest first.
+func (h *Hooks) recorded(point Point, match []Match) []Event {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var found []Event
@@ -471,25 +486,59 @@ func (h *Hooks) Await(t testing.TB, point Point, match ...Match) Event {
 	t.Helper()
 	var found Event
 	until(t, boundOf(t), "the hooked server to report an event at "+describe(point, match), func() (string, bool) {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		var last *Event
-		for i := range h.events {
-			if accepts(h.events[i], point, match) {
-				found = h.events[i]
-				return found.String(), true
+		read := h.onRead.Load()
+		reading, accepted := func() (string, int) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			accepted := 0
+			var last *Event
+			for i := range h.events {
+				if !accepts(h.events[i], point, match) {
+					if accepted == 0 && h.events[i].Point == point {
+						last = &h.events[i]
+					}
+					continue
+				}
+				if accepted == 0 {
+					found = h.events[i]
+				}
+				accepted++
+				// The first match is all the wait needs; only a function SetOnRead set is told
+				// how many there are.
+				if read == nil {
+					break
+				}
 			}
-			if h.events[i].Point == point {
-				last = &h.events[i]
+			switch {
+			case accepted > 0:
+				return found.String(), accepted
+			case last == nil:
+				return fmt.Sprintf("%d events reported, none at %s", len(h.events), point), 0
 			}
-		}
-		if last == nil {
-			return fmt.Sprintf("%d events reported, none at %s", len(h.events), point), false
-		}
-		return fmt.Sprintf("%d events reported, the last at %s refused by a match: %s", len(h.events), point, last), false
+			return fmt.Sprintf("%d events reported, the last at %s refused by a match: %s", len(h.events), point, last), 0
+		}()
+		tell(read, point, match, accepted)
+		return reading, accepted > 0
 	})
 	return found
 }
+
+// tell runs read, the function SetOnRead set when the read began, if any, once the read is done.
+// It gives read a copy of match, so nothing read does changes what the read's caller reads next.
+func tell(read *func(point Point, match []Match, found int), point Point, match []Match, found int) {
+	if read != nil {
+		(*read)(point, slices.Clone(match), found)
+	}
+}
+
+// SetOnRead makes f run after each read of the events h has recorded, each call of Events and
+// each poll of Await, with the point the read was given, a copy of its matches, and the number of
+// events it found that every match accepts. f runs on the reading goroutine once h's lock is let
+// go, and the read returns only after f does, so f must not block. No other use of h runs it: not
+// Mark, a Hold, nor the hook as a server reports. A row uses it to act once a helper's read has
+// missed a fact: forcedorder's Stores row starts its release at Stores's first read that finds no
+// store of the member it holds.
+func SetOnRead(h *Hooks, f func(point Point, match []Match, found int)) { h.onRead.Store(&f) }
 
 // Hold arms a hold at point: the first goroutine to reach it with an event every match accepts
 // is parked there until Release. It fails the test when the linked nats-server has no such

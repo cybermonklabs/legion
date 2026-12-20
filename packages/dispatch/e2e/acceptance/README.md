@@ -526,6 +526,14 @@ LOGGING_PROJECT=<project> AFTER_BUILD=<server commit> BEFORE_BUILD=none AID=rewr
 
 `FIXTURE`, where set, names a directory of saved answers it reads in place of the network; `cd packages/dispatch && bun test e2e/__tests__/model-aid-timing.test.ts` runs it over the five of `e2e/acceptance/model-aid-timing.fixture/`, whose figures are worked out by hand.
 
+`e2e/acceptance/page-weight-rum.sh` reads in production on which pages people's browsers fetched a JavaScript file whose name matches `FILES`, for each view path group of `VIEWS`, with `pup rum aggregate` over `FROM` to `TO`; `packages/dispatch/README.md`, "Page weight", gives its inputs and exit codes.
+From the repository root:
+
+```bash
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  bash packages/dispatch/e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
 `e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
 It checks the machine-readable clauses from one completed `staging.yaml` run, its jobs, and its `staging-test-stores-moved-<run id>` artifact.
 This verifier serves exactly `STAGING_TEST_NAME=stores-moved`, not arbitrary staging tests.

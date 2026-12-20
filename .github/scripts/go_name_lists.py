@@ -31,8 +31,8 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    it covers none of these.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another Go test target of the package by its `-test.run` and not excluded by its
-   `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
-   or dropped in one would run nowhere.
+   `-test.skip`, or by a model's Go test at the CI depth. Each model Go test's `run` must name
+   declared tests too. A name renamed or dropped from both routes would run nowhere.
 5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
@@ -71,6 +71,7 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 """
 
 import itertools
+import json
 import re
 import sys
 from pathlib import Path
@@ -512,13 +513,28 @@ def run_of(test: GoTest) -> tuple:
             flag_value(test.args, "-test.fuzz") or None)
 
 
+def model_go_tests() -> list:
+    """The model manifest's Go test patterns and whether a CI property runs each one."""
+    manifest = json.loads(Path("tests/models/manifest.json").read_text())
+    tests = []
+    for model in manifest["models"]:
+        ci_tests = {prop["go_test"] for prop in model["properties"]
+                    if prop.get("go_test") and (not prop.get("depths") or "ci" in prop["depths"])}
+        for test in model.get("go_tests", []):
+            package = (Path(test["module"]) / test["package"]).as_posix()
+            tests.append((model["id"], test["name"], package, test["run"], test["name"] in ci_tests))
+    return tests
+
+
 def main():
     args = sys.argv[1:]
     if args and not (len(args) == 2 and args[0] == "--rules"):
         raise SystemExit("usage: go_name_lists.py [--rules FILE]")
     rules = go_tests(args[1] if args else None)
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
-    needed = {
+    model_tests = model_go_tests()
+    needed = {test[2] for test in model_tests}
+    needed |= {
         test.package
         for test in rules.values()
         if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
@@ -566,12 +582,20 @@ def main():
                             "whole file is the plugin-pack part's, so its list names every test of it")
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
+    model_names: dict = {}
+    for model, name, package, pattern, in_ci in model_tests:
+        for alternative, hit in named(pattern, declared[package]):
+            if not hit:
+                problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
+                                f"no _test.go file of {package} that a linux/amd64 build compiles declares")
+            if in_ci:
+                model_names.setdefault(package, set()).update(hit)
     # Rule 4.
     for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
-        elsewhere = set().union(*(names for other, names in names_of.items()
+        elsewhere = set().union(model_names.get(package, set()), *(names for other, names in names_of.items()
                                   if other != label and rules[other].package == package))
         for alternative, hit in named(pattern, declared[package]):
             if not hit:
@@ -580,8 +604,8 @@ def main():
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
                 problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
-                                "runs by its -test.run without skipping it, so no target runs it: name it in the "
-                                "part that runs it, or take it out of the skip")
+                                "runs by its -test.run without skipping it and no CI model test runs, so no target "
+                                "runs it: name it in the part that runs it, or take it out of the skip")
     # Rule 3.
     race = {label for label, test in rules.items() if test.race}
     if not race:

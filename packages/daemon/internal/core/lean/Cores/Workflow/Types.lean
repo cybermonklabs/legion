@@ -159,6 +159,9 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
+  /-- `workflow.PullRequest.CommentReviews`: the project's `review_on_github: comment`, which the loader gives every pull
+  request, so a round stuck on it names the reviewer's verdict at its completion as what ends it. -/
+  commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/

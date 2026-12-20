@@ -466,6 +466,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             **run_attrs
         )
 
+def step_args(command, directory = "."):
+    """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
+    return ["--in", directory, "--"] + [shell.quote(word) for word in command]
+
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
@@ -491,7 +495,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         src = "//bazel/sh:checkout.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
+        args = step_args(command, directory),
         env = kwargs.pop("env", {}),
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,

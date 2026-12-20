@@ -1056,7 +1056,6 @@ function AgentFilterBar({
           </>
         ),
         count: chosen.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
@@ -1402,7 +1401,7 @@ function useGroupingHold(out: boolean): boolean {
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
- * list's state (refilling, or a refresh that failed), Filters (`AgentFilterBar`), Selection
+ * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
  * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
  * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
  * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the

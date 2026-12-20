@@ -13,8 +13,8 @@ head (`taskOf`), a pass. The read head is `PassReadHead`'s (`ProgressPassHead.le
 What is proved here:
 
 * every engine write the copy models keeps `SelfCovered`, whatever the write (`write_selfCovered`, over
-  `ModelledWrite`: every constructor of `EngineWrite` but `reviewWrite` and `unlisted`, which admit any state on
-  #10082's copy); the contract's distinct task ids are all it reads;
+  `ModelledWrite`: every constructor of `EngineWrite` but the engine's review writes `reviewHandler` and
+  `roundSettle`, and `unlisted`, which admits any state); the contract's distinct task ids are all it reads;
 * `SelfCovered` is not kept by today's copy and contract: five routes, each from a state that keeps `Inv` and
   `SelfCovered`, by facts that meet `FactActs`, to a state that keeps `Inv`, fails `SelfCovered` and has an open task
   with no next move (`r1_route` … `r5_route`, kernel-checked). Each uses an act or a state the Go never makes, and the
@@ -29,12 +29,11 @@ What is proved here:
     what `record.MoveTask` writes. R4' (the same jump with every field kept) keeps that narrowing: no Go move jumps a
     task forward over a step, and `EngineMovePlace` is the place half of the narrowing that excludes it.
   - R5 (evidence not in key order): `EvidenceSorted`.
-* R6: #10082's engine review handler is the write `EngineWrite.reviewWrite`, which admits any state (its model is the
-  after-cutover pull request's, the classification's row "Review handler"). On b66fed97's model of it the handler's
-  approval of a task that implements, running at its last step with no own pass at its test place behind it, passes it
-  at its line's end as the core's report does (`engineMoveOn`, as the copy's `moveOn`); that state is a `reviewWrite`
-  here (`r6_route`), so `write_selfCovered` needs its premise that the write is one the copy models
-  (`round_write_breaks`). No contract excludes R6.
+* R6: the engine's review handler (`EngineWrite.reviewHandler`, `ReviewHandler.lean`): its approval of a task that
+  implements, running at its last step with no own pass at its test place behind it, passes it at its line's end as the
+  core's report does (`engineMoveOn`, as the copy's `moveOn`) (`r6_route`), so `write_selfCovered` needs its premise
+  that the write is one `ModelledWrite` lists (`round_write_breaks`). No contract excludes R6; the self-cover walk over
+  the review writes is t-g1-tb's (INFRA-6532 plan).
 
 What is not proved here: that every core event keeps `SelfCovered` under these contracts. `SelfCovered` alone is not
 inductive over the events: a task running past an attesting place carries no obligation, and passes later
@@ -229,9 +228,9 @@ theorem selfCovered_unpassed {s : State} {i : Nat} {t : Task} (hid : t.id = (s.t
     show (evidenceOf s.evidence _ _ _).1.sourceHead = (taskOf (s.tasks.set i t) _).1.passedHead
     rw [ht1, h2, ht2]
 
-/-- The engine writes the copy models (`Fact.lean`): every constructor of `EngineWrite` but `reviewWrite` (#10082's
-engine review handler, modelled by its after-cutover pull request) and `unlisted` (the writes no constructor models),
-each of which admits any state. Each is an engine write (`ModelledWrite.write`). -/
+/-- The engine writes the copy models (`Fact.lean`) whose proof of `SelfCovered` is here: every constructor of
+`EngineWrite` but the engine's review writes (`reviewHandler`, `roundSettle`: R6, `round_write_breaks`) and `unlisted`
+(the writes no constructor models), which admits any state. Each is an engine write (`ModelledWrite.write`). -/
 inductive ModelledWrite : State → State → Prop
   | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
@@ -301,8 +300,8 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
 (`Contract`): the writes but six keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
 plan, the first step's plan and the run's row a first start writes leave no task passed; the engine's move, the stop of
 a lost role and the hold on the issue's children each write a task that keeps its id and is not passed (verifying,
-done, running, held or awaiting its children), and keep every other task (`selfCovered_unpassed`). #10082's review
-handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state: `round_write_breaks`. -/
+done, running, held or awaiting its children), and keep every other task (`selfCovered_unpassed`). The engine's review
+writes are outside `ModelledWrite` (`round_write_breaks`), and the unmodelled writes (`unlisted`) admit any state. -/
 theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
     (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
@@ -373,8 +372,8 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit
-any state; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
+(`WaitersReadAgain`, `Fact.lean`). The engine's review writes and the unmodelled writes (`unlisted`) are outside
+`ModelledWrite`; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
 theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
   have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
     rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
@@ -469,8 +468,8 @@ instance (s : State) (i : Nat) (t : Task) : Decidable (EngineMoveFields s i t) :
 step (`workflow/engine_acceptance.go:320`), the gate's opening (`workflow/engine_phase_start.go:436`), the start of a
 task its needs made ready, from place 0 to its first step (`workflow/tasks.go:96`), and the review's approval one
 place on from the reviewing step (`workflow/review.go:1775`), which in Go follows the engine's `approveAttestation`
-writing the task's own pass (`review.go:1767-1770`). The engine's review write (`EngineWrite.reviewWrite` on #10082's
-copy) writes that evidence with the move, so the review's approval is not an `engineMove`. -/
+writing the task's own pass (`review.go:1767-1770`). The engine's review write (`EngineWrite.reviewHandler`,
+`roundSettle`) writes that evidence with the move, so the review's approval is not an `engineMove`. -/
 def EngineMovePlace (s : State) (i : Nat) (t : Task) : Prop :=
   t.state = TaskRunning → t.«at» ≤ (s.tasks.getD i default).«at» ∨
     t.«at» = (s.tasks.getD i default).«at» + 1 ∧
@@ -770,17 +769,26 @@ def r6Pre : State :=
     openRuns := [{ (default : OpenRun) with
       generation := 3, task := "a", place := 3, role := Reviewer, claim := "r", entry := 2 }] }
 
-/-- The state #10082's review handler leaves on b66fed97's model of it (`ReviewHandler.reviewHandler` at b66fed97,
-the reviewer's own approval of `a`'s pull request at `h1`): its review attests nothing, so the approval writes no
-evidence, and the engine's `transition` (`engineMoveOn`) passes `a` at its line's end and marks the issue moved. -/
-def r6Out : State := { r6Pre with tasks := [{ r6Task with state := TaskPassed }], movedAt := 300 }
+/-- The reviewer's own approval of `a`'s pull request at `h1`, fresh, deciding, not refused. -/
+def r6Approval : ReviewFact :=
+  { task := "a", pull := 0, state := DecisionApproved, decides := true, head := "h1", body := "", byApp := true,
+    byReviewer := true, answered := true, earlierByTime := false, hasId := true, fresh := true, refusal := "",
+    refusalLasts := false, inRound := true, entryStands := true }
+
+/-- The state the engine's review handler leaves (`Workflow.reviewHandler`): its review attests nothing, so the
+approval writes no evidence, and the engine's `transition` (`engineMoveOn`) passes `a` at its line's end and marks the
+issue moved. -/
+def r6Out : State := (Workflow.reviewHandler r6Pre 300 r6Approval).1
 
 /-- **R6**: from `r6Pre`, which keeps the invariant and `SelfCovered` (no task passed), the review handler's write
-passes `a`, holding no own pass at its test place. On #10082's copy that write is `EngineWrite.reviewWrite`. -/
+(`EngineWrite.reviewHandler`, `a` loaded, its review attesting nothing) passes `a`, holding no own pass at its test
+place. -/
 theorem r6_route :
-    Inv r6Pre ∧ SelfCovered r6Pre ∧ EngineWrite r6Pre r6Out [] [] ∧
+    Inv r6Pre ∧ SelfCovered r6Pre ∧ EngineWrite r6Pre r6Out (handedOff r6Pre r6Out) [] ∧
       (r6Out.tasks.map (·.id)).Nodup ∧ (r6Out.tasks.getD 0 default).state = TaskPassed ∧ ¬ SelfCovered r6Out :=
-  ⟨by inv_dec rank, by decide +kernel, .reviewWrite _ _, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  ⟨by inv_dec rank, by decide +kernel,
+    .reviewHandler _ _ _ (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Without its premise that the write is one the copy models, `write_selfCovered` is false: R6. -/
 theorem round_write_breaks :

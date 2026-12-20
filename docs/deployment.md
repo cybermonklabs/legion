@@ -268,7 +268,9 @@ minute from its cached leases (the log lines `tmux runtime: github credential wr
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
 daemon's own state, never one read from the pane's directory. Each of those tokens names the
-claim's repositories of its owner, and GitHub holds it to them: it reaches no other repository of
+claim's repositories of its owner — its issue's, those of its issue's recorded pull requests and
+those of the issues of the project its issue is blocked by, and for an architect the same for
+each live issue of its tree — and GitHub holds it to them: it reaches no other repository of
 the installation (an answer naming another is refused). The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else

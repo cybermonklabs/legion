@@ -69,6 +69,7 @@ go_test(
         "outage_test.go",
         "reread_budget_test.go",
         "retry_test.go",
+        "revision_hold_test.go",
         "steady_budget_test.go",
         "store_test.go",
         "writer_test.go",

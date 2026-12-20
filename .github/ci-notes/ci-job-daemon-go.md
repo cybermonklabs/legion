@@ -2,7 +2,7 @@
 
 The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
-class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 The last two sections are the record of the legs the job ran, which the pinned copies of
 go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
@@ -143,8 +143,8 @@ Two rules hold the groups:
   `test_groups.bzl` name is held to a real test of the package by
   `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
   leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), rule 4 holds every
-  `-test.skip` name to another target's `-test.run` in the same package, and rule 5 fails a name
-  that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
+  `-test.skip` name to another target's `-test.run` or a CI model test in the same package, and
+  rule 5 fails a name that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
   Each group's regex stays below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.

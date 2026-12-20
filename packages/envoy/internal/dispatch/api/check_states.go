@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -1431,9 +1432,8 @@ func (r *checkStateRefusal) Unwrap() error { return r.err }
 // them, which two writers racing can raise, so the settle keeps its marks and a later pass tries
 // again.
 func refusedForGood(err error, key checkStateKey) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && (pgErr.Code == "23514" || strings.HasPrefix(pgErr.Code, "22")) {
-		return &checkStateRefusal{key: key, pg: pgErr, err: err}
+	if state := store.ReadSQLState(err); state.Is(pgerrcode.CheckViolation) || state.DataException() {
+		return &checkStateRefusal{key: key, pg: state.PgError(), err: err}
 	}
 	return err
 }

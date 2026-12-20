@@ -94,18 +94,18 @@ func machineClient() *oauth2.DefaultRegisteredClient {
 	}
 }
 
-// ExchangeTypes sets the token types the exchange client may present: subject as a subject token
-// beside the broker's own access token, and actor as an actor token. The provider calls it with
-// every type its identity providers register (identity.Registry.TokenTypeNames) before it serves
-// the token-exchange grant.
+// ExchangeTypes sets the identity-provider types the exchange client may present. Registered
+// sessions and access-token actors are added here because their verification belongs to the
+// broker, not an external identity provider. The token handlers enforce the permitted pairs.
 func (s *Store) ExchangeTypes(subject, actor []string) {
-	s.exchangeSubjectTypes = append(slices.Clone(subject), oauthwire.SubjectTokenTypeAccessToken)
-	s.exchangeActorTypes = slices.Clone(actor)
+	s.exchangeSubjectTypes = append(slices.Clone(subject), oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession)
+	s.exchangeActorTypes = append(slices.Clone(actor), oauthwire.SubjectTokenTypeAccessToken)
 }
 
-// noActorTokenType names no token type at all: it is the exchange client's one actor type when
-// no identity provider registers one, because the library reads an empty actor list as every
-// type, and a broker whose providers name no actor must take none.
+// noActorTokenType names no token type at all: it is the exchange client's one actor type while
+// the store holds no actor types, as before ExchangeTypes runs, because the library reads an empty
+// actor list as every type, and a store given no actor types must take none. ExchangeTypes always
+// adds the broker's own access token, so a store it has run on never falls back to this.
 const noActorTokenType = "urn:envoy:params:oauth:token-type:no-actor"
 
 // exchangeClient is the client every exchanging caller presents: a pod, a workflow run, a machine
@@ -116,17 +116,11 @@ const noActorTokenType = "urn:envoy:params:oauth:token-type:no-actor"
 // the DPoP proof are what the request is judged on. A secret here would be one more shared
 // secret in every pod, which is what this exchange exists to remove.
 //
-// It holds the token-exchange grant and no other, may present exactly the kinds of subject token
-// this broker's identity providers register and its own access token (ExchangeTypes), and may ask
-// for an access token or the proxy placeholder that a result entry's run and a person's approve
-// trade are answered (oauthwire.TokenTypeProxyPlaceholder, which the exchange grants those two
-// alone), and nothing else: a caller that asked for a JSON Web Token would be asking the broker
-// to sign a claim set of its own, which it does not do here. The actor tokens it may present are
-// the actor types the providers register — the machine's Google identity token, which a person
-// signing in on that machine carries beside their own: the library reads an empty actor list as
-// no restriction at all, so naming these, or noActorTokenType where there are none, is what keeps
-// every other kind of token out of the actor_token parameter, and a request that carries no actor
-// token is not an actor request at all and reaches no such check.
+// The exchange client holds no refresh grant, so a delegation is never answered a refresh token.
+// Its subject types include the registered-session reference and the external identities the
+// provider lists. Its actors are a machine's Google identity token for a person's sign-in and
+// a broker access token for registered-session delegation; the token handlers enforce those
+// pairings independently of this client registration.
 //
 // It is registered for oauthwire.Scope, which a request may name and which grants nothing, and
 // for oauthwire.ScopeRead, which narrows the trade to reading whatever its subject
