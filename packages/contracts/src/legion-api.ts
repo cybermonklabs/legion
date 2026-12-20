@@ -3972,7 +3972,10 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
+ * it may also be one the daemon records in another tree that the architect's `release_children`
+ * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
+ * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
