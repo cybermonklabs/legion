@@ -53,14 +53,6 @@ _GC_GOOPTS = "@rules_go//go/config:gc_goopts"
 # uninstrumented binaries' configuration (lean_go_tests).
 _NOGO_OFF = "@rules_go//go/private:bootstrap_nogo"
 
-# True where the Lean copies link: there nogo runs every vet analyzer but cgocall
-# (//bazel/go:vet_by_config). The packages that link Lean are cgo packages (link.go: leancopy &&
-# cgo), and rules_go hands nogo the generated cgo files with cgo's trimmed, relative //line paths,
-# which resolve against the generated files' .a.cgo directory, so cgocall cannot open the raw file
-# and fails the package ("can't parse raw cgo file"); nogo fails a package on any analyzer's error
-# before its exclude_files apply. The fix is a rules_go patch that resolves those paths.
-_LEAN_LINKED = "//packages/daemon/internal/core/lean:lean_linked"
-
 # The compiler flag `go test -fuzz` builds every package with but a few of the runtime's
 # (cmd/go's FuzzInstrumentFlags): the coverage counters and comparison hooks the fuzzing engine
 # reads. rules_go builds no test for -fuzz, so a binary built without it fuzzes blind: Go warns
@@ -115,7 +107,6 @@ def _lake_settings_reset_impl(_settings, _attr):
         _GO_TAGS: [],
         _LINK_FLAG: Label("//packages/daemon/internal/core/lean:no_link"),
         _NOGO_OFF: False,
-        _LEAN_LINKED: False,
     }
 
 # The Lean build reads no Go setting. The test holds the modules in the build's configuration, and
@@ -124,7 +115,7 @@ def _lake_settings_reset_impl(_settings, _attr):
 _lake_settings_reset = transition(
     implementation = _lake_settings_reset_impl,
     inputs = [],
-    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF, _LEAN_LINKED],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF],
 )
 
 _TRANSITION_ALLOWLIST = attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist")
@@ -318,13 +309,12 @@ def _lean_go_transition_impl(_settings, attr):
         _GO_TAGS: ["leancopy"],
         _LINK_FLAG: attr.link,
         _NOGO_OFF: bool(attr.gc_goopts),
-        _LEAN_LINKED: True,
     }
 
 _lean_go_transition = transition(
     implementation = _lean_go_transition_impl,
     inputs = [],
-    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF, _LEAN_LINKED],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF],
 )
 
 _LEAN_GO_ATTRS = {
