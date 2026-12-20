@@ -355,21 +355,23 @@ theorem rejoinAttester_past (st : Stepping) (ti : Nat) (h : st.s.tasks.length �
   simp [h1]
   rfl
 
-theorem grows_returnToJoin (st : Stepping) (ti : Nat) (place : Int64) : Grows st (returnToJoin st ti place) := by
+theorem grows_returnToJoin (st : Stepping) (ti : Nat) (place : Int64) :
+    ProgressEntry.Grows st (returnToJoin st ti place) := by
   unfold returnToJoin
   dsimp only [Id.run, pure, bind]
   split
-  · exact Grows.refl _
-  · exact (grows_mootOwed _ _ _).trans ((grows_putTask _ _ _).trans (grows_emit _ _))
+  · exact ProgressEntry.Grows.refl _
+  · exact (ProgressEntry.grows_mootOwed _ _ _).trans
+      ((ProgressEntry.grows_putTask _ _ _).trans (ProgressEntry.grows_emit _ _))
 
 /-- The return through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z) of a task of the list keeps the
 invariant: the task waits for its join at a step of its line, its owed starts withdrawn. It is
 `ProgressEntry.rejoinAttester_keeps` without the clear of the rejoined round. -/
-theorem returnToJoin_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
-    (hti : ti < st.s.tasks.length) (place : Int64) : Keeps P (returnToJoin st ti place) := by
+theorem returnToJoin_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
+    (hti : ti < st.s.tasks.length) (place : Int64) : ProgressEntry.Keeps P (returnToJoin st ti place) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_returnToJoin st ti place))
-  have hc := (invAt_iff.mp hI).1
+  have hc := (ProgressEntry.invAt_iff.mp hI).1
   unfold returnToJoin
   dsimp only [Id.run, pure, bind]
   split
@@ -377,18 +379,19 @@ theorem returnToJoin_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
   rename_i hok
   simp only [Bool.not_eq_true', Bool.not_eq_false] at hok
   generalize hT : st.s.tasks.getD ti default = T at hok ⊢
-  have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hti
+  have hTm : T ∈ st.s.tasks := hT ▸ ProgressEntry.getD_mem hti
   -- the task is exempt while its owed starts go
-  have h1 : Keeps ((T.id, T.«at») :: P)
+  have h1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded) := by
-    refine mootOwed_keeps (Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
+    refine ProgressEntry.mootOwed_keeps
+      (ProgressEntry.Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
     intro o _ _ t ht hid _ _
     left
     rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (by simp_all)]
     exact List.mem_cons_self
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
-  refine emit_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _
+  refine ProgressEntry.emit_keeps (ProgressEntry.putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
