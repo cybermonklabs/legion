@@ -60,7 +60,8 @@ func publishOnce(t *testing.T, client *bus.Client, name string) {
 func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect without a seed: %v", err)
 	}
@@ -83,7 +84,8 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 			"NATS_NKEY_SEED_FILE": seedFile(t, "  "+seed+"\n"),
 			"NATS_NKEY_SEED":      "not a seed",
 		})
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
+		heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))...)
 		if err != nil {
 			t.Fatalf("connect with the seed file: %v", err)
 		}
@@ -97,7 +99,8 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 
 	t.Run("NATS_NKEY_SEED", func(t *testing.T) {
 		// Connect, which owns no stream, publishes into the stream the first client ensured.
-		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+		heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))...)
 		if err != nil {
 			t.Fatalf("connect with the seed variable: %v", err)
 		}

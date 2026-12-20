@@ -31,7 +31,7 @@ import (
 func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

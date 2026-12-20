@@ -69,7 +69,7 @@ func newRig(t *testing.T) *rig {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	operator, err := testnats.ConnectSeed(t, url, operatorSeed, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	require.NoError(t, err)
@@ -405,7 +405,7 @@ func TestAMessageStoredUnderAForeignSubjectIsListedNotCopied(t *testing.T) {
 	_, err = r.js.Publish("notifications.roles.x", []byte("a notification"))
 	require.NoError(t, err)
 	require.NoError(t, r.daemon.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.daemon-d1", "$KV."+bucket+".victim", []byte(`{"batch":1}`)))
-	require.NoError(t, r.daemon.Flush())
+	require.NoError(t, r.daemon.FlushWithContext(testnats.Context(t)))
 	foreign := testwait.Until(t, "the daemon's pull to store its notification in the bucket's stream, without which the row tests nothing", func() (uint64, bool) {
 		info, err := r.js.StreamInfo("KV_" + bucket)
 		if err != nil || info.State.LastSeq < 4 {

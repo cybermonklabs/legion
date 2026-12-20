@@ -28,7 +28,7 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

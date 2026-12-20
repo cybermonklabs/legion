@@ -41,7 +41,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		}
 	})
 	require.NoError(t, err)
-	require.NoError(t, admin.Flush())
+	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
 	dropped := make(chan time.Time, 1)
 	reports := operator.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	t.Cleanup(func() { operator.RemoveStatusListener(reports) })

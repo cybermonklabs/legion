@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -30,7 +32,7 @@ func setRecordFault(consumers *SessionConsumers, fault func(sessionID string) er
 // goes on, and the consumer is gone with no record stored.
 func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	const session = "ses_delete_unrecorded"

@@ -1276,7 +1276,8 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1319,7 +1320,8 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1418,7 +1420,8 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {

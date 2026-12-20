@@ -156,6 +156,7 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 		nats.MaxPingsOutstanding(silentCutMaxPingsOut),
 		nats.ReconnectWait(time.Second),
 		nats.MaxReconnects(-1),
+		nats.Timeout(untilGiveUp(t)),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) {
 			select {
 			case gaveUp <- struct{}{}:

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -189,7 +190,8 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, startDeadline(t))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -258,7 +260,7 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri}, startDeadline(t))
+	client, err := Connect([]string{uri}, startDeadline(t), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

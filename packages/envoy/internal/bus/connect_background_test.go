@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +61,7 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConnectInBackground())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground())...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -122,7 +123,8 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	publisher, err := bus.Connect([]string{uri}, bus.StartDeadline(t))
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	publisher, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

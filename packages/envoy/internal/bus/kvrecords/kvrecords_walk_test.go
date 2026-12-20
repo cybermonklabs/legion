@@ -92,7 +92,7 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = getSub.Unsubscribe() })
-	require.NoError(t, nc.Flush())
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 }
 
 // holdWalkClock has every walk until t ends time its passes after the first on a fake clock that
@@ -180,7 +180,7 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		server, _ := testnats.Start(t)
 		nc := testnats.Connect(t, server.URL())
 		t.Cleanup(nc.Close)
-		js, err := nc.JetStream()
+		js, err := nc.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		created := func() time.Time {
 			_, err := js.AddStream(&nats.StreamConfig{Name: "KV_made_again", Subjects: []string{"$KV.made_again.>"}})

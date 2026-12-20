@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,7 +25,7 @@ import (
 func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -131,7 +133,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -194,7 +196,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithReplicas(1), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

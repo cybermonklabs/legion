@@ -56,10 +56,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 
 	window := client.WindowUntil(nil)
@@ -73,7 +70,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		}
 	}
 
-	js, err := reader.JetStream()
+	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -107,10 +104,7 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 	received, err := reader.SubscribeSync(uncapturedTopic)
 	if err != nil {
@@ -269,7 +263,7 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 		t.Fatalf("connect the window's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}

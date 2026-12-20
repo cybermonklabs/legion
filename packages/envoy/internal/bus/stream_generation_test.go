@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,10 +26,7 @@ const generationKey = "dispatch.stream-generation"
 // deadline (testnats.MaxWait).
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
-	conn, err := nats.Connect(url, nats.Timeout(5*time.Second))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -171,7 +169,7 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 	}
 	t.Cleanup(client.Close)
 	admin := testnats.Connect(t, uri)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -227,7 +225,8 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 			if _, err := js.AddStream(&newer); err != nil {
 				t.Fatalf("the newer build creates the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri})
+			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := tc.connect([]string{uri}, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -290,7 +289,8 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 			if _, err := js.AddStream(&current); err != nil {
 				t.Fatalf("create the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri}, WithStreamSubjectsRefresh(50*time.Millisecond))
+			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := tc.connect([]string{uri}, WithStreamSubjectsRefresh(50*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

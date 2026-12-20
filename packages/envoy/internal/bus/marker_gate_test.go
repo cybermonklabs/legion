@@ -344,7 +344,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			}
 			conn := gated.Connection()
 			if tc.buffered {
-				conn, err = natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
+				conn, err = natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(untilGiveUp(t)))
 				if err != nil {
 					t.Fatal(err)
 				}

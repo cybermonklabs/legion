@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,12 +24,13 @@ import (
 
 // freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
 // selection bucket with its sentinel saying the cutover is done (consumernames.CreateSessionBucket,
-// as the operator's create-bucket writes it), and SessionConsumers in the fresh mode beside it.
+// as the operator's create-bucket writes it), and SessionConsumers in the fresh mode beside it, on
+// consumerOptions after its own.
 // The create is made under the shared wait's context (testwait.Context): with no deadline its
 // requests take nats.go's five seconds and its wait for the new stream createBucketWait's thirty.
-func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
+func freshSessionConsumersOnStream(t *testing.T, consumerOptions ...ConnectOption) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
-	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
+	owner, consumers, conn := freshSessionConsumersWithoutBucket(t, consumerOptions...)
 	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
@@ -40,7 +43,7 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 // sessionConsumersOnStream's are, so, while the test's give-up is still ahead, their request wait
 // (WithRequestWait) and start hang guard are the time left to that give-up, not the bus's ten
 // seconds and 36 s.
-func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
+func freshSessionConsumersWithoutBucket(t *testing.T, consumerOptions ...ConnectOption) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -48,7 +51,7 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, append([]ConnectOption{WithConsumerNames(consumernames.ModeFresh)}, consumerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -180,7 +183,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 // floor the delete recorded.
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
-	owner, consumers, store := freshSessionConsumersOnStream(t)
+	owner, consumers, store := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	ctx := testwait.Context(t)
 	const session = "ses_fresh_names"
 	agent := contracts.LegacyAgentSubject(session)
@@ -487,7 +490,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	})
 	t.Run("the fresh mode", func(t *testing.T) {
-		owner, consumers, _ := freshSessionConsumersOnStream(t)
+		owner, consumers, _ := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
 		spy := spyOnConsumerCalls(t, spyConn)

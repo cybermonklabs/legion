@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -25,9 +26,9 @@ var ciTestEnvelope = contracts.Envelope{
 // with its publisher's off switch on: each send goes where no stream captures it, so it draws
 // "no response from stream" while topology.CIEventsStream is there and captures the publish's subject, as
 // a stream whose leader does not serve yet answers.
-func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -46,7 +47,7 @@ func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 // the first send draws that answer and the publisher then sends to the publish's own subject.
 func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t)
+	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)

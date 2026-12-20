@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,15 +25,16 @@ const (
 )
 
 // grantedClient connects a bus client as a user NATS lets publish only to the granted role topic
-// and to inboxes, and returns it with a plain connection of the same user that the tests subscribe
-// through. The client is built through bustest.Answered: while the test's give-up is still ahead,
-// its request wait (bus.WithRequestWait) and start hang guard are the time left to that give-up.
-func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
+// and to inboxes, on options after its own, and returns it with a plain connection of the same
+// user that the tests subscribe through. The client is built through bustest.Answered: while the
+// test's give-up is still ahead, its request wait (bus.WithRequestWait) and start hang guard are
+// the time left to that give-up.
+func grantedClient(t *testing.T, options ...bus.ConnectOption) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedRole, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -62,7 +64,7 @@ func roleEnvelope(topic string) contracts.Envelope {
 // transport for these role lanes (bus.Client.UsesCoreTransport).
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
-	client, subscriber := grantedClient(t)
+	client, subscriber := grantedClient(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -94,10 +96,16 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 // the time left to that give-up.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
+	return jetStreamGrantedClientWith(t, nil, allow...)
+}
+
+// jetStreamGrantedClientWith is jetStreamGrantedClient whose client connects with options too.
+func jetStreamGrantedClientWith(t *testing.T, options []bus.ConnectOption, allow ...string) *bus.Client {
+	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -121,7 +129,8 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	err := jetStreamGrantedClient(t).Publish(envelope)
+	deniedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	err := jetStreamGrantedClientWith(t, []bus.ConnectOption{bus.WithClock(deniedClock), bus.WithPublishAcknowledgementClock(deniedClock)}).Publish(envelope)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied JetStream publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -132,7 +141,8 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied JetStream publish error %q does not carry the server's violation for %s", err, topic)
 	}
 
-	granted := jetStreamGrantedClient(t, "notifications.dispatch.>")
+	grantedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	granted := jetStreamGrantedClientWith(t, []bus.ConnectOption{bus.WithClock(grantedClock), bus.WithPublishAcknowledgementClock(grantedClock)}, "notifications.dispatch.>")
 	if err := granted.Publish(envelope); err != nil {
 		t.Fatalf("granted JetStream publish returned %v", err)
 	}

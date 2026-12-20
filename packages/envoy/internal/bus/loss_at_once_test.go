@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,7 +74,7 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	}
 	t.Cleanup(owner.Close)
 	proxy := testnats.StartProxy(t, url)
-	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, startDeadline(t))
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, startDeadline(t), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect the session consumers through the proxy: %v", err)
 	}

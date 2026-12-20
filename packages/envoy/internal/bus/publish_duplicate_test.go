@@ -4,9 +4,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,7 +22,8 @@ import (
 // method in cistore, outbox and webhook.
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -98,7 +101,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 // rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

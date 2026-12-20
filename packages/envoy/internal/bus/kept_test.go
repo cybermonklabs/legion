@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,10 +103,11 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 }
 
 // keptClient is a client of the package's shared NATS server that owns the notification stream,
-// as every test of the kept lanes needs: the kept subjects are captured by that stream alone.
-func keptClient(t *testing.T) *bus.Client {
+// on options after its own, as every test of the kept lanes needs: the kept subjects are captured
+// by that stream alone.
+func keptClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -181,7 +183,7 @@ func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 // second write is collapsed into the first and the stream still holds one message on the subject.
 func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	const role = "kept-writer"
@@ -225,7 +227,7 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 // returned lands.
 func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := bus.KeptRoleCursorSubject("cursor-racer")

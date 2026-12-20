@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +26,7 @@ func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -58,7 +60,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	}
 	t.Cleanup(owner.Close)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t), withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
@@ -156,8 +158,8 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 //
 // The control is this row with sendStored's branch for a closed connection waiting through
 // ensureConnWithContext, as at 7ae8da8a4f: the delete waits, with the session's lock held in the
-// listener, for a connection the hold refuses, and answers the record's own bound, `waiting for
-// NATS to reconnect: context deadline exceeded`.
+// listener, for a connection the hold refuses, until its own context's deadline: the record's
+// bound (publishBound) runs on the acknowledgement clock the row holds until its give-up.
 func TestAResumeRecordWhoseReplacementIsDownAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
 	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_down", false)
@@ -173,14 +175,14 @@ func TestAResumeRecordWhoseReplacementIsDownAnswersTheLossAtOnceAndDeletesNothin
 // The seam cuts the hold and then closes the replacement before the wait for the second send's
 // connection, so no dial can connect until the row restores the hold. A dial through the cut hold
 // fails at each attempt and is made again a second later, up to ten attempts (connectWithContext),
-// so within the record's own 5 s bound (publishBound) it can end only at that bound, and a dial
-// that did run its ten attempts would answer a loss carrying nats.go's ErrNoServers (lostIfClosed);
-// the row requires the loss connForRequest gives at once, with no cause of nats.go's own.
+// and the record's bound (publishBound) runs on the acknowledgement clock the row holds until its
+// give-up, so it ends no such dial first; a dial that ran its ten attempts would answer a loss
+// carrying nats.go's ErrNoServers (lostIfClosed), and the row requires the loss connForRequest
+// gives at once, with no cause of nats.go's own.
 //
 // The control is this row with connForRequest's `!conn.IsClosed()` restored, as at b5dc181071:
 // the wait for the second send dials the closed replacement through the cut hold, with the
-// session's lock held in the listener, and the delete answers the record's bound, `context deadline
-// exceeded`.
+// session's lock held in the listener, and the delete answers no loss at once.
 func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
 	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_again", true)
@@ -206,7 +208,7 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t), withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
@@ -345,7 +347,7 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t))
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect session consumers through the hold: %v", err)
 	}

@@ -20,10 +20,7 @@ import (
 func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
+	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 
 	const held = "notifications.role.held"

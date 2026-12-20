@@ -290,7 +290,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	t.Cleanup(watch.Close)
 	infos, err := watch.SubscribeSync(accountInfoSubject())
 	if err == nil {
-		err = watch.Flush()
+		err = watch.FlushWithContext(testnats.Context(t))
 	}
 	if err != nil {
 		t.Fatalf("watch the account infos the server receives: %v", err)

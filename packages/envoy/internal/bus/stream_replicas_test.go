@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -323,7 +324,8 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithStreamMaxBytes(limit))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithStreamMaxBytes(limit), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -636,7 +638,8 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	stopped := stopAFollower(t, cluster)
-	client, err := ConnectOwningStream(cluster.URLs(), startDeadline(t), WithReplicas(3))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream(cluster.URLs(), startDeadline(t), WithReplicas(3), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,7 +51,7 @@ const otherSessionsTraffic = 24
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("stored while the session was released", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
+		owner, consumers := liveSessionConsumers(t, testnats.HubImage, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
 		requireHandedOver(t, pull, own)
 	})
@@ -118,7 +119,7 @@ func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *test
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, startDeadline(t), WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))
+	client, err := Connect([]string{uri}, startDeadline(t), WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -191,8 +192,8 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 const liveQuietWindow = 500 * time.Millisecond
 
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
-func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
+// the owner, on consumerOptions after its own, both closed when the test ends.
+func liveSessionConsumers(t *testing.T, image string, consumerOptions ...ConnectOption) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
 	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithEnvironment(liveServerEnvironment))
@@ -200,7 +201,7 @@ func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumer
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t), WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, append([]ConnectOption{startDeadline(t), WithEnvironment(liveServerEnvironment)}, consumerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,10 +66,11 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // (roleKeepLaneCursor.confirm). A write with no message id - a raw write with none and no
 // precondition, a PublishStoredAs given none, and an envelope with no event id under a key its
 // caller chose - answers ErrRequestLostWithConnection and is not sent again, since a second send
-// would be a second copy. Each publish is bounded by publishBound (5 s, publishStoredEnvelope and
-// publishStoredRaw cap the row's longer context to it). The hold drops the connection and lets it
-// reconnect (testnats.ReplyHold.Drop), so a write sent again would be: a cut would end the
-// publish's bound first.
+// would be a second copy. Each publish's bound (publishBound) runs on the client's acknowledgement
+// clock, which the row holds until its give-up (WithPublishAcknowledgementClock), so a late answer
+// ends no write before the row's own context does. The hold drops the connection and lets it
+// reconnect (testnats.ReplyHold.Drop), so a write sent again would be: a cut would hold it until
+// that context ended.
 //
 // The controls: the same rows at 7a49d38c1c, which sent every such write again: the cursor write
 // answered ErrCursorMoved, the stream refusing the second send because the first had landed; the
@@ -146,7 +148,7 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 		}, false, false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			client, hold := heldClient(t)
+			client, hold := heldClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 			held := hold.Hold(row.subject)
 			type answer struct {
 				ack StoredAck
@@ -186,7 +188,7 @@ func storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

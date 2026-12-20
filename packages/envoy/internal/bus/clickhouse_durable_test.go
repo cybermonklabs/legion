@@ -127,13 +127,10 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sniffer, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the request reader: %v", err)
-	}
+	sniffer := testnats.Connect(t, uri)
 	t.Cleanup(sniffer.Close)
 	requests, err := sniffer.SubscribeSync("$JS.API.CONSUMER.CREATE." + Stream + "." + ClickHouseDurable)
-	if err != nil || sniffer.Flush() != nil {
+	if err != nil || sniffer.FlushWithContext(testnats.Context(t)) != nil {
 		t.Fatalf("read the creates: %v", err)
 	}
 	declared := ClickHouseFilters()

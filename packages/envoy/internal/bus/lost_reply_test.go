@@ -44,11 +44,12 @@ const ownWaitSpare = testwait.Margin + 5*time.Second
 func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare) }
 
 // heldClient is a client of its own on a server of its own, connected through a hold
-// (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for.
-func heldClient(t *testing.T) (*Client, *testnats.ReplyHold) {
+// (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for, on
+// options after its own.
+func heldClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1))
+	client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{startDeadline(t), WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}

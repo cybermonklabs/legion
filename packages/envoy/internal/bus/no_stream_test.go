@@ -24,6 +24,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -536,13 +537,13 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-// countedClient is a client owning the notification stream on the test's own server, whose stored
-// path sends through the counting publisher it returns. Its keeper and its own read of the
-// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
-func countedClient(t *testing.T) (*Client, *countedPublisher) {
+// countedClient is a client owning the notification stream on the test's own server, on options
+// after its own, whose stored path sends through the counting publisher it returns. Its keeper and
+// its own read of the deployed stream's subjects run only every hour, so neither puts back nor
+// reads a change a row makes to the stream.
+func countedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, append([]ConnectOption{startDeadline(t), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -560,9 +561,9 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 // captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
 // the client and the counting publisher, whose switch a row turns off (counted.off.Store(false))
 // so the next send goes to the publish's own subject.
-func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
+func offSubjectClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	counted.off.Store(true)
 	return client, counted
 }
@@ -586,7 +587,7 @@ var offSubjectEnvelope = contracts.Envelope{
 // that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t)
+	client, counted := offSubjectClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
 	counted.read = func(sent int) {
@@ -608,7 +609,7 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 // inside the first send that draws that answer, so it sends to the publish's own subject again.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t)
+	client, counted := offSubjectClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)
@@ -629,7 +630,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 // answer finds no stream, so it is not sent again, and no send of it reached a stream.
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
@@ -653,7 +654,7 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 // a loop that sends again fails at once rather than at the row's bound.
 func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	js := client.JS()
 	before, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
@@ -894,6 +895,7 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 		WithReplicas(1),
 		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
+		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
 	)
 	if err != nil {
 		t.Fatalf("connect granted client owning stream: %v", err)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,16 +23,16 @@ import (
 // deployed subjects is an hour away: every read of them the row sees after the connect's is one
 // the row makes itself or a judgement or publish of the row makes. It returns the client and a raw
 // JetStream context the row plays another build's process with.
-func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) {
+func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, js := freshSubjectsClientVia(t, uri, uri)
+	client, js := freshSubjectsClientVia(t, uri, uri, options...)
 	return client, js, uri
 }
 
 // freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
 // instead: uri itself, or a relay to it.
-func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
+func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
 	current := *streamCfg
@@ -40,7 +41,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 	if _, err := js.AddStream(&current); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	client, err := Connect([]string{dial}, startDeadline(t), WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{dial}, append([]ConnectOption{startDeadline(t), WithStreamSubjectsRefresh(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -62,10 +63,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 // the read, and the watcher's flush come back, before the read reaches the watcher.
 func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	t.Helper()
-	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"))
-	if err != nil {
-		t.Fatalf("connect the watcher: %v", err)
-	}
+	watcher := testnats.Connect(t, uri, nats.Name("stream-info-watcher"))
 	t.Cleanup(watcher.Close)
 	reads, err := watcher.SubscribeSync(streamInfoSubject)
 	if err != nil {
@@ -348,7 +346,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, uri := freshSubjectsClient(t)
+	client, js, uri := freshSubjectsClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	kept := client.deployedSubjects.Load()
@@ -428,7 +426,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, _ := freshSubjectsClientVia(t, uri, relay.URL())
+	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()

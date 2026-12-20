@@ -44,7 +44,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		{"unowned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy) {
 			proxy := testnats.StartProxy(t, testnats.URL(t))
 			t.Cleanup(proxy.Restore)
-			conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1))
+			conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1), nats.Timeout(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}

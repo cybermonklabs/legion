@@ -21,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,7 +71,8 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 func TestAStartThatCreatesTheStreamAtThreeCopiesServesItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-created", Source: "dispatch",
 		Topic: "notifications.agent.ses_created", DedupeKey: "dispatch.event.created",
@@ -94,7 +96,8 @@ func TestAStartThatRaisesTheStreamToThreeCopiesServesItsFirstPublish(t *testing.
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-raised", Source: "dispatch",
 		Topic: "notifications.agent.ses_raised", DedupeKey: "dispatch.event.raised",
@@ -370,7 +373,8 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	if !hasLeader(t, wait, js, Stream) {
 		t.Fatal("the start answered while the raised stream had no leader")
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -128,8 +129,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if _, err := kv.Put(key, []byte("sent once the server is back")); err != nil {
 			t.Fatalf("control: the KV write once the server is back: %v", err)
 		}
-		// The shared wait's context, not a span of the row's own; the publish still ends at the bus's
-		// own publishBound (PublishWithin).
+		// The shared wait's context, not a span of the row's own; the publish's own publishBound
+		// (PublishWithin) runs on the acknowledgement clock the row holds until its give-up.
 		ctx := testwait.Context(t)
 		if err := client.PublishWithin(ctx, item); err != nil {
 			t.Fatalf("control: the publish once the server is back: %v", err)
