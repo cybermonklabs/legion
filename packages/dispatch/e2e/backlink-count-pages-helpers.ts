@@ -384,6 +384,50 @@ export function catalogDifference(): Promise<CatalogDifference> {
   return difference;
 }
 
+async function diagnosticAcceptFunctions(): Promise<CatalogDifference["functions"]> {
+  const read = JSON.parse(
+    await sql(`select json_build_object(
+      'functions', (select json_agg(json_build_object(
+        'oid', p.oid, 'signature', f.signature) order by f.signature)
+        from public.diagnostic_accept_mark_functions f
+        join pg_catalog.pg_proc p on p.oid = pg_catalog.to_regprocedure(f.signature)
+        where f.signature = p.oid::regprocedure::text
+          and f.definition_md5 = pg_catalog.md5(pg_catalog.pg_get_functiondef(p.oid))),
+      'triggers_before', (select count(*) from public.diagnostic_accept_mark_triggers),
+      'triggers_after', (select count(*) from pg_catalog.pg_trigger
+        where tgname like 'issue_backlink_mark%' and not tgisinternal))::text`)
+  ) as { functions: CatalogDifference["functions"]; triggers_before: number; triggers_after: number };
+  if (read.functions?.length !== 15 || read.triggers_before !== 56 || read.triggers_after !== 0) {
+    throw new Error(`the diagnostic-only pre-drop listing does not match the no-trigger database: ${JSON.stringify(read)}`);
+  }
+  console.log(JSON.stringify({ check: "diagnostic-only:accept-pre-drop-functions", ...read }));
+  return read.functions;
+}
+
+async function diagnosticAcceptSnapshot(functions: CatalogDifference["functions"]): Promise<MarkStats> {
+  const rows = JSON.parse(
+    await sql(`select json_object_agg(f.signature, json_build_object(
+      'stat_row_present', s.funcid is not null,
+      'calls', coalesce(s.calls, 0),
+      'total_ms', coalesce(s.total_time, 0),
+      'self_ms', coalesce(s.self_time, 0)))
+      from public.diagnostic_accept_mark_functions f
+      join pg_catalog.pg_proc p on p.oid = pg_catalog.to_regprocedure(f.signature)
+      left join pg_catalog.pg_stat_user_functions s on s.funcid = p.oid`)
+  ) as Record<string, { calls: number; self_ms: number; stat_row_present: boolean; total_ms: number }>;
+  const counts: Record<string, readonly [number, number, number]> = {};
+  for (const { signature } of functions) {
+    const row = rows[signature];
+    if (row === undefined || [row.calls, row.total_ms, row.self_ms].some((value) => !Number.isFinite(value))) {
+      throw new Error(`the diagnostic-only function snapshot has no numeric counters for ${signature}`);
+    }
+    counts[signature] = [row.calls, row.total_ms, row.self_ms];
+  }
+  const snapshot = { counts, timed: functions.map(({ signature }) => signature) };
+  console.log(JSON.stringify({ check: "diagnostic-only:accept-function-snapshot", ...snapshot, rows }));
+  return snapshot;
+}
+
 /** How long a read of the function counts waits first: a backend keeps its function counts until
  *  it flushes them into the shared statistics, at a transaction's end 1 s or more after its last
  *  flush and otherwise after 10 s idle (PostgreSQL 15 and later, `PGSTAT_MIN_INTERVAL` and
@@ -409,10 +453,12 @@ export interface MarkStats {
 
 /** Reads the mark functions' counts once every backend has flushed the function counts it held. */
 export async function flushedMarkStats(): Promise<MarkStats> {
-  const { functions } = await catalogDifference();
+  const diagnostic = process.env.DISPATCH_E2E_DIAGNOSTIC_ACCEPT_PRE_DROP === "1";
+  const functions = diagnostic ? await diagnosticAcceptFunctions() : (await catalogDifference()).functions;
   // Nothing announces a backend's flush of its function counts, so the read waits out the 10 s
   // idle flush of a backend that ran a mark function less than 1 s after its last flush.
   await sleep(MARK_STATS_FLUSH_MS);
+  if (diagnostic) return diagnosticAcceptSnapshot(functions);
   return {
     counts: JSON.parse(await sql(markStatsSql(functions))) as MarkStats["counts"],
     timed: functions.map(({ signature }) => signature),
