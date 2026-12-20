@@ -46,15 +46,16 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
 	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
 	// copies Dispatch's outbox kept there (KeptExpiredSubject), the stored notices to a project's
-	// daemon (KeptDaemonSubject) and to a session (KeptSessionSubject), each built here by its own
-	// builder over every project, resume floors, and the roles a session took from another.
+	// daemon (KeptDaemonSubject, built here by its builder over every project) and to a session
+	// (from its prefix, since KeptSessionSubject refuses '>', which no session id holds), resume
+	// floors, and the roles a session took from another.
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
 		KeptDaemonSubject("*", ">"),
-		KeptSessionSubject("*", ">"),
+		KeptSessionSubjectPrefix + "*.>",
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
@@ -98,9 +99,9 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 		{KeptDaemonSubject("PRIV", "legion-infra-controller"), "PRIV"},
 		{KeptDaemonSubject(contracts.NoProject, "legion-infra-controller"), contracts.NoProject},
 		{KeptDaemonSubject("*", "legion-infra-controller"), contracts.NoProject},
-		{KeptSessionSubject("INFRA", "ses_a"), "INFRA"},
-		{KeptSessionSubject(contracts.NoProject, "ses_a"), contracts.NoProject},
-		{KeptSessionSubject("*", "ses_a"), contracts.NoProject},
+		{keptSession(t, "INFRA", "ses_a"), "INFRA"},
+		{keptSession(t, contracts.NoProject, "ses_a"), contracts.NoProject},
+		{keptSession(t, "*", "ses_a"), contracts.NoProject},
 	} {
 		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
 			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)

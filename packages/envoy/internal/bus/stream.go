@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -602,18 +603,23 @@ func KeptDaemonSubject(project, role string) string {
 	return KeptDaemonSubjectPrefix + project + "." + role
 }
 
-// KeptSessionSubjectPrefix begins the stored notices to sessions (KeptSessionSubject). It lies
-// under KeptTopicPrefix as KeptDaemonSubjectPrefix does, so it is one of the listener's own lanes
-// as well: no consumer filter this package computes takes it, no session may register an interest
-// reaching it, the publish route refuses a topic under it, and the kept-role sweep walks none of
-// it.
-const KeptSessionSubjectPrefix = KeptTopicPrefix + "session."
+// KeptSessionSubjectPrefix begins the stored notices to sessions (KeptSessionSubject):
+// contracts.KeptSessionSubjectPrefix. It lies under KeptTopicPrefix as KeptDaemonSubjectPrefix
+// does, so it is one of the listener's own lanes as well: no consumer filter this package computes
+// takes it, no session may register an interest reaching it, the publish route refuses a topic
+// under it, and the kept-role sweep walks none of it.
+const KeptSessionSubjectPrefix = contracts.KeptSessionSubjectPrefix
 
 // KeptSessionSubject is the subject of a stored notice to session sid of project:
 // notifications.envoy.kept.session.<project>.<sid>. project is the project's key, the token a
-// reader takes the project from (contracts.SubjectProject), never read from sid.
-func KeptSessionSubject(project, sid string) string {
-	return KeptSessionSubjectPrefix + project + "." + sid
+// reader takes the project from (contracts.SubjectProject), never read from sid. It refuses a sid
+// no session can hold (native.ValidNativeSessionID): no session could receive that notice, and its
+// letter could pass the bound of every letter a session can receive (rolenotice.Ceiling).
+func KeptSessionSubject(project, sid string) (string, error) {
+	if !native.ValidNativeSessionID(sid) {
+		return "", fmt.Errorf("bus: no session can hold the id %q, so no kept session subject names it", sid)
+	}
+	return KeptSessionSubjectPrefix + project + "." + sid, nil
 }
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane

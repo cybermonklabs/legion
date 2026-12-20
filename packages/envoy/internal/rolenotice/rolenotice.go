@@ -4,20 +4,130 @@
 // (ServiceDeadLetter). Both are a contracts.Envelope from source envoy on the sender's agent
 // subject, with the same summary and text for the same drop. What only the caller can work out -
 // the key the sender gave the message, which the listener reads from how it kept the copy - the
-// caller hands in (Notice.Key).
+// caller hands in (Notice.Key). Every field a letter copies has a cap, so its encoded body stays
+// within MaxBody of its sender whatever the inputs hold, and the one decoder of a sender notice
+// (DecodeSenderNotice) refuses a body past that bound.
 package rolenotice
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// The caps of the fields a letter copies, each on the bytes json.Marshal writes for the field's
+// value (escapedLen), so a cap allows any character. A field within its cap renders whole, and one
+// past it is cut (render). With the first line's cut (contracts.OneLineSummary) and the Dispatch
+// post line's bound (named), they keep a letter's encoded body within bodyBound for a sender of at
+// most senderBound escaped bytes. The sender is never cut: it is the whole of the letter's topic,
+// which the readers of a letter take its session from.
+const (
+	roleCap        = 128
+	holderCap      = 128
+	sourceEventCap = 128
+	keyCap         = 256
+	modeCap        = 64
+	noticeIDCap    = 192
+	// A read state past readStateCap is told as unknown, which keeps its meaning: Envoy cannot
+	// tell whether a session read the message.
+	readStateCap = 32
+	// dispatchCopiedRunes and dispatchCopiedBytes bound what the Dispatch post line copies from
+	// the event, the post id at each place it appears and the reference's owner (named).
+	dispatchCopiedRunes = 160
+	dispatchCopiedBytes = 960
+	bodyBound           = 4096
+	senderBound         = 128
+)
+
+// cutMark is what a cut field gives after its prefix, before the first 32 hex digits of the
+// SHA-256 of its whole value (render).
+const cutMark = "…~sha256:"
+
+// Ceiling is MaxBody of the longest sender a session can hold, a session id of
+// native.NativeSessionIDMaxBytes characters, none of which json.Marshal escapes: the bound of every
+// letter a session can receive.
+const Ceiling = bodyBound + native.NativeSessionIDMaxBytes - senderBound
+
+// MaxBody is the bound of the encoded body of a letter to sender: bodyBound, plus the bytes
+// json.Marshal writes for sender past senderBound, since the letter's topic carries the sender
+// whole.
+func MaxBody(sender string) int {
+	return bodyBound + max(0, escapedLen(sender)-senderBound)
+}
+
+// asciiEscaped is the number of bytes json.Marshal writes for each ASCII character, taken from
+// json.Marshal itself: one for most, two for the quote, the backslash and the short escapes, and
+// six for the rest of the control characters and for <, > and &.
+var asciiEscaped = func() (n [utf8.RuneSelf]int) {
+	for c := range n {
+		encoded, _ := json.Marshal(string(rune(c)))
+		n[c] = len(encoded) - 2
+	}
+	return n
+}()
+
+// runeEscaped is the number of bytes json.Marshal writes for the rune that s begins with, and the
+// rune's size in s. json.Marshal writes a byte that begins no valid rune as \ufffd, U+2028 and
+// U+2029 as \u2028 and \u2029, and every other rune of two or more bytes as itself.
+func runeEscaped(s string) (escaped, size int) {
+	r, size := utf8.DecodeRuneInString(s)
+	switch {
+	case r < utf8.RuneSelf:
+		return asciiEscaped[r], size
+	case r == utf8.RuneError && size == 1, r == '\u2028', r == '\u2029':
+		return len(`\ufffd`), size
+	}
+	return size, size
+}
+
+// escapedLen is the number of bytes json.Marshal writes for s, less its two quotes: HTML and
+// JavaScript escaping on, as a letter is encoded.
+func escapedLen(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		escaped, size := runeEscaped(s[i:])
+		n += escaped
+		i += size
+	}
+	return n
+}
+
+// render is v as a letter copies it into a field of limit escaped bytes: whole within the limit,
+// and past it as its longest rune-whole prefix that leaves room for cutMark and the first 32 hex
+// digits of the SHA-256 of the whole value, so two values cut alike still render apart.
+func render(v string, limit int) string {
+	room := limit - escapedLen(cutMark) - hex.EncodedLen(16)
+	used, cut := 0, 0
+	for end := 0; end < len(v); {
+		escaped, size := runeEscaped(v[end:])
+		if used += escaped; used > limit {
+			sum := sha256.Sum256([]byte(v))
+			return v[:cut] + cutMark + hex.EncodeToString(sum[:16])
+		}
+		if end += size; used <= room {
+			cut = end
+		}
+	}
+	return v
+}
+
+// renderReadState is a read state as a letter carries it: whole within readStateCap, and unknown
+// past it.
+func renderReadState(s string) string {
+	if escapedLen(s) <= readStateCap {
+		return s
+	}
+	return "unknown"
+}
 
 // Reason is why Envoy dropped a role message, which a dead letter's summary and text say and the
 // claim of a kept copy names (bus.KeptRoleCursor.DeadLetter). The set is open: a reason this build
@@ -60,11 +170,20 @@ type Drop struct {
 	// ReadState is what the writer of the drop knows of whether a session read the message before
 	// it was dropped: an open string, or nil where the writer says nothing. Any present value -
 	// unknown, a value this build does not know, or the empty string - is carried on the letter
-	// verbatim (contracts.Envelope.ReadState), and the text then says that Envoy cannot tell whether
-	// a session read or handled the message, and claims nothing about who took it: a message whose
-	// record recovery rebuilt may have been read by a session whose receipt was lost. nil keeps the
-	// text that says what Envoy saw.
+	// (contracts.Envelope.ReadState) verbatim within readStateCap and as unknown past it, and the
+	// text then says that Envoy cannot tell whether a session read or handled the message, and
+	// claims nothing about who took it: a message whose record recovery rebuilt may have been read
+	// by a session whose receipt was lost. nil keeps the text that says what Envoy saw.
 	ReadState *string
+}
+
+// rendered is d with each field the letter copies at its cap (render, renderReadState).
+func (d Drop) rendered() Drop {
+	d.Holder, d.Mode = render(d.Holder, holderCap), render(d.Mode, modeCap)
+	if d.ReadState != nil {
+		d.ReadState = new(renderReadState(*d.ReadState))
+	}
+	return d
 }
 
 // known is d with a reason this build does not know told as Expired and without the forwarded
@@ -217,58 +336,61 @@ type Notice struct {
 }
 
 // ListenerDeadLetter is the listener's dead letter of n, the copy stored at sequence on n.Role's
-// kept lane, and the message id it is published under. Its dedupe key and its message id are both
-// envoy.dead-letter.<role>.<sequence>, which no other copy has, so the stream holds one dead letter
-// for each copy however many walks and listeners send it, and its event id is that key's
-// (KeyedEventID).
+// kept lane, and the message id it is published under. Its message id is
+// envoy.dead-letter.<role>.<sequence> of the whole role, which no other copy has, so the stream
+// holds one dead letter for each copy however many walks and listeners send it, and listeners of
+// two versions send it under the same id; its event id is that key's (KeyedEventID). Its dedupe
+// key is the same key with the role at its cap.
 func ListenerDeadLetter(n Notice, sequence uint64) (contracts.Envelope, string) {
-	key := "envoy.dead-letter." + n.Role + "." + strconv.FormatUint(sequence, 10)
-	return n.letter(KeyedEventID(key), key), key
+	seq := strconv.FormatUint(sequence, 10)
+	key := "envoy.dead-letter." + n.Role + "." + seq
+	return n.letter(KeyedEventID(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq), key
 }
 
 // ServiceDeadLetter is the dead letter a role service sends for n under noticeID, the complete id
 // of its notice, role-expired:<publication id>:<nonce>. The letter's event id and its dedupe key
-// are both that id, whole: a session's client applies the letter once by its event id, and the
-// notices of one publication under two nonces are two letters. It never reads the id's parts. The
-// Nats-Msg-Id the letter is published under is the caller's to set.
+// are both that id, whole within noticeIDCap bytes and cut past it (render), which keeps two ids
+// apart: a session's client applies the letter once by its event id, and the notices of one
+// publication under two nonces are two letters. It never reads the id's parts. The Nats-Msg-Id the
+// letter is published under is the caller's to set, and keeps the id whole.
 func ServiceDeadLetter(n Notice, noticeID string) contracts.Envelope {
-	return n.letter(noticeID, noticeID)
+	rendered := render(noticeID, noticeIDCap)
+	return n.letter(rendered, rendered)
 }
 
 // letter is the dead letter of n under eventID and dedupeKey. It is a stored envelope from source
-// envoy on the sender's agent subject, with no source_session of its own, so the sender's host
-// shows it as a message from Envoy, and source_event_id names the message it is about. issued_at
-// is when Envoy dropped the message, and read_state the drop's, verbatim, where it names one. Its
+// envoy on the sender's whole agent subject, with no source_session of its own, so the sender's
+// host shows it as a message from Envoy, and source_event_id names the message it is about.
+// issued_at is when Envoy dropped the message, and read_state the drop's where it names one. Its
 // text names the role, the message's event id, the message (named), when Envoy kept it and
 // dropped it, in UTC, and why Envoy dropped it (Drop.Explanation). It ends with the message's key
 // and tells the sender to send the message again as a new message under a new key: a send under
 // the same key is the same request, which Envoy can answer as it answered the first one without
-// sending the message to any session.
+// sending the message to any session. Each field it copies is at its cap, and its trace id is
+// keyed on its event id, so the same notice builds the same bytes.
 func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
+	role, source, drop := render(n.Role, roleCap), render(n.Copy.EventID, sourceEventCap), n.Drop.rendered()
 	text := strings.Join([]string{
-		"Envoy dropped a message that you published to role " + n.Role + ".",
-		"The event ID of the message is " + n.Copy.EventID + ".",
+		"Envoy dropped a message that you published to role " + role + ".",
+		"The event ID of the message is " + source + ".",
 		named(n.Copy),
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
-		n.Drop.Explanation(),
-		"The key of the message is " + n.Key + ". " + NewKeyAdvice,
+		drop.Explanation(),
+		"The key of the message is " + render(n.Key, keyCap) + ". " + NewKeyAdvice,
 	}, "\n")
-	letter := contracts.Envelope{
+	return contracts.Envelope{
 		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  n.Copy.EventID,
+		SourceEventID:  source,
 		Topic:          contracts.LegacyAgentSubject(n.Copy.SourceSession),
 		DedupeKey:      dedupeKey,
 		IssuedAt:       n.DroppedAt.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + n.Role + ": " + n.Drop.Summary() + ".",
+		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
 		Payload:        text,
-		TraceID:        id.New(),
+		TraceID:        KeyedEventID(eventID),
+		ReadState:      drop.ReadState,
 	}
-	if n.Drop.ReadState != nil {
-		letter.ReadState = new(*n.Drop.ReadState)
-	}
-	return letter
 }
 
 // NewKeyAdvice is the sentence that ends every dead letter, after the message's key.
@@ -296,20 +418,39 @@ const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and name
 // named is the line of item's dead letter that says which message item is. A message from any
 // source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary, the
 // rule the publish route cuts every summary it stores by, so a copy the route kept is quoted as it
-// was stored, and a raw role publish's at the same 160 runes. A Dispatch frame's summary is the
-// head of what the event carries (internal/dispatch/outbox payloadSummary), and the line quotes
-// none of it. A comment's or a message's frame carries the head of the post's body, and the letter
-// is written as late as the end of the message's keep window, after the post's author may have
-// edited or deleted the post, so the line names the post by its id and its reference
-// (dispatchPostRef), which gives the post as it is now, and says why (dispatchPostUnquoted). Every
-// other Dispatch frame - an ask's, an issue's, a delivery receipt, and a post's whose event names
-// no reference - is named by its event id alone, and the line says only that (dispatchUnquoted).
+// was stored, and a raw role publish's at the same 160 runes, which also keeps the line within 960
+// escaped bytes. A Dispatch frame's summary is the head of what the event carries
+// (internal/dispatch/outbox payloadSummary), and the line quotes none of it. A comment's or a
+// message's frame carries the head of the post's body, and the letter is written as late as the
+// end of the message's keep window, after the post's author may have edited or deleted the post, so
+// the line names the post by its id and its reference (dispatchPostRef), which gives the post as
+// it is now, and says why (dispatchPostUnquoted). Every other Dispatch frame - an ask's, an issue's,
+// a delivery receipt, and a post's whose event names no reference - is named by its event id
+// alone, and the line says only that (dispatchUnquoted). So is a post whose id, counted at each of
+// its two places, and the reference's owner come to more than dispatchCopiedRunes runes or
+// dispatchCopiedBytes escaped bytes, since a cut reference would point nowhere.
 func named(item contracts.Envelope) string {
 	if item.Source != "dispatch" {
 		return "The first line of the message is: " + contracts.OneLineSummary(item.PayloadSummary)
 	}
-	kind, postID, ref := dispatchPostRef(item.Payload)
+	kind, postID, owner, ref := dispatchPostRef(item.Payload)
 	if ref == "" {
+		return dispatchUnquoted
+	}
+	// Runes first, since they cost less to count: a part past the rune bound is refused before
+	// escapedLen reads it whole.
+	parts := append([]string{postID, postID}, owner...)
+	runes, bytes := 0, 0
+	for _, part := range parts {
+		runes += utf8.RuneCountInString(part)
+	}
+	if runes > dispatchCopiedRunes {
+		return dispatchUnquoted
+	}
+	for _, part := range parts {
+		bytes += escapedLen(part)
+	}
+	if bytes > dispatchCopiedBytes {
 		return dispatchUnquoted
 	}
 	return "The message is Dispatch " + kind + " " + postID + ": " + ref + ". " + dispatchPostUnquoted +
@@ -338,27 +479,57 @@ type dispatchEvent struct {
 	} `json:"payload"`
 }
 
-// dispatchPostRef is the kind, the id and the reference of the post that payload, a Dispatch
-// event, carries. The reference is written as Dispatch's reference graph addresses an item
-// (internal/dispatch/refs itemRef): dispatch://<issue key>/<kind>/<id> for a post of an issue, and
-// dispatch://<project>/artifact/<slug>/comment/<id> for a comment on a project document. All three
-// are empty for a payload that does not decode as an event, for an event of no message or
-// comment, and for one that lacks the post's id or its owner, so a dead letter names no reference
-// it would have to guess.
-func dispatchPostRef(payload string) (kind, postID, ref string) {
+// dispatchPostRef is the kind, the id, the owner and the reference of the post that payload, a
+// Dispatch event, carries. The reference is written as Dispatch's reference graph addresses an
+// item (internal/dispatch/refs itemRef): dispatch://<issue key>/<kind>/<id> for a post of an issue,
+// whose owner is the issue key, and dispatch://<project>/artifact/<slug>/comment/<id> for a comment
+// on a project document, whose owner is the project and the slug. All four are empty for a payload
+// that does not decode as an event, for an event of no message or comment, and for one that lacks
+// the post's id or its owner, so a dead letter names no reference it would have to guess.
+func dispatchPostRef(payload string) (kind, postID string, owner []string, ref string) {
 	var event dispatchEvent
 	if json.Unmarshal([]byte(payload), &event) != nil {
-		return "", "", ""
+		return "", "", nil, ""
 	}
 	prefix, _, _ := strings.Cut(event.Type, ".")
 	kind, postID = dispatchPostKinds[prefix], event.Payload.ID
+	project, slug := event.Payload.ProjectKey, event.Payload.ArtifactSlug
 	switch {
 	case kind == "" || postID == "":
-		return "", "", ""
+		return "", "", nil, ""
 	case event.IssueKey != "":
-		return kind, postID, "dispatch://" + event.IssueKey + "/" + kind + "/" + postID
-	case kind == "comment" && event.Payload.ProjectKey != "" && event.Payload.ArtifactSlug != "":
-		return kind, postID, "dispatch://" + event.Payload.ProjectKey + "/artifact/" + event.Payload.ArtifactSlug + "/comment/" + postID
+		return kind, postID, []string{event.IssueKey}, "dispatch://" + event.IssueKey + "/" + kind + "/" + postID
+	case kind == "comment" && project != "" && slug != "":
+		return kind, postID, []string{project, slug}, "dispatch://" + project + "/artifact/" + slug + "/comment/" + postID
 	}
-	return "", "", ""
+	return "", "", nil, ""
+}
+
+// ErrMalformed is DecodeSenderNotice's refusal of a notice it cannot take.
+var ErrMalformed = errors.New("rolenotice: malformed sender notice")
+
+// DecodeSenderNotice is the one decoder of a sender notice stored on subject, a kept session
+// subject (bus.KeptSessionSubject): a body past MaxBody of the sender that subject names, read
+// before anything else, and a body that is no valid stored envelope are malformed. A reader of
+// such notices takes the bound from here and keeps no copy of it.
+func DecodeSenderNotice(subject string, body []byte) (contracts.Envelope, error) {
+	rest, kept := strings.CutPrefix(subject, contracts.KeptSessionSubjectPrefix)
+	_, sender, named := strings.Cut(rest, ".")
+	if !kept || !named || sender == "" {
+		return contracts.Envelope{}, fmt.Errorf("%w: %s names no sender", ErrMalformed, subject)
+	}
+	if bound := MaxBody(sender); len(body) > bound {
+		return contracts.Envelope{}, fmt.Errorf("%w: its body of %d bytes passes %d, the bound for sender %s", ErrMalformed, len(body), bound, sender)
+	}
+	var letter contracts.Envelope
+	if err := json.Unmarshal(body, &letter); err != nil {
+		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	if err := contracts.ValidateWire(body); err != nil {
+		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	if err := letter.Validate(); err != nil {
+		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	return letter, nil
 }
