@@ -50,8 +50,13 @@ interface Seen {
   readonly form: URLSearchParams;
 }
 
-/** A broker that answers `GET /v1/enrollments/self` with `self` and accepts every trade. */
-function standIn(self: { readonly status: number; readonly body: Record<string, unknown> }) {
+/** A broker that answers `GET /v1/enrollments/self` with `self`, under the headers it names, and
+ *  accepts every trade. */
+function standIn(self: {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  readonly headers?: Record<string, string>;
+}) {
   const seen: Seen[] = [];
   const server = Bun.serve({
     port: 0,
@@ -66,7 +71,7 @@ function standIn(self: { readonly status: number; readonly body: Record<string, 
         form: new URLSearchParams(await request.text()),
       });
       if (url.pathname === ENROLLMENT_SELF_PATH) {
-        return Response.json(self.body, { status: self.status });
+        return Response.json(self.body, { status: self.status, headers: self.headers ?? {} });
       }
       if (url.pathname === TOKEN_PATH) return Response.json(accepted("broker-token", 600));
       return Response.json({ error: "no such route" }, { status: 404 });
@@ -189,8 +194,41 @@ test("a check the broker answers with anything but live or not live is refused n
   expect(broker.trades()).toHaveLength(0);
 });
 
-test("a redirect is no answer of the broker's, whatever its body says: the check is refused and nothing trades", async () => {
-  const broker = standIn({ status: 302, body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" } });
+// The broker's verifier says PROOF_INVALID with these reasons for a proof of an enrollment that
+// may still be live (`packages/envoy/internal/cipher/proof/proof.go`), so none of them says the
+// enrollment ended.
+test.each([
+  ["key is not the enrolled key"],
+  ["iat outside 1m0s"],
+  ["htm/htu do not match the request"],
+])(
+  "a PROOF_INVALID that does not say not live (%s) is refused naming the check, and nothing trades",
+  async (reason) => {
+    const broker = standIn({
+      status: 401,
+      body: { code: "PROOF_INVALID", error: `proof invalid: ${reason}` },
+    });
+    const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+    const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+    const refusal = await brokerTokenClient(env).then(
+      () => null,
+      (error: unknown) => error as Error
+    );
+    expect(refusal?.message).toBe(
+      `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 401 PROOF_INVALID`
+    );
+    expect(broker.checks()).toHaveLength(1);
+    expect(broker.trades()).toHaveLength(0);
+  }
+);
+
+test("a redirect is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades", async () => {
+  const target = standIn({ status: 401, body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" } });
+  const broker = standIn({
+    status: 302,
+    body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" },
+    headers: { Location: `${target.url}${ENROLLMENT_SELF_PATH}` },
+  });
   const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
   const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
   const refusal = await brokerTokenClient(env).then(
@@ -201,6 +239,7 @@ test("a redirect is no answer of the broker's, whatever its body says: the check
     `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 302, a redirect, which this check does not follow`
   );
   expect(broker.checks()).toHaveLength(1);
+  expect(target.seen).toHaveLength(0);
   expect(broker.trades()).toHaveLength(0);
 });
 
@@ -250,14 +289,24 @@ test("a sign-in made with another client than this machine has, holding no enrol
   expectMachineTrade(broker.trades()[0]);
 });
 
-test("control: a sign-in this machine can renew is the person's, and the broker is asked nothing about its enrollment", async () => {
-  const broker = standIn({ status: 401, body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" } });
-  const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
-  stops.push(issuer.stop);
-  const record = await signedIn(PERSON, { client_id: CLIENT_ID, enrollment_id: ENROLLMENT });
-  const made = await brokerTokenClient(await box(broker.url, issuer.url, [record]), "ses_01a9");
-  expect(made?.signIn).toEqual({ person: PERSON, thumbprint: record.thumbprint });
-  await made?.client.token();
-  expect(broker.checks()).toHaveLength(0);
-  expect(broker.trades()[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
-});
+// A record that names no client is renewed with the client this machine has, as Go's is.
+test.each([
+  ["names this machine's client", CLIENT_ID],
+  ["names no client", ""],
+])(
+  "control: a sign-in this machine can renew (its record %s) is the person's, and the broker is asked nothing about its enrollment",
+  async (_name, clientId) => {
+    const broker = standIn({
+      status: 401,
+      body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" },
+    });
+    const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
+    stops.push(issuer.stop);
+    const record = await signedIn(PERSON, { client_id: clientId, enrollment_id: ENROLLMENT });
+    const made = await brokerTokenClient(await box(broker.url, issuer.url, [record]), "ses_01a9");
+    expect(made?.signIn).toEqual({ person: PERSON, thumbprint: record.thumbprint });
+    await made?.client.token();
+    expect(broker.checks()).toHaveLength(0);
+    expect(broker.trades()[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
+  }
+);
