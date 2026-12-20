@@ -1292,7 +1292,7 @@ test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and k
   const { redo, undo } = await chords(page);
   await page.keyboard.type("- a");
   await page.keyboard.press("Enter");
-  await page.keyboard.type("- b");
+  await page.keyboard.type("b");
   expect(await reading(field)).toEqual(at("- a\n- b"));
   const focus = await page.evaluateHandle(() => {
     const seen = { active: document.activeElement, moves: [] as string[] };
