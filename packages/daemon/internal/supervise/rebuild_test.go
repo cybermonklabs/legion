@@ -385,8 +385,12 @@ var rebuildFields = map[string]string{
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"workedCopies":           "kept: where the row records the process memory holds, whose jobs go on in each copy its agent took a phase task in; otherwise begun again as a daemon start begins it (rebuild)",
-	"taken":                  "kept: where the row holds the same task over the process memory knows took a prompt of it, and no read mark of that process's own: the acknowledgement whose write the store refused, or a prompt a compaction held (rebuild)",
-	"replacing":              "kept: true only inside the launch decision that has not yet stopped the running process it replaces",
+	"fresh":                  "kept: where the row records the process memory holds, which this daemon launched (rebuild)",
+	"leasePrompt":            "kept: where the row records the process memory holds and its read mark names none: a prompt of the lease whose turn may still start (rebuild)",
+	"leasePromptWritten":     "kept: with leasePrompt",
+	"leasePromptAcked":       "kept: with leasePrompt",
+	"leaseSends":             "kept: sends whose goroutine still runs report to it (fenceOutcome)",
+	"reserved":               "kept: true only inside the decision whose check reserved a copy, which its unlock lets go of",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -974,9 +978,10 @@ func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 // The wait for the turn of a prompt the compaction held runs out from the compaction's end
 // (noTurn). An agent that then says it is in no prompt never admitted the parked prompt, since the
 // pinned Oh My Pi streams from a prompt's admission: the daemon drops the held prompt and sends the
-// task again (noTurn), so the copy that prompt held goes with it. Here every prompt the connection is
-// given runs out unanswered, so the resend writes its frame and holds nothing once it fails.
-func TestAPromptACompactionHeldLetsItsCopyGoOnceItsWaitEndsWithTheAgentInNoPrompt(t *testing.T) {
+// task again (noTurn). Here every prompt the connection is given runs out unanswered, so the resend
+// writes its frame and gets no answer: that frame may still run (runtime.ErrPromptUnanswered), so
+// the lease the resend took keeps the copy held, as for any frame written and unanswered.
+func TestAPromptACompactionHeldPassesItsCopyToAnUnansweredResend(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
@@ -1000,8 +1005,8 @@ func TestAPromptACompactionHeldLetsItsCopyGoOnceItsWaitEndsWithTheAgentInNoPromp
 	if n := len(gated.Prompts()); n <= prompts {
 		t.Fatalf("the connection was given %d prompts after the wait ran out, want the task sent again: more than %d", n, prompts)
 	}
-	if view := h.m.View(); view.SendInFlight || view.TurnIn(at) {
-		t.Fatalf("once the wait ran out with the agent in no prompt and the resend failed, the claim's send in flight = %v and it holds %s = %v, want it free",
+	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+		t.Fatalf("once the wait ran out with the agent in no prompt and the resend's frame went unanswered, the claim's send in flight = %v and it holds %s = %v, want it held",
 			view.SendInFlight, at, view.TurnIn(at))
 	}
 }

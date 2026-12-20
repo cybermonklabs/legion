@@ -220,6 +220,9 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if err != nil {
 		return err
 	}
+	if s.loc != nil {
+		m.leaseProcessStopped(s.loc.Incarnation, "the runtime's stop of the process the claim's record ended returned")
+	}
 	if s.session != "" {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)
 	}

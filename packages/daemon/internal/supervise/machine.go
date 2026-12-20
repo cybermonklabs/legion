@@ -677,6 +677,11 @@ type Claim struct {
 	// The store holds it (claims.process_ended_at, process_ended_generation and the three turn
 	// columns beside them).
 	ProcessEnded EndedProcess
+	// CopyLease is the claim's hold on working copies of its issue against another claim's
+	// adoption (CopyLease, ClaimView.TurnIn): every copy its agent may be in from the moment the
+	// daemon decided to send into one, or saw a turn it did not send begin, until a fact ends it
+	// (endLease).
+	CopyLease CopyLease
 	// StartOwedSince is when the launch the claim is owed was raised: the moment the wake gate took
 	// it (reserveWake), where the claim was owed no launch before, whether it ran at once, waited
 	// in the pacing over a live or a dead process, or was held by a gate. A second launch raised
@@ -1355,17 +1360,6 @@ type ClaimView struct {
 	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
 	// the machine, which never writes to a slice it has published.
 	WorkedCopies []string
-	// Taken is the prompt of the pending task whose turn the claim's agent may start next, and the
-	// process it went to, as far as its machine knows (Machine.taken). TakenCopy holds the task's
-	// working copy for it while that process is the one the claim records. It is memory, which a
-	// daemon start reads off the row's read mark (Delivery.MarkedIn).
-	Taken TakenPrompt
-	// Replacing is whether a launch of the claim has let go of a process that still runs and has
-	// not yet stopped it (launchTries' stopFirst): the claim records no process from the launch's
-	// first write, while the one it replaces can still start a turn, or the turn of the prompt it
-	// took, in any working copy of the issue. So the claim holds every copy of its issue until that
-	// stop returns (heldCopies). It is memory only.
-	Replacing bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1658,27 +1652,32 @@ type Deps struct {
 	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn,
-	// send or taken prompt holds adoption of the working copy the adoption is of, and reports whether
-	// there is one. A working copy can be shared by the roles of an issue, so a task that would adopt
-	// it waits instead (sendPending). The daemon answers it from the state its machines publish (a
-	// claim is StateWorking from its turn's start to its turn's end, carries a send in flight from
-	// the moment its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, holds the
-	// copy of a prompt its agent took until the row records that prompt's turn, ClaimView.TakenCopy,
-	// and names the working copies that turn or send is in), read without waiting on any decision in
-	// flight (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a
-	// claim whose turn is in another task's working copy holds nothing, and one whose working copy
-	// its machine does not know holds every copy of its issue. nil holds no delivery back.
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose lease
+	// holds the working copy the adoption is of (CopyLease, ClaimView.TurnIn), and reports whether
+	// there is one. A working copy can be shared by the roles of an issue, so a task that would
+	// adopt it waits instead (sendPending). The daemon answers it from the claims its machines
+	// publish, read without waiting on any decision in flight (Machine.AdoptionTurn). nil holds no
+	// delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
-	// HoldReleased is told that a decision of the claim token's machine let go of a working copy its
-	// claim held against another claim's adoption (ClaimView.TurnIn, releases): the acknowledgement
-	// that places a turn which held every copy in its task's one, a turn's end, a send that ends with
-	// no prompt taken, a taken prompt's mark cleared, a task retired, a process found gone. A task
-	// another claim of the issue holds for that copy (IssueInTurn) may go now, so it is decided again
+	// ReserveCopy is the last asking of IssueInTurn before a phase task's send starts
+	// (adoptionHeld): it names another claim of the adoption's issue that holds the adopted copy, as
+	// IssueInTurn does, or whose own reservation of that copy stands, and where none does it
+	// reserves the copy for the adopting claim, in the one step that reads the answer. That step is
+	// the start of the adopting claim's lease on the copy (growLease), and the reservation stands
+	// until ReleaseCopy, which the machine calls once its decision has published the claim with that
+	// lease (unlock). So no other claim's last asking reads the copy free in between, when both
+	// would adopt it. nil reserves nothing, and IssueInTurn answers the last asking as it answers the
+	// others.
+	ReserveCopy func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseCopy ends the reservation of the claim token (ReserveCopy). nil releases nothing.
+	ReleaseCopy func(token claim.Token)
+	// HoldReleased is told that a decision of the claim token's machine ended its claim's lease
+	// (endLease): the claim holds no working copy against another claim's adoption from here. A task
+	// another claim of the issue holds for that lease (IssueInTurn) may go now, so it is decided again
 	// at once rather than at the next sweep. It is told after the decision has published the claim
 	// and let go of mu, from the goroutine that made the decision. internal/daemon's supervisor sets
-	// it for every machine it builds, to the wake it gives the issue's other claims at a turn's end.
-	// nil tells no one.
+	// it for every machine it builds, to the wake it gives the issue's other claims. nil tells no
+	// one.
 	HoldReleased func(token claim.Token)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
@@ -2896,21 +2895,31 @@ type Machine struct {
 	// there. Each addition makes a new slice, so a published view never sees one change. It is
 	// memory only.
 	workedCopies []string
-	// taken is the prompt of the pending task whose turn the claim's agent may start next, and the
-	// process it went to, as far as this machine knows (ClaimView.Taken, TakenCopy): its
-	// acknowledgement (takeAck), the frame of a send a compaction held whose acknowledgement reached
-	// no request (keepHeldPrompt), or the read mark the claim's row holds over the process the row
-	// records (build, Delivery.MarkedIn). The agent's refusal of the prompt, a take-back of the task
-	// unread (clearReadMark) and a let-go (letGo) end it, and so do the task's retirement and its
-	// replacement, whose delivery id it then no longer names. A rebuild after a refused claim write
-	// keeps it where the row holds the same task over the same process, since memory may know of an
-	// acknowledgement the store refused to record (rebuild). It is memory only.
-	taken TakenPrompt
-	// replacing is whether the launch in flight let go of a process that still runs and has not yet
-	// stopped it (launchTries' stopFirst, ClaimView.Replacing). The launch's first write records no
-	// process while that one still runs, so the claim holds every copy of its issue from that write
-	// to the stop's return (endReplacing). It is set and cleared within that launch's decision.
-	replacing bool
+	// fresh is whether the claim's process is one this machine's launch started: its agent started
+	// in its issue's own copy, where every role's process starts (the shim's adoptionDir), so that
+	// copy is among the places it may be wherever its machine knows no copy it works in (placement).
+	// A launch that starts a process sets it, and the let-go of that process clears it (letGo). A
+	// daemon start's machine begins with it false, and a rebuild keeps it where the row records the
+	// process memory holds (rebuild). Memory only.
+	fresh bool
+	// leasePrompt is the prompt of a send under the claim's lease (CopyLease), by its delivery id,
+	// whose turn may still start; leasePromptWritten is whether its frame may have reached the
+	// agent, and leasePromptAcked whether the agent acknowledged it. The send's start names it
+	// (startSend); its acknowledgement, a frame written whose answer did not come and a frame a
+	// compaction held mark it written (promptTaken). The start of its turn, the end of the lease,
+	// a let-go and a build settle it (promptSettled); the agent's refusal of it unmarks it
+	// (clearReadMark); the agent's word that it is in no prompt settles one it never acknowledged
+	// (inNoPrompt). A daemon start reads it off the row's read mark of the process the row records
+	// (build). Memory only.
+	leasePrompt        string
+	leasePromptWritten bool
+	leasePromptAcked   bool
+	// leaseSends counts the sends whose goroutine may still adopt a copy or write a prompt: the
+	// start of a send adds one (startSend), and its outcome's fence takes it away, whether or not
+	// the machine still holds the send (fenceOutcome, sending.fenced), so a send a rebuild or a
+	// let-go forgot keeps the lease open until its goroutine has answered (leaseOpen). Memory only:
+	// a daemon start runs none of the earlier daemon's sends.
+	leaseSends int
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2973,6 +2982,11 @@ type Machine struct {
 	// the view it replaced (ClaimView.releases), for unlock to tell the daemon once mu is let go
 	// (Deps.HoldReleased). It is set and cleared under mu, within one decision.
 	releasedHold bool
+	// reserved is whether a check of this decision reserved a copy for the claim at the daemon
+	// (Deps.ReserveCopy, issueInTurn), which unlock lets go of once the decision has published the
+	// claim with the lease that covers it (releaseCopy). It is set and cleared under mu, within one
+	// decision.
+	reserved bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -3008,11 +3022,16 @@ type answering struct {
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
 // task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
 // (startSend).
+//
+// fenced is whether the send's outcome has reached its fence (fenceOutcome), which takes the send
+// off the count of the lease's sends whose goroutine may still adopt or prompt (Machine.leaseSends)
+// once, whether or not the machine still holds the send.
 type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
 	copy       string
+	fenced     bool
 }
 
 // awaitedPrompt is the prompt of the pending task whose frame the daemon wrote and whose result Oh
@@ -3172,17 +3191,22 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// phase task in stay: a daemon start's machine holds none, and a rebuild keeps those of the
 	// process the row records (rebuild). A read mark the row records another process set is that
 	// process's: the process the claim runs now took no prompt of the task, so it works in no copy
-	// the machine knows, and holds none for that prompt (TakenCopy). A mark a release older than
-	// Delivery.MarkedIn set names no process, and puts the agent in the task's copy as that release
-	// read it, but holds the copy for no prompt.
-	m.agentCopy, m.taken = "", TakenPrompt{}
+	// the machine knows. A mark a release older than Delivery.MarkedIn set names no process, and
+	// puts the agent in the task's copy as that release read it.
+	//
+	// A mark of the row's own process on a task no turn confirmed is a prompt that process took,
+	// whose turn may still start (leasePrompt). Where the row holds no lease of its own, that prompt
+	// starts one over that process (restoredLease).
+	m.agentCopy, m.fresh = "", false
+	m.promptSettled()
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
 		bound := p.MarkedIn != "" && c.Locator != nil && p.MarkedIn == c.Locator.Incarnation
 		if at, phase := p.phaseCopy(c.Issue); phase && (bound || p.MarkedIn == "") {
 			m.workIn(at)
 		}
-		if bound {
-			m.taken = TakenPrompt{Delivery: p.ID, Incarnation: p.MarkedIn}
+		if bound && p.ConfirmedAt.IsZero() {
+			m.promptTaken(p.ID, true)
+			m.restoredLease()
 		}
 	}
 	switch c.State {
@@ -4377,8 +4401,8 @@ func (m *Machine) current() Claim {
 // its own, and the store holds none of the fields current overlays on the claim the machine
 // reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy, SuspensionHeldStep), a compaction in
 // flight (Compacting), a process the runtime reported gone (ProcessGone), the pod a launch waits
-// on and since when (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in
-// (RegisteredPods). Only the
+// on and since when (AwaitsPod, AwaitsPodSince), the pods an agent of the claim registered in
+// (RegisteredPods) and the claim's lease on working copies (CopyLease). Only the
 // machine holds them, in memory, and internal/store writes none of them, so the one statement
 // below clears every one, and no stored claim, nor a claim compared with one, carries any of
 // them. A field that current comes to overlay belongs in that statement too.
@@ -4391,6 +4415,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
+	c.CopyLease = CopyLease{}
 	return c
 }
 
@@ -4410,7 +4435,7 @@ func StoredClaim(c Claim) Claim {
 // holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy,
-		WorkedCopies: m.workedCopies, Taken: m.taken, Replacing: m.replacing},
+		WorkedCopies: m.workedCopies},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if m.send != nil {
 		view.SendCopy = m.send.copy
@@ -4520,6 +4545,9 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	// The claim is published with the lease that covers a copy this decision reserved, or with none
+	// where its task waits again, so the reservation can go (Deps.ReserveCopy).
+	m.releaseCopy()
 	m.decide(nil)
 	m.section = ""
 	released, token := m.releasedHold, m.claim.Token
@@ -4869,12 +4897,17 @@ func timesADelivery(kind TimerKind) bool {
 // An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
 // whatever outcome: the working copy moved whether or not the prompt went.
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, send *sending, unsent bool) (bool, error) {
+	if send != nil && !send.fenced {
+		send.fenced = true
+		m.leaseSends--
+	}
 	current := m.send
 	if current == nil {
 		current = m.lastSend
 	}
 	if send != nil && current != nil && send != current {
 		m.dropStale(event, "send", deliveryID, current.id)
+		m.endLeaseIfDone(leaseSendAnsweredCause)
 		return false, nil
 	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
@@ -4891,6 +4924,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	}
 	if own {
 		m.helloDuringSend = false
+		m.endLeaseIfDone(leaseSendAnsweredCause)
 		return false, m.sendPending(ctx)
 	}
 	switch {
@@ -4903,6 +4937,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
+	m.endLeaseIfDone(leaseSendAnsweredCause)
 	return false, nil
 }
 
@@ -5269,12 +5304,6 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	// the claim while the try runs finds the pod, and the try's outcome settles it below.
 	waiting, awaits := m.podRoundWaiting, m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, cause))
-	// The process a replacement let go still runs until launchTries stops it, and every write until
-	// then publishes a claim that records no process: the claim holds every copy of its issue
-	// meanwhile (Machine.replacing, endReplacing).
-	if stopsFirst(cause) && m.previous != nil {
-		m.replacing = true
-	}
 	m.awaitsPod = awaits
 	// The roll edge's mark names the process an earlier release started, which this launch has
 	// let go; the process the launch starts is this release's own (refusedEarlierRelease).
@@ -5409,11 +5438,10 @@ type podGrant struct {
 // it, a launch failure charged to a relaunch that charges nothing. The stop comes after the
 // try's write, so a write the store refuses stops nothing (tryUnwritten), and after the gates,
 // whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
-// Warn and the start goes on, waiting the process out as a start of any other launch does. From
-// the try's write, which records no process, to that stop's return, the claim holds every working
-// copy of its issue against another claim's adoption (Machine.replacing, ClaimView.Replacing): the
-// process it replaces can still start a turn, or the turn of the prompt it took, wherever it
-// worked.
+// Warn and the start goes on, waiting the process out as a start of any other launch does. Until
+// that stop returns, or the start that waits the process out has started its replacement, the
+// lease the process held stays (CopyLease, leaseProcessStopped): it can still start the turn of a
+// prompt it took, or go on with the turn it is in.
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
@@ -5429,7 +5457,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, ErrStartStopped)
 		}
 	}()
-	defer m.endReplacing()
 	stopAsked := false
 	for {
 		var token string
@@ -5463,7 +5490,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
 				}
-				m.endReplacing()
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -5482,7 +5508,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.claim.LeakCheckCause = storetext.FarSideText(runtime.LeakCheckCause(err))
 		}
 		if err == nil {
-			m.previous = nil
+			if prev := m.previous; prev != nil {
+				m.leaseProcessStopped(prev.Incarnation, "the start of the claim's new process waited out the process before it")
+			}
+			m.previous, m.fresh = nil, true
 			// The process this launch let go is the one the start was handed and waits out
 			// (start, Resume), so a stop an earlier try of this same launch could not make is no
 			// longer what anyone must be told of.
@@ -5641,23 +5670,6 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	if stopped := m.stopPrevious(ctx); stopped != nil {
 		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for "+waitsFor+" all the same",
 			"generation", m.claim.Generation, "error", stopped)
-	}
-	m.endReplacing()
-}
-
-// endReplacing ends the hold on every working copy of the claim's issue that a launch keeps from
-// its write to its stop of the running process it replaces (Machine.replacing), once that stop has
-// returned or the launch ends without it, and publishes the claim so a reader sees the hold end
-// with the stop rather than at the decision's end. A stop the runtime refused ends it as well: the
-// refusal is recorded (stopUnconfirmed), and the start waits that process out. A decision in which
-// the store refused a claim write publishes nothing (Machine.refusal).
-func (m *Machine) endReplacing() {
-	if !m.replacing {
-		return
-	}
-	m.replacing = false
-	if m.refusal == nil {
-		m.publish()
 	}
 }
 
@@ -6590,6 +6602,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
 	m.stopUnconfirmed = false
+	m.leaseProcessStopped(m.previous.Incarnation, "the stop of the process the claim let go returned")
 	return nil
 }
 
@@ -7243,6 +7256,9 @@ func (m *Machine) release(ctx context.Context) error {
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
+	if loc := m.claim.Locator; loc != nil {
+		m.leaseProcessStopped(loc.Incarnation, "the runtime released the claim's process")
+	}
 	return nil
 }
 
@@ -7271,6 +7287,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
+	m.leaseProcessStopped(m.claim.Locator.Incarnation, "the runtime stopped the claim's process")
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
 }
@@ -7470,7 +7487,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
-	m.agentCopy, m.workedCopies, m.taken = "", nil, TakenPrompt{}
+	// The lease stays: the process let go may still run until its stop is confirmed, and only that
+	// stop ends it (leaseProcessStopped). What placed the agent goes with the process.
+	m.agentCopy, m.workedCopies, m.fresh = "", nil, false
+	m.promptSettled()
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
@@ -7806,6 +7826,7 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 	switch processReadOf(observation.Kind) {
 	case ProcessGone:
 		m.processGone, m.goneDeath = true, observation
+		m.leaseProcessStopped(observation.Locator.Incarnation, "the runtime reported the lease's process gone")
 	case ProcessRuns:
 		ended := &m.claim.EndedWork
 		judged := ended.Died && ended.Generation == m.claim.Generation
@@ -7877,6 +7898,7 @@ func (m *Machine) markProcessEnded() bool {
 	}
 	m.claim.ProcessEnded = EndedProcess{At: m.deps.Clock.Now(), Generation: m.claim.Generation,
 		Incarnation: m.claim.Locator.Incarnation}
+	m.leaseProcessStopped(m.claim.Locator.Incarnation, "the end of the lease's process is recorded")
 	return true
 }
 
@@ -8815,6 +8837,7 @@ func copyClaim(c Claim) Claim {
 	c.Readmissions = maps.Clone(c.Readmissions)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
 	c.EndedWork = c.EndedWork.clone()
+	c.CopyLease = c.CopyLease.clone()
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)
 	return c
 }

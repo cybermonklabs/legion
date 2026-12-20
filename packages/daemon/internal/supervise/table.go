@@ -1982,6 +1982,7 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if m.claim.State == StateWorking {
 			return m.askTurnOver(ctx, ev)
 		}
+		m.askLeaseOver(ctx)
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
@@ -2103,6 +2104,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		m.log.Info(over)
 	}
 	m.forgetOutstanding()
+	m.inNoPrompt()
 	return turnEnded(m, ctx, ev)
 }
 
@@ -2208,11 +2210,11 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
-// (Machine.prompts), records the prompt taken by the agent of the claim's process, whose turn that
-// agent may start next (tookPrompt), and, for a phase task, records the agent working in that
-// task's working copy (workIn), since the agent took the prompt that puts it there. It records no
-// news: what a turn of the task is credited with is the one rule's (creditNews), read when the turn
-// is credited. It answers the pending delivery.
+// (Machine.prompts), records the prompt as one the agent took whose turn may still start, which
+// keeps the claim's lease open (promptTaken, CopyLease), and, for a phase task, records the agent
+// working in that task's working copy (workIn), since the agent took the prompt that puts it there.
+// It records no news: what a turn of the task is credited with is the one rule's (creditNews), read
+// when the turn is credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
@@ -2220,23 +2222,11 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 	if a, ok := ev.(PromptAcked); ok {
 		m.notePrompt(p.ID, a.Request, true)
 	}
-	m.tookPrompt(p.ID)
+	m.promptTaken(p.ID, true)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		m.workIn(at)
 	}
 	return p
-}
-
-// tookPrompt records the prompt of the pending task whose delivery id is id as one that reached the
-// agent of the process the claim records, whose turn that agent may start next (Machine.taken): an
-// acknowledgement of it (takeAck), or the frame of a send a compaction held (keepHeldPrompt). Its
-// task's working copy is held from here until that turn starts or a fact ends the hold
-// (ClaimView.TakenCopy). A claim that records no process records none.
-func (m *Machine) tookPrompt(id string) {
-	m.taken = TakenPrompt{}
-	if loc := m.claim.Locator; loc != nil {
-		m.taken = TakenPrompt{Delivery: id, Incarnation: loc.Incarnation}
-	}
 }
 
 // workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
@@ -2400,8 +2390,18 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // before the prompt was written among them — an adoption of the working copy, an identity mint, a
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
 // next send, and no turn is taken for its own on the strength of a prompt that does not exist.
+//
+// The claim's lease (CopyLease) reads the outcome on its own terms. A frame written whose answer
+// did not come may still run, compaction or not (runtime.ErrPromptUnanswered), so it keeps the
+// lease open as an acknowledged prompt does (promptTaken). Every other outcome is a frame the agent
+// refused or one never written: where nothing else under the lease is open — no other send, no
+// prompt it took, no turn, the busy answer's turn included — the lease ends here (end 3).
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
+	if errors.Is(r.Err, runtime.ErrPromptUnanswered) {
+		m.promptTaken(r.DeliveryID, false)
+	}
+	defer m.endLeaseIfDone(leaseSendAnsweredCause)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
 	m.heldSend = ""
 	if held {
@@ -2766,12 +2766,19 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // agent says it is in no prompt (observe, askTurnOver). So such a claim is bounded by one sweep
 // after the agent stops streaming, by the stall backstop from the step written here, and by a
 // death.
+//
+// The turn the agent said it is in is one the daemon did not send, or one of a prompt it sent, so
+// the claim's lease holds every copy the agent may be in from here (growLease), as at any turn's
+// start of an agent other than an architect (beginTurn).
 func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 	if state := m.claim.State; state != StateReady && state != StateIdle {
 		return nil
 	}
 	m.claim.State = StateWorking
 	m.busyTurn = true
+	if m.claim.Role != claim.RoleArchitect {
+		m.growLease()
+	}
 	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
 	m.startTurn("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
@@ -2860,6 +2867,19 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 			confirm = m.confirmByQuestion
 		}
 		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
+	}
+	// The claim's lease (CopyLease): a turn of an agent other than an architect holds every copy
+	// its agent may be in from its start, a turn the daemon did not send among them (growLease).
+	// The start of the pending prompt's turn settles that prompt (promptSettled): the turn holds
+	// from here to its end. An architect's turn supervises and holds no copy, so the start of its
+	// prompt's turn ends its lease where nothing else under it is open.
+	if own {
+		m.promptSettled()
+	}
+	if m.claim.Role == claim.RoleArchitect {
+		m.endLeaseIfDone("an architect's turn holds no copy, and the turn of its prompt has started")
+	} else {
+		m.growLease()
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
@@ -3146,6 +3166,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	m.claim.State = StateIdle
+	m.endLeaseIfDone("the turn ended, and no prompt or send of the lease is open")
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
@@ -3811,17 +3832,21 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // question: the site names no outcome, asks the policy nothing and takes nothing back. A busy
 // answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
 //
-// A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
-// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
-// says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
-// outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
-// start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
-// the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
-// while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
-// under its id once nothing holds it. The working copy the held prompt held goes with it
-// (dropHeldTaken): the daemon has decided that prompt starts no turn of the task. The shim answers
-// a prompt it has a record of from that record, without a second turn (shimwire's dedupe), so a
-// task that adopts nothing goes again unasked: its re-send moves no edits.
+// The agent is asked whether it is streaming here, wherever the claim has a connection to ask on
+// (heldPromptAnswer). At the pin a session streams from a prompt's admission, so one that says it
+// is has admitted the parked prompt and is in its pre-turn work: for a phase task that adopts the
+// working copy, the held entry stays outstanding and the claim is recorded working for that
+// prompt's turn (recordAgentTurn), whose start confirms the task and whose result settles it, and
+// nothing is adopted under it, which sendPending's adoption hold would otherwise do. Otherwise the
+// held entry goes, so no turn that starts while a hold keeps the task can confirm it
+// (turnAnswers), and sendPending sends the task again under its id once nothing holds it. The
+// shim answers a prompt it has a record of from that record, without a second turn (shimwire's
+// dedupe), so a task that adopts nothing goes again unasked: its re-send moves no edits.
+//
+// The claim's lease (CopyLease) reads only the agent's answer: an agent that answers that it is in
+// no prompt never admitted the held prompt (inNoPrompt), which ends the lease where nothing else
+// under it is open (end 1). An agent that is streaming, that cannot be asked or that does not
+// answer leaves the lease as it stands.
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
@@ -3842,11 +3867,15 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		if m.adoptingPromptStreams(ctx) {
+		streaming, answered, adopting := m.heldPromptAnswer(ctx)
+		if streaming && adopting {
 			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
-		m.dropHeldTaken(id)
+		if answered && !streaming {
+			m.inNoPrompt()
+			m.endLeaseIfDone("the agent answered that it is in no prompt")
+		}
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
 			"delivery", id)
 		return m.sendPending(ctx)
@@ -3865,43 +3894,26 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	return m.promptFailed(ctx, outcome, read)
 }
 
-// dropHeldTaken ends the copy hold of the prompt id a compaction held (keepHeldPrompt, Machine.taken)
-// once the daemon has decided that prompt starts no turn of the task (noTurn). A hold an
-// acknowledgement of the task's prompt set in the claim's process stays: that is the agent's own
-// word that it took a prompt, whose turn only its start, a refusal or the process's end settles.
-func (m *Machine) dropHeldTaken(id string) {
-	p := m.claim.Pending
-	if m.taken.Delivery != id || p == nil || (!p.DeliveredAt.IsZero() && p.MarkedIn == m.taken.Incarnation) {
-		return
+// heldPromptAnswer asks the agent of a claim whose held prompt started no turn whether it is
+// streaming (noTurn), wherever the claim has a connection to ask on, and answers whether the agent
+// answered. adopting is whether a streaming agent's pending phase task adopts the working copy
+// (adopts, by the claim's role's answer the send that held the prompt read for this launch and the
+// task's entry, roleCommits). Where the store does not answer that, adopting is false: the send
+// noTurn makes next holds the task on that same read, and the next decision asks again.
+func (m *Machine) heldPromptAnswer(ctx context.Context) (streaming, answered, adopting bool) {
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		streaming, answered = m.streaming(ctx, conn)
 	}
-	m.taken = TakenPrompt{}
-}
-
-// adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
-// is streaming (noTurn): asked only for a pending phase task that adopts the working copy (adopts,
-// by the claim's role's answer the send that held the prompt read for this launch and the task's
-// entry, roleCommits), and only where the claim has a connection to ask on. Where the store does
-// not answer, the agent is not asked: the send noTurn makes next holds the task on that same read,
-// and the next decision asks again.
-func (m *Machine) adoptingPromptStreams(ctx context.Context) bool {
 	p := m.claim.Pending
-	if p == nil {
-		return false
+	if !streaming || p == nil {
+		return streaming, answered, false
 	}
 	commits, err := m.roleCommits(ctx)
 	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
-		return false
+		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; its task is not held for the turn the agent is in", "delivery", p.ID, "error", err)
+		return streaming, answered, false
 	}
-	if !m.adopts(*p, commits) {
-		return false
-	}
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return false
-	}
-	streaming, _ := m.streaming(ctx, conn)
-	return streaming
+	return streaming, answered, m.adopts(*p, commits)
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one

@@ -599,6 +599,7 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
 	m.claim.State = run.back
+	m.endLeaseIfDone("the compaction ended, and no prompt, send or turn of the lease is open")
 	if err := m.persist(ctx); err != nil {
 		return err
 	}

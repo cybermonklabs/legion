@@ -147,6 +147,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the supervisor's own accounting of one dead process: the record that keeps a second report of that process from being charged a second death"},
 	{Field: "ProcessEnded", Column: ColumnWithheld,
 		Reason: "the supervisor's own record of when a report first found the claim's process gone, which the slots reading weighs to tell an open turn from one its process no longer runs; the holder's slot is the surface that serves what it says"},
+	{Field: "CopyLease", Column: ColumnWithheld,
+		Reason: "the supervisor's own hold on the working copies its agent may be in, which only another claim's adoption of a copy weighs; the turn and the send it covers are what a reader sees"},
 	{Field: "StartOwedSince", Column: ColumnWithheld,
 		Reason: "the supervisor's own record of when the launch the claim is owed was raised, which the slots reading weighs as the time a start on its way was queued; the holder's slot is the surface that serves what it says"},
 	{Field: "StartOwedGeneration", Column: ColumnWithheld,

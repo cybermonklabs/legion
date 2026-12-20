@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -365,5 +366,48 @@ func TestALeaseEndsWhenAHeldPromptsAgentAnswersItIsInNoPrompt(t *testing.T) {
 	}
 	if view := h.m.View(); view.TurnIn(at) {
 		t.Fatalf("the agent answered that it is in no prompt, yet the claim is %s and holds %s", view.State, at)
+	}
+}
+
+// PR2, case 1, the machine's half. A phase task's last hold check reserves its copy at the daemon
+// (Deps.ReserveCopy) and starts the claim's lease on it, and the reservation goes only once the
+// decision has published that lease: another claim's last check after the release, from any
+// trigger, reads the copy held. A task that waits instead lets the reservation go with no lease to
+// show, which is the control that the reading can come out false.
+func TestAReservedCopyIsReleasedOnlyOnceTheLeaseThatCoversItIsPublished(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		waits bool
+		held  bool
+	}{
+		{"the send goes", false, true},
+		{"the task waits instead", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			released := make(chan bool, 4)
+			var h *harness
+			h, _ = refusingHarness(t, queuedClaim(), func(hh *harness) {
+				implementerIdentity(hh)
+				hh.deps.ReserveCopy = func(AdoptionCopy) (claim.Token, bool) { return "", false }
+				hh.deps.ReleaseCopy = func(claim.Token) { released <- h.m.View().TurnIn(leaseOwnCopy) }
+				hh.deps.WaitHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.waits, nil }
+			})
+			h.reach(StateReady)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5}); err != nil {
+				t.Fatalf("deliver: %v", err)
+			}
+			select {
+			case held := <-released:
+				if held != tc.held {
+					t.Fatalf("at the release of its reservation the claim's published lease holds %s = %v, want %v", leaseOwnCopy, held, tc.held)
+				}
+			default:
+				t.Fatal("control: the decision reserved the copy and never released it")
+			}
+			h.settle(h.m)
+			h.m.Wait()
+		})
 	}
 }

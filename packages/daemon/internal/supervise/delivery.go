@@ -226,11 +226,10 @@ type Delivery struct {
 	// MarkedIn is the incarnation of the process whose agent's acknowledgement set DeliveredAt, the
 	// read mark (runtime.Locator.Incarnation): "" where no mark stands, and where a release older
 	// than the store's column set it. The mark outlives that process, since its agent may have read
-	// the task (Claim.ServingRun), but the working copy a taken prompt holds goes with the process
-	// that took it: a machine built from the store holds the task's copy for the mark only where the
-	// row records the process that set it (Machine.taken, ClaimView.TakenCopy), and a replacement
-	// holds the copy from its own acknowledgement on. Only markRead and clearReadMark write it, each
-	// together with DeliveredAt.
+	// the task (Claim.ServingRun), but a prompt that process took goes with it: a machine built from
+	// the store places the agent in the task's copy and counts the prompt open under the claim's
+	// lease only where the row records the process that set the mark (build, leasePrompt). Only
+	// markRead and clearReadMark write it, each together with DeliveredAt.
 	MarkedIn    string
 	ConfirmedAt time.Time
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
@@ -1521,6 +1520,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			// Claim.LastTurnStart), as turnStarted logs its own: a line written after the write
 			// would say nothing of the turn whose write failed.
 			m.claim.State = StateWorking
+			m.promptSettled()
+			if m.claim.Role != claim.RoleArchitect {
+				m.growLease()
+			}
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
 			news, _ := m.turnAnswers(ctx)
@@ -1536,11 +1539,20 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
+	//
+	// The last of those checks starts the claim's lease on the copy (adoptionHeld, CopyLease). Where
+	// no send follows it — the task waits again below, or its send fails to start — nothing was
+	// sent under the lease, which ends where nothing else under it is open (endLeaseIfDone).
 	if m.adopts(*p, commits) || p.StartAt.owed() {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
 			return err
 		}
+		defer func() {
+			if m.send == nil {
+				m.endLeaseIfDone("the phase task waits again, and nothing was sent under the lease")
+			}
+		}()
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
 	// wires no answer to RootHears is still written from the record first (currentRootTask), since
@@ -2574,13 +2586,20 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		p.Prompted = true
 	}
 	// A phase task's prompt puts the agent to work in its task's working copy, which its send
-	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
+	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy, and
+	// the claim's lease covers both from here: the copy the agent works in now and the one the send
+	// adopts (growLease), until a fact ends it (CopyLease).
 	at, _ := d.phaseCopy(m.claim.Issue)
+	m.growLease(at)
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
+	m.leaseSends++
+	// A prompt of an earlier task of the lease whose frame may have been written keeps the lease
+	// open as this one's does (leasePromptWritten): Oh My Pi runs one admitted prompt at a time.
+	m.leasePrompt = d.ID
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2626,6 +2645,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
 		}
 		m.mu.Lock()
+		// An outcome that never reached its fence (fenceOutcome) still ends the send's goroutine.
+		if !send.fenced {
+			send.fenced = true
+			m.leaseSends--
+		}
 		m.goroutines--
 		m.idle.Broadcast()
 		m.mu.Unlock()
@@ -2767,17 +2791,39 @@ func (m *Machine) adopts(d Delivery, commits bool) bool {
 	return m.deps.Identity != nil && d.Phase != "" && commits
 }
 
-// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
-// adoption of the working copy adoption is of, if any: a turn other than an architect's, or a send,
-// that may be in that copy (ClaimView.TurnIn). Deps.IssueInTurn identifies the holding turns and
-// sends from the machines' own state, rather than a second record of who is in a turn. That state
-// moves with everything that ends a turn, including an agent's end, a process found dead, a
-// suspension or a close.
-func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
+// issueInTurn names another claim of this claim's issue whose lease holds this claim's adoption of
+// the working copy adoption is of, if any (ClaimView.TurnIn). Deps.IssueInTurn reads the holds off
+// the machines' published claims, rather than a second record of who is in a turn. The last check
+// before the send (last) asks Deps.ReserveCopy, which also names a claim whose own reservation of
+// the copy stands, and reserves the copy for this claim where nothing holds it, so the lease this
+// decision starts on it (growLease) is the only hold until the decision publishes it and lets the
+// reservation go (unlock, releaseCopy).
+func (m *Machine) issueInTurn(adoption AdoptionCopy, last bool) (claim.Token, bool) {
+	if adoption.Issue == "" {
+		return "", false
+	}
+	if last && m.deps.ReserveCopy != nil {
+		token, held := m.deps.ReserveCopy(adoption)
+		m.reserved = m.reserved || !held
+		return token, held
+	}
+	if m.deps.IssueInTurn == nil {
 		return "", false
 	}
 	return m.deps.IssueInTurn(adoption)
+}
+
+// releaseCopy ends this claim's reservation of a copy (Deps.ReleaseCopy), once the decision that
+// made it has published the claim with the lease that covers the copy, or with none where the task
+// waits again (unlock). The caller holds mu.
+func (m *Machine) releaseCopy() {
+	if !m.reserved {
+		return
+	}
+	m.reserved = false
+	if m.deps.ReleaseCopy != nil {
+		m.deps.ReleaseCopy(m.claim.Token)
+	}
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
@@ -3593,8 +3639,8 @@ const ordinaryEnd = false
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
 // confirmation credited, which only that confirmation's own take-back moves. The working copy
 // the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
-// took the prompt, so it may still work in the copy it worked in before. So does the prompt taken
-// (Machine.taken), whose turn will not start, and with it the copy that prompt held (TakenCopy).
+// took the prompt, so it may still work in the copy it worked in before. The prompt starts no
+// turn of the lease (leasePrompt); the lease's copies stay, and a fact ends it (CopyLease).
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.MarkedIn, p.Prompted = m.deps.Clock.Now(), p.ID, "", true
 	if m.prompts.delivery == p.ID && m.prompts.acked != "" {
@@ -3609,7 +3655,9 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.MarkedIn, p.Prompted = time.Time{}, "", "", true
 	m.markedThrough = 0
-	m.taken = TakenPrompt{}
+	if m.leasePrompt == p.ID {
+		m.leasePromptWritten, m.leasePromptAcked = false, false
+	}
 	m.copyTurnNews(p)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
 		m.agentCopy = ""
@@ -3791,20 +3839,16 @@ func restoredShimCopy(c Claim) shimCopy {
 // process (compactionLostProcess), so the send's wait can run out after it, and a gone process
 // starts no turn.
 //
-// The prompt holds its task's working copy as one the agent acknowledged does (tookPrompt,
-// TakenCopy): the compaction's end gives the claim back ready, and the parked prompt can start its
-// turn in that copy at any moment after. Its turn's start hands the copy to the turn, and what ends
-// an acknowledged prompt's hold ends this one's: a take-back of the task unread, the process's end,
-// a let-go. So does the wait for its turn running out with the agent in no prompt, which drops the
-// prompt (noTurn, dropHeldTaken).
+// The prompt may still start its turn, as an acknowledged one may (promptTaken): the compaction's
+// end gives the claim back ready, and the parked prompt can start its turn at any moment after. So
+// the claim's lease stays open for it until its turn has started and ended, the agent answers that
+// it is in no prompt (noTurn), or the lease's process is stopped (CopyLease).
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
 		m.outstanding = &awaitedPrompt{id: p.ID, held: true}
 	}
-	if m.taken.Delivery != p.ID {
-		m.tookPrompt(p.ID)
-	}
+	m.promptTaken(p.ID, false)
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)
 	if m.compacting == nil && p.ConfirmedAt.IsZero() && !m.processGone {

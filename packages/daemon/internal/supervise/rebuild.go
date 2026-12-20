@@ -323,14 +323,16 @@ func (m *Machine) giveBackHeld() {
 //     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
-//   - replacing: true only inside the launch decision that has not yet stopped the running process
-//     it replaces (endReplacing).
+//   - reserved: true only inside the decision whose check reserved a copy at the daemon, which that
+//     decision's unlock lets go of (releaseCopy).
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
-//   - releasedHold: a release a publish of the refused decision found, which that decision's unlock
-//     tells the daemon (Deps.HoldReleased); the rebuild's own publish can add to it.
+//   - releasedHold: a lease the refused decision ended, which that decision's unlock tells the
+//     daemon (Deps.HoldReleased).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
+//   - leaseSends: sends whose goroutine still runs report to it (fenceOutcome), and keep the
+//     claim's lease open until they do.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
 //   - turnOutcomeDecided: a test's hook.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
@@ -391,11 +393,14 @@ func (m *Machine) giveBackHeld() {
 //   - workedCopies: kept where the row records the process memory holds, since that process's
 //     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
 //     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
-//   - taken: kept where the row holds the same task over the process memory knows took a prompt of
-//     it, and holds no read mark of that process's own: memory knows of an acknowledgement whose
-//     write the store refused, or of a prompt a compaction held, and that process can still start
-//     the prompt's turn, which only a fact lets go of (ClaimView.TakenCopy). The rebuild publishes
-//     the claim once with it, so no reader sees the copy free between the build and the keep.
+//   - fresh: kept where the row records the process memory holds, which this daemon launched.
+//   - the claim's lease (Claim.CopyLease): kept where the row holds none, since memory's covers a
+//     send whose goroutine may still adopt and prompt, or a prompt whose turn may still start, and
+//     only a fact ends it (CopyLease); a row that records the end of the lease's process ends it
+//     (leaseProcessStopped). The prompt of the lease and the lease's sends still running are kept
+//     where the row records the process memory holds (leasePrompt, leaseSends). The rebuild
+//     publishes the claim once with them, so no reader sees the copy free between the build and
+//     the keep.
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -423,16 +428,24 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	if process == nil || row.Locator == nil || row.Locator.Incarnation != process.Incarnation {
+	same := process != nil && row.Locator != nil && row.Locator.Incarnation == process.Incarnation
+	if !same {
 		// The jobs of a process the row does not record end with it (stopPrevious, below), and a
 		// process memory no longer holds has ended (letGo).
 		m.workedCopies = nil
 	}
-	taken := m.taken
+	lease, fresh := m.claim.CopyLease, m.fresh && same
+	prompt, written, acked := m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked
 	m.buildOver(row, doubtEventRefusedWrite)
-	if p := row.Pending; m.taken == (TakenPrompt{}) && taken.Delivery != "" && p != nil && p.ID == taken.Delivery &&
-		row.Locator != nil && row.Locator.Incarnation == taken.Incarnation {
-		m.taken = taken
+	m.fresh = fresh
+	if lease.Held() && !m.claim.CopyLease.Held() {
+		m.claim.CopyLease = lease
+	}
+	if same && m.leasePrompt == "" && prompt != "" {
+		m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked = prompt, written, acked
+	}
+	if ended := row.ProcessEnded; !ended.At.IsZero() {
+		m.leaseProcessStopped(ended.Incarnation, "the claim's row records the end of the lease's process")
 	}
 	m.publish()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

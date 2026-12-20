@@ -95,89 +95,22 @@ func (v ClaimView) JobsMayRunIn(branch string) bool {
 }
 
 // TurnIn is whether the claim holds the working copy whose branch is branch against another
-// claim's adoption of it (Deps.IssueInTurn): a turn, a send or a taken prompt of the claim's may be
-// at work in that copy (heldCopies).
+// claim's adoption of it (Deps.IssueInTurn): its lease covers that copy (heldCopies).
 func (v ClaimView) TurnIn(branch string) bool {
 	all, copies := v.heldCopies()
 	return all || slices.Contains(copies, branch)
 }
 
 // heldCopies is every working copy the claim holds against another claim's adoption: all of its
-// issue's copies, or the ones named. The hold passes from a send to the prompt the agent takes and
-// from that prompt to its turn, and lapses nowhere between them:
-//
-//   - A send in flight of a phase task adopts its task's copy and asks for its turn there
-//     (SendCopy), while the agent, which the send found in no turn, is in none where it worked
-//     before. A send of any other prompt asks for a turn where the agent works (MayWorkIn).
-//   - The prompt the agent took holds its task's copy until its turn starts (TakenCopy).
-//   - A turn is where the agent works (MayWorkIn). A turn that starts while a phase task's send is
-//     still in flight may be that task's or one of the agent's own, so it is taken as in either.
-//     An architect's live turn holds no adoption: it can supervise the phase while its worker
-//     runs. Its send in flight and its taken prompt still hold one, as every role's do.
-//   - A process a launch let go and has not yet stopped (Replacing) can still start a turn, or the
-//     turn of the prompt it took, wherever it worked, so the claim holds every copy until that
-//     stop returns.
+// issue's copies, or the ones named. It is the claim's lease (CopyLease): each copy its agent may
+// be in from the moment the daemon decided to send into one, or saw a turn it did not send begin,
+// until a fact ends the lease; and all of them where the agent's placement was unknown during it.
 func (v ClaimView) heldCopies() (all bool, copies []string) {
-	if v.Replacing {
-		return true, nil
+	l := v.CopyLease
+	if !l.Held() {
+		return false, nil
 	}
-	if at := v.TakenCopy(); at != "" {
-		copies = append(copies, at)
-	}
-	working := v.State == StateWorking && v.Role != claim.RoleArchitect
-	if v.SendInFlight && v.SendCopy != "" {
-		copies = append(copies, v.SendCopy)
-	} else if v.SendInFlight {
-		working = true
-	}
-	if !working {
-		return false, copies
-	}
-	if v.AgentCopy == "" {
-		return true, nil
-	}
-	return false, append(copies, v.AgentCopy)
-}
-
-// TakenPrompt is a prompt of a claim's pending task that reached the agent of one of the claim's
-// processes, whose turn that agent may start next (Machine.taken, ClaimView.Taken): the delivery id
-// the prompt carries and the incarnation of the process it went to (runtime.Locator.Incarnation).
-// The zero value names none.
-type TakenPrompt struct {
-	Delivery    string
-	Incarnation string
-}
-
-// TakenCopy is the working copy a prompt the claim's agent may start the turn of holds until that
-// turn starts, by its branch, and "" for none. That is a prompt of the pending phase task that this
-// daemon saw reach the agent of the process the claim records (Taken): one the agent acknowledged,
-// which writes the task's read mark with that process's incarnation (Delivery.DeliveredAt,
-// MarkedIn), or the frame of a send a compaction held, which Oh My Pi may have parked to start once
-// the handoff ends (keepHeldPrompt). The task has no confirmation of its turn (ConfirmedAt), and the
-// claim runs a live agent that can start that turn: ready, idle or working, over a process no end
-// of which is recorded (ProcessGone, ProcessEndedAt). A daemon start reads it off the row's read
-// mark where the row records the process that set the mark, and a rebuild after a refused claim
-// write keeps memory's, which may know of an acknowledgement the store refused to record
-// (Machine.taken).
-//
-// Only a fact lets it go: the confirmation, which hands the copy to the turn it confirms
-// (StateWorking); the agent's refusal of the prompt, or a take-back of the task unread; the task
-// retired or replaced; the process recorded gone or ended, or let go for another. A process a
-// launch starts holds nothing for a prompt the process before it took, though the task keeps its
-// read mark (Claim.ServingRun): it holds the copy from its own acknowledgement on.
-func (v ClaimView) TakenCopy() string {
-	p, taken := v.Pending, v.Taken
-	if p == nil || taken.Delivery != p.ID || !p.ConfirmedAt.IsZero() || v.Locator == nil ||
-		taken.Incarnation != v.Locator.Incarnation || v.ProcessGone || !v.ProcessEndedAt().IsZero() {
-		return ""
-	}
-	switch v.State {
-	case StateReady, StateIdle, StateWorking:
-	default:
-		return ""
-	}
-	at, _ := p.phaseCopy(v.Issue)
-	return at
+	return l.Unplaced, l.Copies
 }
 
 // releases is whether v, the claim as a decision leaves it, holds less than prev, the claim as the
@@ -229,10 +162,16 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in
 // it, from background jobs that may run in it, and from the receiving agent's turn. Check other
 // claims before the slower reads and again after them, so they do not widen the gap between the
-// check and the send.
+// check and the send. The last check is the start of the claim's lease on the copy (CopyLease):
+// where nothing holds the copy, the daemon reserves it for this claim in the same step
+// (Deps.ReserveCopy), and the claim's lease covers it from here, so no other claim's last check
+// reads it free before this claim's decision has published the lease (unlock, Deps.ReleaseCopy).
+//
+// An agent that answers it is in no prompt has started no prompt of the lease's that it may still
+// run (inNoPrompt); one that says it is streaming is in a turn this daemon has not seen begin.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
-	if held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); held || err != nil {
+	if held, err := m.adoptionHeldByTurn(ctx, delivery, adoption, false); held || err != nil {
 		return held, err
 	}
 	hold, err := m.issueBackgroundWork(ctx, adoption)
@@ -245,23 +184,32 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
 	m.disarm(TimerAdoptionRetry)
 	if !asked {
-		if streaming, _ := m.streaming(ctx, conn); streaming {
+		streaming, answered := m.streaming(ctx, conn)
+		if streaming {
 			line := "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it"
 			if m.awaitsResult() {
 				line = adoptionOutstandingTurnLog
 			}
 			return true, m.recordAgentTurn(ctx, line)
 		}
+		if answered {
+			m.inNoPrompt()
+		}
 	}
-	return m.adoptionHeldByTurn(ctx, delivery, adoption)
+	held, err := m.adoptionHeldByTurn(ctx, delivery, adoption, true)
+	if err == nil && !held {
+		m.growLease(adoption.Branch)
+	}
+	return held, err
 }
 
 // adoptionHeldByTurn names the other claim whose turn or send in the adopted working copy
-// prevents adoption, if any. A hold that outlasts worker_background_hours, counted from the
-// delivery's first turn hold (adoptionTurnHold), is reported once (reportAdoptionStall), and the
-// task still waits.
-func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy) (bool, error) {
-	other, inTurn := m.issueInTurn(adoption)
+// prevents adoption, if any; last is the check right before the send, which reserves the copy
+// where nothing holds it (Deps.ReserveCopy). A hold that outlasts worker_background_hours, counted
+// from the delivery's first turn hold (adoptionTurnHold), is reported once (reportAdoptionStall),
+// and the task still waits.
+func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy, last bool) (bool, error) {
+	other, inTurn := m.issueInTurn(adoption, last)
 	if !inTurn {
 		return false, nil
 	}
