@@ -66,10 +66,8 @@ func WithTick(tick time.Duration) Option {
 	return func(p *Producer) { p.tick = tick }
 }
 
-// MaxStateRecords is the most census state records a producer keeps: twice the ten-times
-// known-session subject count of the 2026-12-10 reading (2 × 354,130). A record lives only
-// while its session's known-session record exists, and both share the bucket's 30-day age, so
-// the rows held at any time are at most the known population of 30 days ago plus today's.
+// MaxStateRecords allows the ten-times known-session population twice over: census rows can
+// outlive their known-session records by one bucket retention interval.
 const MaxStateRecords = 708_260
 
 // WithRecordBound sets the most state records the producer keeps, in place of MaxStateRecords,
@@ -298,19 +296,23 @@ func (p *Producer) startAgain(why cause) {
 func (p *Producer) settle(ctx context.Context, clock clockEntry, desired map[string]absenceRecord) (settled, owned bool) {
 	age := p.store.maxAge()
 	refresh := age / 2
-	if age > 0 {
-		// A record written a whole age ago is gone from the bucket and no longer counts against
-		// the bound.
-		for key, mark := range p.written {
-			if clock.Stored.Sub(mark.Written) >= age {
-				delete(p.written, key)
-			}
+	for key, mark := range p.written {
+		if mark.Attempt != 0 && mark.Attempt != clock.Revision {
+			mark.KeepSince, mark.Attempt = clock.Stored, 0
+			p.written[key] = mark
+		}
+		retained := mark.KeepSince
+		if retained.IsZero() {
+			retained = mark.Written
+		}
+		if age > 0 && mark.Attempt == 0 && clock.Stored.Sub(retained) >= age {
+			delete(p.written, key)
 		}
 	}
 	settled = true
 	for key, record := range desired {
 		old, found := p.written[key]
-		if found && old.Record == record && (refresh <= 0 || clock.Stored.Sub(old.Written) < refresh) {
+		if found && !old.Unconfirmed && old.Record == record && (refresh <= 0 || clock.Stored.Sub(old.Written) < refresh) {
 			continue
 		}
 		if !found && len(p.written) >= p.bound {
@@ -322,15 +324,34 @@ func (p *Producer) settle(ctx context.Context, clock clockEntry, desired map[str
 			settled = false
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			// A write the pass never sends stores nothing, so it reserves no room.
+			p.failed("write census state", err, true)
+			return false, true
+		}
+		// Charge the key before sending: even an error can mean the bucket stored it. An
+		// uncertain value keeps its slot until a later clock fences it and its whole age passes.
+		prior := old
+		old.Attempt, old.Unconfirmed = clock.Revision, true
+		p.written[key] = old
 		if err := p.store.put(ctx, clock.Revision, key, record); err != nil {
 			if errors.Is(err, errFenced) {
 				return false, false
+			}
+			if errors.Is(err, errStoreBound) {
+				// The stream refused the write, so it stored nothing.
+				if found {
+					p.written[key] = prior
+				} else {
+					delete(p.written, key)
+				}
 			}
 			p.failed("write census state", err, true)
 			settled = false
 			continue
 		}
-		p.written[key] = storedMark{Record: record, Written: clock.Stored}
+		old.Record, old.Written, old.Unconfirmed = record, clock.Stored, false
+		p.written[key] = old
 	}
 	return settled, true
 }

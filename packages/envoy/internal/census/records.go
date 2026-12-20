@@ -89,6 +89,13 @@ func decodeState(value []byte) (absenceRecord, bool) {
 type storedMark struct {
 	Record  absenceRecord
 	Written time.Time
+	// A state PUT can land after its caller stops waiting. Its clock fence must be replaced
+	// before any stored time bounds that PUT from above; KeepSince is that replacement's time.
+	// A loaded record has its actual stored time in Written and needs neither field.
+	Attempt   uint64
+	KeepSince time.Time
+	// A lost answer reserves room but proves no value, so an identical desired value must retry.
+	Unconfirmed bool
 }
 
 // clockRecord is the lease and the clock. A value cannot hold its own stored time, so it carries
