@@ -306,10 +306,14 @@ func bodyLimitOf(bytes int64, tooLarge *apiError) BodyLimit {
 }
 
 // bodyLimitRefusal is limit's answer to a body one byte past it, and nil for a limit that names
-// none.
+// none. An upload's is errUploadTooLarge itself, the marker uploadRefusal and drainBeforeAnswer
+// find to give the server's words in place of its own.
 func bodyLimitRefusal(limit BodyLimit) *apiError {
-	if limit.Code.IsZero() {
+	switch {
+	case limit.Code.IsZero():
 		return nil
+	case limit.Code == errUploadTooLarge.code && limit.Message == errUploadTooLarge.message:
+		return errUploadTooLarge
 	}
 	return errorf(limit.Code, "%s", limit.Message)
 }
