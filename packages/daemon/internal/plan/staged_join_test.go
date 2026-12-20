@@ -23,9 +23,8 @@ func TestAJoinIsAccepted(t *testing.T) {
 		}
 	})
 	t.Run("the implementer", func(t *testing.T) {
-		want := []Refusal{{Task: "change", Reason: "task change runs the steps planner+implementer together, at steps 1 to 2, and step 2 names implementer, a step of the type implementation: the steps of a join read one head, which a step of that type makes, so it runs alone."}}
-		if got := Refusals(oneTask("change", "planner+implementer tester acceptance:owner"), builtin); !slices.Equal(got, want) {
-			t.Fatalf("a join holding the implementer = %+v, want %+v", got, want)
+		if got := Refusals(oneTask("change", "planner+implementer tester acceptance:owner"), builtin); len(got) != 0 {
+			t.Fatalf("a join holding the implementer was refused: %+v", got)
 		}
 	})
 }

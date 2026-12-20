@@ -28,12 +28,10 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // step order; each role named at two steps, at its first two; no implementer in a task that needs
 // no task or that has a step of the type implementation, named by its first such step; each
 // step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order; and each join that holds a step of the
-// type implementation, the implementer among them, named by its word as the plan writes it and by
-// that step. Steps of any other roles may run together (Step.Together), the owner's acceptance
-// among them, and the workflow core runs them as one group on the head the step before them passed
-// at; a step of the type implementation makes the head the others read, so it runs alone. A task with no implementer that needs
+// by its word as the plan writes it; and each step after the implementer's whose role defs
+// (RolesOf) gives the type implementation, in step order. Steps of any roles may run together
+// (Step.Together): the workflow core runs them as one group on one head, and runs again a step
+// whose report is of another head than the group's. A task with no implementer that needs
 // other tasks and has no implementation-type step has none of the implementer causes: its steps
 // read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
 // step, so a key on it but owner would name another agent.
@@ -108,15 +106,5 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 					t.ID, quoted(step.Role), at, implementerAt)
 			})
 		}
-	}
-	for _, j := range joins(t.Steps) {
-		at := slices.IndexFunc(j.steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation })
-		if at < 0 {
-			continue
-		}
-		found.add(joinImplementation, t.ID, func() string {
-			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and step %d names %s, a step of the type implementation: the steps of a join read one head, which a step of that type makes, so it runs alone.",
-				t.ID, quoted(j.word()), j.at, j.last(), j.at+at, quoted(j.steps[at].Role))
-		})
 	}
 }
