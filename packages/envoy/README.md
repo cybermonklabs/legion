@@ -545,8 +545,10 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
 - **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
   as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
-  renders the role only under its input `hostUser: true`.
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
+  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
+  server holds none, and opens only buckets it finds at the deployment's copies. The
+  `host:Listener` component renders the role only under its input `hostUser: true`.
 - **The fixed mode's marker gate.** The session consumers' connection and the main client, on
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
