@@ -1254,11 +1254,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// of the agent's own taken for this task's would confirm it unsent and tell a person's decision
 	// to nobody. The question is resolved here rather than asked: while the root does not hear,
 	// the task stays pending and unconfirmed and nothing is sent; once the root hears, it is sent.
-	// A send can meet an agent still in a turn of its own, which answers it busy and leaves the
-	// task waiting, charged nothing, with the claim recorded working for that turn (refused,
-	// recordBusyTurn), and the turn's end sends it again: sending again is the lesser fault of the
-	// two. Its phase check always holds — such a task names no phase — so a dropped task is never
-	// this one.
+	// A send can meet an agent still in a turn of its own. The pinned Oh My Pi holds that prompt
+	// with no answer until the turn ends and then runs it; an earlier worker image answers it busy,
+	// which leaves the task waiting, charged nothing, with the claim recorded working for that turn
+	// (refused, recordBusyTurn), and the turn's end sends it again. Either way, sending is the
+	// lesser fault of the two. Its phase check always holds — such a task names no phase — so a
+	// dropped task is never this one.
 	if m.asksRoot(*p) {
 		m.askFirst = false
 		hears, err := m.rootHears(ctx, *p)

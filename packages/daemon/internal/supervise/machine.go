@@ -2031,12 +2031,18 @@ type Machine struct {
 	// (shimwire.PromptResult), by delivery id: one it acknowledged, or one held, whose frame the
 	// daemon wrote and whose reply did not come, which proves the frame was written and not that Oh
 	// My Pi received it (awaitedPrompt). The pinned Oh My Pi answers each prompt with exactly one
-	// prompt_result, owned by the first run after the prompt's admission (rpc-prompt-results.ts),
-	// and refuses a prompt that arrives while another is admitted, with the busy answer whose code
-	// the stream mints OutcomeAgentBusy for, rather than queue it; the Claude Code bridge takes one
-	// prompt at a time too (internal/claudebridge's busyWords and promptRun). So the session's next
-	// turn after an acknowledgement is that prompt's, however long its pre-turn work runs past the
-	// wait for it (noTurn): a turn that starts while an id is recorded here is taken for the task's
+	// prompt_result, written once the prompt's own run has ended, with the outcome of the first run
+	// that started after it read the prompt (rpc-prompt-results.ts), and refuses a prompt that
+	// arrives while another is in flight, with the busy answer whose code the stream mints
+	// OutcomeAgentBusy for, rather than queue it. A prompt that arrives while the agent is in a run
+	// it started itself — a background job's result, a notice's wake, a continuation — it neither
+	// refuses nor acknowledges: it holds the prompt until that run ends, then admits and
+	// acknowledges it (agent-session.ts's #waitOutAgentStartedRuns), so a send whose wait runs out
+	// first is read as lost and charged nothing (refused). An earlier worker image refuses that
+	// prompt busy instead. The Claude Code bridge takes one prompt at a time too
+	// (internal/claudebridge's busyWords and promptRun). So the session's next turn after an
+	// acknowledgement is that prompt's, however long its pre-turn work runs past the wait for it
+	// (noTurn): a turn that starts while an id is recorded here is taken for the task's
 	// (turnStarted), tentatively where only held entries are recorded (awaitedPrompt), and a
 	// result naming one is the task's whichever id the task has moved on to since (fence,
 	// promptResulted). While one is recorded, a turn that ends is not known to be the task's — with

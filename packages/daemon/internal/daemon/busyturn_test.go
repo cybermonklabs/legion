@@ -212,7 +212,8 @@ func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 	}
 
 	// The daemon's sweep finds the idle implementer's process alive and sends it its phase's task,
-	// and Oh My Pi answers the send busy. Neither that record nor the pass after it queues a row:
+	// and its Oh My Pi answers the send busy, as an earlier worker image's does from a turn of the
+	// agent's own. Neither that record nor the pass after it queues a row:
 	// the implementer holds its role idle and working alike, so the record changes no role holder,
 	// and the pass holds the pod.
 	conn := fake.NewConn()

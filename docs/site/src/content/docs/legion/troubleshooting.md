@@ -1573,6 +1573,9 @@ A search that finds no line for a time before the first line does not show that 
   That does not show that the adoption reached the shim: the frame can fail its own check, the write can fail, or the connection can close before the frame goes out, and the shim can also answer with a frame of another type.
   When the frame went out and its answer did not come back, because the connection closed or the daemon stopped its wait, the shim runs jj on a time limit of its own, so jj can have run all the same, and the author can have moved.
   The task stays queued.
+  At the pinned Oh My Pi, the line also shows a prompt that Oh My Pi holds with no answer behind a run the agent started itself, such as a background job's result or a notice's wake, until that run ends.
+  Such a send costs the claim nothing, and the task goes again under its id, of which the shim forwards no second prompt, so Oh My Pi runs the task once.
+  It is no network fault when the agent was streaming at the time of the line, and the task's turn and its prompt's result came after the agent's own run ended.
 
 Compare the time of the commit with these lines.
 An adoption line for another role of the issue just before the commit shows that the adoption moved the author.

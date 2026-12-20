@@ -58,7 +58,7 @@ func (h *harness) wantMarkUnavailable() {
 // branch no earlier daemon answered (Delivery.StartAt, Started nil). It carries no news. The
 // restart arms its question over the task (askFirst), as over every unconfirmed task it restores.
 // The agent's connection is registered, and the agent is in a turn of its own, an Envoy message's,
-// so it answers a prompt busy.
+// so it answers a prompt busy, as an earlier worker image's Oh My Pi does.
 func restoredOwedStart(t *testing.T) *harness {
 	t.Helper()
 	restored := queuedClaim()

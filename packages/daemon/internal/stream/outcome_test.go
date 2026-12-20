@@ -179,6 +179,38 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 	})
 }
 
+// A result's status says whether an abort ended the prompt's work, and the result's agentInvoked
+// says whether that was before Oh My Pi admitted the prompt. An abort that dropped a prompt before
+// its admission is `agentInvoked: false, status: "aborted"`: the prompt ran no turn and was never
+// read, so the stream mints an outcome of its own for it rather than a prompt that ran no turn. An
+// abort of the prompt's own turn is `agentInvoked: true` and mints nothing, as every result of a
+// turn that ran does. The frames are Oh My Pi's own lines, every member as it writes them.
+func TestAResultsStatusSaysWhetherAnAbortDroppedThePromptBeforeItsAdmission(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	frame, result := h.prompt(p, "delivery-1", "verify #41")
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	for _, line := range []string{
+		`{"type":"prompt_result","id":"` + frame.ID + `","agentInvoked":false,"status":"aborted","sessionSettled":true}`,
+		`{"type":"prompt_result","id":"` + frame.ID + `","agentInvoked":true,"status":"aborted","sessionSettled":true}`,
+		`{"type":"prompt_result","id":"` + frame.ID + `","agentInvoked":false,"status":"completed","sessionSettled":true}`,
+	} {
+		p.writeRaw(line + "\n")
+	}
+	for _, want := range []Event{
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomePromptAborted},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun},
+	} {
+		if got := h.next(); got != want {
+			t.Fatalf("event = %#v, want %#v", got, want)
+		}
+	}
+}
+
 // From the frame to the policy: a prompt refusal carrying the busy code is the agent in a turn of
 // its own and charges nothing, and Oh My Pi's busy sentence with no code is the unrecognised
 // outcome and is charged — its words are not read — with a line at warn that says so, quoting the

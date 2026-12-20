@@ -211,10 +211,82 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 	}
 }
 
-// Oh My Pi answers a prompt it acknowledged with a result that ran no turn and names a turn of
-// its own, by the busy code, which the stream mints as OutcomeAgentBusy. That is the
-// busy answer `refused` and `lateRefused` already read, arriving on the third path a prompt can
-// fail on, and it says the agent is working rather than refusing the work. Charged, it drove a
+// An abort can end a prompt's work at two points, and Oh My Pi's result tells them apart. One
+// that dropped the prompt before its admission — while it waited behind a run the agent started
+// itself — reports `agentInvoked: false, status: "aborted"`, which the stream mints as
+// OutcomePromptAborted: the agent never read the task and refused nothing, so the task goes back
+// unread, charged nothing, under a new id, and the next sweep sends it again. Where the wait for
+// that prompt's turn had already run out, that wait's charge stands and the result takes back only
+// the read mark the wait kept. One that stopped the prompt's own turn reports `agentInvoked: true`
+// and mints no outcome: the agent read and worked the task, so its result retires it, as every
+// turn that ran does.
+func TestAResultAnAbortEndedKeepsATaskItDroppedBeforeItsAdmissionAndRetiresOneWhoseTurnRan(t *testing.T) {
+	t.Run("dropped before its admission", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
+		first := h.wantPrompts(1)[0].DeliveryID
+
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Outcome: runtime.OutcomePromptAborted})
+
+		h.wantBudgets(Budgets{})
+		p := h.pending()
+		switch {
+		case p.ID == first:
+			t.Fatal("the task kept the id of the dropped prompt; a retry under it is an echo the shim answers")
+		case !p.DeliveredAt.IsZero():
+			t.Error("the task kept its read mark: the abort dropped the prompt before the agent read it")
+		case !p.ConfirmedAt.IsZero():
+			t.Error("the task is confirmed: no turn ran it")
+		}
+		if _, awaiting := h.m.timers[TimerTurn]; awaiting {
+			t.Error("the wait for a turn that will never start is still armed")
+		}
+
+		h.observe(runtime.Alive) // the sweep sends it again
+		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != h.pending().ID || sent.Message != "implement the plan" {
+			t.Fatalf("sent %+v, want the task again under its pending id %s", sent, h.pending().ID)
+		}
+		h.wantBudgets(Budgets{})
+	})
+	t.Run("dropped before its admission, after its wait ran out", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
+		first := h.wantPrompts(1)[0].DeliveryID
+		h.advance(testRPC) // the wait for its turn runs out, charged, and the task keeps its read mark
+		h.wantBudgets(Budgets{PromptFailures: 1})
+
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Outcome: runtime.OutcomePromptAborted})
+
+		h.wantBudgets(Budgets{PromptFailures: 1})
+		if p := h.pending(); p.ID == first || !p.DeliveredAt.IsZero() {
+			t.Fatalf("pending %+v, want the task under a new id with its read mark gone: the abort dropped the prompt before the agent read it", p)
+		}
+	})
+	t.Run("its own turn stopped", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
+		h.must(StreamTurnStart{Claim: testToken})
+		delivery := h.pending().ID
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: delivery, AgentInvoked: true})
+
+		if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+			t.Fatalf("after the stopped turn's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+		}
+		h.wantPrompts(1)
+		h.wantBudgets(Budgets{})
+	})
+}
+
+// An earlier worker image's Oh My Pi answers a prompt it acknowledged with a result that ran no
+// turn and names a turn of its own, by the busy code, which the stream mints as OutcomeAgentBusy.
+// That is the busy answer `refused` and `lateRefused` already read, arriving on the third path a
+// prompt can fail on, and it says the agent is working rather than refusing the work.
+// Charged, it drove a
 // loop in production: a relaunch resumes the session, the resume starts a turn, the next task
 // meets that turn, three such answers retire the claim, and the retirement launches again — a
 // full session resume per cycle, five of them in three minutes on one root. The task waits

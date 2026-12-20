@@ -531,11 +531,12 @@ func (w *outsideWalk) run() {
 // told yet: that launch, ready holding its task sent and not confirmed, dies of its pod's memory
 // limit, so its record tells in that death's plain words (endDied), and the relaunch's ready
 // sends the task behind that record's sentence. Where own is false, the agent answers that prompt
-// busy, in a turn of its own (recordBusyTurn), so the task is never confirmed and no end takes it
-// back. Where own is true, the turn is the task's own, its prompt's result still to come: its
-// confirmation tells the record, and an end takes that telling back with the task
-// (untellInFlight, interrupted), so a false death's take-back sends the task again behind that
-// record's sentence. What that death charged is the walk's base (invariant 1).
+// busy, in a turn of its own, as an earlier worker image's Oh My Pi does (recordBusyTurn), so the
+// task is never confirmed and no end takes it back. Where own is true, the turn is the task's own,
+// its prompt's result still to come: its confirmation tells the record, and an end takes that
+// telling back with the task (untellInFlight, interrupted), so a false death's take-back sends the
+// task again behind that record's sentence. What that death charged is the walk's base
+// (invariant 1).
 func (w *outsideWalk) standEarlier(own bool) {
 	h := w.h
 	h.reach(StateReady)

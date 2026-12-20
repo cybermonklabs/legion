@@ -587,9 +587,11 @@ func TestAStartThatPrecedesTheAckIsStillEmitted(t *testing.T) {
 	}
 }
 
-// OMP can refuse a prompt after acknowledging it — "Agent is busy" once it finds a turn it did
-// not start (worker-rpc.ts:359-368). The ack already returned, so the refusal is an event:
-// exactly one, naming the delivery the refused request carried.
+// OMP can refuse a prompt after acknowledging it: an earlier worker image's "Agent is busy" once
+// it finds a turn it did not start (worker-rpc.ts:359-368), and the pinned one's busy answer once
+// another run still holds the agent past its wait for it (rpc-busy-code.ts). The ack already
+// returned, so the refusal is an event: exactly one, naming the delivery the refused request
+// carried.
 func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)

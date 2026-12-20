@@ -313,10 +313,10 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 //
 // A claim that holds a task — the one its death took back from its turn — sends it to the fresh
 // agent behind the abandoned session's sentence alone: not the record's, nor the note of the old
-// session's interrupted turn. Oh My Pi acknowledges that prompt and then answers it busy: the
-// abandonment is still untold, and the task sent after the agent's own turn ends names it again,
-// and still carries no record sentence, because the record ended at the forget rather than
-// waiting on a confirmation the busy answer never gave.
+// session's interrupted turn. An earlier worker image's Oh My Pi acknowledges that prompt and then
+// answers it busy: the abandonment is still untold, and the task sent after the agent's own turn
+// ends names it again, and still carries no record sentence, because the record ended at the
+// forget rather than waiting on a confirmation the busy answer never gave.
 //
 // A claim that holds the daemon's own delivery of the record when its session is forgotten holds
 // a delivery with nothing left to say: the fresh agent's ready retires it rather than send it,
@@ -1036,7 +1036,8 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 
 	t.Run("no prompt of it waits on a result", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
-		// The relaunched agent is in a turn of its own and answers the delivery busy at the send.
+		// The relaunched agent is in a turn of its own and answers the delivery busy at the send,
+		// as an earlier worker image's Oh My Pi does.
 		h.conn.FailPrompt(busyRefusal())
 		h.relaunched()
 		h.conn.FailPrompt(nil)

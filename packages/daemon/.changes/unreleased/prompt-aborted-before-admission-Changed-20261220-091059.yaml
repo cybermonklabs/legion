@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon reads the `status` of Oh My Pi's `prompt_result`. A prompt that an abort dropped
+  before Oh My Pi admitted it (`agentInvoked: false`, `status: "aborted"`), such as one that
+  waited behind a run the agent started itself, now costs the claim nothing: the task stays
+  pending, unread, and goes again under a new id at the next sweep, hello or turn end. Before, it
+  was charged as a prompt that ran no turn. A result of the prompt's own turn that an abort
+  stopped (`agentInvoked: true`) still retires the task, and every other result, and one that
+  carries no status, is read as before.
+time: 2026-12-20T09:10:59Z
+custom:
+    Issue: prompt-aborted-before-admission

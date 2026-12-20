@@ -791,13 +791,17 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 				// A prompt that ran no turn says why with the code a refusal would carry, the busy
 				// code among them (PromptRefusalOutcome); any other code, or none, is a prompt that
 				// ran no turn and names no turn of the agent's own. A failure with no code is
-				// logged as a refusal with none is (logCodeless).
+				// logged as a refusal with none is (logCodeless). Its status says whether an abort
+				// dropped it before Oh My Pi admitted it, which is no answer of the agent's at all.
 				event.Outcome = runtime.OutcomeNoTurnRun
 				if frame.Error != nil && event.Code == "" {
 					c.logCodeless(event.Error)
 				}
-				if PromptRefusalOutcome(event.Code) == runtime.OutcomeAgentBusy {
+				switch {
+				case PromptRefusalOutcome(event.Code) == runtime.OutcomeAgentBusy:
 					event.Outcome = runtime.OutcomeAgentBusy
+				case frame.Status == shimwire.PromptStatusAborted:
+					event.Outcome = runtime.OutcomePromptAborted
 				}
 			}
 			c.events.push(event)

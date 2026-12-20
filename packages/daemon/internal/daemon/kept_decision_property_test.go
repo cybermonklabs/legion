@@ -513,7 +513,8 @@ type keptGate struct {
 	refusal *keptRefusal
 }
 
-// keptBusyRefusal is Oh My Pi's own words for a prompt arriving while a turn runs. They decide
+// keptBusyRefusal is Oh My Pi's own words for a prompt arriving while a turn runs: at the pin
+// another prompt's turn, and on an earlier worker image a turn of the agent's own too. They decide
 // nothing: the stream mints the agent being in a turn of its own from the code beside them
 // (stream.PromptRefusalOutcome, shimwire.CodeSessionBusy), which the daemon charges nothing
 // (supervise.Charges).
@@ -633,11 +634,11 @@ type keptCounts struct {
 	// (notice_exceptions.go's reholdNotice, supersededKept and spentKept).
 	supersededTimeouts int
 	// refusedConfirmations is every send a turn of the agent's own confirmed while it was in
-	// flight and the agent then answered busy, so the machine took that confirmation back
-	// (supervise's refused); lateRefusals every replayed refusal that took back a confirmation a
-	// foreign turn had made (takesBackConfirmed); and interruptedTasks every task taken back
-	// because the process running its turn died (interrupted). Each of the three is answered by
-	// sending the task again.
+	// flight and the agent then answered busy, as an earlier worker image's Oh My Pi does, so the
+	// machine took that confirmation back (supervise's refused); lateRefusals every replayed
+	// refusal that took back a confirmation a foreign turn had made (takesBackConfirmed); and
+	// interruptedTasks every task taken back because the process running its turn died
+	// (interrupted). Each of the three is answered by sending the task again.
 	refusedConfirmations int
 	lateRefusals         int
 	interruptedTasks     int
@@ -928,8 +929,9 @@ type keptRun struct {
 // catch-up run with its publish held open for another operation, an architect's agent coming up
 // on its launch, the ready fact the daemon's terminal hook then tells the workflow, its turn on
 // the task it holds, a turn the agent started on its own while a task nobody sent waits on the
-// claim, the send a turn of the agent's own confirmed and the agent then answered busy, which
-// takes that confirmation back (busyRefusalAfterAConfirmation), the shim's replayed refusal that
+// claim, the send a turn of the agent's own confirmed and the agent then answered busy, as an
+// earlier worker image's Oh My Pi does, which takes that confirmation back
+// (busyRefusalAfterAConfirmation), the shim's replayed refusal that
 // takes back a confirmation a foreign turn made (lateRefusalAfterAConfirmation), the death of the
 // process running a task's turn, which takes the task back for the relaunch (deathInTheTasksTurn),
 // the daemon's restart, the restart whose agent then answers get_state in a turn, the forget's
@@ -3640,8 +3642,9 @@ func (r *keptRun) report() {
 // (retold), and at most one: the task goes again under a new id, naming the same decisions, to
 // the architect that was already prompted with it. The daemon takes a task back where it cannot
 // know whether the agent read it — a confirmation a refusal took back (the agent answered the
-// prompt busy from a turn of its own, or its shim replayed that answer after such a turn had
-// confirmed the task), and a turn the death of its process ended — and sending it again is the
+// prompt busy from a turn of its own, as an earlier worker image's Oh My Pi does, or its shim
+// replayed that answer after such a turn had confirmed the task), and a turn the death of its
+// process ended — and sending it again is the
 // lesser fault there too. Zero tellings is never one of them: the resend is excused only beside a
 // telling that stands, so a decision the machine lost between the two is a fault all the same.
 //

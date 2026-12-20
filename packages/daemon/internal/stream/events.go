@@ -97,8 +97,10 @@ type ToolStep struct {
 // a provider's own prose and changes without notice.
 //
 // Outcome is minted here for a prompt that ran no turn, from the result's machine-readable code
-// (PromptRefusalOutcome), never its words: runtime.OutcomeAgentBusy where the code says the agent
-// was busy, else runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none.
+// (PromptRefusalOutcome) and status, never its words: runtime.OutcomeAgentBusy where the code says
+// the agent was busy, runtime.OutcomePromptAborted where the status says an abort dropped the
+// prompt before its admission (shimwire.PromptStatusAborted), else runtime.OutcomeNoTurnRun. A
+// result whose prompt ran a turn carries none, an aborted turn's among them.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string

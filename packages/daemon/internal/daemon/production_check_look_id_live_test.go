@@ -80,9 +80,11 @@
 //
 // The checking role's agent is a raw shim (lookIDAgent over liveClaimant): it reads every frame
 // the daemon sends on a goroutine of its own, answers the protocol negotiation and the state probe
-// (get_state) as the real shim and Oh My Pi do, answers busy (the pinned Oh My Pi's session_busy)
-// each prompt that arrives in a turn, and hands every other prompt to the step, which answers it,
-// late, busy or not at all. The implementer that walks the child to testing is liveClaimant,
+// (get_state) as the real shim and Oh My Pi do, answers busy (session_busy) each prompt that
+// arrives in a turn, as an earlier worker image's Oh My Pi does (the pinned one answers so in
+// another prompt's turn, and holds a prompt that meets a turn of the agent's own unanswered until
+// that turn ends), and hands every other prompt to the step, which answers it, late, busy or not
+// at all. The implementer that walks the child to testing is liveClaimant,
 // which takes the implementing task the daemon sends it at its ready (takeTask), and the step
 // records that task too (lookIDSeen.task); the implementer of a run after a re-entry is a
 // lookIDAgent, so every task that reaches a connection is recorded. The daemon's own send
@@ -1001,8 +1003,8 @@ func (f *lookIDFixture) closeRootMerged(tester *lookIDAgent) (*lookIDAgent, reco
 // registered session (liveClaimant), every prompt the daemon sends it, read on a goroutine of its
 // own (listen), and whether the agent is in a turn, which its answer to the daemon's state probe
 // says. A prompt that arrives while the agent is in no turn is handed to the step, which answers
-// it; one that arrives in a turn is answered busy at once, as the pinned Oh My Pi answers a prompt
-// while a turn streams. Every prompt is kept with the moment it arrived (since).
+// it; one that arrives in a turn is answered busy at once, as an earlier worker image's Oh My Pi
+// answers a prompt while any turn streams. Every prompt is kept with the moment it arrived (since).
 type lookIDAgent struct {
 	*liveClaimant
 	f       *lookIDFixture
@@ -1144,7 +1146,7 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 }
 
 // busyAnswer is Oh My Pi's refusal of prompt while a turn streams: session_busy, in the words the
-// pinned Oh My Pi gives.
+// pinned Oh My Pi gives for a prompt that meets another prompt's turn.
 func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
 	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
 }
@@ -1899,9 +1901,9 @@ func (r *lookIDLive) rootLook(where string, prepare func(*lookIDFixture)) (*look
 
 // busyTurn is the turn match failing for task, a look's task that reached a's connection while
 // the agent was in no turn: the agent begins a turn of its own while that send is in flight and
-// answers the prompt busy, as Oh My Pi answers a prompt while a turn streams. The daemon takes
-// that turn for no task's, and task waits for its end unread and unconfirmed: no prompt of it was
-// acknowledged, so no result of a turn ever names it.
+// answers the prompt busy, as an earlier worker image's Oh My Pi answers a prompt while a turn
+// streams. The daemon takes that turn for no task's, and task waits for its end unread and
+// unconfirmed: no prompt of it was acknowledged, so no result of a turn ever names it.
 func (r *lookIDLive) busyTurn(f *lookIDFixture, a *lookIDAgent, task shimwire.Prompt) {
 	f.t.Helper()
 	a.begin("")

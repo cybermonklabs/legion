@@ -50,6 +50,7 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeTransportLost:              false,
 		runtime.OutcomeNoTurnStarted:              true,
 		runtime.OutcomeNoTurnRun:                  true,
+		runtime.OutcomePromptAborted:              false,
 		runtime.OutcomeProviderError:              false,
 		runtime.OutcomeProcessDied:                true,
 		runtime.OutcomeLaunchFailed:               true,

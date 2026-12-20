@@ -33,8 +33,10 @@ import (
 // What charges nothing is an event that says nothing against the agent: an agent in a turn of its
 // own is working, not refusing the work; a prompt that never reached the agent (the transport, an
 // identity the daemon could not mint, or the issue's mark of its start at the branch, which the
-// daemon's store could not read or write) was no answer of the agent's; and a provider error is
-// the provider's, which a claim counts in a run of its own (Claim.ProviderErrorRun) rather than in
+// daemon's store could not read or write) was no answer of the agent's; a prompt an abort dropped
+// before Oh My Pi admitted it (runtime.OutcomePromptAborted) was neither read nor refused: the
+// abort ended it, not the agent; and a provider error is the provider's, which a claim counts in a
+// run of its own (Claim.ProviderErrorRun) rather than in
 // a budget that would fail every claim at once in an outage. The end of a process that never
 // registered as the session its claim records with no file says nothing against the agent either
 // where that process is one an earlier release started (runtime.OutcomeEarlierReleaseProcessEnded)
@@ -67,6 +69,8 @@ func Charges(o runtime.Outcome) bool {
 		return true
 	case runtime.OutcomeNoTurnRun:
 		return true
+	case runtime.OutcomePromptAborted:
+		return false
 	case runtime.OutcomeProviderError:
 		return false
 	case runtime.OutcomeProcessDied:

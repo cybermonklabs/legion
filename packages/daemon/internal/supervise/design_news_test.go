@@ -182,7 +182,8 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 // copy refused (runtime.ErrAdoptRefused) or its identity mint failed
 // (runtime.ErrIdentityUnavailable). The restart arms its question over the task (askFirst), as over
 // every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
-// turn of its own, an Envoy message's, so it answers a prompt busy.
+// turn of its own, an Envoy message's, so it answers a prompt busy, as an earlier worker image's
+// Oh My Pi does.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -348,13 +349,13 @@ func newsCarryingStarts() []newsCarryingStart {
 }
 
 // A task that carries news is sent once into a busy worker, as every task is
-// (dispatch://INFRA-3276 R4): a worker in a turn of its own answers the send busy, the answer
-// records the claim working (recordBusyTurn), and nothing sends the task into that turn again —
-// not the sweep, not the shim's hello — so nothing reads its news again either. The turn's end
-// makes the one next send, and that send renders the news again from the record as it reads then
-// (currentNews): the item that stopped standing while the task waited goes from the text and from
-// the delivery, and the confirmation of that send carries only what it told, which is what the
-// store raises as taken (the store's settleDesignNews).
+// (dispatch://INFRA-3276 R4): a worker in a turn of its own answers the send busy, as an earlier
+// worker image's Oh My Pi does, the answer records the claim working (recordBusyTurn), and nothing
+// sends the task into that turn again — not the sweep, not the shim's hello — so nothing reads its
+// news again either. The turn's end makes the one next send, and that send renders the news again
+// from the record as it reads then (currentNews): the item that stopped standing while the task
+// waited goes from the text and from the delivery, and the confirmation of that send carries only
+// what it told, which is what the store raises as taken (the store's settleDesignNews).
 func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing.T) {
 	for _, tc := range newsCarryingStarts() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,7 +459,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
 	// delivery of what that death ended, which its agent, in a turn of its own, answered busy at
-	// the send, so no prompt of it waits on a result.
+	// the send, as an earlier worker image's Oh My Pi does, so no prompt of it waits on a result.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {
 		t.Helper()
 		h := newsHarness(t, answer)

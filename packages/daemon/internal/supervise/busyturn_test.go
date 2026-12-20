@@ -24,7 +24,8 @@ func (h *harness) marks() (busyTurn, askFirst bool) {
 }
 
 // busyRecorded delivers the task of run 7 to a ready worker whose agent is in a turn of its own,
-// one whose start the daemon never read, and has Oh My Pi refuse the send busy.
+// one whose start the daemon never read, and has its Oh My Pi refuse the send busy, as an earlier
+// worker image's does.
 func (h *harness) busyRecorded() {
 	h.t.Helper()
 	h.conn.SetStreaming(true)
@@ -35,7 +36,10 @@ func (h *harness) busyRecorded() {
 }
 
 // A worker in a turn of its own — an Envoy notice's, say, whose start the daemon never read — is
-// sent its task once, and Oh My Pi answers that send busy. The answer records the claim working
+// sent its task once, and an earlier worker image's Oh My Pi answers that send busy; the pinned one
+// holds it unanswered until that turn ends instead
+// (TestASendHeldBehindTheAgentsOwnRunIsChargedNothingAndPromptsOhMyPiOnce). The answer records the
+// claim working
 // (recordBusyTurn), so nothing sends the task into that turn again: not the runtime's sweep, which
 // asks the agent whether the turn is over and hears that it is still streaming (askTurnOver), not
 // the shim's hello, and not the send's own acknowledgement when it lands behind its busy answer
@@ -58,10 +62,10 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 			return h.conn
 		}},
 		{name: "the send refused busy and its result answering busy, as Oh My Pi answers one busy prompt", answer: func(t *testing.T, h *harness) *fake.Conn {
-			// The pinned Oh My Pi answers a prompt that meets its own turn with three frames of
-			// one id: the refusal with the busy code, an acknowledgement (which the stream drops,
-			// since the refusal already answered the send), and the prompt's result with the busy
-			// code (measured on v18.18.6-sami.20261118-035823). The refusal and the result are two
+			// An earlier worker image's Oh My Pi answers a prompt that meets its own turn with three
+			// frames of one id: the refusal with the busy code, an acknowledgement (which the stream
+			// drops, since the refusal already answered the send), and the prompt's result with the
+			// busy code (measured on v18.18.6-sami.20261118-035823). The refusal and the result are two
 			// busy answers of one send: the second adds no charge, no wait and no send.
 			h.busyRecorded()
 			sent := h.conn.Prompts()[0].DeliveryID

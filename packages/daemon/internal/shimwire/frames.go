@@ -906,15 +906,24 @@ type AgentEnd struct{}
 // — or as this frame, always written after that response.
 //
 // AgentInvoked is false for a prompt that ran no turn of its own, and Error is Oh My Pi's reason
-// when the work ended in one — an object, never a string (PromptError). Oh My Pi's own
-// prompt_result carries more than these three members — `status`, its word for how the work
-// ended, and `sessionSettled` among them — which nothing in the daemon reads; the decode drops
-// them.
+// when the work ended in one — an object, never a string (PromptError). Status is Oh My Pi's word
+// for how the work ended (`completed`, `aborted` or `error`). The daemon reads it for one shape
+// alone, PromptStatusAborted with AgentInvoked false, which an Oh My Pi that reports a dropped
+// prompt with AgentInvoked true never writes; every other result, and one without a status as the
+// Claude Code bridge writes it, is read as it always was. Oh My Pi's prompt_result
+// carries more members — `sessionSettled` among them — which nothing in the daemon reads; the
+// decode drops them.
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
+	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
 }
+
+// PromptStatusAborted is the status of a prompt whose work an abort ended. With AgentInvoked
+// false it is a prompt an abort dropped before Oh My Pi admitted it: one held behind a run the
+// agent started itself, or still in its setup, which ran no turn and was never read.
+const PromptStatusAborted = "aborted"
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
 // provider?, model?, httpStatus?, retryable, code?}`, the "Failure detail for a `prompt_result`

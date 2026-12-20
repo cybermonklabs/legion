@@ -502,8 +502,9 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			t.Fatalf("the second death left the record %+v, want the first death's record typed as this death's, cutting off nothing and told by no delivery", e)
 		}
 		readRunning(t, h)
-		// The agent answers the prompt of the task sent again busy, in a turn of its own, whose
-		// end sends the task again under the new id the busy answer's take-back gave it.
+		// The agent answers the prompt of the task sent again busy, in a turn of its own, as an
+		// earlier worker image's Oh My Pi does, whose end sends the task again under the new id the
+		// busy answer's take-back gave it.
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})

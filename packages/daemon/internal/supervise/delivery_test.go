@@ -3,12 +3,15 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -565,10 +568,10 @@ func TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-// Oh My Pi answers a prompt that reaches it mid-turn with the busy code, which the
-// stream mints as OutcomeAgentBusy: the agent is in a turn of its own — an Envoy notice's, which
-// a tree publishes while its workers boot — so it is working, not refusing the work. That answer
-// to the task's own send is charged nothing, as the same answer after an acknowledgement is
+// An earlier worker image's Oh My Pi answers a prompt that reaches it mid-turn with the busy code,
+// which the stream mints as OutcomeAgentBusy: the agent is in a turn of its own — an Envoy notice's,
+// which a tree publishes while its workers boot — so it is working, not refusing the work. That
+// answer to the task's own send is charged nothing, as the same answer after an acknowledgement is
 // (lateRefused), and the turn's end sends the task again. Charged, three such collisions in a row
 // retired the agent in the middle of the turn doing the work, and two retirements failed its
 // claim.
@@ -681,9 +684,9 @@ func TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds(t *testing.T) {
 }
 
 // The notice's turn usually starts while the task's send is still in flight, so its agent_start
-// confirms the task (turnStarted's in-flight rule) before the busy answer arrives. The refusal takes
-// that confirmation back and is still charged nothing; the claim stays working, and the turn's end
-// sends the task again rather than retiring it as served.
+// confirms the task (turnStarted's in-flight rule) before an earlier worker image's busy answer
+// arrives. The refusal takes that confirmation back and is still charged nothing; the claim stays
+// working, and the turn's end sends the task again rather than retiring it as served.
 func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -728,6 +731,110 @@ func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *test
 	}
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Suspend", 0)
+}
+
+// The pinned Oh My Pi answers the same collision another way. A prompt that reaches it while the
+// agent is in a run it started itself — a notice's wake, a background job's result, a continuation
+// — is held with no answer until that run ends, then admitted, acknowledged and run as the next
+// turn (agent-session.ts's #waitOutAgentStartedRuns; rpc-mode.ts answers `prompt` only at the
+// admission). So the send's wait runs out with no answer, and the daemon reads it as a prompt lost
+// to the transport (refused, sendOutcome): charged nothing, the task kept under its id. Every later
+// send goes under that id, and the shim forwards no second prompt of a delivery it already
+// forwarded (shimwire.Dedupe), so Oh My Pi is prompted once, and its one acknowledgement, written
+// when the run ends, answers the send in flight. The run's turn is not the task's, whether its
+// start is read while the first send waits or after it ran out; the prompt's own turn confirms the
+// task, and its result settles it.
+func TestASendHeldBehindTheAgentsOwnRunIsChargedNothingAndPromptsOhMyPiOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// collide sends the task into the agent's own run, whose start reaches the machine in this
+		// case's order, and answers how many sends were made.
+		collide func(t *testing.T, h *harness, gated *gatedConn) int
+	}{
+		{name: "the run's start is read while the first send waits", collide: func(t *testing.T, h *harness, gated *gatedConn) int {
+			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+				t.Fatal(err)
+			}
+			gated.release <- struct{}{}
+			h.m.Wait()
+			return 1
+		}},
+		{name: "the run's start is read after a sweep sent the task again", collide: func(t *testing.T, h *harness, gated *gatedConn) int {
+			gated.release <- struct{}{}
+			h.m.Wait()
+			gated.release <- struct{}{}
+			h.observe(runtime.Alive)
+			waitFor(t, "the sweep's send", gated.entered)
+			h.must(StreamTurnStart{Claim: testToken})
+			return 2
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			gated := newGatedConn()
+			gated.FailPrompt(unansweredPrompt)
+			h.conns.Register(testToken, gated)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+				t.Fatal(err)
+			}
+			task := waitFor(t, "the send", gated.entered)
+
+			sends := tc.collide(t, h, gated)
+
+			if p := h.pending(); p.ID != task || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending in the agent's own run = %+v, want the task %s unconfirmed", p, task)
+			}
+			h.wantBudgets(Budgets{})
+			h.wantState(StateWorking)
+			if run := h.claim().ServingRun(); run != 0 {
+				t.Fatalf("during the agent's own run the claim serves run %d, want none", run)
+			}
+
+			// The run ends, and Oh My Pi admits the prompt it held: its acknowledgement answers the
+			// send the end makes.
+			gated.FailPrompt(nil)
+			gated.release <- struct{}{}
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			sent := gated.Prompts()
+			if len(sent) != sends+1 {
+				t.Fatalf("prompts = %+v, want %d sends and the one the run's end made", sent, sends)
+			}
+			for _, prompt := range sent {
+				if prompt.DeliveryID != task {
+					t.Fatalf("prompts = %+v, want every send under the task's %s", sent, task)
+				}
+			}
+			if forwarded := forwardedByShim(sent); forwarded != 1 {
+				t.Fatalf("the shim forwards %d of the sends %+v to Oh My Pi, want 1", forwarded, sent)
+			}
+
+			h.must(StreamTurnStart{Claim: testToken}) // the prompt's own turn
+			if run := h.claim().ServingRun(); run != 7 {
+				t.Fatalf("during the prompt's own turn the claim serves run %d, want the task's 7", run)
+			}
+			h.must(StreamTurnEnd{Claim: testToken}) // its result follows its end
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the prompt's own turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+			}
+			h.wantBudgets(Budgets{})
+			h.wantCalls("Suspend", 0)
+		})
+	}
+}
+
+// forwardedByShim is how many of prompts the shim's delivery dedupe forwards to Oh My Pi before Oh
+// My Pi answers any of them (shimwire.Dedupe), each under a request id of its own, as the stream
+// gives every send (stream's Conn.Prompt).
+func forwardedByShim(prompts []fake.Prompt) int {
+	var shim shimwire.Dedupe
+	forwarded := 0
+	for i, p := range prompts {
+		if forward, _ := shim.DaemonFrame(shimwire.Prompt{ID: fmt.Sprintf("%s.%d", p.DeliveryID, i), DeliveryID: p.DeliveryID, Message: p.Message}); forward {
+			forwarded++
+		}
+	}
+	return forwarded
 }
 
 // The sweep that finds a ready or idle claim's process alive is what retries a delivery waiting
@@ -926,9 +1033,10 @@ func TestAReplayedTurnStartIsFencedOnItsDeliveryID(t *testing.T) {
 
 // A turn that starts after the no-turn bound names no prompt, and while the prompt Oh My Pi
 // acknowledged is still outstanding it is that prompt's turn (Machine.outstanding). The pinned Oh
-// My Pi acknowledges a prompt at its admission, before its pre-turn work, runs one admitted prompt
-// at a time and refuses the rest ("Agent is already processing"), and hands each prompt its one
-// prompt_result at the end of the first run after its admission (rpc-prompt-results.ts); the
+// My Pi acknowledges a prompt at its admission — after any run the agent started itself, behind
+// which it holds the prompt with no answer, and before the prompt's pre-turn work — runs one
+// admitted prompt at a time and refuses the rest ("Agent is already processing"), and writes each
+// prompt its one prompt_result once that prompt's run has ended (rpc-prompt-results.ts); the
 // Claude Code bridge takes one prompt at a time too (internal/claudebridge's busyWords and
 // promptRun). So the late start confirms the task, and the prompt's result — naming the id the
 // bound took back — retires it, and no prompt follows. Before, the late start was taken for a

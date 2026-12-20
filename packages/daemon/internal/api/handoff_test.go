@@ -2007,9 +2007,10 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 }
 
 // A task the agent refused is not a task it read, whichever way it refused. In a turn of its own
-// ("Agent is already processing", the d9194522 sequence) it never saw this prompt; with no turn
-// running (a provider answering "No API key found" before any turn began) the prompt did not run
-// at all. Either way the refusal leaves the claim serving no run, and what becomes of a
+// (an earlier worker image's "Agent is already processing"; the pinned Oh My Pi holds such a prompt
+// unanswered until that turn ends instead) it never saw this prompt; with no turn running (a
+// provider answering "No API key found" before any turn began) the prompt did not run at all.
+// Either way the refusal leaves the claim serving no run, and what becomes of a
 // completion arriving in whatever turn follows is decided by the task the claim still holds
 // rather than by the refusal: a task the route can place in the issue's current work — its own
 // generation and its own phase — carries the run and the entry that completion is recorded

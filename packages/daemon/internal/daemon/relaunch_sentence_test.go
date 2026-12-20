@@ -452,9 +452,9 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 }
 
 // A newer task takes the place of the daemon's own delivery of the sentence when no prompt of it
-// waits on a result — here its send was answered busy, the relaunched agent in a turn of its own —
-// and carries the sentence in front of itself: the phase worker's resume task is not held behind
-// a sentence nobody is reading.
+// waits on a result — here its send was answered busy, the relaunched agent in a turn of its
+// own, as an earlier worker image's Oh My Pi answers it — and carries the sentence in front of
+// itself: the phase worker's resume task is not held behind a sentence nobody is reading.
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)

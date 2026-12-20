@@ -111,9 +111,11 @@ type StreamAnswered struct {
 // is named in the notice at providerErrorRunTold.
 //
 // Outcome is what the stream minted for a prompt that ran no turn (stream.PromptResult):
-// runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
-// runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none: whether that turn ended
-// in the provider's error is read from AgentInvoked and Error (providerErrored).
+// runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own,
+// runtime.OutcomePromptAborted where its status said an abort dropped the prompt before Oh My Pi
+// admitted it, else runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none:
+// whether that turn ended in the provider's error is read from AgentInvoked and Error
+// (providerErrored).
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -2071,7 +2073,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // (lateRefused): the stream mints it from the code of Oh My Pi's answer or the Claude Code
 // bridge's, and the one rule of the three refusal paths names it too for a refusal the daemon's
 // own record or the agent's get_state shows came during a turn (agentRefusalOutcome). The agent is
-// in a turn of its own — an Envoy notice's, which a tree publishes freely while its worker boots —
+// in a turn of its own — on an earlier worker image, an Envoy notice's, which a tree publishes
+// freely while its worker boots; the pinned Oh My Pi gives it only for a prompt that meets another
+// in flight —
 // so it is working, not refusing to work, and charging it would spend the budget of the very turn
 // doing the work, three such collisions retiring the agent mid-turn. The task waits unread,
 // charged nothing, and a ready or idle claim is recorded working (recordBusyTurn): sendPending
@@ -2099,6 +2103,14 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // start or write after it (runtime.ErrBranchStartMarkUnavailable, startSend), uncharged for the
 // same reason and logged under a name of its own: the prompt was never sent, and the store, not
 // the network, is the thing that failed.
+//
+// The pinned Oh My Pi's answer to a prompt that meets a run the agent started itself comes here as
+// such a loss: it holds the prompt with no answer until that run ends (agent-session.ts's
+// #waitOutAgentStartedRuns), so the send's wait can run out first. Nothing is charged, and the task
+// keeps its id: the shim forwards no second prompt of a delivery it has forwarded (shimwire's
+// dedupe), so every later send of the task waits on the one prompt Oh My Pi holds, Oh My Pi's
+// acknowledgement written when that run ends answers whichever send is in flight then, and that
+// prompt's result names the id and settles the task (promptResulted).
 //
 // A refused start of the working copy at the issue's branch (runtime.ErrStartAtRefused, of a task
 // of a next change written before the generation's start at the branch ran) is not charged
@@ -2484,9 +2496,10 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 //
 // A prompt of the task acknowledged and still outstanding (Machine.outstanding) makes the turn the
 // task's however late it starts, past the wait for it (noTurn) and past any busy answer to a
-// later send of the same task: the pinned Oh My Pi acknowledges a prompt at its admission, runs
-// one admitted prompt at a time and refuses the rest, and hands each prompt's result to the first
-// run after its admission (rpc-prompt-results.ts), so the session's next turn is that prompt's;
+// later send of the same task: the pinned Oh My Pi acknowledges a prompt at its admission, after
+// any run the agent started itself, runs one admitted prompt at a time and refuses the rest, and
+// writes each prompt's result once that prompt's run has ended (rpc-prompt-results.ts), so the
+// session's next turn is that prompt's;
 // the Claude Code bridge takes one prompt at a time too (internal/claudebridge's busyWords and
 // promptRun). Without it, a start after the five-second wait confirmed nothing: the worker's
 // completion in that turn was refused as the earlier task's, and the task was sent again as
@@ -2924,6 +2937,14 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // end; and a busy answer of such a prompt, read by the same rule, records the claim working, as
 // the busy answer below does.
 //
+// A prompt an abort dropped before Oh My Pi admitted it (OutcomePromptAborted, which the stream
+// mints from the result's status) ran no turn and was never read, and the abort was no answer of
+// the agent's to the work: the policy charges it nothing, and the task goes back unread under a
+// new id, as every prompt that came to nothing does, for the next sweep, hello or turn end to
+// send. A send under the old id could be answered by the shim from its record of that prompt
+// (shimwire's dedupe) and reach no agent. One whose wait already ran out goes back unread the same
+// way (waitedOutAnswer).
+//
 // The agent's answer that it is in a turn of its own (OutcomeAgentBusy) is charged nothing by the
 // policy, here as for a send it refused outright (refused) and for a refusal after its
 // acknowledgement (lateRefused). The stream mints it from the code of Oh My Pi's result or the
@@ -2985,14 +3006,23 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if !r.AgentInvoked {
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
+		aborted := outcome == runtime.OutcomePromptAborted
 		if r.DeliveryID != m.claim.Pending.ID {
 			why := "acknowledged, and Oh My Pi ran no turn for it"
+			if aborted {
+				why = "an abort dropped it before Oh My Pi admitted it"
+			}
 			if r.Error != "" {
 				why += ": " + r.Error
 			}
-			return m.waitedOutAnswer(ctx, r.DeliveryID, outcome != runtime.OutcomeAgentBusy, outcome, why)
+			return m.waitedOutAnswer(ctx, r.DeliveryID, outcome != runtime.OutcomeAgentBusy && !aborted, outcome, why)
 		}
 		m.answered(r.DeliveryID)
+		if aborted {
+			m.log.Info("supervise: an abort dropped the prompt before Oh My Pi admitted it; the task goes again under a new id, charged nothing",
+				"delivery", r.DeliveryID)
+			return m.promptFailed(ctx, outcome, taskUnread)
+		}
 		if outcome != runtime.OutcomeAgentBusy {
 			m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 				"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
@@ -3272,9 +3302,11 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
 //
 // A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
-// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
-// says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
-// outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
+// can apply (adoptionHeld). At the pin a session streams from a prompt's admission through its
+// turn, and through any run the agent started itself, behind which Oh My Pi holds the parked
+// prompt unacknowledged; so one that says it is streaming is in the parked prompt's pre-turn work
+// or still holds it, and that prompt's turn is still to come: the held entry stays outstanding
+// and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
 // start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
 // the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
 // while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
@@ -3286,7 +3318,11 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
 // same task that the one rule of the refusal paths read as OutcomeAgentBusy, agentRefusalOutcome):
 // then it names OutcomeAgentBusy, which the policy charges nothing. The wait carries no words of
-// its own, so nothing but that rule's reading of a refusal can make it busy.
+// its own, so nothing but that rule's reading of a refusal can make it busy. At the pin no prompt
+// that meets a run the agent started itself reaches this wait: Oh My Pi holds such a prompt with no
+// answer until that run ends and acknowledges it only at its admission, so the send's own wait
+// runs out instead, charged nothing (refused). The busy answer about such a run is an earlier
+// worker image's.
 //
 // Whether the task goes back read is this site's: the bound alone keeps the mark, since a turn
 // that has not started within it may still be this task's, starting late, and the agent read the
@@ -3294,10 +3330,11 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // unread for that turn's end to send.
 //
 // The prompt stays outstanding too (Machine.outstanding): the pinned Oh My Pi acknowledges a
-// prompt before its pre-turn work, which can outlast the bound many times over, so its turn is
-// still the session's next — its start confirms the task and its result settles it. The charge
-// and the next trigger's send stand as they were: nothing here holds the task for that prompt,
-// so one that never starts a turn and never answers still walks the budget to the retirement.
+// prompt at its admission, after any run the agent started itself and before the prompt's pre-turn
+// work, which can outlast the bound many times over, so its turn is still the session's next — its
+// start confirms the task and its result settles it. The charge and the next trigger's send stand
+// as they were: nothing here holds the task for that prompt, so one that never starts a turn and
+// never answers still walks the budget to the retirement.
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""

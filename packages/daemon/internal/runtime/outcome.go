@@ -31,7 +31,10 @@ const (
 	// result that ran no turn. A refusal that says it in words alone is not this as the stream
 	// mints it. Any refusal of a prompt, and any result that ran no turn, is this also when the
 	// daemon's own record holds the claim in a turn, or the agent says it is streaming when asked
-	// (supervise's agentRefusalOutcome).
+	// (supervise's agentRefusalOutcome). The pinned Oh My Pi gives the busy code for a prompt that
+	// meets another prompt in flight, and not for one that meets a run the agent started itself:
+	// that one it holds with no answer until the run ends, so the send's wait can run out
+	// (OutcomeTransportLost). An earlier worker image's Oh My Pi refuses that prompt busy instead.
 	OutcomeAgentBusy Outcome = "agent_busy"
 	// OutcomePromptRefused is the agent refusing a prompt with a code other than the busy one — a
 	// provider that rejected before any turn began, an agent that will not take the work.
@@ -63,6 +66,12 @@ const (
 	// OutcomeNoTurnRun is a prompt result that ran no turn and whose code names no turn of the
 	// agent's own, which internal/stream mints from the result's frame (stream.PromptResult).
 	OutcomeNoTurnRun Outcome = "no_turn_run"
+	// OutcomePromptAborted is a prompt result that ran no turn because an abort dropped the prompt
+	// before Oh My Pi admitted it (agentInvoked false, status aborted, shimwire.PromptStatusAborted),
+	// which internal/stream mints from the result's frame. The agent never read the prompt and
+	// refused nothing, so it is a member of its own beside OutcomeNoTurnRun, which the policy
+	// charges, and the task it answers goes again (supervise's promptResulted).
+	OutcomePromptAborted Outcome = "prompt_aborted"
 	// OutcomeProviderError is a turn that ran and ended in the provider's error: a prompt's turn,
 	// read from the result's AgentInvoked and its error object (supervise's providerErrored), and a
 	// turn that ran no prompt of the daemon's, read from its producer's turn-outcome report, which
@@ -104,7 +113,7 @@ const (
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeAdoptionRefused,
 		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable,
-		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
+		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomePromptAborted, OutcomeProviderError,
 		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
