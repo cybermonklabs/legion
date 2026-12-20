@@ -4,13 +4,15 @@
 // when no bearer is configured at all, or when DISPATCH_TOKEN_BROKER tells it to hold its
 // credential at the broker), what it puts on a request, that it renews mid-session with nothing
 // restarted, that each session of one process trades under its own name and a session the host
-// has left keeps nothing, and that a pool machine has the same route. A person signed in on the
-// machine is broker-credential-signins.test.ts's; a pod session whose registration has not landed
-// is broker-credential-registration.test.ts's.
+// has left keeps nothing, that two environments that differ in a broker variable are two clients,
+// and that a pool machine has the same route. A person signed in on the machine is
+// broker-credential-signins.test.ts's; a pod session whose registration has not landed is
+// broker-credential-registration.test.ts's.
 
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity";
 import {
   signedIn,
   stubIssuer,
@@ -483,6 +485,42 @@ test("each session of one process trades under its own name, read at every trade
     `DPoP ${broker.trades[1]?.token}`,
     `DPoP ${broker.trades[0]?.token}`,
   ]);
+});
+
+// A caller's client is kept by the value of every variable the broker client reads
+// (BROKER_VARIABLES, `keyOf`), and GCE_METADATA_HOST, which names the metadata server a machine's
+// own identity token comes from, is one of them. The pod's identity asks no metadata server, so
+// the row needs none: the key holds every listed variable, whatever the identity.
+test("two environments that differ only in GCE_METADATA_HOST are two clients", async () => {
+  const broker = stubBroker(600);
+  const env = podEnvironment(broker.url, "http://dispatch.test");
+  const one = { ...env, [METADATA_HOST_VAR]: "127.0.0.1:8169" };
+  const other = { ...env, [METADATA_HOST_VAR]: "127.0.0.1:8170" };
+
+  const first = await brokerTokenFor(one, "session-one")();
+  const second = await brokerTokenFor(other, "session-one")();
+
+  expect(broker.trades).toHaveLength(2);
+  expect(second.identity).not.toBe(first.identity);
+  expect(second.token.accessToken).toBe(broker.trades[1]?.token);
+});
+
+// The control of the row above: two environments alike in every variable are one client, which
+// trades once, so the row above counts a second client rather than a second trade of one.
+test("two environments alike in every variable, GCE_METADATA_HOST among them, are one client", async () => {
+  const broker = stubBroker(600);
+  const env = {
+    ...podEnvironment(broker.url, "http://dispatch.test"),
+    [METADATA_HOST_VAR]: "127.0.0.1:8169",
+  };
+
+  const first = await brokerTokenFor(env, "session-one")();
+  // A copy, so the client is found by the environment's values, not by the object.
+  const second = await brokerTokenFor({ ...env }, "session-one")();
+
+  expect(broker.trades).toHaveLength(1);
+  expect(second.identity).toBe(first.identity);
+  expect(second.token.accessToken).toBe(first.token.accessToken);
 });
 
 test("the listener takes the same credential, and a configured bearer still wins", async () => {

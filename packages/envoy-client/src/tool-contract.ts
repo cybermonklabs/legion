@@ -109,7 +109,9 @@ const TOPIC_GUIDE =
   "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
   "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
   'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
-  "when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, " +
+  "when new runs appear, or a commit status is new or changes state, for the same commit), pr.<n>.merge_state (the head conflicts with its base: " +
+  "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
+  "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
   "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
