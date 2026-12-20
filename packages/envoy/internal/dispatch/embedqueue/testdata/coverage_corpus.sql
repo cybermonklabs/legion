@@ -44,8 +44,8 @@
 -- of the four tables, where session_replication_role needs a superuser or a login
 -- granted SET on that parameter) and on again before the commit, inside the one
 -- transaction, so no other session sees them off. Every index of embeddings that backs no
--- constraint is dropped before the load: the HNSW indexes (embeddings_cosine and the three of
--- one kind's vectors each) are not built again, since no coverage statement reads them, and
+-- constraint is dropped before the load: the HNSW indexes (the three of one kind's vectors each,
+-- and the retired all-kind graph on a database that still holds it) are not built again, since no coverage statement reads them, and
 -- every other one is built again after the load
 -- from its own definition as the migrations left it (the two the coverage statement reads,
 -- embeddings_window_embedded_since and embeddings_window_unembedded_since, among them), which is faster than
