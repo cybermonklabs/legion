@@ -297,12 +297,13 @@ go_test(
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "slow",
         "x86_64",
     ],  # keep
@@ -515,7 +516,8 @@ go_test_part(
     # daemon_test's tags without slow: this part is at or under 600 s uncached in
     # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -536,7 +538,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -553,7 +556,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -570,7 +574,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -593,7 +598,8 @@ go_test_part(
     services = ["nats_jetstream"],
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -665,7 +671,7 @@ go_test_part(
         "HOME",
         "LEGION_TEST_OMP",
     ],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here. No
+    # daemon_test's tags without cpu:16, exclusive-if-local or slow: no wall-clock bound of a race leg runs here. No
     # service: two of its tests pack the plugins in the checkout (testcheckout), which the sandbox
     # mounts read-only, so it runs outside the sandbox as before.
     services = [],

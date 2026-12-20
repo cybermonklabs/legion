@@ -59,7 +59,10 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
@@ -95,7 +98,7 @@ step_test(
 # comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
 # copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
 # comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
+# mutants), the manifest and the models command; exclusive-if-local, so it runs alone, with a 25-minute
 # deadline.
 # keep
 step_test(
@@ -121,7 +124,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],

@@ -33,11 +33,12 @@ go_test(
     # counts is a race build's.
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # exclusive: Bazel runs it alone in its leg, since a wall-clock bound fails when other targets
+    # exclusive-if-local: Bazel runs it alone in its leg, since a wall-clock bound fails when other targets
     # load the runner and its Postgres. external: a time is a reading of the runner that no input
     # of the key holds, so each leg that runs it takes the time again rather than a cached result.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "external",
     ],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],

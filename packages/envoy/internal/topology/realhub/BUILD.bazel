@@ -33,8 +33,11 @@ go_test(
     ],  # keep
     deadline = 600,  # keep
     # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Admission timing is measured alone (exclusive), with no other test target running beside it.
-    tags = ["exclusive"],  # keep
+    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
     # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
