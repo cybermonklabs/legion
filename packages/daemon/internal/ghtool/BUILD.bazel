@@ -51,7 +51,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/programbound",

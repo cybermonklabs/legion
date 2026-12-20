@@ -428,7 +428,7 @@ readonly spec="# The pager handover
 
 The night watch hands the pager to the morning shift before it leaves, and writes one handover line naming every alarm it silenced.
 A watch that leaves with the pager still in hand is the one failure this rule exists to prevent."
-# Keyword search ands a query's own words (websearch_to_tsquery), and the issue row holds its
+# Keyword search ranks an item higher for each word of the query it holds (BM25), and the issue row holds its
 # title, so the question is asked in the title's words: that is what puts the issue itself among
 # the hits the answerer shows the model, beside its spec.
 readonly question="What is the pager handover at the end of the night watch?"

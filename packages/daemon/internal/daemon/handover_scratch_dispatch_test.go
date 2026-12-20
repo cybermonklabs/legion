@@ -73,7 +73,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", root, 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: daemonDispatch, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: daemonDispatch, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}

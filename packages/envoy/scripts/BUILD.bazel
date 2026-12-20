@@ -314,6 +314,13 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+harness_test(
+    name = "telemetry_rig_test",
+    src = "telemetry-rig.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
 # and store files; no NATS server, ClickHouse or network).
 harness_test(
