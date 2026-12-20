@@ -559,10 +559,11 @@ func unavailableConn(t testing.TB) *natsgo.Conn {
 	return conn
 }
 
-// newRegistryListener is the /v1 mux over registry alone, with no NATS connection and no store
-// behind it, for a registry a test runs in a bubble.
-func newRegistryListener(registry *legionAgentRegistry) *legionListener {
-	deps := &listenerDeps{legionAgents: registry}
+// newRegistryListener is the /v1 mux with no registry, NATS connection or store behind it. A test
+// builds it before its bubble and hands it the registry the bubble starts: registerV1Routes hands
+// every route to the mux, so built in the bubble it would put every route's code in the bubble.
+func newRegistryListener() *legionListener {
+	deps := &listenerDeps{}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", logging.New("test"))
 	return &legionListener{deps: deps, mux: mux}
@@ -596,6 +597,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 	var registry *legionAgentRegistry
 	var opens atomic.Int32
 	logs := &lockedBuffer{}
+	l := newRegistryListener()
 	testwait.Bubble(t, func(t testing.TB) {
 		fourthOpen := make(chan struct{})
 		var failing atomic.Bool
@@ -610,7 +612,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 			return opened, nil
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
+		l.deps.legionAgents = registry
 
 		testwait.Receive(t, "the registry to reach its fourth open without a reconnect", fourthOpen)
 		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
@@ -652,6 +654,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	t.Parallel()
 	latestStore := new(legionagents.Store)
 	var registry *legionAgentRegistry
+	l := newRegistryListener()
 	testwait.Bubble(t, func(t testing.TB) {
 		first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
 		closed.Close()
@@ -686,7 +689,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
+		l.deps.legionAgents = registry
 
 		testwait.Until(t, "the registry to report the failed move", func() (string, bool) {
 			output := logs.String()
