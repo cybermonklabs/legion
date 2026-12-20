@@ -4458,6 +4458,460 @@
         "reason": "forbidden_header",
         "header": "Envoy-Gap-Context"
       }
+    },
+    {
+      "name": "a republished frame of a session copy carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:7ed724dd6d991acd16de7f6d6b685e549314a0212cc59f8d69506fc98758a967"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "12"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        [
+          "Envoy-Publication-Digest",
+          "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+        ],
+        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "39"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a session catch-up frame whose retention gap comes with Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "40"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21"],
+        [
+          "Envoy-Publication-Digest",
+          "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+        ],
+        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Envoy-Gap-First-Seq", "42"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a republished registration marker carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "registration"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "40"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker carrying Envoy-Gap-Context",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:f50f387a4a9679c92fcc5d55740ef30973a382efe238bd091e8579f54c223294"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "rebuild_complete"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:f50f387a4a9679c92fcc5d55740ef30973a382efe238bd091e8579f54c223294"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "rebuild_complete"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a retention gap marker carrying Envoy-Gap-Context",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a retention gap marker carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a repository_withheld gap marker carrying Envoy-Gap-Context",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "repository_withheld"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "47"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "46"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a repository_withheld gap marker carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "repository_withheld"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "47"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "46"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a withheld gap carrying Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "40"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21"],
+        ["Envoy-Gap-Kind", "withheld"],
+        ["Envoy-Gap-First-Seq", "42"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a withheld gap carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "40"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21"],
+        ["Envoy-Gap-Kind", "withheld"],
+        ["Envoy-Gap-First-Seq", "42"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a live role frame of a role copy carrying Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "31"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "28"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        [
+          "Envoy-Publication-Digest",
+          "d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+        ],
+        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Role-Predecessor", "28"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a live role frame of a role copy carrying Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "31"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "28"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        [
+          "Envoy-Publication-Digest",
+          "d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+        ],
+        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Role-Predecessor", "28"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a role frame carrying an expired gap and Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "32"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "30"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        ["Envoy-Role-Predecessor", "30"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "expired"],
+        ["Envoy-Gap-Seq", "30"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a role frame carrying a lost gap and Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "37"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "30"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        ["Envoy-Role-Predecessor", "30"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "lost"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a role frame carrying a lost gap and Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "37"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "30"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        ["Envoy-Role-Predecessor", "30"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "lost"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
+    },
+    {
+      "name": "a role frame carrying a retention gap and Envoy-Gap-Context",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "33"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "30"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        ["Envoy-Role-Predecessor", "30"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Envoy-Gap-Seq", "30"],
+        ["Envoy-Gap-Context", "0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e0b1c2d3e"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Context"
+      }
+    },
+    {
+      "name": "a role frame carrying a retention gap and Envoy-Gap-Loss",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "33"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "30"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        ["Envoy-Role-Predecessor", "30"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Envoy-Gap-Seq", "30"],
+        ["Envoy-Gap-Loss", "5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c5e1f0a7c"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Loss"
+      }
     }
   ],
   "gap_loss_record_keys": [

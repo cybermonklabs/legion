@@ -364,7 +364,7 @@ const least = {
   current_history: 9,
   catchup_gaps: 17,
   gap_marker_headers: 14,
-  gap_marker_decodes: 14,
+  gap_marker_decodes: 32,
   gap_loss_record_keys: 5,
   fanout_markers: 8,
   fanout_marker_ids: 38,

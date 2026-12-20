@@ -454,7 +454,7 @@ func TestGapMarkerHeaderVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "gap marker headers", len(vectors.GapMarkerHeaders), 14)
-	atLeast(t, "gap marker decodes", len(vectors.GapMarkerDecodes), 14)
+	atLeast(t, "gap marker decodes", len(vectors.GapMarkerDecodes), 32)
 	taken := map[string]map[bool]bool{native.HeaderGapContext: {}, native.HeaderGapLoss: {}}
 	for _, vector := range vectors.GapMarkerHeaders {
 		t.Run(vector.Header+": "+vector.Name, func(t *testing.T) {
