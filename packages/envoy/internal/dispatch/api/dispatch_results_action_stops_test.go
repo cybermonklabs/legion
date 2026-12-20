@@ -166,7 +166,7 @@ func (s *resultsActionSuite) warnsOfAPatternThatMatchesNoFile(t *testing.T) {
 	rig, served := s.newRig(t)
 	pattern := filepath.Join(testtmp.Without(t, "", resultsActionPatternChars), "go-test-events", "*.jsonl")
 	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": pattern}), true)
-	s.stopped(t, rig, run, "::warning", "no file matches the input report ("+pattern+"), so this job wrote no go test report and nothing is written")
+	s.stopped(t, rig, run, "::warning", "no file matches the input report ("+pattern+"), so this job wrote no go test report and no spec check result is written")
 	if len(run.built) != 0 || run.tokens != 0 {
 		t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 	}

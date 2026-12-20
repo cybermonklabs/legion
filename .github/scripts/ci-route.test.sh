@@ -1038,9 +1038,9 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
-        "pull request opened": 38, "pull request ready for review": 38,
-        f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
+        "pull request": 39, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
+        "pull request opened": 39, "pull request ready for review": 39,
+        f"pull request labeled {HELD}": 39, f"pull request unlabeled {HELD}": 39,
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
         "draft pull request labeled another label": 0,
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
@@ -1068,7 +1068,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(started_jobs(document, case, {**MOST, "test-x86_64": MOST["test-x86_64"] + 1}),
                          self.STARTED["pull request"] + 1)
         # A tiny pull request: one leg a class, two of them empty.
-        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 7)
+        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 8)
 
     def test_browser_container_allows_sandbox_namespaces(self):
         options = load(CI_TEXT)["jobs"]["test-browser"]["container"]["options"]
