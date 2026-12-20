@@ -353,6 +353,12 @@ for (const step of builds) {
   });
 }
 
+test("the stamp stamps a last line that ends without a newline, as it does the others", () => {
+  const work = scratch("stamped-last-line");
+  const result = run(work, stubs(work, {}), "printf 'a\\nb' | structural_witness_stamped");
+  expect(result.out).toMatch(/^\d\d:\d\d:\d\d a\n\d\d:\d\d:\d\d b\n/m);
+});
+
 test("control: a bare timeout --foreground leaves the child that the stand-in go starts", () => {
   const work = scratch("fetch-child-control");
   const name = "fetch-go-control";
@@ -480,8 +486,9 @@ const jobFiles = {
   builder: "packages/envoy/scripts/build-dispatch-build.sh",
 };
 
-/** One Job of a run whose every step passed: `listed` its listing of the file, `given` its listing
- *  of its shard, `ran` the rows its report holds, each passed. */
+/** One Job of a run whose every step passed, or where `late` whose rows reached their time budget
+ *  and left no report: `listed` its listing of the file, `given` its listing of its shard, `ran` the
+ *  rows its report holds, each passed. */
 interface Shard {
   side: Side;
   processes: 1 | 2;
@@ -490,6 +497,7 @@ interface Shard {
   listed: readonly string[];
   given: readonly string[];
   ran: readonly string[];
+  late?: boolean;
 }
 
 /** What the stand-in compare-controls.ts prints, and its exit status. */
@@ -571,10 +579,12 @@ function writeJob(out: string, shard: Shard): void {
     "shard-rows",
     "controls",
     "controls-records",
-    "collect",
-    "collect-records",
   ];
-  write("statuses", steps.map((step) => `${step}=0\n`).join(""));
+  const statuses = [
+    ...steps.map((step) => `${step}=0`),
+    ...(shard.late ? ["collect=timeout"] : ["collect=0", "collect-records=0"]),
+  ];
+  write("statuses", statuses.map((status) => `${status}\n`).join(""));
   write("job-script.sha256", `${scriptSha}\n`);
   write("cloned-commit", `${commit}\n`);
   if (shard.side === "base") {
@@ -594,6 +604,7 @@ function writeJob(out: string, shard: Shard): void {
     "controls-report.json",
     report(["witness control:observer", "witness control:store-gate"], "expected")
   );
+  if (shard.late) return;
   json("collect-report.json", report(shard.ran, "expected"));
   write(join("results", "collect", "witness-row.json"), "{}");
 }
@@ -751,15 +762,29 @@ test("a shard that ran other rows than Playwright's listing of it could not run,
   );
 });
 
+/** Listings of the one-process shards where the second names the ninth row, which the third also
+ *  names, in place of the eighth, which no listing names; the counts still add up to the file's ten. */
+const leavingOutARow = [
+  listedOne.slice(0, 4),
+  [...listedOne.slice(4, 7), listedOne[8] as string],
+  listedOne.slice(8, 10),
+];
+
 test("shards that each ran their listing could not run where the listings leave out a row the file lists", () => {
-  // The second shard's listing names the ninth row, which the third's also names, in place of the
-  // eighth, which no listing names; the counts still add up to the file's ten.
-  const listings = [
-    listedOne.slice(0, 4),
-    [...listedOne.slice(4, 7), listedOne[8] as string],
-    listedOne.slice(8, 10),
-  ];
-  const result = judge(scratch("shares-unlisted"), groupedRun(listings, listings), {});
+  const result = judge(scratch("shares-unlisted"), groupedRun(leavingOutARow, leavingOutARow), {});
+  expect(result.code).toBe(2);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(result.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
+    "the listings of the shards leave out 1 row(s) the file lists, and hold 0 it does not"
+  );
+});
+
+test("listings that leave out a row the file lists could not run beside a late shard that left both", () => {
+  const shards = groupedRun(leavingOutARow, leavingOutARow).map((shard) =>
+    shard.processes === 1 && shard.shard === 3 ? { ...shard, late: true } : shard
+  );
+  const result = judge(scratch("shares-unlisted-late"), shards, {});
+  expect(result.out).toContain("head-1-3 (structural-witness-head-1-3): no verdict:");
   expect(result.code).toBe(2);
   expect(result.summary.verdict).toBe("could not run");
   expect(result.summary.rows.find((row) => row.processes === 1)?.reason).toBe(

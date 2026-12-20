@@ -971,7 +971,7 @@ structural_witness_go_fetch() {
 # structural_witness_stamped: each line of its input with the time of day before it.
 structural_witness_stamped() {
   local line
-  while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done
+  while IFS= read -r line || [ -n "$line" ]; do printf '%(%T)T %s\n' -1 "$line"; done
 }
 # structural_witness_timed_build <command...>: the command with -v added to GOFLAGS, so that go
 # lists each package it compiles, every line of its output stamped with the time, and then how long
@@ -1579,12 +1579,13 @@ done
 
 # structural_witness_report_of <file>: a Playwright JSON report's counts, errors and failing and
 # skipped titles, or null.
-# shellcheck disable=SC2016 # $path and $specs are jq's own variables
+# shellcheck disable=SC2016 # $path, $specs and $title are jq's own variables
 specs_filter='def specs($path):
     ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")),
       statuses: [.tests[]?.status], expected: [.tests[]?.expectedStatus]}),
     ((.suites // [])[] | specs($path + [.title]));
-  def titles: [(.suites // [])[] | specs([.title])];'
+  def titles: [(.suites // [])[] | specs([.title])];
+  def rows: [titles[] | .title as $title | .expected[] | $title];'
 # shellcheck disable=SC2016 # $specs is jq's own variable
 report_filter="$specs_filter"'
   titles as $specs
@@ -1642,10 +1643,9 @@ structural_witness_cache_strays_of() { jq -r --argjson pins "$2" "$cache_strays_
 # structural_witness_off_share_of <part> <report> <shard listing>: why the report of the Job <part>
 # holds other rows than Playwright's listing of its shard, or nothing where it holds those rows.
 # Each counts every row, one that skips at load or as it runs too.
-# shellcheck disable=SC2016 # $listing, $report, $part, $title, $given and $ran are jq's own variables
+# shellcheck disable=SC2016 # $listing, $report, $part, $given and $ran are jq's own variables
 off_share_filter="$specs_filter"'
-  def rows: [titles[] | .title as $title | .expected[] | $title] | sort;
-  ($listing[0] | rows) as $given | ($report[0] | rows) as $ran
+  ($listing[0] | rows | sort) as $given | ($report[0] | rows | sort) as $ran
   | if ($ran | length) != ($given | length) then
       "shard \($part) ran \($ran | length) rows, not the \($given | length) of the listing Playwright made of its shard"
     elif $ran != $given then
@@ -1654,24 +1654,18 @@ off_share_filter="$specs_filter"'
 structural_witness_off_share_of() {
   jq -nr --arg part "$1" --slurpfile report "$2" --slurpfile listing "$3" "$off_share_filter"
 }
-# structural_witness_unlisted_of <part>...: why the rows of the listings the Jobs <part>... made of
-# their shards, each once among them, are not the rows of the file's listing each of those Jobs
-# made, or nothing where they are.
-# shellcheck disable=SC2016 # $n, $title, $listings and $given are jq's own variables
+# structural_witness_unlisted_of <listing>... <shard listing>...: why the rows of the listings the
+# Jobs made of their shards, each once among them, are not the rows of the listing of the file each
+# of those Jobs made, or nothing where they are; one listing of the file for each shard listing.
+# shellcheck disable=SC2016 # $n, $file and $shards are jq's own variables
 unlisted_filter="$specs_filter"'
-  def rows: [titles[] | .title as $title | .expected[] | $title] | unique;
-  (.[:$n] | map(rows) | unique) as $listings
-  | (.[$n:] | map(rows) | add | unique) as $given
-  | if ($listings | length) != 1 then "the shards listed different rows of the file"
-    elif $listings[0] == $given then empty
-    else "the listings of the shards leave out \($listings[0] - $given | length) row(s) the file lists, and hold \($given - $listings[0] | length) it does not" end'
+  (.[:$n] | map(rows | unique) | unique) as $file
+  | (.[$n:] | map(rows) | add | unique) as $shards
+  | if ($file | length) != 1 then "the shards listed different rows of the file"
+    elif $file[0] == $shards then empty
+    else "the listings of the shards leave out \($file[0] - $shards | length) row(s) the file lists, and hold \($shards - $file[0] | length) it does not" end'
 structural_witness_unlisted_of() {
-  local part files=() shard_files=()
-  for part in "$@"; do
-    files+=("$out/jobs/$part/rows.json")
-    shard_files+=("$out/jobs/$part/shard-rows.json")
-  done
-  jq -sr --argjson n "$#" "$unlisted_filter" "${files[@]}" "${shard_files[@]}"
+  jq -sr --argjson n "$(($# / 2))" "$unlisted_filter" "$@"
 }
 # structural_witness_status_of <dir> <step>: the status the Job recorded for one step, or nothing.
 structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" 'index($0, key "=") == 1 { value = substr($0, length(key) + 2); found = 1 } END { if (found) print value }' "$1/statuses"; fi; }
@@ -1959,11 +1953,17 @@ for side in head base; do
     done
     [ "${#group[@]}" -gt 0 ] || continue
     listed_values=()
+    listings=()
+    shard_listings=()
     ran_sum=0
     late_short=0
     other_short=0
     for part in "${group[@]}"; do
       [ -z "${listed_part[$part]:-}" ] || listed_values+=("${listed_part[$part]}")
+      if [ -n "${listed_part[$part]:-}" ] && [ -n "${shard_listed_part[$part]:-}" ]; then
+        listings+=("$out/jobs/$part/rows.json")
+        shard_listings+=("$out/jobs/$part/shard-rows.json")
+      fi
       if [ -n "${collected_part[$part]:-}" ]; then
         ran=${ran_part[$part]}
         ran_sum=$((ran_sum + ran))
@@ -1991,23 +1991,25 @@ for side in head base; do
     done
     # The rows of the shards' listings of their shards, each once, must be the rows of the file's
     # listing: counts that add up pass a shard listing that names a row another shard lists in place
-    # of one no shard lists. Only a group where every shard left both listings can be held to it.
+    # of one no shard lists. Every group where each shard left both listings is held to it, a late
+    # shard's too, since it reads the listings alone, which a shard writes before its rows run.
     unlisted=""
-    if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ]; then
-      unlisted=$(structural_witness_unlisted_of "${group[@]}") || unlisted="the listings of the shards could not be read"
+    if [ "${#listings[@]}" -eq "${#group[@]}" ]; then
+      unlisted=$(structural_witness_unlisted_of "${listings[@]}" "${shard_listings[@]}") ||
+        unlisted="the listings of the shards could not be read"
     fi
     # Every shard listed the same rows, every shard's report is read, each shard whose rows finished
     # ran the rows Playwright gave it, those rows are the file's, the file lists at least one row,
     # and the shards' rows add up to the rows it lists. A skipped row is in that sum: each Job's
     # verdict judges its skips. Where the only shards short of a listing or of collected records
-    # reached no verdict, the rows are unproved for want of time, not for a fault.
+    # reached no verdict, and the listings hold no fault, the rows are unproved for want of time.
     exhaustive=false
     coverage_reason=""
     if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$unlisted" ] &&
       [ -z "$off_share" ] && [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
       exhaustive=true
-    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
-      { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
+    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$unlisted" ] &&
+      [ -z "$off_share" ] && { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
       any_late=1
       coverage_reason="a shard reached no verdict"
     else
