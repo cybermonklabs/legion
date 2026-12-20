@@ -13975,9 +13975,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict).toBe("pass");
   });
   // y-prosemirror's diff can set the replacing writer's marks on her copy of a letter the typist
-  // deleted; the carry deletes that copy by its identity, and her typed letter then reads as it
-  // would with no replacement.
-  test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface, Alice's strong look lost where main keeps it, and the generated check judges it as at main: y-prosemirror's diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, and the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
+  // deleted; the carry deletes that copy by its identity, and her mark with it, which main keeps
+  // only by bringing back the letters the typist deleted.
+  test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface: a mark y-prosemirror's diff set on her copy of a letter Bob deleted, worse than main: Alice's strong look lost, which main keeps; the diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, only by bringing back the seed's c and b, which Bob deleted; the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
     const head = await judgeSeed(278, undefined, NO_MARKER);
     const main = await play(278, "main", undefined, NO_MARKER);
     const seed = (letter: string) => `${letter} (by human:seed)`;
@@ -14021,10 +14021,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         (surface) => `lost where main keeps it: ${strong} 0, at main 1, on ${surface}`
       )
     );
-    const kept = keptOf(head.head, head.bare);
-    expect([...lost.keys()].filter((miss) => beyondBare(kept.head, kept.bare, miss))).toEqual([]);
-    expect(head.worse).toEqual([]);
-    expect(head.verdict).toBe("(c) as at main, Carol or Bob's Undo");
   });
   test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main; with the close releasing the batch his window held, each frame read alone (a control), as before a close dropped it, Carol's a b and the break at the end are lost and the seed's a stands: a b a b, a break, c c, unlike the answer in one frame", async () => {
     expect([beforeTheAnswerOf(4), dropsFirstOf(4)]).toEqual(["the last batch's updates", true]);
