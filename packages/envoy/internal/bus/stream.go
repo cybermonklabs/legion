@@ -616,8 +616,7 @@ const KeptSessionSubjectPrefix = contracts.KeptSessionSubjectPrefix
 // KeptSessionSubject is the subject of a stored notice to session sid of project:
 // notifications.envoy.kept.session.<project>.<sid>. project is the project's key, the token a
 // reader takes the project from (contracts.SubjectProject), never read from sid. It refuses a sid
-// no session can hold (native.ValidNativeSessionID): no session could receive that notice, and its
-// letter could pass the bound of every letter a session can receive (rolenotice.Ceiling).
+// no session can hold (native.ValidNativeSessionID), since no session could receive that notice.
 func KeptSessionSubject(project, sid string) (string, error) {
 	if !native.ValidNativeSessionID(sid) {
 		return "", fmt.Errorf("bus: no session can hold the id %q, so no kept session subject names it", sid)

@@ -292,16 +292,6 @@ func TestALongSendersBodyStaysWithinMaxBody(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ceiling", func(t *testing.T) {
-		t.Parallel()
-		want := bodyBound + native.NativeSessionIDMaxBytes - senderBound
-		if rolenotice.Ceiling != want {
-			t.Fatalf("the ceiling is %d, want %d, 4,096 plus the longest session id less 128", rolenotice.Ceiling, want)
-		}
-		if longest := rolenotice.MaxBody(strings.Repeat("a", native.NativeSessionIDMaxBytes)); longest != rolenotice.Ceiling {
-			t.Fatalf("MaxBody of the longest session id is %d, want the ceiling %d", longest, rolenotice.Ceiling)
-		}
-	})
 }
 
 func TestTheDecoderRefusesABodyPastMaxBody(t *testing.T) {

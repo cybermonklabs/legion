@@ -1170,8 +1170,7 @@ falls back to expiry without the qualifier.
 
 The builder refuses no field for its length, and every body it builds stays within
 `rolenotice.MaxBody(sender)` as `json.Marshal` writes it: 4,096 bytes plus the sender's escaped
-bytes past 128. For every sender a session can hold that is at most `rolenotice.Ceiling`, 4,096
-bytes plus `native.NativeSessionIDMaxBytes` less 128. Each field it copies renders unchanged within
+bytes past 128. Each field it copies renders unchanged within
 its cap, measured on its escaped JSON bytes: 128 bytes for the role, the holder and the source event
 id, 256 for the key, 64 for the delivery mode and 192 for a service notice id. Past its cap a field
 renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32
@@ -1184,8 +1183,7 @@ stored forward to the listener (`storedForwardDelivery`), and the edge, `envoy-c
 handover read the session from `topic` too. `rolenotice.DecodeSenderNotice` is the one decoder of a
 sender notice stored on a kept session subject: it refuses as malformed a body past `MaxBody` of the
 sender the subject names, before it reads anything else. `bus.KeptSessionSubject` refuses a session
-id that `native.ValidNativeSessionID` refuses, so no kept session subject names a sender whose
-letter could pass the ceiling.
+id that `native.ValidNativeSessionID` refuses, since no session could receive a notice stored under it.
 
 `cmd/role-notice-probe` serves the role proof's notice-meaning capture alone
 (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or

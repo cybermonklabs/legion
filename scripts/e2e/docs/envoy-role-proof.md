@@ -543,6 +543,6 @@ A tester runs the capture and the check in a Job of the builds namespace, and co
 
 ## What it is not
 
-At this head `roles-v-retention` and `roles-v-reserve` are unknown check ids, `first-lease-gate` and `prepare` are no commands of this script, and `notice-meaning` is the one kind of capture.
+At this head `roles-v-retention` is an unknown check id, `first-lease-gate` and `prepare` are no commands of this script, and `notice-meaning` is the one kind of capture.
 Each of them, any other command, kind or check id, an unknown argument and a missing or unreadable input is refused with one line naming it, and exit 2.
 The sandbox ranges, hand-made reports and planted controls that show the rows fail are one-off runs recorded with the check's result; the repository holds no self-test of the runner.

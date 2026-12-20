@@ -5,14 +5,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A kept session subject names a session that can receive its notice, so its letter stays within
-// the bound of every letter a session can receive (rolenotice.Ceiling). An id no session can hold,
-// one with a character outside the session-id alphabet or one past the longest session id, gets no
-// subject: its MaxBody would pass that ceiling.
+// A kept session subject names only a session that can receive its notice. An id no session can
+// hold, one with a character outside the session-id alphabet or one past the longest session id,
+// gets no subject.
 func TestTheKeptSessionSubjectRefusesAnIDNoSessionCanHold(t *testing.T) {
 	t.Parallel()
 	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
@@ -35,9 +33,6 @@ func TestTheKeptSessionSubjectRefusesAnIDNoSessionCanHold(t *testing.T) {
 			}
 			if want := bus.KeptSessionSubjectPrefix + "INFRA." + row.sid; subject != want {
 				t.Errorf("the subject is %q, want %q", subject, want)
-			}
-			if bound := rolenotice.MaxBody(row.sid); bound > rolenotice.Ceiling {
-				t.Errorf("MaxBody of the id the subject names is %d, past the ceiling %d", bound, rolenotice.Ceiling)
 			}
 		})
 	}

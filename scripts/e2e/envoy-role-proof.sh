@@ -51,8 +51,8 @@
 # the head's tree whole, about half a gigabyte, under ${TMPDIR:-/tmp}.
 #
 # At this head the script has no other command and no other check: first-lease-gate and prepare
-# are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention,
-# roles-v-reserve and every id but roles-v-architecture and roles-v-notice-meaning are unknown
+# are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention and
+# every id but roles-v-architecture and roles-v-notice-meaning are unknown
 # check ids. Each of them, a missing or unreadable input and an unknown argument is refused with
 # one line naming it, and exit 2.
 #

@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The caps of the fields a letter copies, each on the bytes json.Marshal writes for the field's
@@ -51,11 +50,6 @@ const (
 // cutMark is what a cut field gives after its prefix, before the first 32 hex digits of the
 // SHA-256 of its whole value (render).
 const cutMark = "…~sha256:"
-
-// Ceiling is MaxBody of the longest sender a session can hold, a session id of
-// native.NativeSessionIDMaxBytes characters, none of which json.Marshal escapes: the bound of every
-// letter a session can receive.
-const Ceiling = bodyBound + native.NativeSessionIDMaxBytes - senderBound
 
 // MaxBody is the bound of the encoded body of a letter to sender: bodyBound, plus the bytes
 // json.Marshal writes for sender past senderBound, since the letter's topic carries the sender
