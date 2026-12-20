@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "cievidence",
@@ -13,6 +13,17 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
+# The tests that parse Go files of the module: the conclusion census, which parses every non-test Go
+# file of it (conclusion_table_test.go), and the two that each parse one file (internal/bus's
+# stream.go in names_test.go, internal/dispatch/api's results_ci.go in record_test.go). They run in
+# cievidence_census_test, whose data holds the module's go_tree; cievidence_test skips them and
+# holds no file of the module, so an edit to a Go file of the module reaches that part alone.
+MODULE_READERS = [
+    "TestTheConclusionTableIsOneTable",
+    "TestTheEvidenceCheckCarriesEveryFieldResultsCIReads",
+    "TestTheNamesAreTheSpecs",
+]
+
 go_test(
     name = "cievidence_test",
     srcs = [
@@ -23,12 +34,27 @@ go_test(
         "record_test.go",
         "revision_test.go",
     ],
-    data = [
-        # The inventories parse the module's Go files: ciRun of results_ci.go, internal/bus's name
-        # of the CI store, githubapp's aliases and every non-test Go file outside this package.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # Every test but those that parse the module's files (MODULE_READERS), which
+    # cievidence_census_test runs.
+    args = [
+        "-test.skip",
+        anchored(MODULE_READERS),
+    ],  # keep
     embed = [":cievidence"],
+)
+
+# The tests that parse the module's files (MODULE_READERS), with the module's go_tree
+# (bazel/go/defs.bzl): ciRun of results_ci.go, internal/bus's name of the CI store, githubapp's
+# aliases and every non-test Go file outside this package.
+# keep
+go_test_part(
+    name = "cievidence_census_test",
+    of = "cievidence_test",
+    args = [
+        "-test.run",
+        anchored(MODULE_READERS),
+    ],
+    data = ["//packages/envoy:go_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

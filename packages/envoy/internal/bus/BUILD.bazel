@@ -84,6 +84,12 @@ go_library(
     ],
 )
 
+# The census of the module's given-up bucket writes (giveup_census_test.go), which reads the module
+# path from its go.mod and parses every non-test Go file of the module. It runs in
+# bus_giveup_census_test, whose data holds them; bus_test skips it, so an edit to a Go file of the
+# module outside this package's data reaches that part alone.
+GIVEUP_CENSUS = ["TestEveryGivenUpBucketWritePassesItsCallersContext"]
+
 go_test(
     name = "bus_test",
     srcs = [
@@ -322,15 +328,18 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # Every test but the give-up census (GIVEUP_CENSUS), which bus_giveup_census_test runs.
+    args = [
+        "-test.skip",
+        anchored(GIVEUP_CENSUS),
+    ],  # keep
+    data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # Its inner keeps no args, so bus_giveup_census_test (go_test_part's shared) runs this one race
+    # binary with its own args, compiled and linked once.
+    shared_inner = True,  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
@@ -405,6 +414,25 @@ go_test_part(
     ],
     deadline = 480,
     tags = [],
+)
+
+# The give-up census (GIVEUP_CENSUS) on bus_test's race binary (shared), with the files only it
+# reads: the module's go.mod, for the module path, and the module's go_tree, every non-test Go file
+# of the module (bazel/go/defs.bzl).
+# keep
+go_test_part(
+    name = "bus_giveup_census_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(GIVEUP_CENSUS),
+    ],
+    data = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 600,
+    shared = True,
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
