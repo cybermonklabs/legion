@@ -254,9 +254,9 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	require.Zero(t, asked.Load(), "the broker was asked about a token whose wait had spent its budget:\n%s", log.String())
 }
 
-// A request past the waiting bound is refused within half a second, naming the bound.
-// The hub must read the replica's refusal while the slot and queue remain full; its own
-// timeout would not prove that the replica refused the request.
+// A request past the waiting bound is refused while the slot's holder still holds it and the
+// queue is full, naming the bound. The hub must read the replica's refusal before the release;
+// its own timeout would not prove that the replica refused the request.
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -289,20 +289,24 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	})
 
 	var err error
-	var took time.Duration
 	testwait.Returns(t, "extra client's refusal", func() {
-		began := time.Now()
 		_, err = connectSession(t, url, extra, nil)
-		took = time.Since(began)
 	})
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the request past the waiting bound was admitted after %s", took)
-	require.Less(t, took, 500*time.Millisecond, "the request past the waiting bound was answered after %s: it waited rather than being refused at once", took)
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the request past the waiting bound was admitted")
+	// The wait ends on any refusal the hub reads or on its give-up, so a request that waited for
+	// the slot instead, refused at the decision budget or given up on by the hub, fails at once.
 	reason := waitingRefusal(2).Reason
-	read := testwait.Until(t, "the hub reads the waiting-bound refusal or gives up", func() (int, bool) {
-		n := hubReadRefusals(server, reason)
-		return n, n > 0 || hubGaveUps(server) > 0
+	read := testwait.Until(t, "the hub reads a refusal or gives up", func() (int, bool) {
+		log := server.Log()
+		return hubReadRefusalsIn(log, reason), hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0
 	})
-	require.Equal(t, 1, read, "the hub gave up instead of reading the replica's waiting-bound refusal")
+	var readLines []string
+	for line := range strings.Lines(server.Log()) {
+		if strings.HasPrefix(line, hubReadLine) {
+			readLines = append(readLines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	require.Equal(t, 1, read, "the hub did not read exactly one refusal with the waiting bound's reason %q: it read %q and gave up %d times", reason, readLines, hubGaveUps(server))
 	require.EqualValues(t, len(waiters), service.waiting.Load(), "the queued requests stopped waiting before release")
 	release()
 	require.NoError(t, testwait.Receive(t, "holder's client result", held), "the slot's holder was refused")
