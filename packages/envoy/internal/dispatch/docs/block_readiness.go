@@ -35,7 +35,8 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 	if block == nil {
 		return model.BlockReadiness{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)
 	}
-	node, err := block.JSON()
+	view, _ := servedAskTree(tree, false)
+	node, err := readinessBlock(view, blockID).JSON()
 	if err != nil {
 		return model.BlockReadiness{}, err
 	}
