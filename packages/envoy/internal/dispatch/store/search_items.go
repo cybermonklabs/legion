@@ -141,8 +141,9 @@ type searchItemSource struct {
 // are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
+// the item's own search column, and a document's is the vector it is read at
+// (document_search_current: its complete chunk state's version, or its document_search row), the
+// whole vector of that version's markdown. A document's name and slug are in its text and its name, and
 // not in its vector, as they are not in the vector today's arm matches: a vector of the two
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
 // search_vector would then keep only the markdown's first half. A strict function is never handed
@@ -175,7 +176,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       coalesce(d.search, ''::tsvector)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
+		  join document_search_current d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
@@ -183,7 +184,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		sized: `
 		select a.id::text, octet_length(a.name) + octet_length(a.slug) + coalesce(octet_length(v.markdown), 0)
 		  from artifacts a
-		  join document_search d on d.artifact_id = a.id
+		  join document_search_current d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 	},
 	{

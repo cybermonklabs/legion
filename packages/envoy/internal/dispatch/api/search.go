@@ -397,14 +397,14 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // cost of every statement that unions it, and a cost that small is legible only when the arm is
 // read apart from theirs.
 //
-// It reads document_search (migration 20261101182447), one row per document holding its latest
-// version's vector under a GIN index, rather than a lateral over artifact_versions: that table's
-// search column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index
-// build a long lock), so an arm reading it tests every document's
-// latest version in turn. The rows are the same ones - 20261101182454's trigger holds
-// document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
-// document an earlier build's delete marked, whose document_search row stays.
+// It reads each document by the reading rule of migration 20261220224510 (documentSearchMatching):
+// its complete chunk state's version, candidates from the chunk GIN, or its document_search row,
+// candidates from that row's GIN, rather than a lateral over artifact_versions: that table's search
+// column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index build a
+// long lock), so an arm reading it tests every document's latest version in turn. The match and the
+// rank read the version's own vector, the bytes document_search holds for it, and the join to
+// artifacts decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out
+// a document an earlier build's delete marked, whose search rows stay.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -421,7 +421,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
-    from document_search v
+    from ` + documentSearchMatching("(select q.tsq from q)") + ` v
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
@@ -1864,11 +1864,11 @@ func (scope meaningProjectScope) joined() bool {
 // they may. The document arm leaves out a document an earlier build's delete marked the same way,
 // inside its limit: its windows stay embedded, since that delete kept every row of the document.
 //
-// The document arm probes document_search by its key once for each candidate artifact (the
-// lateral join), because a plain join let the planner read all of document_search and probe
-// artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
-// subquery up into that join, and it changes no answer, since artifact_id is document_search's
-// key.
+// The document arm probes document_search_current, the reading rule of migration 20261220224510, by
+// its key once for each candidate artifact (the lateral join), because a plain join let the planner
+// read all of document_search and probe artifacts once for each embedding row. The probe's `limit
+// 1` keeps Postgres from pulling the subquery up into that join, and it changes no answer, since a
+// document is read from one arm of the view.
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
 	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
@@ -1900,7 +1900,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
+    join lateral (select ds.created_at from document_search_current ds where ds.artifact_id = a.id limit 1) ds on true, q
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `

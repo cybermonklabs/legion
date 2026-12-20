@@ -256,7 +256,7 @@ func readAsOfWindow(ctx context.Context, tx pgx.Tx, parameters searchParameters,
 func searchAsOfWindowLowSQL(versions store.TextVersions, kind string, oneProject bool) string {
 	cut := searchAsOfLiteral(versions)
 	if kind == searchIndexedKinds[searchDocumentKind] {
-		return `select min(w.created_at), count(*) from (select d.created_at from document_search d
+		return `select min(w.created_at), count(*) from (select d.created_at from document_search_current d
   where d.created_at <= ` + cut + ` order by d.created_at desc limit $1) w`
 	}
 	project := ""
@@ -286,7 +286,7 @@ func searchAsOfWindowMatchSQL(versions store.TextVersions, kind string, oneProje
 		if oneProject {
 			project = " and p.key = $4"
 		}
-		return `select d.artifact_id::text, 0 from document_search d
+		return `select d.artifact_id::text, 0 from ` + documentSearchMatching(`websearch_to_tsquery('english', `+searchWebsearchText+`)`) + ` d
   join artifacts a on a.id = d.artifact_id
   join projects p on p.key = a.project_key, ` + q + `
  where d.created_at >= $3 and d.created_at <= ` + cut + ` and d.search @@ q.tsq
@@ -370,7 +370,7 @@ func searchAsOfCappedMatched(versions store.TextVersions, ranksFirst bool, kinds
 // capped.depth documents that match and pass its project and access tests, and reads their issue
 // at the cut after that, for those alone. The arm of the documents whose newest version is at or
 // before the cut reads, where capped.newest, the documents the windows found ($20,
-// searchAsOfWindowed), and otherwise the first matches document_search_vector yields. The arm of
+// searchAsOfWindowed), and otherwise the first matches the chunk GIN or document_search_vector yields. The arm of
 // those whose newest version came after the cut reads the capped.depth of them whose newest
 // version came soonest after it, each one's version at the cut read as searchAsOfDocumentLegs
 // reads it, or, while the capped read's indexes are not valid, the first capped.depth its scan
@@ -392,13 +392,13 @@ func searchAsOfCappedDocumentLegs(cut string, capped searchAsOfCapped) string {
     left join issues i on i.key = d.issue_key, q
    where true` + searchRowFilters("i.status", "d.created_by", "d.created_at", searchSince)
 	}
-	atCut, atCutTest := `(select s.artifact_id, s.created_at, s.search from document_search s
+	atCut, atCutTest := `(select s.artifact_id, s.created_at, s.search from document_search_current s
                    where s.artifact_id = any($20::uuid[])) v`, ""
-	after, afterOrder := `(select s.artifact_id, s.created_at from document_search s
+	after, afterOrder := `(select s.artifact_id, s.created_at from document_search_current s
                    where s.created_at > `+cut+` order by s.created_at limit `+depth+`) s`, "order by s.created_at "
 	if !capped.newest {
-		atCut, atCutTest = "document_search v", " and v.created_at <= "+cut
-		after, afterOrder = `(select s.artifact_id, s.created_at from document_search s
+		atCut, atCutTest = documentSearchMatching("(select q.tsq from q)")+" v", " and v.created_at <= "+cut
+		after, afterOrder = `(select s.artifact_id, s.created_at from document_search_current s
                    where s.created_at > `+cut+` limit `+depth+`) s`, ""
 	}
 	return kept(atCut+`

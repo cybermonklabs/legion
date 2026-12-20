@@ -67,22 +67,23 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
 // {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
-// it: an issue, each doc artifact's row in document_search (the vector of the version search
+// it: an issue, each doc artifact's read vector in document_search_current (the vector of the version search
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.
 //
-// The document arm reads document_search (migration 20261101182447) where it read each
-// artifact's latest version through a lateral join over artifact_versions, for two reasons.
-// Search's own document arm reads that table, so counting any other vector would give the check
-// a df for words search cannot find; and the queue's document rows are written from
-// document_search too (migration 20261101182522), so a step pass and a full build hold one
-// definition of a document's words. The two readings differ only for a document whose latest
-// version carries no markdown, which document_search does not hold and the lateral read as a
-// null vector.
+// The document arm reads document_search_current (migration 20261220224510: a document's complete
+// chunk state's version, or its document_search row while that row is the one read) where it read
+// each artifact's latest version through a lateral join over artifact_versions, for two reasons.
+// Search's own document arm reads by that rule, so counting any other vector would give the check
+// a df for words search cannot find; and the queue's document rows are written by the writer of the
+// version each document is read at (document_search's trigger, migration 20261101182522, and the
+// state's, 20261220224510), so a step pass and a full build hold one definition of a document's
+// words. The two readings differ only for a document whose latest version carries no markdown,
+// which document_search_current does not hold and the lateral read as a null vector.
 const searchTermItemsSQL = `
 select issue_search_effective(i.search, s.search) as search from issues i left join issue_spec_search s on s.issue_key = i.key where i.project_key = {project}
 union all
-select d.search from document_search d
+select d.search from document_search_current d
   join artifacts a on a.id = d.artifact_id
  where a.kind = 'doc' and a.project_key = {project}
 union all
@@ -159,7 +160,7 @@ const searchTermQueuedItemSQL = `
     select issue_search_effective(i.search, s.search) as search, true as present from issues i left join issue_spec_search s on s.issue_key = i.key
      where it.kind = 'issue' and i.key = it.issue_key and i.project_key = $1
     union all
-    select d.search, true from document_search d
+    select d.search, true from document_search_current d
       join artifacts a on a.id = d.artifact_id
      where it.kind = 'document' and d.artifact_id = it.artifact_id and a.kind = 'doc' and a.project_key = $1
     union all
@@ -611,8 +612,9 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 
 // relatedProbeSQL answers which of the given lexemes some item of the project holds, leaving out
 // the excluded owner's items. Each kind probes its own search index with an exists: issues, then
-// documents through document_search (migration 20261101182447), the GIN-indexed vector of each
-// document's latest version, then comments, asks and messages.
+// documents through each one's read vector (documentSearchHolding: the chunk GIN through the
+// document's complete state, and document_search's GIN where that row is the one read), then
+// comments, asks and messages.
 //
 // The document arm's lexeme test is a subquery of its own, which `offset 0` keeps the planner
 // from folding into the exists around it. Folded in, the arm is costed as the search for a
@@ -631,7 +633,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
-const relatedProbeSQL = `
+var relatedProbeSQL = `
 with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
@@ -642,7 +644,7 @@ select p.lexeme from probe p
                  join issues i on i.key = s.issue_key
                 where not issue_search_whole(i.search) and i.project_key = $1 and i.key <> $3)
     or exists (select 1
-                 from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
+                 from (` + documentSearchHolding("p.tq") + ` offset 0) v
                  join artifacts a on a.id = v.artifact_id
                 where a.kind = 'doc' and a.project_key = $1
                   and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)

@@ -204,10 +204,13 @@ begin
 end;
 $$;
 
+-- A state's version is never deleted before its artifact, so the left join reads it whenever it is
+-- named, and a reader that takes no search column reads no version: the planner drops a left join
+-- on a unique key whose columns nothing reads.
 create view document_search_current as
 select s.artifact_id, s.number, s.created_at, v.search
   from document_search_state s
-  join artifact_versions v on v.artifact_id = s.artifact_id and v.number = s.number
+  left join artifact_versions v on v.artifact_id = s.artifact_id and v.number = s.number
  where not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
 union all
 select d.artifact_id, d.number, d.created_at, d.search
