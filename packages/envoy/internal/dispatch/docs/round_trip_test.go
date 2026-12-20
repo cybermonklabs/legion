@@ -991,14 +991,20 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireLossLines(t, logs, "settlement-repair", "nearest-spelling", "writer=html shape=not-one-construct")
 			nearCapStoredTree(t, service, artifactID)
 		})
+		// An edit whose tree as written passes the cap is stored as a fresh history where no room of
+		// the document may be open, as the base stores it (rebuildUpload).
 		t.Run("past the cap as written", func(t *testing.T) {
 			service, artifactID, _ := roundTripService(t)
 			nearCapHistory(t, service, artifactID, nil)
+			head := historyHeadOf(t, service, artifactID)
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: strings.Repeat("New paragraph.\n\n", 64)}}, alice, nil)
 				return err
-			}); !errors.Is(err, ErrDocumentTooLarge) {
-				t.Fatalf("an edit past the cap as written = %v, want 413", err)
+			}); err != nil {
+				t.Fatalf("an edit past the cap as written = %v, want it rebuilt as the base rebuilds it", err)
+			}
+			if now := historyHeadOf(t, service, artifactID); now.retired <= head.retired || now.first <= head.first {
+				t.Fatalf("the stored history's head is %+v after an edit past the cap as written, was %+v: want it rebuilt", now, head)
 			}
 			nearCapStoredTree(t, service, artifactID)
 		})

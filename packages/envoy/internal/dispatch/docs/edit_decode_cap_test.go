@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +19,8 @@ import (
 // it: its picture elements hold neither key in the stored history, and a linked image is stored
 // without its link, as the base stores it. Below the cap the same edits keep this build's form: the
 // "" of both keys, and the link. An edit whose pictures pass the cap in the base's form too is
-// refused, as the base refuses it.
+// stored as a fresh history where no room of the document may be open, as the base stores it
+// (rebuildUpload).
 //
 // The history is built as TestAnUploadPastTheDecodeCapRebuildsTheDocument builds its own, versions
 // of 4,096 paragraphs written each over the last, to within the room of one version past margin
@@ -87,10 +87,6 @@ func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 	near := room / 5
 	t.Logf("%d versions left %d items, %d under the cap: the near edits insert %d pictures, the far one %d", versions, history, room, near, room/2)
 
-	// Past the cap in the base's form too: refused, as the base refuses it, and nothing is stored.
-	if err := insert(pictures, picturesOf(room/2)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), "items ygo decodes in one update") {
-		t.Fatalf("an edit of %d pictures past the cap in either form: %v, want the decode cap's refusal", room/2, err)
-	}
 	if err := insert(pictures, picturesOf(near)); err != nil {
 		t.Errorf("an edit of %d pictures into a history %d items under the cap, within it in the base's form and past it in this build's: %v, want it taken as the base takes it", near, room, err)
 	}
@@ -132,6 +128,15 @@ func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 				break
 			}
 		}
+	}
+
+	// Past the cap in the base's form too: rebuilt, as the base rebuilds it.
+	head := historyHeadOf(t, service, pictures)
+	if err := insert(pictures, picturesOf(room/2)); err != nil {
+		t.Fatalf("an edit of %d pictures past the cap in either form: %v, want it rebuilt as the base rebuilds it", room/2, err)
+	}
+	if now := historyHeadOf(t, service, pictures); now.retired <= head.retired || now.first <= head.first {
+		t.Fatalf("the stored history's head is %+v after an edit past the cap in either form, was %+v: want it rebuilt", now, head)
 	}
 }
 
