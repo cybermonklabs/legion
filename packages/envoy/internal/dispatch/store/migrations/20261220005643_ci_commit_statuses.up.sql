@@ -59,4 +59,36 @@ create table ci_commit_statuses (
     )
 );
 
+-- ci_commit_status_by_creator: the newest status of each known creator of a context at a commit, one
+--   row per (lower(repo), head_sha, context, creator_id), written in the same transaction as the
+--   context's ci_commit_statuses row from deliveries, repair answers and the backfill's status list
+--   (plan D17, INFRA-4843 R29's verification repair, which must see an older status of one bot that
+--   another account's newer status hides). An unknown creator writes no row here. ci_commit_statuses
+--   and its readers keep the context's newest status, creator included.
+--   repo, head_sha, context, creator_id, creator_login
+--                        the context and its creator.
+--   status_id, state, created_at, target_url, description
+--                        that creator's newest status of the context, ordered as the context's
+--                        (cievidence.CompareStatus); status_id null for a repair answer's status
+--                        until a delivery of its created_at fills it.
+--   stream_seq, stream_epoch, delivery
+--                        where that status was last observed, and the claim of its message.
+create table ci_commit_status_by_creator (
+    repo text not null,
+    head_sha text not null,
+    context text not null,
+    creator_id bigint not null,
+    creator_login text not null,
+    status_id bigint,
+    state text not null,
+    created_at timestamptz not null,
+    target_url text not null default '',
+    description text not null default '',
+    stream_seq bigint not null,
+    stream_epoch bigint not null,
+    delivery text not null
+);
+
+create unique index ci_commit_status_by_creator_key on ci_commit_status_by_creator (lower(repo), head_sha, context, creator_id);
+
 create unique index ci_commit_statuses_context on ci_commit_statuses (lower(repo), head_sha, context);
