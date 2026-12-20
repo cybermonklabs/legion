@@ -747,6 +747,9 @@ app_token_mint_key() {
 # resolves nothing, --proxy is refused, and a call must write the implement role, whose one App
 # the review role is too.
 # The block names commands, never a token and never a key.
+# github_apps_client_preamble, when the caller sets it, is shell text each token_command runs before
+# its agent-secrets: a caller whose daemon trades at a fake broker (lib/dispatch-broker.sh's
+# dispatch_broker_client_preamble) gives that agent-secrets the caller's own broker back with it.
 write_github_apps() {
   local LC_ALL=C
   local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
@@ -811,6 +814,7 @@ write_github_apps() {
       field=token_command
       command=$(app_token_command "$implement_app_secret")
     fi
+    [ "$field" != token_command ] || command=${github_apps_client_preamble:-}$command
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'

@@ -9,6 +9,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The loader accepts the key with a warning, and the next release refuses it as an unknown key, so remove it from `legion.yaml`.
   [No limit on a session's GitHub REST calls](../deployment.md#no-limit-on-a-sessions-github-rest-calls) says what a pod of an earlier release still refuses.
 
+- **`controller_only_exchange`** changes nothing: it gave the daemon-launched controller alone a broker-traded Dispatch credential while the daemon and the issue pods kept the shared bearer, and under `dispatch_token_broker: true`, which a daemon with a `dispatch_url` needs to boot, every session already trades for a credential of its own ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  The loader accepts the key with a warning, which boot logs and `legion config check` prints after its OK line, and reads no value from it, so remove it from `legion.yaml`.
+
 - **The project's repositories** come from Dispatch: each issue's repository is the one Dispatch resolves for it (its own, else its nearest ancestor's in its own project, else the project's default repository, which is set in Dispatch);
   `legion.yaml`'s `projects.<KEY>` names none and refuses `repo`.
   The daemon boots for any project, and at boot fills a record without its repository columns (one read each, bounded at 15 s; a failure leaves the record for the refresher);
@@ -793,7 +796,6 @@ each issue's pod (every role of it alike) and the image probe's.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
   The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
-  [`controller_only_exchange`](the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker` keeps the token, and the registrations below, to the controller's pod.
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.
 
