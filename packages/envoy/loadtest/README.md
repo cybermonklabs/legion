@@ -5526,14 +5526,18 @@ waits for the block-index tick to drain the window backlog the boot left (`short
 window-backlog`, `window-backlog.json`): its window arm walks the owners owed windows in id order,
 200 a tick, so the window write's site would wait for its own comment's windows a whole walk of
 that backlog, past its reach. The wait ends once the arm owes no more than one tick's 200, or once
-what it owes has not fallen for 900 s, the census reach, which the record names a stall; the
-backlog bounds it, and no transaction stays open for it. Then the two converted
-writers no meaning case stages, the window write and the task-progress publish, are staged by the
-lock-wait phase's own drives of them (`lock-waits --diagnostic true --witness-sites
-meaning-owner-window-write,meaning-task-progress-try`, `MEANING_ONLY_SITES`, `lock-waits.json`,
-bounded by `meaning_only_sites_s` in `post-window-bounds.json`, needing no NATS server, listener or
-identity issuer, since `lock-waits` asks for those only for sites it drives), so the liveness
-record covers every writer. Each site's drive reads the activity, clock and lock samplers' live
+the owners marked owed windows have not fallen for 900 s, the census reach, which the record names
+a stall. The stall reads the marks, not what the arm owes: while the text arm indexes a boot's
+backlog it moves owners into what the arm owes, which then rises as the arm drains, and only the
+window arm's own writes clear a mark. The backlog bounds the wait, and no transaction stays open
+for it. Then the three converted writers whose refusal no meaning case stages, the window write,
+the task-progress publish and the owner repair (B7's repairs meet its writers only by chance), are
+staged by the lock-wait phase's own drives of them (`lock-waits --diagnostic true --witness-sites
+meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try`, `MEANING_ONLY_SITES`,
+`lock-waits.json`, bounded by `meaning_only_sites_s` in `post-window-bounds.json`, needing no NATS
+server, listener or identity issuer, since `lock-waits` asks for those only for sites it drives), so
+the liveness record covers every writer. Each site's drive reads the activity, clock and lock
+samplers' live
 journals for its node-pause evidence, as in the window, so those three samplers (`samples`,
 `clock-samples` and `lock-samples`) run from just before the sites until they end
 (`st_start_samplers`, `st_stop_samplers`); no refusal backlog sampler runs, since no window's
@@ -5660,7 +5664,12 @@ Its upper end is the next line its backend logged, another transaction's or its 
 its lower end is the later of its own last line and its commit timestamp
 (`pg_xact_commit_timestamp`, read after the case: the diagnostic's PostgreSQL starts with
 `postgres-start --commit-timestamps on`, and `drive --diagnostic` refuses a server without it),
-since PostgreSQL stamps a commit before its WAL flush and its lock release. A bound is judged on
+since PostgreSQL stamps a commit before its WAL flush and its lock release. A transaction whose log
+shows no end is read once more after the case: its status by its transaction id (`pg_xact_status`
+of the 64-bit id rebuilt from the logged 32-bit one and the next id's epoch). One that aborted with
+no error line of its own (an explicit rollback, or a client context that closed its connection
+before its commit) rolled back and is judged by its length as one that committed is; one whose
+status stays unknown did not commit. A bound is judged on
 every attempt's measured length, on the cache the case's cold reset evicted. One whose lower end is
 at or past the bound fails; one passes only where its upper end came within the bound from a
 proven start; one whose upper end came later, or with no end, leaves the case unproven. A refusal
@@ -5671,35 +5680,55 @@ can show it late and never in time, so a refusal that looks in time from it leav
 unproven. The lock-wait phase's sampled backstops are told the same way: a request refused within
 1 s of its transaction's first logged message alone, whose start nothing proves, leaves its turned
 site unproven rather than passed. Before a measured operation
-the case makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`), drops
+the case makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`) and drops
 the database's files from the page cache in PostgreSQL's own container (`postgres-act page-cache
---running true`), and right after, before the case starts, reads each target's buffers left
-(`pg_buffercache`) and its pages left in the page cache (`mincore`). The targets are the relations
+--running true`). That drop takes seconds while the server's other backends read on, and a page
+one reads meanwhile stays in shared buffers (in the meaning smoke a backend's catalog cache build
+kept catalog pages there, and the block-index tick `embeddings` pages). So the reset then tries up
+to five times: it evicts every shared buffer again, at once reads each target's buffers left
+(`pg_buffercache`) on the same session, then writes back, drops and reads with `mincore` the
+targets' own files alone (`page-cache --named-only true`). It stops at the first try that
+qualifies or once its 300 s have passed; the last try decides, and the record keeps every try
+(`tries`). The targets are the relations
 the case names, with their indexes, and the catalogs planning reads (`pg_class`, `pg_attribute`,
 `pg_index`, `pg_statistic` and the rest of `PLANNING_CATALOGS`), with their indexes, their TOAST
 relations and those relations' indexes. The reset qualifies only where the hint applied to every
 file, each planning catalog's target kept no page and each other target at most 1% of its pages,
-in either. The measured lengths are a cold cache's only where every reset of the case qualified
-and the case's own windows (every server transaction its statement logs hold, each top plan's
-blocks read and their I/O time, with each nested plan no top node holds) read at least 1,000
-blocks (the storage gate's least) at no less than production's 0.687 ms a block read
-(`--min-ms-per-block`): a case with no reset or a reset that did not qualify, or on a node whose
-windows read faster or too few blocks to show a speed, is unproven, never a pass, and a failure
-stays a failure, since a warmer cache or faster storage only shortens a length. The record keeps
-the windows' storage (`storage`) beside the reset. This is a qualification of the reset, as the
-record says (`qualification`), not proof that planning ran cold: a backend's own catalog caches
-stay warm, as in a running server, so the reset reaches the catalogs' pages and not the caches a
-backend already holds, and a page read back after the reading is not seen.
+in either. The case's gate, for the meaning smoke's and the diagnostic's summaries, which count
+for no check, judges the case on its own judged transactions alone, those it judges by their
+measured lengths (B1's successful batches; B2's, B6's and B3's transactions that committed or
+rolled back with no error; B7's attach and repair transactions), never on the other work its
+statement logs hold. Each of them that read its blocks faster than production's 0.687 ms a block
+read (`--min-ms-per-block`) is projected at that time: its blocks read times 0.687 ms, plus its
+measured length less its measured read time, from each of its two ends. The case fails where the
+projection of a lower end reaches its bound, as it fails where a measured length does, so it
+passes only where no measured length and no projection reaches the bound. A projection that
+reaches the bound only from its upper end, a reset that did not qualify, or no reset leaves a
+pass unproven, and a failure stays a failure. The record keeps the gate (`cold_gate`): the judged
+transactions' blocks read, their read time and their time per block read against production's,
+the share of their blocks read by plans at the page cache's speed (under 0.02 ms a block,
+`page_cache_share`), the cause where any read faster (`readahead`) and each projection
+(`projections`); both summaries list each case's gate (`cold_gates`). This is a qualification of
+the reset, as the record says (`qualification`), not proof that planning ran cold: a backend's own
+catalog caches stay warm, as in a running server, so the reset reaches the catalogs' pages and not
+the caches a backend already holds, and a page read back after the reading is not seen.
 
-The method changed: the cases used to judge each attempt twice, by its length and by an upper
+The method changed twice. The cases used to judge each attempt twice, by its length and by an upper
 estimate that charged every page its plans read or hit as one cold read at 0.687 ms, so a page the
 cache held could not hide a cold cost. That estimate charges every hit as a read and every touch
 of a page again, so it is no length a cold cache can make: in the meaning smoke a fill batch that
 touched 20,376 buffers and read 240 of them was charged 14 s, and an operation that touches more
 than 7,277 pages fails it however few of them a cold run reads. A qualifying reset now shows the
 cache evicted, shared buffers by `pg_buffercache` and the page cache by `mincore`, as the cold
-takeover's evidence shows it, and the window's own time per block read shows the storage no faster
-than production's, so the measured length is the cold cost itself.
+takeover's evidence shows it. Then a case's statement logs had to read at least 1,000 blocks at
+production's time per block read or slower, which the meaning smoke could not meet: on a node
+whose storage read 0.6946 ms a block, B6's own repair batches read 19,252 blocks at 0.111 ms a
+block, B3's drain and attach 9,829 at 0.121 ms and B1's fill batches 41,169 at 0.229 ms, since
+their walks in key order read blocks the kernel had read ahead into the page cache, and in a 40 s
+slice of B6's log 47% of the blocks read were a background insert's (`search_coverage_counts`),
+from the page cache.
+Production's page cache cannot hold its index, so the gate charges each block a case's own
+transactions read at production's time.
 The estimate stays in the record as a figure only (`largest_estimate_ms`, `estimate_ms`): the
 pages are each top plan's (which hold its nested statements'), each nested plan no top node holds
 (an AFTER trigger's, its function read from `pg_trigger`, and a DO block's), and one full scan of
@@ -5724,15 +5753,19 @@ project's partition as that partition, under the attach key, in one transaction 
 bound: `public.short_transactions_meaning_graph`, which `short-transactions.sh
 stage-meaning-graph` builds once in the restored fixture before `checkpoint` packs it again,
 meaning_vectors' columns, every vector of the project with its owner, the key and the two btree
-indexes the attach takes as the partition's, a check on the project, so the attach scans none of
+indexes the attach takes as the partition's, the owner seek index (`kind, owner_id, id`) the
+server's attach builds on a new partition, which the swap renames to the server's
+`<partition>_owner_seek` (an owner repair batch reads it by that name and refuses with 55P03 while
+it is missing, so B6's repair needs it), a check on the project, so the attach scans none of
 its rows, and the project's HNSW graph (m 48, ef_construction 400). The server builds a
 partition's graph only once the fill is done and unpaused, and SEED1's build takes more than 30
 minutes at the server's 64 MB `maintenance_work_mem`, past the case's bounds (the stage builds it in
 22 minutes on 8 CPUs with 2,560 MB and 7 workers, more memory than PostgreSQL's container leaves the
 server). The stage prints the rows it staged (568,252 for SEED1 in the sealed fixture) and those of
 the project it left out. The fixture's fingerprint comment stands, so the staged fixture is the fixture
-its `fixture.json` describes. A fixture without the copy leaves B2 unrun, named. B2 is unproven
-where that graph is not valid, makes the cache cold and
+its `fixture.json` describes. A fixture without the copy leaves B2 unrun, named, and so does one
+staged before the copy carried its owner seek index, whose swap names the index it cannot rename.
+B2 is unproven where that graph is not valid, makes the cache cold and
 PATCHes one issue's title, so the server's queue embeds it; it judges the server's commits that
 carried the issue and whose update wrote it, and needs the new vector and its copy written.
 `meaning-repair-cold` (B6) queues a repair of the owner with the most windows after a cold reset
@@ -5751,10 +5784,19 @@ the rows it staged (`rows_staged`), the rows the attach moved by the server's ow
 360 s for the attach: the index pass's minute, the drain of SEED1's 569,046 rows (570 batches, at
 most 128 s at the Go test's 224 ms a cold batch) twice over, and the attach. The server no longer
 holds the default partition for its writers (its admission wait and its partition-attached check
-are gone), so no case drives or probes such a hold.
-`meaning-attach-liveness` (B7) runs beside
-B5 and is judged on its own. It takes the attach key the server's attach tries (`pg_advisory_lock`
-on the key of `store.attachMeaningVectorPartitionInTx`), so no attach can run, and makes a project
+are gone), so no case drives or probes such a hold. B3 runs last, after B5 and B7: its drain
+queues one owner repair per owner of the project, and the server's repair pass takes at most 100
+owners a minute, oldest first (`store/meaning_vectors_owner_repair.go:19`, `:362-365`), so B7's
+repairs would wait behind that backlog, past the interval B7 allows them. B5 has judged the
+liveness by then, so B3's refusals stage no owner of it. The record states the order and why
+(`order`), as the meaning smoke's summary does. `meaning-attach-liveness` (B7) runs beside
+B5 and is judged on its own. It first waits for the owner repair queue to empty, counting the
+entries the pass can take (one awaiting its project's partition is taken only once that partition
+is attached): a pass's 70 s for each 100 queued and one more, at most ten passes (700 s); where the
+queue does not empty in that time, B7 is unproven, naming the backlog, and stages nothing
+(`repair_queue` in the record). Then it takes the attach key the server's attach tries
+(`pg_advisory_lock` on the key of `store.attachMeaningVectorPartitionInTx`), so no attach can run,
+and makes a project
 through the server (`POST /api/v1/projects`) with three issues and a canary issue. It waits, up to
 the embedding commit's 200 s, for the canary's own embedding to settle (its vector and model
 written at its own text, not dead, no text owed, so no queue call of it is pending or claimed) and
@@ -5825,8 +5867,9 @@ lock, as a migration altering it would hold it, is the one refusal they log, `si
 owed retry (the target given a unique text the drive writes, a row's text or an issue's title, the
 title in a statement of its own before the row is settled at another hash, since the title's
 trigger makes the row pending at the new text's hash at its statement's end, and the
-stub's throttle control, `loadtest/stubembed.go -throttle-control`, armed for that text's
-SHA-256 before the claim, so the claimed call alone meets it; the claims table held or its owner's
+stub's throttle control, `loadtest/stubembed.go -throttle-control`, armed for the SHA-256 of that
+text's first 32,000 characters, as the client cuts a text it sends (`embed.MaxInputRunes`), before
+the claim, so the claimed call alone meets it; the claims table held or its owner's
 key held through the refused retry, a refusal counting only where the stub's log names that very
 arm consumed by the id the stub answered for it, and the same text armed again, under a new id,
 for its next call; an arm the drive did not see consumed is cancelled by its id, `DELETE /throttle`,
@@ -5839,9 +5882,9 @@ token budget or stub control given, no record of the first boot's drive), and it
 unproven with that reason, never late. `meaning-liveness` (B5) is the liveness record of every
 converted writer, from
 the staged drives and B5's span together: the lock-wait phase's turned-try sites (`--lock-waits
-lock-waits.json`: a refusal of the site's own owner, then its completion), the try drives', B3's
-and the writer drives' refusals with each drive's own proof for its own writer and owner
-alone (B1's copy is the fill's, B3's attach the attach's; a refusal of
+lock-waits.json`: a refusal of the site's own owner, then its completion), the try drives' and the
+writer drives' refusals with each drive's own proof for its own writer and owner
+alone (B1's copy is the fill's; a refusal of
 another writer, even of the same owner, is captured by nothing), and, after every hold is
 released, each refusal logged within 780 s (the longest writer's bound) of the serving logs;
 intake closes there for every owner, known ones too, and that fixed set is followed to its end.

@@ -3005,20 +3005,31 @@ interface PageCacheTally {
  * refuses a running cluster (postmaster.pid), whose shared buffers no hint empties, unless
  * --running true: then it walks the database's directory alone, for a caller that has emptied
  * shared_buffers first (pg_buffercache_evict_all) and makes the database's pages cold under a
- * running server (meaning-cases); a page the server reads or writes meanwhile stays resident. Exit
- * 1 where a write-back or a hint failed or the database holds no file.
+ * running server (meaning-cases); a page the server reads or writes meanwhile stays resident. With
+ * --named-only true as well it walks only the files of the relations --relations names, so a
+ * caller that evicted shared buffers again can drop and read its targets alone at once. Exit 1
+ * where a write-back or a hint failed or the database holds no file.
  */
 async function runPageCache(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--data", "--database-oid", "--relations", "--running", "--out"]);
+  refuseUnknown(flags, [
+    "--data",
+    "--database-oid",
+    "--relations",
+    "--running",
+    "--named-only",
+    "--out",
+  ]);
   const data = realpathSync(required(flags, "--data"));
   const oid = integer(required(flags, "--database-oid"), "--database-oid", 1, 4_294_967_295);
   const out = required(flags, "--out");
   const running = optional(flags, "--running") === "true";
+  const namedOnly = optional(flags, "--named-only") === "true";
   if (!running && existsSync(`${data}/postmaster.pid`)) {
     throw new InputError(
       `${data} holds postmaster.pid: the page cache is hinted only for a stopped cluster`
     );
   }
+  if (namedOnly && !running) throw new InputError("--named-only true needs --running true");
   const named =
     readJSON<{ relation: string; filenode: string }[] | null>(required(flags, "--relations")) ?? [];
   const relationOf = new Map(named.map((entry) => [String(entry.filenode), entry.relation]));
@@ -3080,6 +3091,9 @@ async function runPageCache(flags: Flags): Promise<number> {
         continue;
       }
       if (!entry.isFile()) continue;
+      const inDatabase = directory === databaseDir;
+      const relation = inDatabase ? relationOf.get(entry.name.split(/[._]/)[0] ?? "") : undefined;
+      if (namedOnly && relation === undefined) continue;
       const fd = openSync(path, "r");
       let before: number | null = null;
       let after: number | null = null;
@@ -3111,8 +3125,6 @@ async function runPageCache(flags: Flags): Promise<number> {
       } finally {
         closeSync(fd);
       }
-      const inDatabase = directory === databaseDir;
-      const relation = inDatabase ? relationOf.get(entry.name.split(/[._]/)[0] ?? "") : undefined;
       if (relation !== undefined)
         relationFiles.push({
           relation,
@@ -3143,10 +3155,13 @@ async function runPageCache(flags: Flags): Promise<number> {
     out,
     canonical({
       schema: "short-transactions/page-cache/v1",
-      label: running
-        ? "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every regular file of a running cluster's database directory after its shared buffers were emptied, residency read with mincore(2) before and after: a page the server reads or writes meanwhile stays resident; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran"
-        : "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every regular file of the stopped cluster's data directory, residency read with mincore(2) before and after: the write-back puts the stopped cluster's own pages on its disk, which a takeover's disk holds, so the hint can drop them; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran",
+      label: namedOnly
+        ? "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every file of the named relations in a running cluster's database directory after its shared buffers were emptied again, residency read with mincore(2) before and after: a page the server reads or writes meanwhile stays resident; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran"
+        : running
+          ? "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every regular file of a running cluster's database directory after its shared buffers were emptied, residency read with mincore(2) before and after: a page the server reads or writes meanwhile stays resident; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran"
+          : "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every regular file of the stopped cluster's data directory, residency read with mincore(2) before and after: the write-back puts the stopped cluster's own pages on its disk, which a takeover's disk holds, so the hint can drop them; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran",
       running,
+      named_only: namedOnly,
       applied: synced === cluster.files && hinted === cluster.files && errors.length === 0,
       data_directory: data,
       database_oid: oid,
@@ -12614,10 +12629,15 @@ const UNMEASURED_SITE_S = 900;
 
 /**
  * The lock-wait phase's sites a meaning-only drive runs after its meaning cases' boot: the drives
- * of the window write and the task-progress publish, the two converted writers no meaning case
- * stages, so the smoke stage's liveness record covers every writer.
+ * of the window write, the task-progress publish and the owner repair, the converted writers no
+ * meaning case stages a refusal of (B7's repairs meet its writers only by chance), so the smoke
+ * stage's liveness record covers every writer.
  */
-export const MEANING_ONLY_SITES = ["meaning-owner-window-write", "meaning-task-progress-try"];
+export const MEANING_ONLY_SITES = [
+  "meaning-owner-window-write",
+  "meaning-task-progress-try",
+  "meaning-repair-try",
+];
 
 /**
  * lockWaitSchedule assigns ids to waves of at most `lanes` sites, each wave free of any shared
@@ -12845,6 +12865,7 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
  * cold reset and settling reads past it; B2's taking of the staged graph under one statement's bound, its
  * cold reset, its PATCH and the wait for its write; B6's cold reset and span; B3's cold reset and
  * span; B5's span (B7 runs beside it, within it) with the longest writer's bound past it, B7's
+ * wait for the owner repair queue to empty (MEANING_REPAIR_QUEUE_MAX_PASSES repair passes), its
  * cold reset, and the commit's for the last write to come through; for each of the eleven statement
  * logs, its open's and its close's reload of 10 s and its settling reads; and 30 statement bounds
  * of slack for the reads and writes between them.
@@ -12887,6 +12908,7 @@ export function meaningCasesLimitS(): number {
     MEANING_ATTACH_SPAN_S +
     MEANING_LIVENESS_SPAN_S +
     LONGEST_WRITER_BOUND_S +
+    MEANING_REPAIR_QUEUE_MAX_PASSES * WRITER_BOUNDS.repair.bound_s +
     through +
     logs * perLog +
     30 * statement
@@ -26368,6 +26390,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
           : postWindowTransactions(postReading?.verdict ?? null, windowEnd, caseSpans),
     },
     comment_list_speed: commentListSpeedSummary(read("comment-list-speed.json")),
+    cold_gates: coldGates(smallCases),
     // The turned tries' refusals and backlogs over the measured window, as the analysis judged
     // them; a counted wave's analysis holds the same section, and the head's failures count.
     refusal_backlog: member(analysis, "refusal_backlog") ?? null,
@@ -26393,12 +26416,15 @@ export function caseReasons(ids: readonly string[], cases: SmallCase[]): string[
 
 /**
  * MeaningSummary is a meaning-only drive's summary of its meaning cases (meaningSummary), which
- * counts for no check.
+ * counts for no check: their order with why (the record's MEANING_CASE_ORDER, null where it holds
+ * none) and each case's cold gate (coldGates).
  */
 export interface MeaningSummary {
   counts_for: "no check";
   verdict: "pass" | "fail";
   reasons: string[];
+  order: string | null;
+  cold_gates: CaseColdGate[];
   cases: SmallCase[];
 }
 
@@ -26418,6 +26444,8 @@ export function meaningSummary(record: unknown): MeaningSummary {
     counts_for: "no check",
     verdict: reasons.length === 0 ? "pass" : "fail",
     reasons,
+    order: stringMember(record, "order") ?? null,
+    cold_gates: coldGates(cases),
     cases,
   };
 }
@@ -26564,9 +26592,13 @@ async function runPostWindowStorage(flags: Flags): Promise<number> {
 export const BLOCK_INDEX_WINDOW_BATCH = 200;
 
 /**
- * The read of how many owners the block-index tick's window arm owes windows: each item kind's
- * marked state rows as its own read selects them (refs.itemsOwedWindowsQuery: windows_owed_at set,
- * and a body hash or a placed block), and the documents' marked versions.
+ * The read of the block-index tick's window arm's backlog. owed is how many owners the arm owes
+ * windows: each item kind's marked state rows as its own read selects them
+ * (refs.itemsOwedWindowsQuery: windows_owed_at set, and a body hash or a placed block), and the
+ * documents' marked versions. marked is every owner marked owed windows, those whose blocks the
+ * text arm has not indexed yet among them: only the window arm's own writes clear a mark, while the
+ * text arm's indexing moves an owner into owed, so owed can rise while the window arm drains and
+ * marked cannot.
  */
 export const WINDOWS_OWED = `select
     (select count(*) from public.comment_block_state s where s.windows_owed_at is not null
@@ -26579,21 +26611,28 @@ export const WINDOWS_OWED = `select
        and (s.body_sha256 is not null or exists (select 1 from public.ask_blocks b
               where b.ask_id = s.ask_id and b.position is not null)))
   + (select count(*) from public.document_block_versions v where v.windows_owed_at is not null)
-  as owed`;
+  as owed,
+    (select count(*) from public.comment_block_state s where s.windows_owed_at is not null)
+  + (select count(*) from public.message_block_state s where s.windows_owed_at is not null)
+  + (select count(*) from public.ask_block_state s where s.windows_owed_at is not null)
+  + (select count(*) from public.document_block_versions v where v.windows_owed_at is not null)
+  as marked`;
 
 /** One read of the window arm's backlog (WINDOWS_OWED) and when it was made. */
 export interface WindowBacklogSample {
   at_us: number;
   owed: number;
+  marked: number;
 }
 
 /**
  * windowBacklogState is how the window arm's backlog stands over its reads: drained once the last
  * read owes no more than one tick's window budget (BLOCK_INDEX_WINDOW_BATCH), so the next tick
- * reaches every owner; stalled once the least it has owed has not fallen for stallS, the arm then
- * draining nothing; draining otherwise. The arm walks its owners in id order, a budget a tick, so
- * an owner written now waits for one walk of the backlog ahead of it: bounded by the backlog, which
- * a stall alone would make endless.
+ * reaches every owner; stalled once the least the arm has had marked has not fallen for stallS,
+ * the arm then clearing no mark; draining otherwise. A stall is judged on marked, not owed: while
+ * the text arm indexes a boot's backlog, owed rises as the window arm drains. The arm walks its
+ * owners in id order, a budget a tick, so an owner written now waits for one walk of the backlog
+ * ahead of it: bounded by the backlog, which a stall alone would make endless.
  */
 export function windowBacklogState(
   samples: WindowBacklogSample[],
@@ -26602,8 +26641,8 @@ export function windowBacklogState(
   const last = samples.at(-1);
   if (last === undefined) return "draining";
   if (last.owed <= BLOCK_INDEX_WINDOW_BATCH) return "drained";
-  const least = Math.min(...samples.map((one) => one.owed));
-  const reached = samples.find((one) => one.owed === least) ?? last;
+  const least = Math.min(...samples.map((one) => one.marked));
+  const reached = samples.find((one) => one.marked === least) ?? last;
   return last.at_us - reached.at_us >= stallS * 1_000_000 ? "stalled" : "draining";
 }
 
@@ -26627,8 +26666,12 @@ async function runWindowBacklog(flags: Flags): Promise<number> {
   const startedUs = nowMicros();
   try {
     for (;;) {
-      const rows: { owed: number }[] = await sql.unsafe(WINDOWS_OWED);
-      samples.push({ at_us: nowMicros(), owed: Number(rows[0]?.owed ?? 0) });
+      const rows: { owed: number; marked: number }[] = await sql.unsafe(WINDOWS_OWED);
+      samples.push({
+        at_us: nowMicros(),
+        owed: Number(rows[0]?.owed ?? 0),
+        marked: Number(rows[0]?.marked ?? 0),
+      });
       const state = windowBacklogState(samples, stallS);
       if (state !== "draining") {
         writeFileSync(
@@ -27985,6 +28028,38 @@ export function withCommitTimes(
       : { ...tx, last_ms: Math.max(tx.last_ms, at), outcome: "committed" };
   });
 }
+
+/**
+ * withXactStatus settles each transaction whose log shows no end (outcome unknown) by its xid's
+ * status (statuses, by xid, pg_xact_status read after the case): aborted is rolled back, as a
+ * connection closed before its commit leaves it; committed is committed; any other status, or none,
+ * leaves it unknown.
+ */
+export function withXactStatus(
+  transactions: ServerTransaction[],
+  statuses: Map<string, string>
+): ServerTransaction[] {
+  return transactions.map((tx) => {
+    const status = tx.xid === null || tx.outcome !== "unknown" ? undefined : statuses.get(tx.xid);
+    return status === "aborted"
+      ? { ...tx, outcome: "rolled back" }
+      : status === "committed"
+        ? { ...tx, outcome: "committed" }
+        : tx;
+  });
+}
+
+/**
+ * The read of each 32-bit xid's status ($1): pg_xact_status takes a full xid8, whose epoch is the
+ * next xid's, less one where the xid is above the next xid's low half (it came before a wrap).
+ */
+export const XACT_STATUS = `with next as (
+    select pg_snapshot_xmax(pg_current_snapshot())::text::bigint as xid)
+  select x as xid,
+         case when e.full < 0 then null else pg_xact_status(e.full::text::xid8) end as status
+  from unnest($1::text[]) as x, next n,
+       lateral (select (((n.xid >> 32) - case when x::bigint > (n.xid & 4294967295) then 1 else 0 end) << 32)
+                       | x::bigint as full) e`;
 
 /**
  * markAfterTriggers marks each nested plan whose CONTEXT names an AFTER trigger's function
@@ -29819,14 +29894,39 @@ export const MEANING_CASE_IDS = [
 ];
 
 /**
+ * The most owners the server's repair pass takes, once a minute, oldest first
+ * (store.MeaningVectorOwnerRepairBatch; store/meaning_vectors_owner_repair.go:19, :362-365).
+ */
+export const MEANING_REPAIR_PASS_OWNERS = 100;
+
+/** The most repair passes B7 waits for the owner repair queue to empty before its staging. */
+export const MEANING_REPAIR_QUEUE_MAX_PASSES = 10;
+
+/**
+ * repairQueueWaitS is how long B7 waits for a repair queue of queued takeable owners to empty: a
+ * repair pass (WRITER_BOUNDS.repair) for each MEANING_REPAIR_PASS_OWNERS of them and one more, for
+ * an owner queued while a pass runs, at most MEANING_REPAIR_QUEUE_MAX_PASSES passes.
+ */
+export function repairQueueWaitS(queued: number): number {
+  return (
+    Math.min(Math.ceil(queued / MEANING_REPAIR_PASS_OWNERS) + 1, MEANING_REPAIR_QUEUE_MAX_PASSES) *
+    WRITER_BOUNDS.repair.bound_s
+  );
+}
+
+/** The order the meaning cases run in, with why B3 runs last, as meaning-cases.json states it. */
+export const MEANING_CASE_ORDER = `the fill's three try drives, B1, B2, B6, the writer drives, B5 with B7 beside it, then B3: B3's drain queues one owner repair per owner of its project, and the server's repair pass takes at most ${MEANING_REPAIR_PASS_OWNERS} owners a minute, oldest first, so B7's repairs would wait behind that backlog; B7 first waits for the repair queue to empty, a pass for each ${MEANING_REPAIR_PASS_OWNERS} owners it holds and one more, at most ${MEANING_REPAIR_QUEUE_MAX_PASSES} passes, and is unproven, naming the backlog, where it does not empty`;
+
+/**
  * MeaningFigures is one server transaction of a case as the database ran it (txFigures): its
  * backend, session and virtual transaction, its statement, the rows its writes processed, the
- * blocks its statements read and their time, the pages its plans read or hit, shared or local, and
- * each utility statement whose pages could not be sized (unsized). Its length is measured from its
- * start (ServerTransaction.started_ms, as the activity sampler proves it, start_by, null where
- * nothing proves it) to each of its two ends: length_ms to the upper (the next line its backend
- * logged), null where the log holds none, and ran_ms to the lower (its own last line or its commit
- * timestamp, the later). error is how it ended where it did not commit.
+ * blocks its statements read and their time, those of its plans that read at the page cache's
+ * speed (page_cache_blocks, PAGE_CACHE_MS_PER_BLOCK), the pages its plans read or hit, shared or
+ * local, and each utility statement whose pages could not be sized (unsized). Its length is
+ * measured from its start (ServerTransaction.started_ms, as the activity sampler proves it,
+ * start_by, null where nothing proves it) to each of its two ends: length_ms to the upper (the
+ * next line its backend logged), null where the log holds none, and ran_ms to the lower (its own
+ * last line or its commit timestamp, the later). error is how it ended where it did not commit.
  */
 export interface MeaningFigures {
   statement: string;
@@ -29837,6 +29937,7 @@ export interface MeaningFigures {
   blocks_read: number;
   read_ms: number;
   ms_per_block_read: number | null;
+  page_cache_blocks: number;
   blocks_touched: number | null;
   unsized: string[];
   started_ms: number;
@@ -29845,6 +29946,9 @@ export interface MeaningFigures {
   ran_ms: number;
   error?: string;
 }
+
+/** txFigures' error for a transaction that rolled back with no error line of its own. */
+export const ROLLED_BACK_OUTCOME = "its outcome is rolled back";
 
 /**
  * txFigures is a server transaction's figures (MeaningFigures), named by what it is. Its pages are
@@ -29871,6 +29975,11 @@ export function txFigures(tx: ServerTransaction, statement: string): MeaningFigu
     blocks_read: blocks,
     read_ms: Math.round(readMs * 1000) / 1000,
     ms_per_block_read: msPerBlock(blocks, readMs),
+    page_cache_blocks: own
+      .filter(
+        (plan) => plan.blocks_read > 0 && plan.read_ms < plan.blocks_read * PAGE_CACHE_MS_PER_BLOCK
+      )
+      .reduce((sum, plan) => sum + plan.blocks_read, 0),
     blocks_touched:
       own.length === 0 && tx.utility.length === 0
         ? null
@@ -29991,16 +30100,21 @@ export interface FillKind {
   cold: { applied: boolean; qualified: boolean; detail: string };
 }
 
+/** successfulBatches is B1's batches that committed and inserted copies, which it judges. */
+export function successfulBatches(batches: FillBatch[]): FillBatch[] {
+  return batches.filter((batch) => batch.error === undefined && (batch.written ?? 0) > 0);
+}
+
 /**
  * fillBatchCase is B1, the server's fill batches cold (the 5 s rule). Every kind with sources needs
- * successful batches (committed, copies inserted): MEANING_BATCHES_PER_KIND of them, or every batch
- * of a kind the fill ended with fewer; a batch that failed for any reason but a refusal fails the
- * case (one its 3.5 s statement bound ended among them); a batch larger than the size the case
- * sized its uncopied span for (fill) leaves it unproven. Each successful batch is judged by its
- * measured length (boundJudgement): it passes where every one stays under 5 s (MEANING_BOUND_MS).
- * Each kind's and each size's p50, p90 and max of the lengths and of the upper estimates, a figure
- * only, are given; the resets' qualification and the window's storage are judged around it
- * (coldJudged).
+ * successful batches (successfulBatches): MEANING_BATCHES_PER_KIND of them, or every batch of a
+ * kind the fill ended with fewer; a batch that failed for any reason but a refusal fails the case
+ * (one its 3.5 s statement bound ended among them); a batch larger than the size the case sized
+ * its uncopied span for (fill) leaves it unproven. Each successful batch is judged by its measured
+ * length (boundJudgement): it passes where every one stays under 5 s (MEANING_BOUND_MS). Each
+ * kind's and each size's p50, p90 and max of the lengths and of the upper estimates, a figure only,
+ * are given; the resets' qualification and the successful batches' projections at production's
+ * time per block read are judged around it (coldJudged).
  */
 export function fillBatchCase(
   batches: FillBatch[],
@@ -30012,9 +30126,7 @@ export function fillBatchCase(
 ): SmallCase {
   const failures: string[] = [];
   const unproven: string[] = [];
-  const successful = batches.filter(
-    (batch) => batch.error === undefined && (batch.written ?? 0) > 0
-  );
+  const successful = successfulBatches(batches);
   for (const kind of kinds) {
     if (kind.sources === 0) continue;
     const own = successful.filter((batch) => batch.kind === kind.kind);
@@ -30214,15 +30326,28 @@ export function tryDriveCase(
 }
 
 /**
+ * lengthJudged is the transactions meaningBoundedCase judges by their measured lengths: each that
+ * committed, then each that rolled back with no error (ROLLED_BACK_OUTCOME).
+ */
+export function lengthJudged(figures: MeaningFigures[]): MeaningFigures[] {
+  return [
+    ...figures.filter((one) => one.error === undefined),
+    ...figures.filter((one) => one.error === ROLLED_BACK_OUTCOME),
+  ];
+}
+
+/**
  * meaningBoundedCase is a case of every attempt of one or more server operations under a bound,
  * each as the database ran it (txFigures). Each that committed is judged by its measured length
  * (boundJudgement), its upper estimate a figure only. A refusal (REFUSAL_ERROR) ended in an error,
  * so its end is only bounded by the next line its backend logged: it is exempt only where that
  * bound came within the bound from a start its first message's line proves, and fails where its
- * own lines prove it ran past it. It fails where a committed one is at or past the bound by its
- * lower end, or where one's own statement or transaction timeout ended it; it is unproven where
- * none committed, a refusal is neither exempt nor proven long, one did not commit otherwise, or
- * one's start or upper end is not known within the bound. report adds to the reasons of a failure.
+ * own lines prove it ran past it. It fails where a committed one, or one that rolled back with no
+ * error (ROLLED_BACK_OUTCOME: an explicit rollback, or pg_xact_status of its xid, withXactStatus), is
+ * at or past the bound by its lower end, or where one's own statement or transaction timeout ended
+ * it; it is unproven where none committed, a refusal is neither exempt nor proven long, one did not
+ * commit otherwise, or one's start or upper end is not known within the bound. report adds to the
+ * reasons of a failure.
  */
 export function meaningBoundedCase(
   id: string,
@@ -30235,6 +30360,7 @@ export function meaningBoundedCase(
   report = ""
 ): SmallCase {
   const ran = figures.filter((one) => one.error === undefined);
+  const rolledBack = figures.filter((one) => one.error === ROLLED_BACK_OUTCOME);
   const timedOut = figures.filter(
     (one) => one.error !== undefined && TIMEOUT_ERROR.test(one.error)
   );
@@ -30243,7 +30369,7 @@ export function meaningBoundedCase(
     (one) => one.start_by !== null && one.length_ms !== null && one.length_ms < boundMs
   );
   const longRefusals = refused.filter((one) => one.ran_ms >= boundMs);
-  const judged = boundJudgement(ran, boundMs, floorMs, "transactions", report);
+  const judged = boundJudgement(lengthJudged(figures), boundMs, floorMs, "transactions", report);
   const failures = [
     ...timedOut.map(
       (one) => `a transaction (${one.key}) ended at its own timeout: ${one.error}${report}`
@@ -30267,7 +30393,10 @@ export function meaningBoundedCase(
           ]
     ),
     ...figures.flatMap((one) =>
-      one.error === undefined || timedOut.includes(one) || refused.includes(one)
+      one.error === undefined ||
+      timedOut.includes(one) ||
+      refused.includes(one) ||
+      rolledBack.includes(one)
         ? []
         : [`a transaction (${one.key}) did not commit: ${one.error}`]
     ),
@@ -31224,9 +31353,19 @@ export interface StubControl {
 export const ROW_TEXT_DIGEST = `select encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex') as digest
   from public.embeddings e where e.kind = $1 and e.id = $2`;
 
-/** The read of the SHA-256 in hex of the text the queue builds for owed issue $1 (claimOwed). */
-export const OWED_TEXT_DIGEST = `select encode(sha256(convert_to(
-    issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') as digest
+/**
+ * The runes of one text an embedding call carries: the client cuts each text to embed.MaxInputRunes
+ * (text.HeadRunes) before it sends it, so a throttle arm matches only that cut's digest.
+ */
+export const EMBED_MAX_INPUT_RUNES = 32_000;
+
+/**
+ * The read of the SHA-256 in hex of the text the queue sends for owed issue $1 (claimOwed): the
+ * built text's first EMBED_MAX_INPUT_RUNES characters, which left() counts as runes in a UTF-8
+ * database.
+ */
+export const OWED_TEXT_DIGEST = `select encode(sha256(convert_to(left(
+    issue_embedding_text(i.title, issue_embedding_spec(i.key)), ${EMBED_MAX_INPUT_RUNES}), 'UTF8')), 'hex') as digest
   from issues i where i.key = $1`;
 
 /**
@@ -31999,119 +32138,180 @@ export function coldQualification(applied: boolean, targets: ColdTarget[]): stri
 }
 
 /**
- * The fewest blocks a case's windows must read before their time per block read shows their
- * storage's speed: the storage gate's own least (runStorageGate's --min-blocks).
+ * The most a block read from the page cache takes: a plan whose blocks read took less each read
+ * them from the page cache, not from storage. It sizes a figure only (ColdGate.page_cache_share).
  */
-export const MEANING_WINDOW_MIN_BLOCKS = 1000;
+export const PAGE_CACHE_MS_PER_BLOCK = 0.02;
 
 /**
- * WindowReads is what one case log's window read from storage: the blocks every server transaction
- * it holds read and the time they took, each transaction's own plans as txFigures counts them (a
- * top plan holds its nested ones').
+ * Why a case's own transactions read faster than production's time per block read though its cold
+ * reset dropped their targets from the page cache: what they read came back into it after the
+ * reset. The gate projects them at production's time instead (coldGate).
  */
-export interface WindowReads {
+export const READAHEAD_CAUSE =
+  "what these transactions read came into the page cache after the cold reset dropped their targets from it: the kernel reads ahead of a backend that reads a file in order, as their walks of an index or a heap in key order do, and keeps what another backend read; production's page cache cannot hold its index, so each block read is projected at production's time per block read";
+
+/**
+ * ColdProjection is one judged transaction that read its blocks faster than production's time per
+ * block read, projected at it: each block read charged production's time, the rest of its measured
+ * time kept, from each of its two ends (ran_ms, length_ms).
+ */
+export interface ColdProjection {
+  key: string;
   blocks_read: number;
   read_ms: number;
-}
-
-/** windowReads is the WindowReads of the server transactions of one case log. */
-export function windowReads(transactions: ServerTransaction[]): WindowReads {
-  let blocks = 0;
-  let readMs = 0;
-  for (const tx of transactions)
-    for (const plan of tx.plans)
-      if (!plan.nested || plan.own_pages) {
-        blocks += plan.blocks_read;
-        readMs += plan.read_ms;
-      }
-  return { blocks_read: blocks, read_ms: readMs };
+  ran_ms: number;
+  length_ms: number | null;
+  projected_ran_ms: number;
+  projected_length_ms: number | null;
 }
 
 /**
- * CaseStorage is a meaning case's own storage over its windows (WindowReads): their blocks read,
- * the time those took, their time per block read, production's (min_ms_per_block, the case's
- * --min-ms-per-block) and the fewest blocks that show a speed (MEANING_WINDOW_MIN_BLOCKS).
+ * ColdGate is a meaning case's gate over its own judged transactions alone, never the background
+ * work its statement logs also hold: how many, their blocks read and the time those took, their
+ * time per block read against production's, the share of those blocks read by plans at the page
+ * cache's speed (PAGE_CACHE_MS_PER_BLOCK), why they read faster (READAHEAD_CAUSE, null where none
+ * did) and each that read faster projected at production's time (ColdProjection).
  */
-export interface CaseStorage {
+export interface ColdGate {
+  transactions: number;
   blocks_read: number;
   read_ms: number;
   ms_per_block_read: number | null;
   min_ms_per_block: number;
-  min_blocks: number;
+  page_cache_share: number | null;
+  readahead: string | null;
+  projections: ColdProjection[];
 }
 
-/** caseStorage is the CaseStorage of a case's windows. */
-export function caseStorage(windows: WindowReads[], floorMs: number): CaseStorage {
-  const blocks = windows.reduce((sum, one) => sum + one.blocks_read, 0);
-  const readMs = windows.reduce((sum, one) => sum + one.read_ms, 0);
+/**
+ * coldGate is the ColdGate of the transactions a case judges by their measured lengths (figures),
+ * with its failures and unproven reasons against boundMs: each that read faster than production's
+ * time per block read (floorMs) is projected at it, its blocks read at floorMs each plus its
+ * measured time less its measured read time; it fails where the projection of its lower end
+ * (ran_ms) reaches the bound, and leaves the case unproven where only that of its upper end
+ * (length_ms) does. The case judges the measured lengths itself (boundJudgement).
+ */
+export function coldGate(
+  figures: MeaningFigures[],
+  boundMs: number,
+  floorMs: number
+): { gate: ColdGate; failures: string[]; unproven: string[] } {
+  const round = (ms: number) => Math.round(ms * 1000) / 1000;
+  const blocks = figures.reduce((sum, one) => sum + one.blocks_read, 0);
+  const readMs = figures.reduce((sum, one) => sum + one.read_ms, 0);
+  const pageCache = figures.reduce((sum, one) => sum + one.page_cache_blocks, 0);
+  const projections: ColdProjection[] = figures
+    .filter((one) => one.blocks_read > 0 && one.read_ms < one.blocks_read * floorMs)
+    .map((one) => {
+      const added = one.blocks_read * floorMs - one.read_ms;
+      return {
+        key: one.key,
+        blocks_read: one.blocks_read,
+        read_ms: one.read_ms,
+        ran_ms: one.ran_ms,
+        length_ms: one.length_ms,
+        projected_ran_ms: round(one.ran_ms + added),
+        projected_length_ms: one.length_ms === null ? null : round(one.length_ms + added),
+      };
+    });
+  const at = `at production's ${floorMs} ms a block read`;
   return {
-    blocks_read: blocks,
-    read_ms: Math.round(readMs * 1000) / 1000,
-    ms_per_block_read: msPerBlock(blocks, readMs),
-    min_ms_per_block: floorMs,
-    min_blocks: MEANING_WINDOW_MIN_BLOCKS,
+    gate: {
+      transactions: figures.length,
+      blocks_read: blocks,
+      read_ms: round(readMs),
+      ms_per_block_read: msPerBlock(blocks, readMs),
+      min_ms_per_block: floorMs,
+      page_cache_share: blocks > 0 ? round(pageCache / blocks) : null,
+      readahead: projections.length > 0 ? READAHEAD_CAUSE : null,
+      projections,
+    },
+    failures: projections
+      .filter((one) => one.projected_ran_ms >= boundMs)
+      .map(
+        (one) =>
+          `${one.key} would take ${Math.round(one.projected_ran_ms)} ms ${at} (${one.blocks_read} blocks read in ${one.read_ms} ms of its ${Math.round(one.ran_ms)} ms measured), not under ${boundMs} ms`
+      ),
+    unproven: projections.flatMap((one) =>
+      one.projected_ran_ms < boundMs &&
+      one.projected_length_ms !== null &&
+      one.projected_length_ms >= boundMs
+        ? [
+            `${one.key}'s upper end, the next line its backend logged, would come ${Math.round(one.projected_length_ms)} ms after its start ${at}, not under ${boundMs} ms`,
+          ]
+        : []
+    ),
   };
 }
 
 /**
- * coldProof is why a case's measured lengths prove nothing of a cold cache, empty where they do:
- * no cold reset came before it, one did not qualify (coldQualification), its windows read too few
- * blocks to show their storage's speed, or read them faster per block than production's
- * (min_ms_per_block), where a cold read costs less than it does there.
- */
-export function coldProof(resets: ColdReset[], storage: CaseStorage): string[] {
-  const ms = storage.ms_per_block_read;
-  return [
-    ...(resets.length === 0 ? ["no cold reset came before it"] : []),
-    ...resets
-      .filter((one) => !one.qualified)
-      .map((one) => `its cold reset did not qualify: ${one.detail}`),
-    ...(ms === null || storage.blocks_read < storage.min_blocks
-      ? [
-          `its windows read ${storage.blocks_read} blocks, under the ${storage.min_blocks} that show its storage's time per block read`,
-        ]
-      : ms < storage.min_ms_per_block
-        ? [
-            `its windows read ${storage.blocks_read} blocks at ${ms} ms a block, faster than production's ${storage.min_ms_per_block} ms, so its lengths understate a cold read`,
-          ]
-        : []),
-  ];
-}
-
-/**
- * coldJudged is a case judged by its transactions' measured lengths after its cold resets: those
- * lengths are a cold cache's only where every reset qualified and the case's own windows read no
- * faster per block than production's (coldProof). Otherwise a pass is unproven with why, and a
- * failure stays one, since a warmer cache or faster storage only shortens a length. The windows'
- * storage joins the witness beside the upper estimate, a figure only.
+ * coldJudged is a case judged after its cold resets on the transactions it judges by their
+ * measured lengths (figures), for the meaning smoke's and the diagnostic's gates, which count for
+ * no check: it fails where the case failed or the gate (coldGate) projects one of them to boundMs
+ * at production's time per block read, so it passes only where no measured length and no
+ * projection reaches the bound; an unqualified reset, none at all or a projection unproven at its
+ * upper end leaves a pass unproven. The gate joins the witness (cold_gate) beside the upper
+ * estimate, a figure only.
  */
 export function coldJudged(
   judged: SmallCase,
   resets: ColdReset[],
-  storage: CaseStorage
+  figures: MeaningFigures[],
+  boundMs: number,
+  floorMs: number
 ): SmallCase {
-  const why = coldProof(resets, storage);
-  const witness = { ...(judged.witness as object), storage };
-  return why.length === 0
-    ? { ...judged, witness }
-    : {
-        ...judged,
-        witness,
-        verdict: judged.verdict === "fail" ? "fail" : "unproven",
-        reasons: [...judged.reasons, ...why],
-      };
+  const { gate, failures, unproven } = coldGate(figures, boundMs, floorMs);
+  const why = [
+    ...failures,
+    ...(resets.length === 0 ? ["no cold reset came before it"] : []),
+    ...resets
+      .filter((one) => !one.qualified)
+      .map((one) => `its cold reset did not qualify: ${one.detail}`),
+    ...unproven,
+  ];
+  return {
+    ...judged,
+    witness: { ...(judged.witness as object), cold_gate: gate },
+    verdict:
+      judged.verdict === "fail" || failures.length > 0
+        ? "fail"
+        : why.length > 0
+          ? "unproven"
+          : judged.verdict,
+    reasons: [...judged.reasons, ...why],
+  };
+}
+
+/** CaseColdGate is one case's ColdGate with the case's id and verdict, as a summary lists it. */
+export interface CaseColdGate extends ColdGate {
+  id: string;
+  verdict: SmallCase["verdict"];
+}
+
+/**
+ * coldGates is each case's gate (its witness's cold_gate), for a summary: its judged transactions'
+ * measured speed, their page-cache share, the readahead cause where they read faster than
+ * production's and their projections.
+ */
+export function coldGates(cases: SmallCase[]): CaseColdGate[] {
+  return cases.flatMap((one) => {
+    const gate = member(one.witness, "cold_gate") as ColdGate | undefined;
+    return gate === undefined ? [] : [{ ...gate, id: one.id, verdict: one.verdict }];
+  });
 }
 
 /**
  * pageCacheArgv is a cold reset's page-cache hint as short-transactions.sh takes it: its command,
  * postgres-act, first, then --postgres-control where PostgreSQL runs in a container of its own,
- * then the act and its flags.
+ * then the act and its flags; namedOnly hints the named relations' files alone.
  */
 export function pageCacheArgv(
   tools: ColdTools,
   oid: string,
   relations: string,
-  out: string
+  out: string,
+  namedOnly: boolean
 ): string[] {
   return [
     "bash",
@@ -32121,6 +32321,7 @@ export function pageCacheArgv(
     "page-cache",
     "--running",
     "true",
+    ...(namedOnly ? ["--named-only", "true"] : []),
     "--data",
     tools.data,
     "--database-oid",
@@ -32178,20 +32379,119 @@ export const COLD_TARGETS = `with targets as (
   group by 1, 2, 3
   order by 1`;
 
+/** How many times a cold reset evicts and reads its targets after its page-cache hint at most. */
+export const COLD_TRIES = 5;
+
 /**
- * makeCold makes the run's copy cold as the cold phase does, under the running server: every
- * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and skips a
- * pinned one), then the database's files written back and dropped from the page cache in
- * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). Its targets
- * (COLD_TARGETS) are each relation withIndexes names, a partitioned one as its leaves, with every
- * index of each, each relation alone names as it is, and the catalogs planning reads
- * (PLANNING_CATALOGS) with their indexes, their TOAST relations and those relations' indexes.
- * Right after the hint, before the case starts, it reads what each target kept, its buffers in
- * shared buffers (BUFFERS_LEFT, run once before the reset so its own planning reads nothing after
- * it) and its pages in the page cache (the hint's own mincore reading); the reset qualifies only
- * where the hint applied to every file, each planning catalog's target kept no page and each other
- * target at most COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did
- * not qualify cannot pass (coldJudged). A qualification of the reset, within COLD_RESET_LIMITS.
+ * ColdTry is one try of a cold reset after the database's page-cache hint: every shared buffer
+ * evicted again (evicted), each target's buffers read at once, then the targets' own files written
+ * back, dropped from the page cache and read (page-cache --named-only: applied, page_cache), each
+ * target as that try read it (residency) and why the try did not qualify (coldQualification),
+ * empty where it did.
+ */
+export interface ColdTry {
+  evicted: Record<string, number> | null;
+  applied: boolean;
+  page_cache: unknown;
+  residency: ColdTarget[];
+  why: string[];
+}
+
+/** A page-cache hint's run: whether it applied to every file, its record and its error output. */
+export interface PageCacheRun {
+  applied: boolean;
+  record: unknown;
+  stderr: string;
+}
+
+/**
+ * ColdSteps are what a cold reset does on the server: evict every shared buffer, read what each
+ * target keeps in shared buffers, and hint the page cache, the database's files or the targets'
+ * alone (namedOnly), within timeoutMs.
+ */
+export interface ColdSteps {
+  evict(): Promise<Record<string, number> | null>;
+  buffersLeft(): Promise<{ filenode: string; buffers: number }[]>;
+  hint(namedOnly: boolean, timeoutMs: number): Promise<PageCacheRun>;
+}
+
+/**
+ * coldReset makes the cache cold through steps by byMs (a performance.now() time): every shared
+ * buffer evicted, then the database's files dropped from the page cache, which takes seconds while
+ * the server's other backends read on. So it then tries up to COLD_TRIES times: every shared buffer
+ * evicted again, what each target kept in shared buffers read at once, then the targets' own files
+ * dropped from the page cache again and read; it stops at the first try that qualifies
+ * (coldQualification, the hint of the database and that try's both applied) or once byMs has
+ * passed, and the last try decides. Every try stays in the record.
+ */
+export async function coldReset(
+  steps: ColdSteps,
+  relations: Omit<ColdTarget, "buffers_left" | "page_cache">[],
+  byMs: number
+): Promise<ColdReset> {
+  // Each hint gets at least a second, so the try begun as byMs passes can still answer, in whole
+  // milliseconds, the only timeout Bun.spawnSync takes.
+  const remainingMs = () => Math.max(Math.floor(byMs - performance.now()), 1000);
+  const evicted = await steps.evict();
+  const walk = await steps.hint(false, remainingMs());
+  const tries: ColdTry[] = [];
+  let last: ColdTry;
+  let stderr: string;
+  for (;;) {
+    const again = await steps.evict();
+    const buffers = await steps.buffersLeft();
+    const named = await steps.hint(true, remainingMs());
+    const tallies = (member(named.record, "relations") ?? {}) as Record<string, PageCacheTally>;
+    const residency: ColdTarget[] = relations.map((one) => ({
+      ...one,
+      buffers_left: buffers.find((row) => row.filenode === one.filenode)?.buffers ?? 0,
+      page_cache: tallies[one.relation] ?? null,
+    }));
+    last = {
+      evicted: again,
+      applied: named.applied,
+      page_cache: {
+        applied: member(named.record, "applied") ?? null,
+        errors: member(named.record, "errors") ?? null,
+        database: member(named.record, "database") ?? null,
+      },
+      residency,
+      why: coldQualification(walk.applied && named.applied, residency),
+    };
+    tries.push(last);
+    stderr = walk.applied ? named.stderr : walk.stderr;
+    if (last.why.length === 0 || tries.length >= COLD_TRIES || performance.now() >= byMs) break;
+  }
+  const applied = walk.applied && last.applied;
+  return {
+    applied,
+    qualified: last.why.length === 0,
+    detail:
+      last.why.length === 0
+        ? `the reset qualified at its try ${tries.length} of ${COLD_TRIES}: every shared buffer evicted and the database's files dropped from the page cache, then every shared buffer evicted again and read at once and the targets' files dropped from the page cache and read; of ${relations.length} targets, the ${relations.filter((one) => one.catalog).length} of the planning catalogs (their indexes and TOAST among them) kept no page and each other at most ${COLD_KEPT_FRACTION * 100}% of its pages; ${COLD_RESET_LIMITS}`
+        : `${last.why.join("; ")} (its last of ${tries.length} tries)${applied ? "" : `: ${stderr || "no record"}`}`,
+    record: {
+      evicted,
+      page_cache: walk.record,
+      tries,
+      residency: last.residency,
+      qualification: COLD_RESET_LIMITS,
+    },
+  };
+}
+
+/**
+ * makeCold makes the run's copy cold as the cold phase does, under the running server (coldReset):
+ * every shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and
+ * skips a pinned one), the database's files written back and dropped from the page cache in
+ * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running), then each try's
+ * eviction, its read of each target's buffers (BUFFERS_LEFT, run once before the reset so its own
+ * planning reads nothing after it) and its hint and reading of the targets' files alone
+ * (--named-only), all within MEANING_COLD_LIMIT_S. Its targets (COLD_TARGETS) are each relation
+ * withIndexes names, a partitioned one as its leaves, with every index of each, each relation alone
+ * names as it is, and the catalogs planning reads (PLANNING_CATALOGS) with their indexes, their
+ * TOAST relations and those relations' indexes. A case whose reset did not qualify cannot pass
+ * (coldJudged). A qualification of the reset, within COLD_RESET_LIMITS.
  */
 async function makeCold(
   sql: SQL,
@@ -32200,6 +32500,7 @@ async function makeCold(
   alone: string[]
 ): Promise<ColdReset> {
   try {
+    const byMs = performance.now() + MEANING_COLD_LIMIT_S * 1000;
     const relations: { relation: string; filenode: string; pages: number; catalog: boolean }[] =
       await sql.unsafe(COLD_TARGETS, [
         pgTextArray(withIndexes),
@@ -32215,43 +32516,39 @@ async function makeCold(
         pgTextArray(relations.map((one) => one.filenode)),
       ])) as { filenode: string; buffers: number }[];
     await buffersLeft();
-    const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const named = `${tools.work}/page-cache-relations-${tag}.json`;
-    const out = `${tools.work}/page-cache-${tag}.json`;
     writeFileSync(
       named,
       JSON.stringify(relations.map(({ relation, filenode }) => ({ relation, filenode })))
     );
-    const run = Bun.spawnSync(pageCacheArgv(tools, databaseOid, named, out), {
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: MEANING_COLD_LIMIT_S * 1000,
-    });
-    const left = await buffersLeft();
-    const record = parseJSON(readIfPresent(out) ?? "null");
-    const tallies = (member(record, "relations") ?? {}) as Record<string, PageCacheTally>;
-    const residency: ColdTarget[] = relations.map((one) => ({
-      ...one,
-      buffers_left: left.find((row) => row.filenode === one.filenode)?.buffers ?? 0,
-      page_cache: tallies[one.relation] ?? null,
-    }));
-    const applied = run.exitCode === 0 && member(record, "applied") === true;
-    const why = coldQualification(applied, residency);
-    return {
-      applied,
-      qualified: why.length === 0,
-      detail:
-        why.length === 0
-          ? `the reset qualified: every shared buffer evicted and the database's files dropped from the page cache; of ${relations.length} targets, the ${relations.filter((one) => one.catalog).length} of the planning catalogs (their indexes and TOAST among them) kept no page and each other at most ${COLD_KEPT_FRACTION * 100}% of its pages; ${COLD_RESET_LIMITS}`
-          : `${why.join("; ")}${applied ? "" : `: ${run.stderr.toString().trim().slice(-300) || "no record"}`}`,
-      record: {
-        evicted: evicted[0] ?? null,
-        page_cache: record,
-        residency,
-        qualification: COLD_RESET_LIMITS,
+    let hints = 0;
+    return await coldReset(
+      {
+        evict: async () => {
+          const rows: Record<string, number>[] =
+            await sql`select * from pg_buffercache_evict_all()`;
+          return rows[0] ?? null;
+        },
+        buffersLeft,
+        hint: async (namedOnly, timeoutMs) => {
+          const out = `${tools.work}/page-cache-${tag}-${hints++}.json`;
+          const run = Bun.spawnSync(pageCacheArgv(tools, databaseOid, named, out, namedOnly), {
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: timeoutMs,
+          });
+          const record = parseJSON(readIfPresent(out) ?? "null");
+          return {
+            applied: run.exitCode === 0 && member(record, "applied") === true,
+            record,
+            stderr: run.stderr.toString().trim().slice(-300),
+          };
+        },
       },
-    };
+      relations,
+      byMs
+    );
   } catch (error) {
     return {
       applied: false,
@@ -32591,7 +32888,8 @@ async function openCaseLog(
  * settled does not hold of them, and closes the log. It then stops the case's sampler, whose
  * finalized record, with its coverage, it adds to the case sampling's records, and takes each
  * transaction's start from it (sampledStarts): none is judged before the sampler stopped. Then,
- * through sql, after the case: each committed transaction with an xid ends at its commit timestamp
+ * through sql, after the case: each transaction the log shows no end of takes its xid's status
+ * (withXactStatus, XACT_STATUS); each committed transaction with an xid ends at its commit timestamp
  * (withCommitTimes, which needs track_commit_timestamp on, as the diagnostic's PostgreSQL starts);
  * each nested plan of an AFTER trigger's function is marked (markAfterTriggers, the functions from
  * pg_trigger); and each utility statement is charged its relations' pages as they stand now
@@ -32638,6 +32936,13 @@ async function readCaseLog(
           select x as xid,
                  (extract(epoch from pg_xact_commit_timestamp(x::xid)) * 1000)::float8 as at_ms
           from unnest(${pgTextArray(xids)}::text[]) as x`;
+  const unended = [
+    ...new Set(
+      transactions.flatMap((tx) => (tx.xid === null || tx.outcome !== "unknown" ? [] : [tx.xid]))
+    ),
+  ];
+  const statuses: { xid: string; status: string | null }[] =
+    unended.length === 0 ? [] : await sql.unsafe(XACT_STATUS, [pgTextArray(unended)]);
   const triggers: { name: string }[] = await sql`
     select distinct p.proname as name from pg_trigger t join pg_proc p on p.oid = t.tgfoid
     where not t.tgisinternal and (t.tgtype & 2) = 0 and (t.tgtype & 64) = 0`;
@@ -32680,7 +32985,10 @@ async function readCaseLog(
   return sizeUtility(
     markAfterTriggers(
       withCommitTimes(
-        transactions,
+        withXactStatus(
+          transactions,
+          new Map(statuses.flatMap((row) => (row.status === null ? [] : [[row.xid, row.status]])))
+        ),
         new Map(times.flatMap((row) => (row.at_ms === null ? [] : [[row.xid, row.at_ms]])))
       ),
       new Set(triggers.map((row) => row.name))
@@ -33041,8 +33349,9 @@ export function commitWrote(tx: ServerTransaction): boolean {
 
 /**
  * The fixture's staged copy of its project's partition (short-transactions.sh stage-meaning-graph):
- * meaning_vectors' columns, its key and its two btree indexes, a check on the project, and the
- * project's HNSW graph (STAGED_GRAPH_hnsw), built once with the fixture.
+ * meaning_vectors' columns, its key and its two btree indexes, its owner seek index
+ * (STAGED_GRAPH_owner_seek), a check on the project, and the project's HNSW graph
+ * (STAGED_GRAPH_hnsw), built once with the fixture.
  */
 export const STAGED_GRAPH = "short_transactions_meaning_graph";
 
@@ -33050,8 +33359,10 @@ export const STAGED_GRAPH = "short_transactions_meaning_graph";
  * stagedGraphSwap is B2's taking of the staged copy (STAGED_GRAPH) as project's partition (part), in
  * one transaction under the attach key: the server's partition of the project dropped, the
  * project's rows a writer outside Dispatch left in the default partition deleted (the copy holds
- * every vector of the project), the copy and its graph given the server's names, and the copy
- * attached, which its check spares the scan of its rows and its indexes spare their builds.
+ * every vector of the project), the copy, its graph and its owner seek index given the server's
+ * names, and the copy attached, which its check spares the scan of its rows and its indexes spare
+ * their builds. An owner repair batch reads the partition's seek index by that name
+ * (<part>_owner_seek) and refuses with 55P03 while it is missing.
  */
 export function stagedGraphSwap(project: string, part: string): string[] {
   const literal = `'${project.replaceAll("'", "''")}'`;
@@ -33061,6 +33372,7 @@ export function stagedGraphSwap(project: string, part: string): string[] {
     `delete from only public.meaning_vectors_default where project_key = ${literal}`,
     `alter table public.${STAGED_GRAPH} rename to ${table}`,
     `alter index public.${STAGED_GRAPH}_hnsw rename to "${part.replaceAll('"', '""')}_hnsw"`,
+    `alter index public.${STAGED_GRAPH}_owner_seek rename to "${part.replaceAll('"', '""')}_owner_seek"`,
     `alter table public.meaning_vectors attach partition public.${table} for values in (${literal})`,
   ];
 }
@@ -33107,8 +33419,9 @@ function unprovenWith(one: SmallCase, problems: string[]): SmallCase {
  * its request writers), which the case stages, makes cold and lets run, and each transaction it
  * judges is the database's own, read from a statement log (openCaseLog: every statement under
  * WITNESS_LOG_PREFIX with its duration and plan) by its backend, session and virtual
- * transaction: its start, its COMMIT or ROLLBACK, its rows and its blocks read. In order: the
- * fill's three try drives, B1, B2, B6, B3 and B5; the fill stays paused between the cases that
+ * transaction: its start, its COMMIT or ROLLBACK, its rows and its blocks read. In order
+ * (MEANING_CASE_ORDER, which the record states with why): the fill's three try drives, B1, B2, B6,
+ * the writer drives, B5 with B7 beside it, then B3; the fill stays paused between the cases that
  * resume it. A build without meaning_vectors records every case unproven. It writes
  * meaning-cases.json (--out).
  */
@@ -33359,7 +33672,6 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     const kinds: FillKind[] = [];
     const batches: FillBatch[] = [];
     const b1Colds: ColdReset[] = [];
-    const b1Windows: WindowReads[] = [];
     const uncopied = MEANING_UNCOPIED_BATCHES * fill.size;
     const graphsAtB1 = await graphIndexes();
     try {
@@ -33431,7 +33743,6 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           stage
         );
         noteBuilds("meaning-fill-batch", transactions);
-        b1Windows.push(windowReads(transactions));
         batches.push(...own(transactions).map((one) => one.batch));
         kinds.push({
           kind,
@@ -33460,7 +33771,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
             },
           },
           b1Colds,
-          caseStorage(b1Windows, floorMs)
+          successfulBatches(batches),
+          MEANING_BOUND_MS,
+          floorMs
         )
       );
     } catch (error) {
@@ -33531,12 +33844,13 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       noteBuilds("meaning-commit-graphs", transactions);
       const commits = commitsOf(transactions, issue.key, patchedUs);
       const wrote = commits.filter(commitWrote);
+      const figures = commits.map((tx) =>
+        txFigures(tx, "the server's embedding commit (embedqueue.commitStatement)")
+      );
       const judged = meaningBoundedCase(
         "meaning-commit-graphs",
         `the diagnostic's own copy after the window; project ${project}'s partition ${part} holding its vectors and its graph, the cache cold, under the post-window load`,
-        commits.map((tx) =>
-          txFigures(tx, "the server's embedding commit (embedqueue.commitStatement)")
-        ),
+        figures,
         MEANING_BOUND_MS,
         floorMs,
         invocation(`the server's embedding commit of issue ${issue.key}`, b2Started),
@@ -33555,26 +33869,23 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         ": the architect must hear of it"
       );
       cases.push(
-        unprovenWith(
-          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
-          [
-            ...(graph.valid
-              ? []
-              : [
-                  `the project's partition ${part} has no valid graph (${graph.index}), so the commit made no second HNSW insert`,
-                ]),
-            ...(landedUs === null
-              ? [
-                  `the issue's new vector and its copy were not read written within ${MEANING_WRITE_AFTER_S} s of its PATCH`,
-                ]
-              : []),
-            ...(wrote.length === 0
-              ? [
-                  `no commit of the server's queue that the statement log holds wrote the issue (${commits.length} carried it)`,
-                ]
-              : []),
-          ]
-        )
+        unprovenWith(coldJudged(judged, [cold], lengthJudged(figures), MEANING_BOUND_MS, floorMs), [
+          ...(graph.valid
+            ? []
+            : [
+                `the project's partition ${part} has no valid graph (${graph.index}), so the commit made no second HNSW insert`,
+              ]),
+          ...(landedUs === null
+            ? [
+                `the issue's new vector and its copy were not read written within ${MEANING_WRITE_AFTER_S} s of its PATCH`,
+              ]
+            : []),
+          ...(wrote.length === 0
+            ? [
+                `no commit of the server's queue that the statement log holds wrote the issue (${commits.length} carried it)`,
+              ]
+            : []),
+        ])
       );
     } catch (error) {
       await closeLogs();
@@ -33653,15 +33964,13 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const copies: { copies: number }[] = await stage`
         select count(*)::int as copies from public.meaning_vectors
         where kind = ${owner.kind} and split_part(id, '#', 1) = ${owner.owner}`;
+      const figures = repairs.map((tx) =>
+        txFigures(tx, "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)")
+      );
       const judged = meaningBoundedCase(
         "meaning-repair-cold",
         `the diagnostic's own copy after the window; the repair of ${owner.kind}/${owner.owner}, the owner with the most windows (${owner.windows}), queued with the cache cold and run by the server's maintenance pass under the post-window load`,
-        repairs.map((tx) =>
-          txFigures(
-            tx,
-            "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
-          )
-        ),
+        figures,
         MEANING_BOUND_MS,
         floorMs,
         invocation(`the server's repair of ${owner.kind}/${owner.owner}`, b6Started),
@@ -33675,21 +33984,18 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         }
       );
       cases.push(
-        unprovenWith(
-          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
-          [
-            ...(repairedUs === null
-              ? [
-                  `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
-                ]
-              : []),
-            ...(committed.length !== lines.length
-              ? [
-                  `the statement log holds ${committed.length} committed batches of the repair and the server logged ${lines.length} committed-batch lines, so the measured batches are not the repair's whole`,
-                ]
-              : []),
-          ]
-        )
+        unprovenWith(coldJudged(judged, [cold], lengthJudged(figures), MEANING_BOUND_MS, floorMs), [
+          ...(repairedUs === null
+            ? [
+                `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
+              ]
+            : []),
+          ...(committed.length !== lines.length
+            ? [
+                `the statement log holds ${committed.length} committed batches of the repair and the server logged ${lines.length} committed-batch lines, so the measured batches are not the repair's whole`,
+              ]
+            : []),
+        ])
       );
     } catch (error) {
       await closeLogs();
@@ -33703,163 +34009,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
 
-    // B3's staging: the attach key held, the project's partition detached and dropped and its rows
-    // put in the default partition, so it has none and the attach has rows to move, as rows the
-    // release before this one, or a writer outside Dispatch, left there stand.
-    let staged = 0;
-    let detached = false;
-    let stagingError: unknown = null;
-    try {
-      await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
-      await stage.unsafe("begin");
-      await stage.unsafe(`alter table public.meaning_vectors detach partition public."${part}"`);
-      const copied: unknown[] = await stage.unsafe(
-        `insert into public.meaning_vectors_default (project_key, kind, id, owner_id, author_kind, model, embedding)
-         select project_key, kind, id, owner_id, author_kind, model, embedding from public."${part}" returning 1`
-      );
-      staged = copied.length;
-      await stage.unsafe(`drop table public."${part}"`);
-      await stage.unsafe("commit");
-      detached = true;
-    } catch (error) {
-      await stage.unsafe("rollback").catch(() => undefined);
-      stagingError = error;
-    }
-
-    // B3: the server's own attach of the project's partition, its rows in the default partition,
-    // cold: the case gives the attach key back after the cold reset, and the server's next index
-    // pass drains the default partition, past what an attach carries, then attaches. Every
-    // transaction of the drain and of the attach is judged.
-    const b3Started = nowMicros();
-    try {
-      if (!detached) {
-        await keyHolder`select pg_advisory_unlock_all()`;
-        throw new Error(
-          `B3's staging did not detach the project's partition: ${messageOf(stagingError)}`
-        );
-      }
-      const cold = await makeCold(
-        stage,
-        tools,
-        ["public.meaning_vectors_default", "public.meaning_vectors_owner_repairs"],
-        []
-      );
-      const refusalsOf = logRefusals(serverLogs);
-      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-attach-move");
-      const releasedUs = nowMicros();
-      await keyHolder`select pg_advisory_unlock_all()`;
-      const by = performance.now() + MEANING_ATTACH_SPAN_S * 1000;
-      let attachedUs: number | null = null;
-      const refusals: TryRefusal[] = [];
-      while (attachedUs === null && performance.now() < by) {
-        refusals.push(
-          ...refusalsOf().filter(
-            (one) => one.at_us >= releasedUs && one.site === "attach" && one.owner === project
-          )
-        );
-        const rows: { ok: boolean }[] = await watch.unsafe(
-          `select exists (select 1 from public.projects p where p.key = $1 and ${MEANING_PARTITION_OF}) as ok`,
-          [project]
-        );
-        if (rows[0]?.ok === true) attachedUs = nowMicros();
-        else await Bun.sleep(1000);
-      }
-      stageOwners(
-        "meaning-attach-move",
-        refusals,
-        {
-          site: "attach",
-          owner: project,
-          token: JSON.stringify({ project }),
-          written_us: attachedUs,
-          completed_us: attachedUs,
-          released_us: releasedUs,
-        },
-        nowMicros()
-      );
-      const transactions = await readCaseLog(
-        log,
-        (all) => {
-          const own = attachMoveTransactions(all, releasedUs, part);
-          return allEnded([...own.drains, ...own.attaches]);
-        },
-        stage
-      );
-      noteBuilds("meaning-attach-move", transactions);
-      const { attaches, drains } = attachMoveTransactions(transactions, releasedUs, part);
-      const figures = [
-        ...drains.map((tx) =>
-          txFigures(
-            tx,
-            "the server's drain of the default partition (store.drainMeaningVectorsDefault)"
-          )
-        ),
-        ...attaches.map((tx) =>
-          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
-        ),
-      ];
-      const lines = (readIfPresent(serverLog) ?? "")
-        .split("\n")
-        .filter((line) => rfc3339Micros(slogField(line, "time") ?? "") >= releasedUs);
-      const attachedLine = lines.find(
-        (line) =>
-          slogField(line, "msg") === PARTITION_ATTACHED_LINE &&
-          slogField(line, "project") === project
-      );
-      const drainedLine = lines.find((line) => slogField(line, "msg") === DEFAULT_DRAINED_LINE);
-      const judged = meaningBoundedCase(
-        "meaning-attach-move",
-        `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
-        figures,
-        MEANING_BOUND_MS,
-        floorMs,
-        invocation(`the server's drain and attach of ${project}'s partition`, b3Started),
-        {
-          rows_staged: staged,
-          rows_moved:
-            attachedLine === undefined
-              ? null
-              : Number(slogField(attachedLine, "rows") ?? Number.NaN),
-          drained:
-            drainedLine === undefined
-              ? null
-              : {
-                  rows: Number(slogField(drainedLine, "rows") ?? Number.NaN),
-                  batches: Number(slogField(drainedLine, "batches") ?? Number.NaN),
-                  duration: slogField(drainedLine, "duration"),
-                },
-          attached_us: attachedUs,
-          refusals,
-          drains: drains.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
-          attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
-          cold: cold.record,
-        }
-      );
-      cases.push(
-        unprovenWith(
-          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
-          attachedUs === null
-            ? [
-                `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
-              ]
-            : []
-        )
-      );
-    } catch (error) {
-      await closeLogs();
-      cases.push(
-        unrun(
-          "meaning-attach-move",
-          `project ${project} with no partition`,
-          invocation("the attach", b3Started),
-          error
-        )
-      );
-    }
-
-    // The converted writers' staged drives, after every case's hold: each writer put into a refusal
-    // and back, each on an owner of its own. A writer whose drive staged nothing stays unproven
-    // with why (writerDriveReason).
+    // The converted writers' staged drives, after B1's, B2's and B6's holds: each writer put into a
+    // refusal and back, each on an owner of its own. A writer whose drive staged nothing stays
+    // unproven with why (writerDriveReason).
     const unstaged: Record<string, string> = {};
     const standing: Record<string, string> = {};
     const writerDrives: WriterDrive[] = [];
@@ -34068,6 +34220,151 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
     cases.push(await attachLiveness);
+
+    // B3 runs after B5 and B7: its drain queues one owner repair per owner of the project, and the
+    // server's repair pass takes at most 100 owners a minute, oldest first, so B7's repairs would
+    // wait behind that backlog. B5 has judged the liveness by then, so B3's refusals stage nothing.
+    // Its staging: the attach key held, the project's partition detached and dropped and its rows
+    // put in the default partition, so it has none and the attach has rows to move, as rows the
+    // release before this one, or a writer outside Dispatch, left there stand.
+    let staged = 0;
+    let detached = false;
+    let stagingError: unknown = null;
+    try {
+      await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
+      await stage.unsafe("begin");
+      await stage.unsafe(`alter table public.meaning_vectors detach partition public."${part}"`);
+      const copied: unknown[] = await stage.unsafe(
+        `insert into public.meaning_vectors_default (project_key, kind, id, owner_id, author_kind, model, embedding)
+         select project_key, kind, id, owner_id, author_kind, model, embedding from public."${part}" returning 1`
+      );
+      staged = copied.length;
+      await stage.unsafe(`drop table public."${part}"`);
+      await stage.unsafe("commit");
+      detached = true;
+    } catch (error) {
+      await stage.unsafe("rollback").catch(() => undefined);
+      stagingError = error;
+    }
+
+    // B3: the server's own attach of the project's partition, its rows in the default partition,
+    // cold: the case gives the attach key back after the cold reset, and the server's next index
+    // pass drains the default partition, past what an attach carries, then attaches. Every
+    // transaction of the drain and of the attach is judged.
+    const b3Started = nowMicros();
+    try {
+      if (!detached) {
+        await keyHolder`select pg_advisory_unlock_all()`;
+        throw new Error(
+          `B3's staging did not detach the project's partition: ${messageOf(stagingError)}`
+        );
+      }
+      const cold = await makeCold(
+        stage,
+        tools,
+        ["public.meaning_vectors_default", "public.meaning_vectors_owner_repairs"],
+        []
+      );
+      const refusalsOf = logRefusals(serverLogs);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-attach-move");
+      const releasedUs = nowMicros();
+      await keyHolder`select pg_advisory_unlock_all()`;
+      const by = performance.now() + MEANING_ATTACH_SPAN_S * 1000;
+      let attachedUs: number | null = null;
+      const refusals: TryRefusal[] = [];
+      while (attachedUs === null && performance.now() < by) {
+        refusals.push(
+          ...refusalsOf().filter(
+            (one) => one.at_us >= releasedUs && one.site === "attach" && one.owner === project
+          )
+        );
+        const rows: { ok: boolean }[] = await watch.unsafe(
+          `select exists (select 1 from public.projects p where p.key = $1 and ${MEANING_PARTITION_OF}) as ok`,
+          [project]
+        );
+        if (rows[0]?.ok === true) attachedUs = nowMicros();
+        else await Bun.sleep(1000);
+      }
+      const transactions = await readCaseLog(
+        log,
+        (all) => {
+          const own = attachMoveTransactions(all, releasedUs, part);
+          return allEnded([...own.drains, ...own.attaches]);
+        },
+        stage
+      );
+      noteBuilds("meaning-attach-move", transactions);
+      const { attaches, drains } = attachMoveTransactions(transactions, releasedUs, part);
+      const figures = [
+        ...drains.map((tx) =>
+          txFigures(
+            tx,
+            "the server's drain of the default partition (store.drainMeaningVectorsDefault)"
+          )
+        ),
+        ...attaches.map((tx) =>
+          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+        ),
+      ];
+      const lines = (readIfPresent(serverLog) ?? "")
+        .split("\n")
+        .filter((line) => rfc3339Micros(slogField(line, "time") ?? "") >= releasedUs);
+      const attachedLine = lines.find(
+        (line) =>
+          slogField(line, "msg") === PARTITION_ATTACHED_LINE &&
+          slogField(line, "project") === project
+      );
+      const drainedLine = lines.find((line) => slogField(line, "msg") === DEFAULT_DRAINED_LINE);
+      const judged = meaningBoundedCase(
+        "meaning-attach-move",
+        `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
+        figures,
+        MEANING_BOUND_MS,
+        floorMs,
+        invocation(`the server's drain and attach of ${project}'s partition`, b3Started),
+        {
+          rows_staged: staged,
+          rows_moved:
+            attachedLine === undefined
+              ? null
+              : Number(slogField(attachedLine, "rows") ?? Number.NaN),
+          drained:
+            drainedLine === undefined
+              ? null
+              : {
+                  rows: Number(slogField(drainedLine, "rows") ?? Number.NaN),
+                  batches: Number(slogField(drainedLine, "batches") ?? Number.NaN),
+                  duration: slogField(drainedLine, "duration"),
+                },
+          attached_us: attachedUs,
+          refusals,
+          drains: drains.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
+          attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
+          cold: cold.record,
+        }
+      );
+      cases.push(
+        unprovenWith(
+          coldJudged(judged, [cold], lengthJudged(figures), MEANING_BOUND_MS, floorMs),
+          attachedUs === null
+            ? [
+                `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
+              ]
+            : []
+        )
+      );
+    } catch (error) {
+      await closeLogs();
+      cases.push(
+        unrun(
+          "meaning-attach-move",
+          `project ${project} with no partition`,
+          invocation("the attach", b3Started),
+          error
+        )
+      );
+    }
+
     await pause();
     // Every case log's sampler stops here at the latest, so the record holds only finalized ones.
     await closeLogs();
@@ -34079,6 +34376,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         sessions,
         writer_drives: keyFill === null ? writerDrives : [...writerDrives, keyFill],
         writer_bounds: WRITER_BOUNDS,
+        order: MEANING_CASE_ORDER,
         concurrent_index_builds: {
           logged: indexBuilds,
           // B3's staging drops the partition with B2's graph, so a graph of that name at the end is
@@ -34126,6 +34424,46 @@ const MEANING_ATTACH_LIVENESS_SPAN_S = WRITER_BOUNDS.attach.bound_s + WRITER_BOU
 
 /** How long B7 holds the attach key at most for its writes to leave repair debt. */
 const MEANING_ATTACH_DEBT_S = 30;
+
+/**
+ * The read of the owner repairs the server's pass can take now, the backlog ahead of a newly
+ * queued owner: an entry awaiting its project's partition is taken only once that partition is
+ * attached (store.meaningVectorOwnerRepairTakeable).
+ */
+const REPAIRS_QUEUED = `select count(*)::float8 as queued from public.meaning_vectors_owner_repairs
+  where awaiting_partition is null or public.meaning_vectors_partition_attached(awaiting_partition)`;
+
+/**
+ * RepairQueueWait is B7's wait for the owner repair queue to empty before its staging: the owners
+ * the pass could take when it began (queued, REPAIRS_QUEUED), its bound (repairQueueWaitS) and the
+ * owners left when it ended (left).
+ */
+export interface RepairQueueWait {
+  queued: number;
+  wait_s: number;
+  left: number;
+}
+
+/**
+ * repairBacklogCase is B7 unproven where the owner repair queue did not empty within its wait: the
+ * server's pass takes the oldest owners first, so B7's repairs would wait behind that backlog, past
+ * the attach interval and the one repair pass its copy check allows.
+ */
+export function repairBacklogCase(
+  queue: RepairQueueWait,
+  invocation: SmallCase["invocation"]
+): SmallCase {
+  return {
+    id: "meaning-attach-liveness",
+    fixture_state: "the diagnostic's own copy, beside B5, before B7's staging",
+    invocation,
+    witness: { repair_queue: queue },
+    verdict: "unproven",
+    reasons: [
+      `the owner repair queue still held ${queue.left} owners the server's repair pass could take after B7 waited ${queue.wait_s} s for it to empty (${queue.queued} when it began; the pass takes at most ${MEANING_REPAIR_PASS_OWNERS} a minute, oldest first), so B7's repairs would wait behind that backlog, past the attach interval and the one repair pass its copy check allows`,
+    ],
+  };
+}
 
 /**
  * B7's writers, one issue of the project each: each holds its write's transaction open
@@ -34802,8 +35140,11 @@ export function attachLivenessCase(
 }
 
 /**
- * attachLivenessDrive runs B7 beside B5. It takes the attach key the server's attach tries
- * (MEANING_ATTACH_KEY), makes a project through the server (POST /api/v1/projects) with
+ * attachLivenessDrive runs B7 beside B5. It first waits, up to repairQueueWaitS of the owners the
+ * server's repair pass could take (REPAIRS_QUEUED), for that queue to empty, since the pass takes
+ * the oldest first and B7's repairs must not wait behind a backlog; where it does not empty, B7 is
+ * unproven, naming the backlog (repairBacklogCase). Then it takes the attach key the server's
+ * attach tries (MEANING_ATTACH_KEY), makes a project through the server (POST /api/v1/projects) with
  * MEANING_ATTACH_WRITERS issues and a canary issue, and waits, up to WRITER_BOUNDS.commit, for the
  * canary's own embedding to settle (ATTACH_CANARY_SETTLED); only then does it write the canary's
  * vector once, keeping the identity that write answers, make the cache cold (makeCold: the
@@ -34852,6 +35193,16 @@ async function attachLivenessDrive(
     await nameSession(reader, "watch", "short-transactions-meaning-attach-reader");
     for (const [index, writer] of writers.entries())
       await nameSession(writer, "holder", `short-transactions-meaning-attach-writer-${index}`);
+    const queuedNow = async () =>
+      ((await reader.unsafe(REPAIRS_QUEUED)) as { queued: number }[])[0]?.queued ?? 0;
+    const queued = await queuedNow();
+    const repairQueue: RepairQueueWait = { queued, wait_s: repairQueueWaitS(queued), left: queued };
+    const queueByUs = nowMicros() + repairQueue.wait_s * 1_000_000;
+    while (repairQueue.left > 0 && nowMicros() < queueByUs) {
+      await Bun.sleep(5000);
+      repairQueue.left = await queuedNow();
+    }
+    if (repairQueue.left > 0) return repairBacklogCase(repairQueue, what(""));
     await keyHolder.unsafe(`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`);
     held = true;
     const heldUs = nowMicros();
@@ -35059,9 +35410,14 @@ async function attachLivenessDrive(
       );
     const judged = attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
     return coldJudged(
-      { ...judged, witness: { ...(judged.witness as object), cold: cold.record } },
+      {
+        ...judged,
+        witness: { ...(judged.witness as object), cold: cold.record, repair_queue: repairQueue },
+      },
       [cold],
-      caseStorage([windowReads(transactions)], floorMs)
+      [...run.attaches, ...run.repairs],
+      MEANING_BOUND_MS,
+      floorMs
     );
   } catch (error) {
     return unrun(

@@ -138,9 +138,10 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # default and the production deployment's 1,000,000 tokens a minute, loadtest/stubembed.go).
 readonly st_deployment=embed-v-4-0
 readonly st_tokens_per_minute=1000000
-# The lock-wait phase's sites a meaning-only drive runs: the window write's and the task-progress
-# publish's drives, which no meaning case stages (short-transactions.ts MEANING_ONLY_SITES).
-readonly st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
+# The lock-wait phase's sites a meaning-only drive runs: the window write's, the task-progress
+# publish's and the owner repair's drives, whose refusals no meaning case stages
+# (short-transactions.ts MEANING_ONLY_SITES).
+readonly st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try
 # The seconds sampled after the load, which R3's reading covers too.
 readonly st_tail_s=5
 # The seconds the sampler goes on after that tail, past R2's 5 s and two sampling gaps, so that
@@ -2036,12 +2037,14 @@ CONF
 # head's migration makes them (--migrations, the tested tree's store/migrations), the project's
 # vectors with each owner as meaning_vectors_owner resolves it (that migration's function, made in a
 # schema of the stage's own and dropped after), the key and the two btree indexes the attach takes
-# as the partition's, a check on the project, so the attach scans none of its rows, and the HNSW
-# graph the server builds (m 48, ef_construction 400). It prints the rows it staged, the project's
-# rows, and those it left out as another kind or with no vector yet (any rest have an owner outside
-# the project), writes nothing else in the fixture database and gives it back to its template state;
-# the fixture's fingerprint comment stands, so every drive takes the staged fixture as the fixture
-# fixture.json describes. checkpoint then packs it.
+# as the partition's, the owner seek index (kind, owner_id, id) the server's attach builds on a new
+# partition, which B2 gives the server's name (<partition>_owner_seek) and without which each owner
+# repair batch on the partition refuses with 55P03, a check on the project, so the attach scans none
+# of its rows, and the HNSW graph the server builds (m 48, ef_construction 400). It prints the rows
+# it staged, the project's rows, and those it left out as another kind or with no vector yet (any
+# rest have an owner outside the project), writes nothing else in the fixture database and gives it
+# back to its template state; the fixture's fingerprint comment stands, so every drive takes the
+# staged fixture as the fixture fixture.json describes. checkpoint then packs it.
 st_stage_meaning_graph() {
   local admin_env="" fixture_dir="" migrations="" memory="2560MB" workers=7
   while [[ $# -gt 0 ]]; do
@@ -2096,6 +2099,7 @@ where e.project_key = :'project' and e.kind in ('issue', 'document_block', 'comm
   and e.embedding is not null and e.model is not null and o.project_key = :'project';
 create index short_transactions_meaning_graph_owner on public.short_transactions_meaning_graph (kind, owner_id);
 create index short_transactions_meaning_graph_id on public.short_transactions_meaning_graph (kind, id);
+create index short_transactions_meaning_graph_owner_seek on public.short_transactions_meaning_graph (kind, owner_id, id);
 set maintenance_work_mem = :'memory';
 set max_parallel_maintenance_workers = :workers;
 create index short_transactions_meaning_graph_hnsw on public.short_transactions_meaning_graph
@@ -3220,9 +3224,10 @@ st_meaning_cases() {
 # The server boots again as the measured boot does (measured.log), and the drive waits for the
 # block-index tick to drain the window backlog the boot left (short-transactions.ts window-backlog,
 # window-backlog.json), since the window write's site waits for its comment's windows behind it.
-# The two converted writers no meaning case stages, the window write and the task-progress
-# publish, are staged by the lock-wait phase's own drives of them (st_meaning_only_sites,
-# lock-waits.json, under meaning_only_sites_s), so the liveness record covers every writer. Those
+# The three converted writers whose refusal no meaning case stages, the window write, the
+# task-progress publish and the owner repair, are staged by the lock-wait phase's own drives of
+# them (st_meaning_only_sites, lock-waits.json, under meaning_only_sites_s), so the liveness record
+# covers every writer. Those
 # drives read the activity, clock and lock samplers' live journals for their node-pause evidence,
 # so the samplers run from just before the sites until they end (st_start_samplers); then the
 # meaning cases and their writer drives run against the server alone, with no load or window
