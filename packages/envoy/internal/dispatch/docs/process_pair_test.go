@@ -59,6 +59,16 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
+// newResidentProcessPair is newProcessPair with task A's rooms held resident from before its first
+// room loads (holdRoomsResident): for a test that waits on task A's room however late what it
+// waits for comes.
+func newResidentProcessPair(t *testing.T) processPair {
+	t.Helper()
+	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
+}
+
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
 // leaves task A holding no room of its own: where the room-query tests start. Each process's
 // queries wait for the other's answers for roomWait, not production's roomQueryWait: what the
@@ -84,9 +94,19 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 // (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
+	return seededProcessPair(t, markdown, logger, serviceClock, false)
+}
+
+// seededProcessPair is newSeededProcessPairOnClock, with task A's rooms held resident from before
+// its first room loads where residentA is set.
+func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock, residentA bool) processPair {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	if residentA {
+		holdRoomsResident(t, taskA)
+	}
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)

@@ -23,3 +23,8 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+exports_files(
+    ["testdata/ci-events-readings.json"],
+    visibility = ["//packages/envoy/internal/webhook:__pkg__"],
+)
