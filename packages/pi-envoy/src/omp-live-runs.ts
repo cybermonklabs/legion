@@ -88,6 +88,8 @@ interface Agent {
   readonly progress: Map<string, OmpLiveProgress>;
   /** Its own session's active branch, read off its binding's session manager. */
   entries?: () => readonly unknown[] | undefined;
+  /** When its own session's header was written, read off its binding's session manager. */
+  openedAt?: () => number | undefined;
   /** The results of its calls its binding heard end that a read of its branch has not found there
    *  yet, by call id (`messageEnded`, `OmpLiveSource.confirmed`). */
   readonly results: Map<string, CallResult>;
@@ -114,12 +116,14 @@ interface Serving {
 /** The events of one binding of the extension, each hook's own entry: the agent its context
  *  names, the session id the hook reads, and the hook's event. */
 export interface OmpLiveBinding {
-  /** Its `session_start`; a subagent's binding passes the active branch of its own session. */
+  /** Its `session_start`; a subagent's binding passes the active branch of its own session, and
+   *  when that session's header was written, as the session was made for its first run. */
   sessionStarted(
     agent: OmpLiveAgent | undefined,
     session: string,
     subagent: boolean,
-    entries?: () => readonly unknown[] | undefined
+    entries?: () => readonly unknown[] | undefined,
+    openedAt?: () => number | undefined
   ): void;
   /** Its `session_before_switch` or `session_before_branch` from `session`, which comes before
    *  the release's awaits of the move (`session/agent-session.ts:20030-20146`,
@@ -186,6 +190,9 @@ export interface OmpLiveSource {
   /** The active branch of the child `id`'s own session, read off its binding in this process;
    *  undefined where none reports it. */
   readonly entries: (id: string) => readonly unknown[] | undefined;
+  /** When the child `id`'s own session's header was written, read off its binding in this
+   *  process; undefined where none reports it. */
+  readonly openedAt: (id: string) => number | undefined;
   /** Whether a binding of this process reports the child `id`'s own session (`entries`), asked
    *  without reading its branch. */
   readonly reported: (id: string) => boolean;
@@ -273,8 +280,10 @@ export class OmpLiveRuns {
      *  `session_before_branch` to its own event, and the id a pass since then found the host on
      *  and moved the session's serving to as a heal does. The move's event, which comes after the
      *  host took its new id (`session/agent-session.ts:20136-20255`), moves that serving back
-     *  under the session left; a move another extension cancelled sends none (`:20038-20040`), so
-     *  a heal after it stands. */
+     *  under the session left. A move another extension cancelled sends no event (`:20038-20040`,
+     *  `:20671-20673`), so a heal after it stands, and the next `agent_start` of the top-level
+     *  agent ends the move: a run starts only once the switch returned, and the switch sends its
+     *  event before it returns (`:20254-20260`, `:20419`). */
     let leaving: string | undefined;
     let healedTo: string | undefined;
     /** Whose binding this is, once its `session_start` came: frames before it are of no run this
@@ -308,10 +317,20 @@ export class OmpLiveRuns {
         this.#sessions.delete(session);
         kept.key = left;
         this.#sessions.set(left, kept);
+        for (const id of kept.agents.keys()) this.#notify(left, id);
       }
       if (left === session && this.#sessions.has(session)) return undefined;
       this.#begin(session, main, owner);
       return left !== undefined && left !== session && cancels ? left : undefined;
+    };
+    /** The serving a hook of the top-level agent `main` names by the host's id `session`: while a
+     *  move is under way, that of the session it leaves, wherever a pass moved it, since the host
+     *  may hold its new id before the move's own event (`session/agent-session.ts:17931`, then
+     *  `:18007-18013`) and a background job of the session left goes on reporting; else that of
+     *  `session`, healing the id where `heal` says so (`#serving`). */
+    const mainServing = (session: string, main: string, heal: boolean): Serving | undefined => {
+      if (leaving !== undefined) return this.#sessions.get(healedTo ?? leaving);
+      return heal ? this.#serving(session, main, owner) : this.#sessions.get(session);
     };
     return {
       agentEnded: (agent, event) => {
@@ -365,7 +384,7 @@ export class OmpLiveRuns {
         const healed = before !== session && serving?.key === session;
         if (leaving !== undefined && healed) healedTo = session;
       },
-      sessionStarted: (agent, session, subagent, entries) => {
+      sessionStarted: (agent, session, subagent, entries, openedAt) => {
         role = subagent ? "sub" : "main";
         if (!subagent) {
           const main = mainOf(agent);
@@ -374,17 +393,25 @@ export class OmpLiveRuns {
         }
         if (agent?.kind !== "sub" || agent.id === undefined) return;
         ownEntries = entries;
-        sub = this.#bound(agent.id, agent.parentId, entries);
+        sub = this.#bound(agent.id, agent.parentId, entries, openedAt);
       },
       stop: () => {
         this.#listeners.delete(changed);
         // A disposing session stops its binding (`session/agent-session.ts:10020`) before the
         // release empties its entries (`:10214`, `session/session-manager.ts:9311-9328`), so its
         // records are read from the storage from here on, which needs none of the results kept.
+        // A run still open ran until then.
+        const own = served();
         const facts = subFacts();
-        if (facts !== undefined && facts.entries === ownEntries) {
+        if (own !== undefined && facts !== undefined && facts.entries === ownEntries) {
           facts.entries = undefined;
           facts.results.clear();
+          const open = sub === undefined ? undefined : this.#open(facts, sub.serving);
+          if (open !== undefined) {
+            open.end = Date.now();
+            open.state = "incomplete";
+            this.#notify(own.session, own.id);
+          }
         }
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
@@ -397,7 +424,7 @@ export class OmpLiveRuns {
       toolEnded: (agent, session, { toolCallId }) => {
         const main = mainOf(agent);
         if (main !== undefined) {
-          this.#sessions.get(session)?.progress.delete(toolCallId);
+          mainServing(session, main, false)?.progress.delete(toolCallId);
           return;
         }
         const facts = subFacts();
@@ -409,7 +436,7 @@ export class OmpLiveRuns {
       toolStarted: (agent, session, { toolCallId }) => {
         const main = mainOf(agent);
         if (main !== undefined) {
-          const serving = this.#serving(session, main, owner);
+          const serving = mainServing(session, main, true);
           if (serving !== undefined) rememberBounded(serving.calls, toolCallId, REMEMBERED);
           return;
         }
@@ -427,7 +454,7 @@ export class OmpLiveRuns {
         const progress = { at: Date.now(), partialResult, toolCallId, toolName };
         const main = mainOf(agent);
         if (main !== undefined) {
-          this.#serving(session, main, owner)?.progress.set(toolCallId, progress);
+          mainServing(session, main, true)?.progress.set(toolCallId, progress);
           return;
         }
         const facts = subFacts();
@@ -446,6 +473,7 @@ export class OmpLiveRuns {
     return {
       confirmed: (id, toolCallId) => facts(id)?.results.delete(toolCallId),
       entries: (id) => facts(id)?.entries?.(),
+      openedAt: (id) => facts(id)?.openedAt?.(),
       forgotten: (id) => {
         const serving = this.#sessions.get(session);
         if (serving === undefined) return;
@@ -548,7 +576,8 @@ export class OmpLiveRuns {
   #bound(
     id: string,
     parentId: string | undefined,
-    entries: (() => readonly unknown[] | undefined) | undefined
+    entries: (() => readonly unknown[] | undefined) | undefined,
+    openedAt: (() => number | undefined) | undefined
   ): { readonly id: string; readonly serving: Serving } | undefined {
     if (parentId === undefined) return undefined;
     let session = this.#mains.get(parentId);
@@ -566,6 +595,7 @@ export class OmpLiveRuns {
     const facts = this.#agent(session, id, spawner);
     if (facts === undefined) return undefined;
     if (entries !== undefined) facts.entries = entries;
+    if (openedAt !== undefined) facts.openedAt = openedAt;
     this.#notify(session, id);
     return { id, serving };
   }

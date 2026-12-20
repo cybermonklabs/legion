@@ -521,6 +521,11 @@ export class OmpAgentStreamTools {
     return this.#work.runningOmitted;
   }
 
+  /** Whether any child or background job the session's records give has no end. */
+  holdsOpenWork(): boolean {
+    return this.#work.open().length > 0;
+  }
+
   /** Stops watching every child's file, and keeps each read begun before from changing anything.
    *  The next event of the records watches each file again; an answer to a cursor reads the
    *  child's file but watches none. */
@@ -615,6 +620,7 @@ export class OmpAgentStreamTools {
     return {
       confirmed: (toolCallId) => this.#host.live.confirmed(id, toolCallId),
       live: () => this.#host.live.entries(id),
+      openedAt: () => this.#host.live.openedAt(id),
       results: () => this.#host.live.results(id),
       storage: () => this.#host.storage(),
     };

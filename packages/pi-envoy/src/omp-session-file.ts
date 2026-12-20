@@ -75,11 +75,13 @@ export function childSessionKey(sessionKey: string, id: string): string | undefi
 }
 
 /** Where a child's own session is read: the active branch its own binding in this process holds
- *  (`live`), while one reports it, with the call results that binding heard end, which the branch
- *  may not hold yet (`results`), and which a read that finds one there lets go of (`confirmed`),
- *  else the session's storage at the child's key. */
+ *  (`live`), while one reports it, with when that session's header was written (`openedAt`), and
+ *  the call results that binding heard end, which the branch may not hold yet (`results`), and
+ *  which a read that finds one there lets go of (`confirmed`), else the session's storage at the
+ *  child's key, whose first line is that header. */
 export interface SessionSource {
   readonly live: () => readonly unknown[] | undefined;
+  readonly openedAt: () => number | undefined;
   readonly results: () => Iterable<CallResult>;
   readonly confirmed: (toolCallId: string) => void;
   readonly storage: () => HostSessionStorage | undefined;
@@ -257,7 +259,7 @@ export class SessionFileCalls<T extends ChildTimes> {
       this.#restart("live");
       this.#liveCount = 0;
     }
-    this.#open(entryTime(entries[0]));
+    this.#open(this.#source.openedAt() ?? entryTime(entries[0]));
     for (let index = this.#liveCount; index < entries.length; index += 1) {
       this.#walk.add(entries[index]);
     }

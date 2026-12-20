@@ -23,6 +23,18 @@ export const TOOL_EXECUTION_START = "tool_execution_start";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
+/**
+ * The entry pi-envoy appends to a session the host is about to leave with a move that cancels its
+ * jobs, while its view holds work that runs: from its `session_before_switch` or
+ * `session_before_branch` hook, which the release awaits before it aborts, cancels and flushes the
+ * session (`session/agent-session.ts:17895-17926`, `:20031-20049`, `:20663-20681`), so it lands in
+ * that session's own storage (`appendCustomEntry`, `session/session-manager.ts:10875-10879`). It
+ * dates the cut: live, the end of the work the move's cancel ends, and after a restart, as that
+ * session's newest record, the take-up's end of it. A `custom` entry of a type of its own reaches
+ * no model (`isContextEntry`, `session/session-context.ts:1161-1176`) and draws no row.
+ */
+export const SESSION_LEAVE = "envoy-session-leave";
+
 /** A background job's state, as Oh My Pi's job statuses give it. */
 type JobState = "running" | "completed" | "failed";
 
@@ -327,7 +339,8 @@ export function noteWork<T extends ChildTimes>(
   if (record.kind === "opened") {
     const child = scope?.at(-1);
     if (child === undefined) return false;
-    if (work.state(child)?.state === "pending") noteRunning(work, keeper, child, record.at);
+    work.opened(child, record.at);
+    if (work.state(child)?.state === "pending") noteRunning(work, keeper, child, record.at, true);
     else work.dated(child, record.at);
     return false;
   }
@@ -377,8 +390,12 @@ export function noteRuns<T>(
     if (run.index < noted.runs - 1) continue;
     const fresh = run.index >= noted.runs;
     if (fresh && run.start !== undefined && (run.current || run.end !== undefined)) {
-      if (run.source === "frame" && !workEnded(work, id)) work.running(id, run.start);
-      else work.restarted(id, run.start);
+      if (run.source === "frame" && !workEnded(work, id)) {
+        work.running(id, run.start);
+        work.dated(id, run.start);
+      } else {
+        work.restarted(id, run.start);
+      }
     }
     if (run.end !== undefined && (fresh || !noted.ended)) {
       work.ended(id, { at: run.end, state: run.state ?? "completed" });
@@ -407,6 +424,7 @@ function noteTask<T extends ChildTimes>(
     work.child(id, toolCallId, () => keeper.make(id, first, since), {
       at: since,
       scope,
+      startKnown: false,
       state: state === undefined || state === "pending" ? "pending" : "running",
     });
   for (const item of Array.isArray(details.progress) ? details.progress : []) {
@@ -423,7 +441,7 @@ function noteTask<T extends ChildTimes>(
     if (agentStreamSubagentEnded(state)) {
       noteEnd(work, keeper, id, state, { at, child: true });
     } else if (state === "running" && kept !== undefined) {
-      noteRunning(work, keeper, id, kept.since);
+      noteRunning(work, keeper, id, kept.since, false);
     }
     const shown = work.state(id)?.state;
     if (kept === undefined || (shown !== state && keeper.live?.(id) === undefined)) continue;
@@ -479,7 +497,7 @@ function noteSnapshots<T extends ChildTimes>(
       const ran = work.state(id)?.state;
       // A record of an ended process runs nothing again (`AgentWork.running`).
       const since = ran !== undefined && agentStreamSubagentEnded(ran) ? at : child?.since;
-      if (child === undefined || !noteRunning(work, keeper, id, since)) continue;
+      if (child === undefined || !noteRunning(work, keeper, id, since, false)) continue;
       keeper.heard?.(id, child, {});
       continue;
     }
@@ -518,7 +536,7 @@ function noteListed<T extends ChildTimes>(
     const state = jobStateIn(job.status);
     const child = work.facts(id);
     if (state === "running") {
-      if (child !== undefined) noteRunning(work, keeper, id, child.since);
+      if (child !== undefined) noteRunning(work, keeper, id, child.since, false);
     } else if (state !== undefined) {
       noteEnd(work, keeper, id, state, {
         child: job.agentId !== undefined,
@@ -535,28 +553,33 @@ function noteListed<T extends ChildTimes>(
   );
 }
 
-/** The child or job `id` runs from `at`, as a record says, but for a child whose runs this
- *  process's events give (`recordGives`). Whether it runs now. */
+/** The child or job `id` runs, as a record written at `at` says, but for a child whose runs this
+ *  process's events give (`recordGives`): from then where it is the child's own (`started`), and
+ *  from no time a parent's record gives, which says it runs but not since when, a child running
+ *  as its job holds its permit, before its session exists (`task/index.ts:1976-1981`). Whether it
+ *  runs now. */
 function noteRunning<T extends ChildTimes>(
   work: AgentWork<T>,
   keeper: ChildKeeper<T>,
   id: string,
-  at: number | undefined
+  at: number | undefined,
+  started: boolean
 ): boolean {
   if (!recordGives(keeper, id, false)) return false;
-  work.running(id, at);
+  work.running(id, at, { startKnown: started });
   return work.state(id)?.state === "running";
 }
 
 /**
  * The child or job `id` ended as `end`, as a record written at `at` says: at `settledAt` where the
- * record says when it settled, else at `at`. A child still pending ran first, from its `since`.
- * Where this ends a `child` in the run its `task` call began, it ends the work the child's own
- * records start too, at the same time (`noteWork`). A child whose runs this process's events give
- * takes from a record only the release's judgment that a run they ended `completed` failed, as a
- * `task` result's exit code gives it after the run's last reply (`task/executor.ts:976-982`,
- * `:2920-2944`), and the end of a run only a lifecycle frame reported (`recordGives`). Whether it
- * has that end now, so the rest of the record is no older news.
+ * record says when it settled, else at `at`. A child still pending ran first, from no time the
+ * record gives. Where this ends a `child` in the run its `task` call began, it ends the work the
+ * child's own records start too, at the same time (`noteWork`). A child whose runs this process's
+ * events give takes from a record only the release's judgment that a run they ended `completed`
+ * failed, as a `task` result's exit code gives it after the run's last reply
+ * (`task/executor.ts:976-982`, `:2920-2944`), and the end of a run only a lifecycle frame
+ * reported (`recordGives`). Whether it has that end now, so the rest of the record is no older
+ * news.
  */
 function noteEnd<T extends ChildTimes>(
   work: AgentWork<T>,
@@ -572,8 +595,10 @@ function noteEnd<T extends ChildTimes>(
     if (end === "failed") work.endJudged(id, end, endedAt);
     return work.state(id)?.state === end;
   }
-  const startedAt = known.startedAt ?? work.facts(id)?.since;
-  if (known.state === "pending" && startedAt !== undefined) work.running(id, startedAt);
+  const since = known.startedAt ?? work.facts(id)?.since;
+  if (known.state === "pending" && since !== undefined) {
+    work.running(id, since, { startKnown: false });
+  }
   const ended = work.ended(id, { at: endedAt, state: end });
   if (work.state(id)?.state !== end) return false;
   if (ended && record.child && !work.ranAgain(id)) work.processGone(endedAt, id);
@@ -634,8 +659,9 @@ export class BranchCalls<T extends ChildTimes> {
     const runs =
       (entry?.type === "custom_message" && entry.startedTurn === true) ||
       (entry?.type === "message" && fields(entry.message)?.role === "user");
-    this.#dated(entryTime(raw), runs);
     const record = jobRecord(raw);
+    // A process's own end is no activity of the session, and dates no end it gives.
+    if (record?.kind !== "exit") this.#dated(entryTime(raw), runs);
     if (record !== undefined) {
       this.#note(record, false);
       return;

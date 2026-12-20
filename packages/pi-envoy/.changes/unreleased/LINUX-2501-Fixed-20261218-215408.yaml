@@ -47,11 +47,15 @@ body: |-
   at every depth, also after a restart or a kill, and leave the pinned bar; a later run of a
   subagent Oh My Pi keeps alive, a wake, a revive or a delivery that starts a turn, shows it
   running again, and what that run starts runs on until its own end or the subagent's process
-  ends it. A subagent's runs are recorded as Oh My Pi runs them: from its start, which the launch
-  reports before the subagent's own binding exists, to its `agent_end`, and a run Oh My Pi judges
-  failed or aborted after its last reply reads failed or incomplete, its call too, at its
-  `agent_end`. A subagent Oh My Pi runs in a worker thread starts and ends by the lifecycle frames
-  on its parent's bus, and no start or end is worked out from a run time. Taking a session up,
+  ends it. A subagent's runs are recorded as Oh My Pi runs them: from its start, when Oh My Pi
+  made its session, the same live and in any later read, never its task call's start, so a
+  subagent whose session was never made shows no start; to its `agent_end`, and a run Oh My Pi
+  judges failed or aborted after its last reply reads failed or incomplete, its call too, at its
+  `agent_end`. A subagent whose own session records its process's end, or whose session Oh My Pi
+  disposes, with its run still open, ends incomplete then, with what it started, each at that
+  time, until the end Oh My Pi gives its run replaces it. A subagent Oh My Pi runs in a worker
+  thread starts and ends by the lifecycle frames on its parent's bus, and no start or end is
+  worked out from a run time. Taking a session up,
   after a restart, a crash in another process, a heal of its id or a return with `/resume` past
   the job list's retention, ends only the work the process now serving the session never saw
   start, a subagent at its last record and a background job at that process's last record, an
@@ -59,9 +63,11 @@ body: |-
   restart shows its latest run; a call whose job does not exist yet, a subagent that is no job,
   and a bash call backgrounded after the take-up keep running, also one under a job id a killed
   process left running. A background job a move away with `/new`, `/resume` or a branch
-  cancelled reads incomplete, also where the session's id moved during the move, and a heal of
-  the session's id, or a reload of the session, keeps every subagent bound before it showing its
-  calls and its end.
+  cancelled reads incomplete at the move, also where the session's id moved during the move and
+  in a later process's read of the session left, which keeps an entry of the move's time that no
+  model sees and the view draws nothing of; a subagent the move cut ends incomplete at the cut
+  though a background task's progress comes during the move, and a heal of the session's id, or
+  a reload of the session, keeps every subagent bound before it showing its calls and its end.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

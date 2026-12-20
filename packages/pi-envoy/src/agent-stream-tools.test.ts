@@ -17,7 +17,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait";
 import { fileSessionStorage } from "../test/session-storage";
 import { OmpAgentStreamTools, type OmpCursorSource } from "./agent-stream-tools";
-import type { ChildTimes, OmpJob, OmpLiveRun } from "./omp-jobs";
+import { type ChildTimes, entryTime, type OmpJob, type OmpLiveRun } from "./omp-jobs";
 import { OmpLiveRuns, type OmpLiveSource } from "./omp-live-runs";
 import { SessionFileCalls, watchChildSession } from "./omp-session-file";
 import { transcriptMessages } from "./transcript-messages";
@@ -105,6 +105,7 @@ function session(
     changed,
     live: {
       confirmed: () => undefined,
+      openedAt: () => undefined,
       entries: () => undefined,
       forgotten: () => undefined,
       owned,
@@ -336,10 +337,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ).toMatchObject([{ plan: { entries: asListed(TODO_LAST) }, toolCallId: TODO_LAST }]);
   });
 
-  test("a task call's two children are linked to it and end as the async-result and wait records say", () => {
+  test("a task call's two children are linked to it and end as the async-result and wait records say, each starting when its own session's header was written, never at its call's start", async () => {
     const branch = recorded();
     const { tools } = restored(branch);
-    const started = startOf(branch, TASK);
 
     const [date, hostname, ...rest] = tools.subagents();
     expect(rest).toEqual([]);
@@ -352,7 +352,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       agent: "task",
       endedAt: delivered,
       id: "ChronicPerch",
-      startedAt: started,
       state: "completed",
       title: "Print the current date using bash",
       toolCallId: TASK,
@@ -361,12 +360,23 @@ describe("Oh My Pi's tool calls in the live view", () => {
       agent: "task",
       endedAt: 1797583627115,
       id: "DefiniteSparrow",
-      startedAt: started,
       state: "completed",
       title: "Print the hostname using bash",
       toolCallId: TASK,
     });
     expect(hostname?.outcome).toContain("Hostname: `example-host`");
+    // The parent's records give no start; each child's own file, read through the storage as a
+    // worker's is, gives its header's.
+    expect([date?.startedAt, hostname?.startedAt]).toEqual([undefined, undefined]);
+    const header = (id: string) => {
+      const file = readFileSync(path.join(FIXTURE, "session", `${id}.jsonl`), "utf8");
+      return entryTime(JSON.parse(file.split("\n")[0] ?? "{}"));
+    };
+    const starts: (number | undefined)[] = await until("each child's own file read", () => {
+      const read = tools.subagents().map(({ startedAt }) => startedAt);
+      return read.every((at) => at !== undefined) ? read : undefined;
+    });
+    expect(starts).toEqual([header("ChronicPerch"), header("DefiniteSparrow")]);
   });
 
   test("a session_exit ends the turn of the newest assistant message before it, named by its ring key, and a message added to a running turn ends none", () => {
@@ -493,11 +503,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
         { kind: "read", status: "failed", title: "Reading notes", toolName: "read" },
         { kind: "execute", status: "completed", title: "Checking the clock", toolName: "bash" },
       ],
-      startedAt: 5_000,
       state: "running",
       toolCount: 4,
     };
     expect(tools.subagents()).toMatchObject([running]);
+    // The parent's progress says the child runs, but not since when.
+    expect(tools.subagents()[0]?.startedAt).toBeUndefined();
 
     // The journal's copy of the call's result was taken while the child was still pending.
     tools.entry(branch.find((each) => each.message?.toolCallId === TASK));
@@ -1684,6 +1695,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       file,
       {
         confirmed: () => undefined,
+        openedAt: () => undefined,
         live: () => undefined,
         results: () => [],
         storage: () => fileSessionStorage,
@@ -2020,7 +2032,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
 });
 
 describe("the runs this process's events give a child", () => {
-  test("an end its work holds as older news leaves the child running, so a later run only a frame reported moves no start its records gave", () => {
+  test("an end its work holds as older news leaves the child running, so a later run only a frame reported starts no other run, its start staying its first frame's", () => {
     let runs: OmpLiveRun[] | undefined;
     const { tools } = session([], "", undefined, undefined, {
       runs: (id) => (id === "C" ? runs : undefined),
@@ -2034,7 +2046,7 @@ describe("the runs this process's events give a child", () => {
     ];
     tools.liveChanged("C");
     expect(tools.subagents().find(({ id }) => id === "C")).toMatchObject({
-      startedAt: 5_000,
+      startedAt: 1_000,
       state: "running",
     });
   });
@@ -2054,6 +2066,7 @@ describe("a subagent's call results its own binding heard end", () => {
       "C.jsonl",
       {
         confirmed: (toolCallId) => source.confirmed("C", toolCallId),
+        openedAt: () => source.openedAt("C"),
         live: () => source.entries("C"),
         results: () => source.results("C"),
         storage: () => undefined,

@@ -56,6 +56,9 @@ export interface Work {
   /** Whether a run of it started after an end (`restarted`): a later run, not the one its call
    *  began. */
   again?: boolean;
+  /** When its own session's first record was written (`AgentWork.opened`): when its first run
+   *  started. */
+  openedAt?: number;
   /** An end dated after its end, which `ended` could not take: the end of a later run, which a
    *  record of that run's start (`restarted`) brings in. */
   later?:
@@ -109,13 +112,6 @@ export function keepLater(
 ): void {
   if (!work.child || at === undefined || work.endedAt === undefined || at <= work.endedAt) return;
   work.later = { at, state, ...(message !== undefined && { message }) };
-}
-
-/** When work that ran in a process before a take-up, whose newest record is dated `at`, ended with
- *  that process: at `lastAt`, the newest record of that process, where that is later, since the
- *  work ran until that process ended. */
-export function takenUpEnd(at: number | undefined, lastAt: number | undefined): number | undefined {
-  return lastAt === undefined ? at : Math.max(at ?? lastAt, lastAt);
 }
 
 /**

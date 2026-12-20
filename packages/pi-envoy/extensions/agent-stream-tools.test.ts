@@ -966,7 +966,26 @@ describe("envoy OMP extension", () => {
       )
     );
     let branch: readonly BranchEntry[] = [...running, ...later];
-    const context = managed(session, () => branch);
+    // Each child's file as it stands before its job's end. A `task` child is kept alive
+    // (`task/executor.ts:5441`), so the release writes its `session_exit` only when it parks the
+    // idle child after its run returned and its job ended (`:3950-3957`): the recording's exits
+    // come five seconds after the `wait` result.
+    const directory = scratch();
+    const file = path.join(directory, "session.jsonl");
+    writeFileSync(file, readFileSync(SESSION_FILE));
+    mkdirSync(path.join(directory, "session"));
+    for (const child of ["ChronicPerch", "DefiniteSparrow"]) {
+      const own = path.join(path.dirname(SESSION_FILE), "session", `${child}.jsonl`);
+      const lines = readFileSync(own, "utf8")
+        .split("\n")
+        .filter((line) => line !== "" && JSON.parse(line).customType !== "session_exit");
+      writeFileSync(path.join(directory, "session", `${child}.jsonl`), `${lines.join("\n")}\n`);
+    }
+    const base = managed(session, () => branch);
+    const context = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionFile: () => file },
+    };
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
     const results = (frames: readonly AgentStreamFrame[]) =>

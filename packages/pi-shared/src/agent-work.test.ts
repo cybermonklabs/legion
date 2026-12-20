@@ -902,7 +902,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
     ]);
   });
 
-  test("a scoped process end reaches late descendants but no unrelated work", () => {
+  test("a scoped process end ends the child itself and reaches late descendants, but no unrelated work", () => {
     const work = new AgentWork<Facts>();
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("other", "O", () => ({ title: "other" }), { at: 2 });
@@ -911,13 +911,70 @@ describe("the state of a session's work, from its lifecycle events", () => {
     work.child("deep", "D", () => ({ title: "deep" }), { at: 4, scope: ["parent", "nested"] });
     work.running("nested", 10);
     expect(["P", "O", "N", "D"].map((id) => work.callStatus(id))).toEqual([
-      "in_progress",
+      "incomplete",
       "in_progress",
       "incomplete",
       "incomplete",
     ]);
     work.child("new", "F", () => ({ title: "new" }), { at: 30, scope: ["parent"] });
     expect(work.callStatus("F")).toBe("in_progress");
+  });
+
+  test("a child's own process end ends the child and the work below it at that end, a late read's work too, but no child whose state is newer news, and an end its own record gives, before or after it, replaces it", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.child("grand", "G", () => ({ title: "grand" }), { at: 2, scope: ["kid"] });
+    work.jobStarted("job", "J", { at: 3, scope: ["kid"] });
+    work.child("late", "L", () => ({ title: "late" }), { at: 20 });
+    work.processGone(10, "kid");
+    work.processGone(15, "late");
+    work.child("read", "R", () => ({ title: "read" }), { at: 5, scope: ["kid"] });
+    expect(["kid", "grand", "job", "read", "late"].map((id) => work.state(id))).toEqual([
+      { endedAt: 10, startedAt: 1, state: "incomplete" },
+      { endedAt: 10, startedAt: 2, state: "incomplete" },
+      { endedAt: 10, startedAt: 3, state: "incomplete" },
+      { endedAt: 10, startedAt: 5, state: "incomplete" },
+      { startedAt: 20, state: "running" },
+    ]);
+    work.ended("kid", { at: 12, state: "completed" });
+    work.ended("read", { at: 7, state: "completed" });
+    expect([work.state("kid"), work.state("read")]).toEqual([
+      { endedAt: 12, startedAt: 1, state: "completed" },
+      { endedAt: 7, startedAt: 5, state: "completed" },
+    ]);
+  });
+
+  test("a record that says a child runs but not since when gives it no start, and is still older news than its end", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 5, startKnown: false });
+    work.child("wait", "W", () => ({ title: "wait" }), { at: 5, state: "pending" });
+    work.running("wait", 6, { startKnown: false });
+    expect([work.state("kid"), work.state("wait")]).toEqual([
+      { state: "running" },
+      { state: "running" },
+    ]);
+    work.ended("kid", { at: 8, state: "completed" });
+    work.running("kid", 7, { startKnown: false });
+    expect(work.state("kid")).toEqual({ endedAt: 8, state: "completed" });
+  });
+
+  test("a child's own session's first record dates its first run, in place of a start an event gave, once a pending child runs, and never a later run", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 7 });
+    work.child("wait", "W", () => ({ title: "wait" }), { at: 1, state: "pending" });
+    work.child("again", "A", () => ({ title: "again" }), { at: 2 });
+    work.ended("again", { at: 3, state: "completed" });
+    work.restarted("again", 9);
+    work.opened("kid", 4);
+    work.opened("wait", 5);
+    work.opened("again", 6);
+    expect(["kid", "wait", "again"].map((id) => work.state(id)?.startedAt)).toEqual([
+      4,
+      undefined,
+      9,
+    ]);
+    work.running("wait", 8);
+    expect(work.state("wait")?.startedAt).toBe(5);
   });
 
   test("a take-up ends the missing work the serving process never saw start, and the work below it read then or later, and leaves the work it saw start and a listed child's descendants", () => {
@@ -1000,7 +1057,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
       undefined,
       "running",
     ]);
-    expect([work.omitted, work.runningOmitted]).toEqual([1, 1]);
+    expect([work.omitted, work.runningOmitted]).toEqual([1, 0]);
     work.jobStarted("new", "F", { at: 5, scope: ["parent"] });
     expect(work.callStatus("F")).toBe("incomplete");
   });

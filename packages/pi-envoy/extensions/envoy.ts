@@ -301,6 +301,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { entryTime, SESSION_LEAVE } from "../src/omp-jobs";
 import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
 import { opensAsk } from "../src/opens-ask";
@@ -5708,10 +5709,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   /** The host left `session` with `/new`, `/resume` or a branch, which cancels every job the
    *  session owns (`OmpAgentStreamTools.cancelled`). */
   const cancelSessionWork = (session: string): void => {
+    const at = leaveCut?.session === session ? leaveCut.at : Date.now();
+    leaveCut = undefined;
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     if (tools === undefined) return;
-    tools.cancelled(Date.now());
+    tools.cancelled(at);
     publishAgentStreamTools(session);
   };
   pi.on("tool_execution_start", async (event, context) => {
@@ -7421,8 +7424,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (await isSubagent(context)) {
       // A subagent's own binding records its runs and calls for the session's binding and
       // publishes nothing of its own.
-      liveFacts.sessionStarted(context.agent, context.sessionManager.getSessionId(), true, () =>
-        context.sessionManager.getBranch?.()
+      liveFacts.sessionStarted(
+        context.agent,
+        context.sessionManager.getSessionId(),
+        true,
+        () => context.sessionManager.getBranch?.(),
+        // The header the release made the session with (`ReadonlySessionManager.getHeader`,
+        // `session/session-manager.ts:11286`), dated as a stored read's first line is.
+        () => entryTime(context.sessionManager.getHeader?.())
       );
       return;
     }
@@ -7609,12 +7618,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (from === "" || sessionID === "") return;
     announced = { from, reason };
   };
+  /** The cut of the move the host is about to make, in the session it leaves (`SESSION_LEAVE`):
+   *  appended where the move cancels that session's jobs, a `/new`, a `/resume` of another session
+   *  or a branch, and its view holds work that runs, which the move's cancel then ends at it. */
+  let leaveCut: { readonly session: string; readonly at: number } | undefined;
+  const markLeave = (context: SessionContext, cancels: boolean): void => {
+    leaveCut = undefined;
+    if (!cancels || shuttingDown || context.agent?.kind === "sub") return;
+    const session = context.sessionManager.getSessionId();
+    const ring = agentStreams.get(session);
+    if (ring === undefined || agentStreamTools.get(ring)?.holdsOpenWork() !== true) return;
+    pi.appendEntry(SESSION_LEAVE, {});
+    const leaf = context.sessionManager.getEntry?.(context.sessionManager.getLeafId?.() ?? "");
+    leaveCut = { at: entryTime(leaf) ?? Date.now(), session };
+  };
   pi.on("session_before_switch", async (event, context) => {
     liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
+    const target = "targetSessionFile" in event ? event.targetSessionFile : undefined;
+    const reload = target !== undefined && target === context.sessionManager.getSessionFile();
+    markLeave(context, (event.reason === "new" || event.reason === "resume") && !reload);
     announce(event.reason, context);
   });
   pi.on("session_before_branch", async (_event, context) => {
     liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
+    markLeave(context, true);
     announce(undefined, context);
   });
 
