@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -70,6 +69,12 @@ type moveStart struct {
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
 	pull taskPull
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (startMarks.owedEffect), 0 for a move the core did not owe.
+	owedEffect int64
+	// obligation is the exact original episode this move's start carries.
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -165,7 +170,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}, pull); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
@@ -288,7 +293,15 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
+//
+// The check reads the record as the move's start leaves it. A start the fact hands the workflow core
+// (handOff) is made, or held on the core's wait for its agent, only at the fact's settle
+// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
+// read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
+		return nil
+	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
 	if err != nil {
 		return err

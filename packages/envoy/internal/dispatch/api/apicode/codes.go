@@ -385,7 +385,11 @@ var (
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
 	// recorded result CI-proved, use a new block ID and delete the old block. Repository scope
 	// needs no ci_check. Edits return this code directly, not [InvalidOp]. Browser writes repair
-	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks).
+	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks). A write
+	// may not give a block a ci_check naming ci-ok (ci-ok, or ci-ok (<why>), contracts.NamesCIOK)
+	// that the document before the write did not hold on it (docs.ciCheckRuleCIOK); settlement
+	// removes each such ci_check that the document's newest version written before
+	// contracts.CIOKEvidenceEnd did not hold, whoever wrote it.
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -986,6 +990,13 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
+	// project's state does not take yet: a join of an item while another item's outage is open,
+	// and an end of an item whose join has not opened its issue. The same write lands once the
+	// other has: it is a 503 so the request key is released (storedStatus), and the daemon's
+	// repeat under the key of the effect that raised it runs the write again rather than being
+	// answered this refusal from the key for as long as the key is kept.
+	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
