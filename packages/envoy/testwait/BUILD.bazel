@@ -56,7 +56,10 @@ go_test(
 harness_test(
     name = "alarm_test",
     src = "alarm.test.sh",
-    args = ["-test.paniconexit0"],
+    args = [
+        "$(rootpath :hang_test)",
+        "-test.paniconexit0",
+    ],
     data = [
         ":hang_test",
         ":test_files",

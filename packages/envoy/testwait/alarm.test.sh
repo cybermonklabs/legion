@@ -30,8 +30,8 @@
 #                  go test's alarm: no alarm fires, and the watchdog's line and the TestMain's stack
 #                  in its wait come before the TERM.
 #
-# Its arguments are the planted hang's own, as the go_test macro gives them (-test.paniconexit0),
-# and go to the binary before its -test.run.
+# Its first argument names the planted hang in the runfiles; the rest are the planted hang's own
+# arguments, as the go_test macro gives them (-test.paniconexit0), before its -test.run.
 #
 # Run under Bazel, which builds the binary: bazel test //packages/envoy/testwait:alarm_test
 set -euo pipefail
@@ -39,7 +39,8 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../../.." && pwd)
 deadline=$root/bazel/sh/deadline.sh
-hang=$root/packages/envoy/testwait/hang_test_/hang_test
+hang=$root/${1:?expected the planted hang rootpath}
+shift
 hang_args=("$@")
 
 # The reporter of .github/scripts/test-lib.sh, as bazel/sh/deadline.test.sh holds it.
