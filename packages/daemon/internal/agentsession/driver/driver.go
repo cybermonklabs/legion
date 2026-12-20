@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
@@ -89,6 +90,9 @@ type Config struct {
 	CompactAt int
 	// ShakeMinBytes is the smallest tool output a shake clears.
 	ShakeMinBytes int
+	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
+	// it with cost_limit; 0 sets none.
+	CostLimit float64
 	// Stepped, when set, is called just before each Step the driver makes for a session, with the
 	// state Step is given and the event, in order: the simulation records what its drivers fed.
 	Stepped func(sid uuid.UUID, from core.State, e core.Event)
@@ -130,6 +134,12 @@ func WithLiveSink(sink LiveSink) Option { return func(d *Driver) { d.live = sink
 // WithChildEndPublisher publishes children's ends beyond their parents' logs.
 func WithChildEndPublisher(p ChildEndPublisher) Option { return func(d *Driver) { d.publisher = p } }
 
+// WithTools adds compiled-in tools beside the built-in ones; each is driver-placed and runs in the
+// driver (tools.NewRegistry says what each must carry).
+func WithTools(extra ...tools.Tool) Option {
+	return func(d *Driver) { d.extra = append(d.extra, extra...) }
+}
+
 type noLive struct{}
 
 func (noLive) Delta(uuid.UUID, int, int, bool, string)   {}
@@ -141,15 +151,13 @@ type noPublisher struct{}
 
 func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil }
 
-// compactOrder is the compaction methods this release runs, in the default order's sequence:
-// remote, snapcompact and handoff come with later slices.
-var compactOrder = []event.Method{event.MethodShake, event.MethodSoft}
-
 // Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
 	cfg       Config
 	live      LiveSink
 	publisher ChildEndPublisher
+	extra     []tools.Tool
+	tools     *tools.Registry
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
@@ -195,6 +203,11 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	for _, opt := range opts {
 		opt(d)
 	}
+	registry, err := tools.NewRegistry(d.extra...)
+	if err != nil {
+		return nil, fmt.Errorf("driver: %w", err)
+	}
+	d.tools = registry
 	return d, nil
 }
 

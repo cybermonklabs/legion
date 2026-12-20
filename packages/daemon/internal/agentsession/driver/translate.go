@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -26,16 +25,24 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		return core.Input{Seq: ev.Seq, Wake: in.Wake}, nil
 	case event.KindCancelRequested:
 		return core.CancelRequested{Seq: ev.Seq}, nil
+	case event.KindCloseRequested:
+		return core.CloseRequested{Seq: ev.Seq}, nil
 	case event.KindCompactRequested:
 		req, err := event.Decode[event.CompactRequested](ev.Body)
 		if err != nil {
 			return nil, err
 		}
-		method := req.Method
-		if method == "" {
-			method = compactOrder[0]
+		return core.ContextFull{Method: string(req.Method)}, nil
+	case event.KindCompactionFailed:
+		b, err := event.Decode[event.CompactionFailed](ev.Body)
+		if err != nil {
+			return nil, err
 		}
-		return core.ContextFull{Method: string(method)}, nil
+		if b.Reason == event.ReasonNothingToCompact {
+			// The core skipped it itself (CompactSkipped): it owes nothing.
+			return nil, nil
+		}
+		return core.CompactFailed{}, nil
 	case event.KindTurnStarted:
 		b, err := event.Decode[event.TurnStarted](ev.Body)
 		if err != nil {
@@ -60,7 +67,7 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		return core.ToolPlanned{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
+		return core.ToolPlanned{Seq: ev.Seq, Call: core.CallID(b.CallID), EndsTurn: b.EndsTurn}, nil
 	case event.KindToolStarted:
 		b, err := event.Decode[event.ToolStarted](ev.Body)
 		if err != nil {
@@ -78,7 +85,13 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		return core.CancelApplied{Seq: ev.Seq, Turn: int64(b.Turn)}, nil
+		code := core.CodeCancelled
+		if b.Code != "" {
+			if code, err = coreCode(b.Code); err != nil {
+				return nil, err
+			}
+		}
+		return core.CancelApplied{Seq: ev.Seq, Turn: int64(b.Turn), Code: code}, nil
 	case event.KindTurnEnded:
 		b, err := event.Decode[event.TurnEnded](ev.Body)
 		if err != nil {
@@ -129,7 +142,7 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
-			planned, _ = tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
 		}
 		s.replyCalls[id] = item
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})

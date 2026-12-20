@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -36,6 +35,7 @@ type session struct {
 	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
+	def       agentdef.Definition
 	routes    []modelcall.Route
 	reqHead   reqctx.Head
 	setupErr  error
@@ -206,7 +206,7 @@ func (s *session) resume() error {
 		s.state = core.State{}
 		s.apply(core.Opened{Parent: parent})
 	}
-	if s.window, err = reqctx.Resume(loaded); err != nil {
+	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
 	for i := range s.window.Events {
@@ -266,10 +266,12 @@ func (s *session) setup() {
 	def, err := s.definition(spec.Agent, spec.AgentDigest)
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
-		s.base = tools.Allowed([]string{}, s.bound)
+		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
+		s.base = s.d.tools.Allowed([]string{}, s.bound)
 		return
 	}
-	s.base = tools.Allowed(def.Tools, s.bound)
+	s.def = def
+	s.base = s.d.tools.Allowed(def.Tools, s.bound)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
 	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
@@ -319,7 +321,7 @@ func (s *session) placeable(names []string) []string {
 		return names
 	}
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		t, ok := tools.Lookup(name)
+		t, ok := s.d.tools.Lookup(name)
 		return !ok || t.Placement != event.PlacementDriver
 	})
 }
@@ -333,23 +335,32 @@ func (s *session) newWindowHead() event.WindowHead {
 	if def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest); err == nil {
 		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
 			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
-			base = tools.Allowed(def.Tools, s.bound)
+			base = s.d.tools.Allowed(def.Tools, s.bound)
 		}
 	}
-	return reqctx.WindowHead(head, tools.Specs(s.placeable(base)))
+	return reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
 }
 
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. Another failure is asked again.
+// call whose executor the log no longer knows is missing. Another failure is asked again. A
+// driver-placed call that started and has no result ran in a driver that is gone, so it is
+// missing too: nobody can say how far it got.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
 		byExecutor[s.workspace.ExecutorID] = []string{}
 	}
+	var out executor.Reconciliation
 	for _, c := range s.state.Calls {
-		if c.Placement != core.PlaceExecutor || c.Status == core.Planning || c.Status == core.Done {
+		if c.Status == core.Planning || c.Status == core.Done {
+			continue
+		}
+		if c.Placement == core.PlaceDriver {
+			if c.Status == core.Started {
+				out.Missing = append(out.Missing, string(c.ID))
+			}
 			continue
 		}
 		id, ok := s.startedOn[c.ID]
@@ -361,7 +372,6 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 		}
 		byExecutor[id] = append(byExecutor[id], string(c.ID))
 	}
-	var out executor.Reconciliation
 	for id, calls := range byExecutor {
 		rec, err := s.reconcileOn(id, calls)
 		if err != nil {
@@ -455,6 +465,13 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, effects...)
 		}
 	}
+	if reply, ok := ce.(core.Reply); ok && act && s.d.cfg.CostLimit > 0 && reply.Turn == s.state.Turn && s.state.Phase == core.Running {
+		// The limit is judged after each reply, on what the log records the turn's calls cost. A
+		// resume does not judge it again: the cancel_applied the limit wrote replays its end.
+		if _, usage := s.turnFacts(int(reply.Turn)); usage.CostUSD >= s.d.cfg.CostLimit {
+			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: reply.Turn})...)
+		}
+	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.pruneSnaps(cp.CoversTo)
 	}
@@ -541,7 +558,7 @@ func (s *session) idle() bool {
 	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
 		return false
 	}
-	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing {
+	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {
 		return false
 	}
 	for _, c := range st.Calls {

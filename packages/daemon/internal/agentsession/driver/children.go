@@ -44,7 +44,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	}
 	parent := s.id
 	child, err := s.log().Create(ctx, sessionlog.SessionSpec{
-		Parent: &parent, Root: s.head.Spec.Root, Key: s.callID, Detached: c.Detached,
+		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
 		Agent: c.Agent, AgentDigest: digest, Workspace: s.workspace,
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
@@ -52,7 +52,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 		return uuid.Nil, fmt.Errorf("create the child: %w", err)
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
-		DeliveryID: "task:" + child.String(), Source: event.SourceACP, Wake: true,
+		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
 		Items: []event.Item{event.Text(event.RoleUser, c.Task)},
 	})
 	if err != nil {

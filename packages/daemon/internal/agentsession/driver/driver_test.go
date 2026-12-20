@@ -282,7 +282,7 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "think hard")
 	testwait.Eventually(t, "the model call to start", func() bool { return len(r.model.seen()) == 1 })
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{}), sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
