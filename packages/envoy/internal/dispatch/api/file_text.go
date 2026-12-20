@@ -146,19 +146,21 @@ func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, 
 // fileTextBacklogPausePerMiB is how long the backlog waits after a batch for each MiB of text it
 // wrote, before any process's backlog lane runs its next one. A file's search item holds the
 // search items lock, which every search write's item waits for, in proportion to its text: a
-// 1 MiB service log about 1.1 s on the loaded test box, half of it search_items' slash-words
-// trigger (migration 20261217015906) parsing its paths, and 1 MiB of prose, which holds no `/`
-// and so is not parsed, about 0.45 s. The backlog is thousands of files at once. The pause keeps
-// the backlog to a few percent of that lock's time, so a person's write rarely meets a backlog
-// item in the worker's batch. TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds
-// the writes to 2 s at p95 while the extractors read 1 MiB logs: with a worker and an extractor in
-// each of two processes, as production's two app pods run them, the backfill's writes reached the
-// table at p95 1.17 and 1.04 s at 30 s a MiB and 1.69 and 1.63 s at 10 s a MiB; with one worker and
-// two extractors, 10 s a MiB missed the bound (2.26 and 2.55 s). 30 s keeps the margin. The pause is
-// set on the turn every process's backlog lane shares (store.EndFileTextBacklogTurn): with a pause
-// of each process's own, production's two app pods doubled the share. Moving the trigger's parse
-// out of the lock would need a per-row skip in search_items_add_words, which today parses every
-// text that holds a `/`; with one, the pause could shrink toward the hold of the insert alone.
+// 1 MiB service log about 0.5 s on the loaded test box, and about 1.1 s once #10045's
+// slash-words trigger on search_items (migration 20261217015906, not yet on main) parses its
+// paths; 1 MiB of prose, which holds no `/`, about 0.45 s either way. The backlog is thousands
+// of files at once. The pause keeps the backlog to a few percent of that lock's time, so a
+// person's write rarely meets a backlog item in the worker's batch.
+// TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds the writes to 2 s at p95
+// while the extractors read 1 MiB logs. On main, with a worker and an extractor in each of two
+// processes, as production's two app pods run them, the backfill's writes reached the table at
+// p95 1.17 and 1.04 s at 30 s a MiB and 1.69 and 1.63 s at 10 s a MiB. On main with #10045's
+// trigger, with one worker and two extractors, 10 s a MiB missed the bound (2.26 and 2.55 s).
+// 30 s keeps the margin for that trigger. The pause is set on the turn every process's backlog
+// lane shares (store.EndFileTextBacklogTurn): with a pause of each process's own, production's
+// two app pods doubled the share. Moving that trigger's parse out of the lock would need a
+// per-row skip in its search_items_add_words, which parses every text that holds a `/`; with
+// one, the pause could shrink toward the hold of the insert alone.
 const fileTextBacklogPausePerMiB = 30 * time.Second
 
 // runFileTextLane runs lane's batches every fileTextExtractorInterval until ctx ends, and waits
