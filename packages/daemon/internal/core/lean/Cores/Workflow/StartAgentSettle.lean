@@ -334,104 +334,23 @@ moves on (`moveOn`), and the loop changes nothing else (INFRA-6532 S4). -/
 theorem signOffLoop_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (signOffLoop st).s := by
-  unfold signOffLoop
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine forIn_range_inv (fun b : Stepping => AgentInv b.s) h fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  try dsimp only [ForInStep.value]
-  rw [acceptedMove_s]
-  exact hmove _ _ _ _ _ (index_lt_of_signedOff hs) hb
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (signOffLoop st).s :=
+  SignOffResettle.signOffLoop_signed (fun b => AgentInv b.s)
+    (fun b ti t hb hlt _ _ _ => by rw [acceptedMove_s]; exact hmove b ti _ _ _ hlt hb) st h.2.2 h
 
-/-- The owner's sign-offs keep the invariant, where every move on keeps it: the loop, then the re-settle of the tasks it
-moved, which rejoins tasks (`rejoin_calm`) and moves tasks on (INFRA-6532 S4). -/
+/-- The owner's sign-offs keep the invariant, where every move on keeps it: the loop, then the re-settle of the tasks
+it moved, which rejoins tasks (`rejoin_calm`) and moves tasks on (INFRA-6532 S4). -/
 theorem settleSignOffs_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
-  SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2 (signOffLoop_keeps_of hmove st h)
-    fun _ hN hM =>
+  SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2
+    (signOffLoop_keeps_of hmove st h)
+    fun _ hNl hMl =>
       SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (signOffLoop st)
         (fun x ti hK _ _ => calm_keeps (rejoin_calm x ti) hK)
         (fun x ti c n w _ hK hti _ _ _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
-        _ _ hN hM (signOffLoop_keeps_of hmove st h)
-
-/-! ## The return pass -/
-
-theorem lastImplementation_default : lastImplementation (default : Task) = 0 := by decide
-
-/-- A task the return pass returns stands at an index of the list: past the list, the default task has no
-implementing place. -/
-theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementation (l.getD i default) ≠ 0) :
-    i < l.length := by
-  refine Classical.byContradiction fun hge => h ?_
-  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
-  exact lastImplementation_default
-
-/-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
-failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
-theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
-  rw [returnLacking_eq]
-  split
-  · exact h
-  · refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) h ?_
-    intro t _ q hq
-    show AgentInv (lackingStep st.s t q).s
-    unfold lackingStep
-    split
-    · rename_i hc
-      have hi : lastImplementation (lackingTask q t) ≠ 0 := by
-        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-        exact hc.2
-      rw [← returnInput_moved]
-      exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
-    · split
-      · exact calm_keeps (rejoin_calm q _) hq
-      · exact hq
-
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the owner's
-sign-offs, the run end, the release of held retros, the join of the carried joins and the return pass, in that
-order. -/
-theorem settle_keeps_of
-    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := at_ })) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleSignOffs_keeps_of hmove _ (settleAttestations_keeps_of hmove _ h)))))
-
-end StartAgentSettle
-
-open StartAgentSettle
-
-/-- The settle of the attestations keeps the per-agent invariant: it makes passed tasks done, asks attesters to rejoin
-(each waits for its join, owed nothing), and moves tasks on (`moveOn_keeps`). -/
-theorem settleAttestations_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  settleAttestations_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) st h
-
-/-- A `Settle` keeps the per-agent invariant. -/
-theorem settle_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 :=
-  settle_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) s at_ h
-
-/-- A `SettleStart`, the run end before a start, keeps the per-agent invariant. -/
-theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : AgentInv s) :
-    AgentInv (settleStart s at_ p).1 := by
-  show AgentInv (endOverRuns { s, effects := [], «at» := at_ } (some p)).s
-  exact endOverRuns_keeps _ _ h
+        hNl hMl (signOffLoop_keeps_of hmove st h)
 
 /-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
 acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs (`settleSignOffs_keeps_of`,

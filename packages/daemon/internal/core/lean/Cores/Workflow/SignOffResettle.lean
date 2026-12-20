@@ -409,12 +409,39 @@ theorem signOffLoop_of (K : Stepping → Prop)
   · exact ⟨_, rfl, hr⟩
   · exact ⟨_, rfl, hMove _ _ _ _ _ _ _ _ hr⟩
 
+/-- **The sign-off pass's loop keeps every property its own move keeps**: the move on of the task at an index, with the
+accepted step's report, no notice and the acceptance's run ended, then the mark of the accepted place. -/
+theorem signOffLoop_concrete (K : Stepping → Prop)
+    (hMove : ∀ (b : Stepping) (ti : Nat) (t : Task), K b → b.s.tasks.getD ti default = t →
+      K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length
+        (moveOn b ti (acceptedReport b.s t) default
+          (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
+            (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (st : Stepping) (h : K st) : K (signOffLoop st) := by
+  unfold signOffLoop signOffWalk
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
+    (fun _ (r : Stepping × List String) => K r.1) (fun r => K r.1) h ?_ (fun _ hb => hb)
+  intro n _ r hK
+  try dsimp only
+  split
+  · exact ⟨_, rfl, hK⟩
+  · exact ⟨_, rfl, hMove _ _ _ hK rfl⟩
+
 /-- **The sign-off pass's loop keeps every property its moves keep**, with what the loop knows of each move: the task
-stands at an index of the list, the ids are distinct, and the task is signed off there. -/
+stands at an index of the list, the ids are distinct, the task is signed off there, and the move is the loop's own —
+the accepted step's report, no notice, and the acceptance's run ended. -/
 theorem signOffLoop_signed (K : Stepping → Prop)
-    (hMove : ∀ (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (p : Phase) (t : Task) (k : Nat),
-      K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup → st.s.tasks.getD ti default = t →
-      signedOff st.s t = true → K (acceptedMove p t k (moveOn st ti c n w)))
+    (hMove : ∀ (b : Stepping) (ti : Nat) (t : Task), K b → ti < b.s.tasks.length →
+      (b.s.tasks.map (·.id)).Nodup → b.s.tasks.getD ti default = t → signedOff b.s t = true →
+      K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length
+        (moveOn b ti (acceptedReport b.s t) default
+          (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
+            (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (signOffLoop st) := by
   unfold signOffLoop signOffWalk
   dsimp only [Id.run, pure, bind]
@@ -441,10 +468,41 @@ theorem signOffLoop_signed (K : Stepping → Prop)
   · exact ⟨_, rfl, hK, hI⟩
   · rename_i hsigned
     have hs : signedOff r.1.s (r.1.s.tasks.getD n default) = true := by simpa using hsigned
-    refine ⟨_, rfl, hMove _ _ _ _ _ _ _ _ hK hlt hNr rfl hs, ?_⟩
+    refine ⟨_, rfl, hMove _ _ _ hK hlt hNr rfl hs, ?_⟩
     show (acceptedMove _ _ _ (moveOn r.1 n _ _ _)).s.tasks.map (·.id) = st.s.tasks.map (·.id)
     rw [acceptedMove_s]
     exact ((moveOn_frame r.1 n _ _ _ hlt hNr).1.1.2.2.1).trans hI
+
+/-- **The re-settle under a reference that each rejoin may move on** (the form `KeepsMerged.settleAttestations` has;
+Main, 2026-12-20): a property `K r b` of a stepping `b` under a reference `r`, where a rejoin at an index either keeps
+the reference or moves it one step (`R`), and a move keeps it, survives the re-settle of a list of ids; `R` is read as
+a relation a chain of steps composes (`hR0`, `hRt`). The bookkeeping of which tasks the reference holds rejoined is
+the caller's: it reads `K`. -/
+theorem resettleMoved_ref {ρ : Type} (K : ρ → Stepping → Prop) (R : ρ → ρ → Prop)
+    (hR0 : ∀ r, R r r) (hRt : ∀ r1 r2 r3, R r1 r2 → R r2 r3 → R r1 r3)
+    (hRej : ∀ b ti r, K r b → ∃ r', R r r' ∧ K r' (rejoinAttester b ti))
+    (hMove : ∀ (b : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (p : Phase) (t : Task) (k : Nat)
+      (r : ρ), K r b → ∃ r', R r r' ∧ K r' (acceptedMove p t k (moveOn b ti c n w)))
+    (settled : State) (moved : List String) (st : Stepping) (r0 : ρ) (h : K r0 st) :
+    ∃ r, R r0 r ∧ K r (resettleMoved settled moved st) := by
+  unfold resettleMoved
+  dsimp only [Id.run, pure, bind]
+  refine forIn_pos_of moved st _ (fun _ b => ∃ r, R r0 r ∧ K r b) (fun b => ∃ r, R r0 r ∧ K r b)
+    ⟨r0, hR0 r0, h⟩ ?_ (fun _ hb => hb)
+  rintro n _ b ⟨r, hr, hK⟩
+  try dsimp only
+  generalize taskOf settled.tasks (moved.getD n default) = q
+  obtain ⟨t, ok⟩ := q
+  cases ok
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨_, rfl, r, hr, hK⟩
+  · simp only [↓reduceIte]
+    rcases settleAttestationOf_cases settled t b with he | he | ⟨-, -, -, p, c, e, w, -, he⟩ <;> rw [he]
+    · exact ⟨_, rfl, r, hr, hK⟩
+    · obtain ⟨r', hrr, hK'⟩ := hRej b (taskIndex b.s.tasks t.id).1 r hK
+      exact ⟨_, rfl, r', hRt _ _ _ hr hrr, hK'⟩
+    · obtain ⟨r', hrr, hK'⟩ := hMove b (taskIndex b.s.tasks t.id).1 c e w p t b.effects.length r hK
+      exact ⟨_, rfl, r', hRt _ _ _ hr hrr, hK'⟩
 
 /-- The sign-off pass keeps every property its loop keeps and every re-settle of the loop's output keeps. -/
 theorem settleSignOffs_of (K : Stepping → Prop) (st : Stepping) (hLoop : K (signOffLoop st))
@@ -533,6 +591,10 @@ info: 'Workflow.SignOffResettle.settleSignOffs_of' depends on axioms: [propext, 
 -/
 #guard_msgs in #print axioms settleSignOffs_of
 /--
+info: 'Workflow.SignOffResettle.resettleMoved_ref' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms resettleMoved_ref
+/--
 info: 'Workflow.SignOffResettle.signOffLoop_of' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms signOffLoop_of
@@ -540,6 +602,10 @@ info: 'Workflow.SignOffResettle.signOffLoop_of' depends on axioms: [propext, Cla
 info: 'Workflow.SignOffResettle.signOffLoop_signed' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms signOffLoop_signed
+/--
+info: 'Workflow.SignOffResettle.signOffLoop_concrete' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms signOffLoop_concrete
 /--
 info: 'Workflow.SignOffResettle.settleSignOffs_idle' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -527,8 +527,8 @@ theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOw
 
 /-- The sign-off pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.signOffLoop {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (signOffLoop x) :=
-  SignOffResettle.signOffLoop_of (AddsOwes a)
-    (fun _ _ _ _ _ _ _ _ hK => AddsOwes.acceptedMove (AddsOwes.moveOn hK)) x h
+  SignOffResettle.signOffLoop_concrete (AddsOwes a)
+    (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
 
 theorem AddsOwes.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : AddsOwes a x) :
     AddsOwes a (settleAttestationOf settled t x) := by
@@ -540,9 +540,9 @@ theorem AddsOwes.resettleMoved {settled : State} {moved : List String} {a x : St
   ok_unfold [Workflow.resettleMoved]
   repeat' adds_step
 
-theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) := by
-  ok_unfold [Workflow.settleSignOffs]
-  repeat' adds_step
+theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) :=
+  SignOffResettle.settleSignOffs_of (AddsOwes a) x (AddsOwes.signOffLoop h)
+    fun _ _ => AddsOwes.resettleMoved (AddsOwes.signOffLoop h)
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by

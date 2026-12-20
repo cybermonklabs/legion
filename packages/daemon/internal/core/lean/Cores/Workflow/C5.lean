@@ -3806,7 +3806,7 @@ theorem Ok.signOffLoop {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSet
     have hN : (st.s.tasks.map (·.id)).Nodup := by rw [hids hd]; exact hd
     refine SignOffResettle.signOffLoop_signed
       (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))) ?_ st hN ⟨h, hids⟩
-    rintro b ti c nt w p t k ⟨hb, hbi⟩ hlt hNb hcur hs
+    rintro b ti t ⟨hb, hbi⟩ hlt hNb hcur hs
     have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true ∧
         (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.phase = Accepting := by
       rw [hcur] at *

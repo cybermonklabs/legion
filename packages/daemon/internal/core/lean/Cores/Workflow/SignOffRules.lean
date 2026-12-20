@@ -250,12 +250,12 @@ theorem signOffAt_one {b : Stepping} {k : Nat} (hk : k < b.s.tasks.length) (hN :
 /-- Where the tree does not linger and no hold holds, the copy's pass is the chain of sign-offs over every task,
 keeping every task's id and the time. -/
 theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
-    (hh : ¬ AcceptanceHeld st.s) : SoFar st st.s.tasks.length (settleSignOffs st) := by
+    (hh : ¬ AcceptanceHeld st.s) : SoFar st st.s.tasks.length (signOffLoop st) := by
   have hh' : signOffHeld st.s = false := by
     cases hc : signOffHeld st.s
     · rfl
     · exact absurd ((signOffHeld_iff st.s).mp hc) hh
-  unfold settleSignOffs
+  unfold signOffLoop signOffWalk
   simp only [hl, hh', Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
     Id.run_bind, Id.run_pure]
   have hsize : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
@@ -289,15 +289,29 @@ theorem signOffs_idle (st : Stepping) (h : st.s.lingers = true ∨ AcceptanceHel
     rcases h with h | h
     · simp [h]
     · simp [(signOffHeld_iff st.s).mpr h]
-  unfold settleSignOffs
-  simp [hg]
+  exact SignOffResettle.settleSignOffs_idle st hg
 
 /-- The copy's sign-off pass meets the rule, at every stepping whose tasks' ids are distinct. -/
 theorem signOffs_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     SignOffsSettled st (settleSignOffs st) := by
   refine ⟨fun h => signOffs_idle st h, fun hl hh => ?_⟩
   obtain ⟨X, h0, hX, hR, -, -⟩ := signOffs_soFar st hN hl hh
-  exact ⟨X, h0, hX, hR⟩
+  refine ⟨X, h0, hR, fun hc => ?_, fun hA hM => ?_⟩
+  · rw [hX]
+    show settleSignOffs st = signOffLoop st
+    unfold settleSignOffs
+    rcases hc with hc | hc
+    · rw [hX] at hc
+      simp [hc]
+    · simp [hc]
+  · rw [hX] at hA ⊢
+    show settleSignOffs st = resettleMoved (signOffLoop st).s (signOffMoved st) (signOffLoop st)
+    unfold settleSignOffs
+    have hc : (!(signOffLoop st).s.attests || (signOffMoved st).isEmpty) = false := by
+      simp only [hA, Bool.not_true, Bool.false_or, List.isEmpty_eq_false_iff_exists_mem]
+      rcases List.exists_mem_of_ne_nil _ hM with ⟨x, hx⟩
+      exact ⟨x, hx⟩
+    simp [hc]
 
 /-- The copy's sign-off pass keeps every task's id and the time. -/
 theorem signOffs_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -390,7 +404,7 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
   · exact hout _ (h1 hh) rfl rfl
 
 /-- **The sign-off's move of a task with no wait leaves it waiting for its attestation only where the merge's gate
-held it**, and then at the place it stood at, with its line kept (`SignOffResettle.moveOn_wait`). -/
+held it**, and then at the place it stood at, with its line kept (`WaitsFrame.moveOn_wait`). -/
 theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.length)
     (hN : (X.s.tasks.map (·.id)).Nodup) (h : SignOffOne k X Y)
     (hs : SignedOff X.s (X.s.tasks.getD k default))
@@ -404,7 +418,7 @@ theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.l
         (AcceptanceEnd X.s (X.s.tasks.getD k default))).s :=
       (movesFrom_unique hM (moveOn_moves X k _ default _ (passAttested_attests X k) hk hN hp)).1
     rw [hmv] at hw
-    exact absurd ((SignOffResettle.moveOn_wait hk hN hs.2.2.1 hw).1 hp) (by simp [hp])
+    exact absurd ((WaitsFrame.moveOn_wait hk hN hs.2.2.1 hw).1 hp) (by simp [hp])
   · rw [(h.1 hs).2 hp]
     exact ⟨C5Reach.passAttested_at X k hk, C5Reach.passAttested_line X k hk⟩
 
