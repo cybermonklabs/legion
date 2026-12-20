@@ -34,6 +34,7 @@ import (
 // batch that deletes a table row is qualified by its table check, before the write reads the
 // document (prevalidateLiveOperations).
 func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
+	// Not parallel: each subtest's document holds about a million CRDT items.
 	for _, path := range []struct {
 		name        string
 		conditional bool
@@ -42,7 +43,6 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 		{name: "conditional_table_prevalidation", conditional: true},
 	} {
 		t.Run(path.name, func(t *testing.T) {
-			// Not parallel: the document holds about a million CRDT items.
 			ctx := context.Background()
 			database := storetest.Open(t)
 			markdown := ":::requirement{#r1}\nRule.\n:::\n"
