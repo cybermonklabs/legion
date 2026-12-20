@@ -2,8 +2,7 @@
 
 Each is a target of //.github/scripts: its BUILD.bazel calls workflow_checks_targets()."""
 
-load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "tool_step_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
@@ -92,16 +91,22 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: actionlint over every workflow file, a docker run of the actionlint copy
-    # .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml, over the
-    # checkout. ACTIONLINT_IMAGE is that copy's digest reference: a change of that row's digest
-    # changes this reference too.
-    step_test(
+    # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml, over the
+    # checkout: the declared actionlint and the ShellCheck it hands each `run:` body, each the
+    # release .github/ci-tools.yaml's row pins (1.7.12 and 0.11.0, the releases the actionlint image
+    # of .github/ci-images.yaml carries), first on PATH. actionlint skips a linter it cannot find
+    # without a word, so the step names the ShellCheck it found and fails where it found none, and
+    # turns pyflakes off, which no tool declares and which no `shell: python` step of a workflow
+    # needs, rather than run whatever pyflakes the host has. It reads no network and no host
+    # program: the declared files and tools are its whole input, so its result is cached on them
+    # (cacheable lifts the external no-sandbox would add) and a change to a tool's row reruns it.
+    tool_step_test(
         name = "actionlint",
         command = [
             "bash",
             "-c",
-            "docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v \"$$PWD:/repo\" -w /repo \"$$ACTIONLINT_IMAGE\" " +
+            "shellcheck=$$(command -v shellcheck) || { echo '::error::actionlint: no shellcheck on PATH, and actionlint would skip it without a word' >&2; exit 1; }; " +
+            "SHELLCHECK_OPTS=--severity=warning exec actionlint -shellcheck=\"$$shellcheck\" -pyflakes= " +
             "-verbose -format '{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
             "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
         ],
@@ -110,9 +115,10 @@ def workflow_checks_targets():
             "//:github_workflows",
             "//.github/actions:tree",
         ],
-        env = {"ACTIONLINT_IMAGE": "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"},
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        cacheable = True,
+        tags = ["no-sandbox"],
+        tools = [
+            "actionlint",
+            "shellcheck",
         ],
     )

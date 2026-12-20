@@ -360,13 +360,14 @@ def tree_checks_targets():
         ],
     )
 
-    # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
-    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
-    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
-    # most one running one-CPU action and starts no other until it ends. Four at once over the
-    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
-    harness_test(
+    # ShellCheck is the declared shellcheck (the release .github/ci-tools.yaml's shellcheck row
+    # pins), first on PATH, which shellcheck-changed.sh holds to the version the quality report
+    # pins; no Docker and no image. The script runs one ShellCheck for each of the machine's CPUs,
+    # so the target reserves all four of a leg's runner (cpu:4): Bazel 8.9.0 counts a CPU request at
+    # 0.6 to admit it (ResourceManager.java), so it starts beside at most one running one-CPU action
+    # and starts no other until it ends. Four at once over the whole tree peaked at 2.8 GB on an
+    # arm runner (run 49608249571, job 152772040538).
+    tool_harness_test(
         name = "shellcheck_changed",
         timeout = "long",
         src = "with-legion-base.sh",
@@ -385,6 +386,7 @@ def tree_checks_targets():
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["shellcheck"],
     )
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says

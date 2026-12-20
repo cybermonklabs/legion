@@ -407,7 +407,8 @@
 #            and refuses naming it where it is not on PATH.
 #            //.github/scripts:release_push_fold_check runs it over
 #            .github/changelog-packages in a test leg of ci.yaml, with the
-#            changie the leg installs (.github/actions/install-changie).
+#            changie it declares (bazel/tools/defs.bzl's changie tool), the
+#            release .github/actions/install-changie installs.
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to

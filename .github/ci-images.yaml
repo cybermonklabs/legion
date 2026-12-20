@@ -245,16 +245,15 @@ images:
     tag: buildkit-buildx-stable-1-cec9f139
     digest: sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-  # actionlint, the workflow-file checker two runs name by digest: the Bazel test
-  # //.github/scripts:actionlint, which a test leg of .github/workflows/ci.yaml runs, and a step of
-  # .github/workflows/workflow-files.yaml. Two more run the shellcheck it carries, through
-  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`: the Bazel test
-  # //.github/scripts:shellcheck_changed, every shell file the change adds or edits with
-  # ShellCheck at error severity, and the quality report's ShellCheck.
+  # actionlint, the workflow-file checker a step of .github/workflows/workflow-files.yaml runs by
+  # digest. The quality report runs the shellcheck it carries, through
+  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`. The Bazel tests
+  # //.github/scripts:actionlint and //.github/scripts:shellcheck_changed run neither image: each
+  # declares the release of actionlint and of ShellCheck this image carries (1.7.12 and 0.11.0),
+  # as .github/ci-tools.yaml's actionlint and shellcheck rows pin them.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
-  # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI
-  # runs moves only when this row does.
+  # actionlint hands each inline `run:` body, 0.11.0 in this image.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667

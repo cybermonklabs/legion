@@ -5,27 +5,27 @@
 #
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
-# the class, or this script or the image pin below, which decide the check.
+# the class, or this script or the version pin below, which decide the check.
 #
-# The image is the copy of the actionlint image that .github/ci-images.yaml pins, which holds
-# ShellCheck 0.11.0: `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`, the one
-# reference the quality report runs ShellCheck from, so the gate and the report run one ShellCheck
-# and .github/scripts/check-ci-images.sh holds the pin where it reads it.
+# ShellCheck is the shellcheck first on PATH: the Bazel target declares it (bazel/tools/defs.bzl's
+# shellcheck tool, the release .github/ci-tools.yaml's shellcheck row pins), so no host program
+# answers. It must print the version `tools/quality/internal/tools/shellcheck.go#shellcheckVersion`
+# names, the one the quality report holds its own ShellCheck to, so the gate and the report run one
+# ShellCheck release, and a new release reaches the gate only with a change to that line, which
+# checks every shell file.
 #
-# One container checks the selected files: one ShellCheck process per file, the largest file first,
-# as many at once as the machine has CPUs, so the longest files start first and the small ones fill
-# the CPUs beside them; the Bazel target reserves a leg runner's four CPUs for it (cpu:4). No
-# selected file runs no container. Each process may map 4 GiB (ulimit -v), a limit on each process
-# and not on the container: ShellCheck's runtime fits its heap in that and exits 251, "out of
-# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident,
-# for .github/scripts/go_cpu_record.test.sh, since deleted (/usr/bin/time over each file,
-# 2026-12-15).
+# One ShellCheck process per selected file, the largest file first, as many at once as the machine
+# has CPUs, so the longest files start first and the small ones fill the CPUs beside them; the
+# Bazel target reserves a leg runner's four CPUs for it (cpu:4). Each process may map 4 GiB
+# (ulimit -v): ShellCheck's runtime fits its heap in that and exits 251, "out of memory", for a
+# file that needs more. The largest peak over the whole tree was 1.4 GiB resident, for
+# .github/scripts/go_cpu_record.test.sh, since deleted (/usr/bin/time over each file, 2026-12-15).
 #
 # Fails with xargs's status 123 when ShellCheck reports an error in a file or exits otherwise, which
-# also prints an ::error line naming the file; with docker's status when the container cannot run;
-# and exits 2 when BASE is unset, the shell class lists no tracked file, or the pin cannot be read.
+# also prints an ::error line naming the file; and exits 2 when BASE is unset, the shell class lists
+# no tracked file, no shellcheck is on PATH, or it is not the pinned version.
 #
-# Run in the checkout: BASE=<commit> .github/scripts/shellcheck-changed.sh
+# Run in the checkout, with that ShellCheck first on PATH: BASE=<commit> .github/scripts/shellcheck-changed.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -38,15 +38,17 @@ if [ -z "${BASE:-}" ]; then
   exit 2
 fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 2; }
-image=$(sed -n 's/^const ShellCheckImage = "\([^"]*\)"$/\1/p' "$pin")
-# Either spelling of the package's host names it (ci_images.canonical_reference).
-named=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' .github/scripts "$image")
-[[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
+version=$(sed -n 's/^const shellcheckVersion = "\([^"]*\)"$/\1/p' "$pin")
+[ -n "$version" ] || { echo "::error file=$pin::this check reads the ShellCheck version from the line const shellcheckVersion = \"<version>\" of this file, and found none" >&2; exit 2; }
+command -v shellcheck >/dev/null || { echo "::error file=$self::no shellcheck on PATH: the Bazel target //.github/scripts:shellcheck_changed declares ShellCheck $version" >&2; exit 2; }
+found=$(shellcheck --version 2>&1 | sed -n 's/^version: //p') || found=
+[ "$found" = "$version" ] || { echo "::error file=$pin::the shellcheck on PATH ($(command -v shellcheck)) is version '$found', and this file pins $version: move .github/ci-tools.yaml's shellcheck rows and this line together" >&2; exit 2; }
+echo "ShellCheck $found: $(command -v shellcheck)"
 
 # The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
 # stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
 # flow (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
-# shellcheck disable=SC2016 # the container's sh expands these
+# shellcheck disable=SC2016 # the bash xargs starts expands these
 check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
   s=$?
   f=${1//%/%25}
@@ -65,6 +67,5 @@ echo "ShellCheck reads $(tr -cd '\0' < "$work/shell-files" | wc -c) shell-class 
 # Largest first: du prints "size<tab>name", sort orders by the leading number, cut keeps the name.
 du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by-size"
 [ -s "$work/by-size" ] || exit 0
-# shellcheck disable=SC2016 # the container's sh expands these
-run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" sh -c "$2" sh'
-docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size"
+# The limit holds each process xargs starts, and no process of this script but that subshell.
+(ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$(nproc)" bash -c "$check" bash) < "$work/by-size"
