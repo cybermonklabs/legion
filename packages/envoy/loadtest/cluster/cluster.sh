@@ -1217,8 +1217,9 @@ valid() {
     restore_deadline) re='^[1-9][0-9]{0,6}$' ;;
     gib) re='^[1-9][0-9]{0,5}(\.[0-9]+)?$' ;;
     count) re='^[1-9][0-9]{0,11}$' ;;
-    # The envoy-dispatch container's command, a YAML flow sequence ([/usr/local/bin/envoy-dispatch]
-    # or [/bin/sh, -ec]); render_manifest fills __DISPATCH_COMMAND__ with the database shape's.
+    # The envoy-dispatch container's command, a YAML flow sequence ([/usr/local/bin/envoy-dispatch],
+    # [/usr/local/bin/envoy-dispatch, migrate] or [/bin/sh, -ec]); render_manifest fills
+    # __DISPATCH_COMMAND__ and the migrate Job's __MIGRATE_COMMAND__ with the database shape's.
     command) re='^\[[-/A-Za-z0-9, ._]+\]$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -1458,7 +1459,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
-  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
+  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
@@ -1575,6 +1576,7 @@ manifest_values() {
   deployments_jq '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     (deployments[0] | dispatch_values), "DISPATCH_SERVICE=dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=", "DISPATCH_REPLICAS=0",
     "DISPATCH_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch]" end)",
+    "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",

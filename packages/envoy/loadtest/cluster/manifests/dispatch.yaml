@@ -250,7 +250,7 @@ spec:
                   key: STUB_EMBED_KEY
             - name: SSL_CERT_FILE
               value: /var/run/stub-embed/cert.pem
-            # @end
+          # @end
           ports:
             - name: http
               containerPort: 8766
@@ -284,7 +284,7 @@ spec:
             - name: stub-embed-cert
               mountPath: /var/run/stub-embed
               readOnly: true
-            # @end
+        # @end
         - name: pprof
           image: __SOCAT_IMAGE__
           args: ["TCP-LISTEN:6061,fork,reuseaddr", "TCP:127.0.0.1:6060"]
@@ -317,4 +317,4 @@ spec:
         - name: stub-embed-cert
           configMap:
             name: stub-embed-cert
-        # @end
+            # @end

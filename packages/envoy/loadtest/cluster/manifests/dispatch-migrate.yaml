@@ -39,12 +39,10 @@ spec:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
           terminationMessagePolicy: FallbackToLogsOnError
-          # @incluster
-          command: [/usr/local/bin/envoy-dispatch, migrate]
-          # @end
+          # The database shape's command: production's on the copy's Postgres pod, else a shell
+          # that composes DATABASE_URL as dispatch.yaml does and then runs production's command.
+          command: __MIGRATE_COMMAND__
           # @cloudsql
-          # dispatch.yaml's composition of DATABASE_URL, then production's command.
-          command: [/bin/sh, -ec]
           args:
             - |
               esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
@@ -173,7 +171,7 @@ spec:
                   key: STUB_EMBED_KEY
             - name: SSL_CERT_FILE
               value: /var/run/stub-embed/cert.pem
-            # @end
+          # @end
           resources:
             requests:
               cpu: "__DISPATCH_CPU__"
@@ -193,7 +191,7 @@ spec:
             - name: stub-embed-cert
               mountPath: /var/run/stub-embed
               readOnly: true
-            # @end
+      # @end
       volumes:
         - name: home
           emptyDir:
@@ -208,4 +206,4 @@ spec:
         - name: stub-embed-cert
           configMap:
             name: stub-embed-cert
-        # @end
+            # @end
