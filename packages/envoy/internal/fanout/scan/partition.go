@@ -358,12 +358,13 @@ func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
 // Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
 // and keeps the owner's intervals from then on; opens the copy writer, reads recovery from the
-// checkpoint witnessed after the owner-key CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority writer, from the
-// authority that state holds; and starts the rebuild through the owner
-// (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
-// decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
-// liveness holds the partition. It answers the partition's owner, whose rebuild RebuildStep goes
-// on with.
+// checkpoint witnessed after the owner-key CAS, decodes the joined state (readState); makes the
+// core and, for partition 0, the authority writer, which takes from that state's authority only
+// the keys whose last records it proves at its first pass (store.AuthorityWriter); and starts the
+// rebuild through the owner (store.CopyWriter.StartRebuild), which stores the gap
+// markers the recovery owes. A read that decides nothing (store.ErrUndecided) is made again each
+// retry interval, while the owner's liveness holds the partition. It answers the partition's
+// owner, whose rebuild RebuildStep goes on with.
 func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	p := a.p
 	if p.running.Err() != nil {
@@ -487,9 +488,11 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 // rebuild ends (kept); the owner's core starts again after the rebuild's start, as at an
 // activation, its unsettled sources are decided again by the rebuild, and the sources it took past
 // the boundary that the restored stream still holds wait for their turn after it, as those it keeps
-// behind a gap wait behind it (survivors); and the rebuild starts, storing the gap markers the
-// recovery owes (store.CopyWriter.StartRebuild). It reports whether it began a rebuild, which
-// RebuildStep goes on with; CopyStep and Turn decide no source until it has ended.
+// behind a gap wait behind it (survivors); where ENVOY_NOTIFICATIONS has a new identity, partition
+// 0's authority writer begins a new term of its chains (store.AuthorityWriter.Forget); and the
+// rebuild starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It
+// reports whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no
+// source until it has ended.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
@@ -537,6 +540,9 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		// The deliveries since the last CommitStep are the replaced stream's, which the owner
 		// drops unacknowledged (store.Owner.ObserveNotifications).
 		p.deliveries = nil
+		if p.authority != nil {
+			p.authority.Forget()
+		}
 	}
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
@@ -1265,10 +1271,11 @@ func (p *Partition) enqueue(o *owed) {
 	p.queue = append(p.queue, o)
 }
 
-// resolve reads what the core holds its source for, and resumes the core with it: the authority
-// change and pass records after a held repository event, through the first pass record, or a
-// registration's backfill through the backfill executor (store.Backfill). Where the read finds no
-// pass record yet, the source stays held, and the next turn reads again.
+// resolve reads what the core holds its source for, and resumes the core with it: for a held
+// repository event, the first pass record after it, the index that pass names and the record it
+// names (store.Owner.ReadPass), or a registration's backfill through the backfill executor
+// (store.Backfill). Where the read finds no pass record yet, the source stays held, and the next
+// turn reads again.
 func (p *Partition) resolve(ctx context.Context) error {
 	h := p.held
 	if h.head {
@@ -1282,12 +1289,12 @@ func (p *Partition) resolve(ctx context.Context) error {
 	var result protocol.Result
 	switch pending.Kind {
 	case protocol.PendingPass:
-		read, err := p.readPass(ctx, *pending)
+		read, err := p.owner.ReadPass(ctx, *pending)
 		if err != nil {
 			if stop := p.stopped(ctx); stop != nil {
 				return stop
 			}
-			p.log.Warn("the owner could not read the authority records after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
+			p.log.Warn("the owner could not read the authority after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
 			return nil
 		}
 		if result, err = p.core.Resume(read); err != nil {
@@ -1318,30 +1325,6 @@ func (p *Partition) resolve(ctx context.Context) error {
 	p.held = nil
 	p.enqueue(p.owedOf(h.src, result, h.before, h.backfill))
 	return nil
-}
-
-// readPass reads the records a repository event the core holds for a pass waits for: each
-// authority change record stored after it and the first pass record, in stored order, each read
-// at ENVOY_NOTIFICATIONS' leader through the one filter of both (protocol.AuthorityRecords), so
-// the read ends at the pass record itself. A "no message" before a pass record decides nothing,
-// whether no pass is stored yet or the answer is stale or a failed load: the read holds nothing,
-// and the core keeps the event held until a later read reaches a pass record.
-func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	var read protocol.Read
-	for next := pending.After + 1; ; {
-		msg, err := p.client.NextBySubject(ctx, bus.Stream, protocol.AuthorityRecords, next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return protocol.Read{}, nil
-		}
-		if err != nil {
-			return protocol.Read{}, err
-		}
-		read.Sources = append(read.Sources, p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
-		if msg.Subject == native.AuthorityPassSubject {
-			return read, nil
-		}
-		next = msg.Sequence + 1
-	}
 }
 
 // drain stores what the queue owes, in source order. A source whose write is refused is unsettled,

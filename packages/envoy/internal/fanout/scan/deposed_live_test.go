@@ -102,14 +102,21 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 				t.Fatalf("the repository authority subject: %v", err)
 			}
 			change, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{
-				Owner: "acme", Repo: "widgets", Projects: []string{project},
+				Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "widgets", Projects: []string{project}}},
 			})
 			if err != nil {
 				t.Fatalf("encode the authority change: %v", err)
 			}
-			w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: change})
+			changed := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: change})
+			index, err := listenerwire.EncodeCatchup(listenerwire.CatchupAuthorityIndex{
+				Keys: []listenerwire.CatchupAuthorityIndexKey{{Key: "acme.widgets", Seq: changed}},
+			})
+			if err != nil {
+				t.Fatalf("encode the authority index: %v", err)
+			}
 			pass, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
-				Projects: []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
+				AuthorityIndexSeq: w.publish(t, w.writer, &natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: index}),
+				Projects:          []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
 			})
 			if err != nil {
 				t.Fatalf("encode the authority pass: %v", err)

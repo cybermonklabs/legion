@@ -43,10 +43,6 @@ const (
 	RetentionAge = 72 * time.Hour
 )
 
-// AuthorityRecords is the filter of every authority change and pass record, so a read of the chain
-// through it ends at a pass record itself, never at a "no message" between the records.
-const AuthorityRecords = "notifications.envoy.authority.>"
-
 // Position is a message's place in a stream: the stream's identity and the sequence.
 type Position struct {
 	StreamID string
@@ -194,17 +190,25 @@ type PendingKind string
 
 const (
 	// PendingPass holds a GitHub source that no pass record was stored in the FreshnessWindow
-	// before: its caller reads the authority change and pass records stored after the source, up to
-	// and including the first pass record, and resumes with them.
+	// before: its caller reads, by sequence, the first pass record stored after the source, which a
+	// walk back along the pass chain to the source proves first, the authority index it names and
+	// the record that index names for each of Pending.Keys where that record is after the source,
+	// and resumes with them in stored order. A read that finds no pass record after the source yet
+	// holds none, and the source stays held.
 	PendingPass PendingKind = "pass"
 	// PendingBackfill holds a registration that activates a transfer: its caller reads the retained
 	// sources stored after Pending.After and before the registration on Pending.Subjects, and the
 	// stream's first sequence, and resumes with them.
 	PendingBackfill PendingKind = "backfill"
 	// PendingBackfillAuthority holds the same registration while its backfilled GitHub sources wait
-	// for the authority at their own positions: its caller reads the authority change and pass
-	// records stored at or after Pending.Since, through the first pass record after sequence
-	// Pending.Through, and the stored time of the stream's first sequence, and resumes with them.
+	// for the authority at their own positions: its caller reads, by sequence, the first pass record
+	// after Pending.Through and the pass chain back from it past Pending.After to a pass stored
+	// before Pending.Since, the index each of those passes after Pending.After names, and each of
+	// Pending.Keys' chains back from each record those indexes name to its first record before
+	// Pending.After, passing every validation record on the way, with the stored time of the
+	// stream's first sequence, and resumes with them in stored order. A message a walk names that
+	// the stream does not hold is left out of the read only where it is proved aged out; otherwise
+	// the read fails and the registration stays held.
 	PendingBackfillAuthority PendingKind = "backfill_authority"
 )
 
@@ -214,18 +218,22 @@ type Pending struct {
 	Kind   PendingKind
 	Source Position
 	// After is the sequence after which the read starts: the held GitHub source's own, or for a
-	// backfill the lower of the transfer's start and the agent-input cut, 0 under floor_unknown.
+	// backfill the lower of the transfer's start and the agent-input cut, 0 under floor_unknown; for
+	// a backfill's authority read, the first backfilled GitHub source's.
 	After uint64
 	// Before is a backfill's registration sequence, which the read stops before.
 	Before uint64
-	// Since and Through bound a backfill's authority read: from the first record stored at or after
-	// Since, the newest rewrite of each set a backfilled GitHub source needs, through the first pass
-	// record after the last such source, Through.
+	// Since and Through bound a backfill's authority read: through the first pass record after the
+	// last backfilled GitHub source, Through, back to a pass record stored before Since, the start
+	// of the freshness window before the first such source.
 	Since   time.Time
 	Through uint64
-	// Subjects are the subjects the read takes: a backfill's followed subjects and its session's
-	// agent-input family, or the authority change and pass subjects.
+	// Subjects are the subjects a backfill's read takes: its followed subjects and its session's
+	// agent-input family.
 	Subjects []string
+	// Keys are the repository keys whose authority an authority read takes: the held GitHub
+	// source's, or each backfilled GitHub source's, in ascending order.
+	Keys []string
 	// Session and Context are a backfill's registering context.
 	Session, Context string
 }

@@ -10,7 +10,12 @@ body: |-
   an unfollow or a session's own retirement over a registration that resolves `unknown` is refused
   `unknown`, and so is a session's own retirement over one that only the expiry fallback resolves.
   A reader that resolves a registration through its own record writes the registration's witness,
-  and every rewrite of a head keeps the registration's identity and witness.
+  and every rewrite of a head keeps the registration's identity and witness. A classification reads
+  only the head-subject records that the resolver's rows reach, so its cost does not grow with the
+  context's churn: a confirmed registration reads none, an unconfirmed one reads up to its own
+  record or the first record above its revision stored since the bucket's latest restore, and a
+  witness the restores excluded reads from above that pair up to the first record that carries the
+  registration. A corrupt or unread record gives `unavailable` only where such a read reaches it.
 time: 2026-12-20T05:30:00Z
 custom:
     Issue: INFRA-8632

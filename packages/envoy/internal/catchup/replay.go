@@ -20,7 +20,7 @@ import (
 // it is answered the read's result: the identity and tail it captured with the service's time, its
 // last frame, and bound_ended when the read reached the read bound D first. A subject that names no
 // operator identity is refused bad_request; a replica with no free reader, and a read that fails,
-// answer unavailable. A request with no reply subject has no one to answer, and is not taken.
+// answer unavailable.
 func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReplayRequest) (listenerwire.CatchupReplayAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReplayAnswer, bool) {
 		return listenerwire.CatchupReplayAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -28,9 +28,6 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	operator, ok := replayOperator(req.Subject())
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupReplayAnswer{}, false
 	}
 	select {
 	case s.readers <- struct{}{}:

@@ -24,8 +24,7 @@ const budgetOperationWait = 10 * time.Second
 // agent is answered uncounted, as a zero rate answers every one. A sender whose budget is empty is
 // answered unavailable with the reason sender_rate_limited and the wait until the budget holds one
 // message again, and nothing is recorded for the publication; a reservation whose reads or writes
-// fail or do not end within budgetOperationWait is answered unavailable. A request with no reply
-// subject has no one to answer, and is not taken.
+// fail or do not end within budgetOperationWait is answered unavailable.
 func (s *Service) serveReserve(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReserveRequest) (listenerwire.CatchupReserveAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReserveAnswer, bool) {
 		return listenerwire.CatchupReserveAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -33,9 +32,6 @@ func (s *Service) serveReserve(ctx context.Context, req *bus.ServiceRequest, req
 	sid, _, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbReserve)
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupReserveAnswer{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
 	defer cancel()
@@ -59,8 +55,7 @@ func (s *Service) serveReserve(ctx context.Context, req *bus.ServiceRequest, req
 // instance the request names, by what the publish's acknowledgement said
 // (senderbudget.Budget.Settle), and is answered whether the charge was given back: a settle of an
 // instance the sender's record does not hold open gives nothing back. A settle whose reads or
-// writes fail or do not end within budgetOperationWait is answered unavailable. A request with no
-// reply subject has no one to answer, and is not taken.
+// writes fail or do not end within budgetOperationWait is answered unavailable.
 func (s *Service) serveSettle(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupSettleRequest) (listenerwire.CatchupSettleAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupSettleAnswer, bool) {
 		return listenerwire.CatchupSettleAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -68,9 +63,6 @@ func (s *Service) serveSettle(ctx context.Context, req *bus.ServiceRequest, requ
 	sid, _, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbSettle)
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupSettleAnswer{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
 	defer cancel()

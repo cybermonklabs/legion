@@ -175,15 +175,19 @@ func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
 					names[ctxID(i+1)] = name
 					step(t, p, newContext(t, "ses_"+name, ctxID(i+1), scope(row.scopes[name]...)).registerAt(seq, t0.Add(-time.Hour), nil, githubTopic))
 				}
-				record := func(e authorityEvent) protocol.Source {
+				log := newAuthorityLog(t)
+				record := func(e authorityEvent) []protocol.Source {
 					seq++
 					if e.pass {
-						return passRecord(t, seq, at(e.at), e.read, e.failed)
+						seq++
+						return log.pass(seq-1, at(e.at), e.read, e.failed)
 					}
-					return authorityChange(t, seq, at(e.at), "acme", cmpOr(e.repo, "widget"), e.set...)
+					return []protocol.Source{log.change(seq, at(e.at), "acme", cmpOr(e.repo, "widget"), e.set...)}
 				}
 				for _, e := range row.before {
-					step(t, p, record(e))
+					for _, rec := range record(e) {
+						step(t, p, rec)
+					}
 				}
 				seq++
 				src := githubEvent(t, seq, cmpOr(row.subject, "notifications.github.acme.widget.push"), at(row.source),
@@ -191,7 +195,7 @@ func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
 				result := step(t, p, src)
 				var ahead []protocol.Source
 				for _, e := range row.after {
-					ahead = append(ahead, record(e))
+					ahead = append(ahead, record(e)...)
 				}
 				if held := result.Pending != nil; held != row.wantHeld {
 					t.Fatalf("the source is held: %t, want %t", held, row.wantHeld)
@@ -402,14 +406,13 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 		"repo and Repo": withheldFromEach(protocol.WithheldAmbiguousKey),
 		"acme/widget":   withheldFromEach(protocol.WithheldNotInProject),
 	}
-	// authority is the case's records stored from seq on at storedAt: site_io's set {A} and
-	// acme/widget's {A}, then a pass that read A and B.
-	authority := func(t *testing.T, seq uint64, storedAt time.Time) []protocol.Source {
-		return []protocol.Source{
-			authorityChange(t, seq, storedAt, "acme", "site_io", publicProject),
-			authorityChange(t, seq+1, storedAt, "acme", "widget", publicProject),
-			passRecord(t, seq+2, storedAt, []string{publicProject, privateProject}, nil),
-		}
+	// authority is the case's records stored in log from seq on at storedAt: site_io's set {A} and
+	// acme/widget's {A}, then the index and a pass that read A and B, four messages in all.
+	authority := func(log *authorityLog, seq uint64, storedAt time.Time) []protocol.Source {
+		return append([]protocol.Source{
+			log.change(seq, storedAt, "acme", "site_io", publicProject),
+			log.change(seq+1, storedAt, "acme", "widget", publicProject),
+		}, log.pass(seq+2, storedAt, []string{publicProject, privateProject}, nil)...)
 	}
 	// register registers each context, following the subject, at sequences 1 to 3, and names each
 	// by its id.
@@ -456,12 +459,12 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := onePartition(t, protocol.Config{})
 			contexts := register(t, p)
-			for _, rec := range authority(t, 4, at(0)) {
+			for _, rec := range authority(newAuthorityLog(t), 4, at(0)) {
 				step(t, p, rec)
 			}
 			got := map[string]map[string]string{}
 			for i, e := range events {
-				seq := uint64(7 + i)
+				seq := uint64(8 + i)
 				result := step(t, p, githubEvent(t, seq, subject, at(10+i), e.payload))
 				if result.Pending != nil {
 					t.Fatalf("the %s event is held for %+v, want it decided at once", e.name, *result.Pending)
@@ -478,46 +481,54 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := onePartition(t, protocol.Config{})
 			contexts := register(t, p)
-			for _, rec := range authority(t, 4, at(0)) {
+			log := newAuthorityLog(t)
+			for _, rec := range authority(log, 4, at(0)) {
 				step(t, p, rec)
 			}
 			got := map[string]map[string]string{}
 			for i, e := range events {
-				seq, storedAt := uint64(7+2*i), 100*(i+1)
+				seq, storedAt := uint64(8+3*i), 100*(i+1)
 				result := step(t, p, githubEvent(t, seq, subject, at(storedAt), e.payload))
-				pass := passRecord(t, seq+1, at(storedAt+10), []string{publicProject, privateProject}, nil)
+				pass := log.pass(seq+1, at(storedAt+10), []string{publicProject, privateProject}, nil)
 				if held, wantHeld := result.Pending != nil, e.name == "site_io" || e.name == "site.io"; held != wantHeld {
 					t.Fatalf("the %s event is held: %t, want %t", e.name, held, wantHeld)
 				}
 				if result.Pending != nil {
-					resumed, err := p.Resume(protocol.Read{Sources: []protocol.Source{pass}})
+					resumed, err := p.Resume(protocol.Read{Sources: pass})
 					if err != nil {
 						t.Fatalf("Resume the %s event: %v", e.name, err)
 					}
 					result = resumed
 				}
 				note(got, result, map[uint64]string{seq: e.name}, contexts)
-				step(t, p, pass)
+				for _, rec := range pass {
+					step(t, p, rec)
+				}
 			}
 			requireWanted(t, got)
 		})
 	})
 
 	// Each context registers after the events with a transfer whose backfill holds them all, and
-	// the authority at each event's own position decides it.
+	// the authority at each event's own position decides it, read back from the first pass after
+	// them.
 	t.Run("backfilled", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := onePartition(t, protocol.Config{})
-			records := authority(t, 1, at(0))
+			log := newAuthorityLog(t)
+			records := authority(log, 1, at(0))
 			for _, rec := range records {
 				step(t, p, rec)
 			}
 			var stored []protocol.Source
 			bySeq := map[uint64]string{}
 			for i, e := range events {
-				src := githubEvent(t, uint64(4+i), subject, at(10+i), e.payload)
+				src := githubEvent(t, uint64(5+i), subject, at(10+i), e.payload)
 				step(t, p, src)
 				stored, bySeq[src.Seq] = append(stored, src), e.name
+			}
+			for _, rec := range log.pass(uint64(5+len(events)), at(30), []string{publicProject, privateProject}, nil) {
+				step(t, p, rec)
 			}
 			firstStoredAt := t0.Add(-48 * time.Hour)
 			got := map[string]map[string]string{}
@@ -529,7 +540,7 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 				}
 				result, err := p.Resume(protocol.Read{Sources: stored, FirstSeq: 1, FirstStoredAt: firstStoredAt})
 				if err == nil && result.Pending != nil {
-					result, err = p.Resume(protocol.Read{Sources: records, FirstSeq: 1, FirstStoredAt: firstStoredAt})
+					result, err = p.Resume(protocol.Read{Sources: log.sources, FirstSeq: 1, FirstStoredAt: firstStoredAt})
 				}
 				if err != nil || result.Pending != nil {
 					t.Fatalf("%s's backfill: %+v, %v; want it decided", name, result.Pending, err)

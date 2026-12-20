@@ -23,13 +23,25 @@ type headEpoch struct {
 	hashes          []string
 	restored        bool
 	restoredThrough uint64
+	source          uint64
+	sourceNamed     bool
+	bucketHistory   []listenerwire.RecoveryLink
+	streamHistory   []listenerwire.RecoveryLink
 	// origin is the bucket stream's identity read with the epoch, the bucket's logical generation,
 	// which a commit written on this read names as its identity's origin.
 	origin string
+	// notifications is ENVOY_NOTIFICATIONS's identity read with the epoch, which a restore of that
+	// stream changes.
+	notifications string
 	// apiPrefix is the external API prefix of ENVOY_NOTIFICATIONS's source of the bucket read with
 	// the epoch (sourcePrefix), under which a record's header is read.
 	apiPrefix string
 }
+
+// errEpochChanged is a landing read under an epoch that both streams' recovery state, read again
+// after the record read, no longer gives: a restore came between, or one of the two reads was a
+// stale copy's, so the record decided under a history the streams may not hold.
+var errEpochChanged = errors.New("the bucket's source epochs changed across a landing's record read")
 
 func (s *Service) currentHeadEpoch(ctx context.Context, conn *bus.Client) (headEpoch, error) {
 	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
@@ -43,13 +55,42 @@ func (s *Service) currentHeadEpoch(ctx context.Context, conn *bus.Client) (headE
 	return headEpochOf(status, notifications)
 }
 
+// unchangedEpoch answers decided, a landing read under e, once both streams' recovery state, read
+// again after the record read, gives e again: a record of no epoch counts as landed only under a
+// chain read both before and after it. A change answers errEpochChanged; a failed read answers its
+// error as landingEnded words it for the landing wait that wait bounds.
+func (s *Service) unchangedEpoch(ctx, wait context.Context, conn *bus.Client, e headEpoch, decided landing) (landing, error) {
+	again, err := s.currentHeadEpoch(wait, conn)
+	if err != nil {
+		return landing{}, s.landingEnded(ctx, wait, err)
+	}
+	if !e.same(again) {
+		return landing{}, fmt.Errorf("%w: the bucket %s and %s %s, then the bucket %s and %s %s", errEpochChanged, e.origin, bus.Stream, e.notifications, again.origin, bus.Stream, again.notifications)
+	}
+	return decided, nil
+}
+
+// same reports whether e and o count the same records: the same epochs, the same restore of the
+// bucket, and both streams' same identities and source prefix.
+func (e headEpoch) same(o headEpoch) bool {
+	return slices.Equal(e.hashes, o.hashes) && e.restored == o.restored && e.restoredThrough == o.restoredThrough &&
+		e.origin == o.origin && e.notifications == o.notifications && e.apiPrefix == o.apiPrefix &&
+		e.source == o.source && e.sourceNamed == o.sourceNamed &&
+		slices.Equal(e.bucketHistory, o.bucketHistory) && slices.Equal(e.streamHistory, o.streamHistory)
+}
+
 func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	chain, err := listenerwire.DecodeRecoveryChain(contextRecordsStream, status.ID, status.Metadata)
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", contextRecordsStream, err)
 	}
+	history, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
+	if err != nil {
+		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", bus.Stream, err)
+	}
 	first := uint64(1)
-	current := headEpoch{origin: status.ID, apiPrefix: sourcePrefix(notifications.Sources)}
+	current := headEpoch{origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources)}
+	current.bucketHistory, current.streamHistory = chain.Links(), history.Links()
 	if restore, ok := chain.Restore(); ok {
 		first = restore.Epoch
 		current.restored = true
@@ -59,6 +100,7 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	if err != nil {
 		return headEpoch{}, err
 	}
+	current.source, current.sourceNamed = sourced, named
 	last := first
 	if named {
 		if sourced < first {
@@ -101,23 +143,27 @@ func (e headEpoch) current(r headRecord) bool {
 	return slices.Contains(e.hashes, r.epoch) || (!e.restored && r.epoch == "")
 }
 
-// lastSourced is the last sourced revision under e: the revision the newest record of the head and
-// sync subjects names, read at the leader of ENVOY_NOTIFICATIONS, held false where that record came
-// through no epoch e counts or the subjects hold none. The source stores the bucket's head and sync
-// records in the bucket's order, so every value at or below that revision has landed.
-func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision uint64, held bool, err error) {
+// landingAnchor identifies a sourced record that proves progress in one notification history.
+// Its sequence is not a bound on any particular head subject.
+type landingAnchor struct {
+	identity string
+	seq      uint64
+}
+
+// lastSourced returns the newest sourced revision and its destination record as a progress anchor.
+func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision uint64, anchor landingAnchor, err error) {
 	newest, err := conn.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
 	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, false, nil
+		return 0, landingAnchor{}, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
+		return 0, landingAnchor{}, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
 	}
 	revision, hash, ok := sourceOrigin(newest.Header, e.apiPrefix)
 	if !ok || !e.current(headRecord{epoch: hash}) {
-		return 0, false, nil
+		return 0, landingAnchor{}, nil
 	}
-	return revision, true, nil
+	return revision, landingAnchor{identity: e.notifications, seq: newest.Sequence}, nil
 }
 
 func (e headEpoch) restoredValue(h head, record headRecord, held bool) bool {

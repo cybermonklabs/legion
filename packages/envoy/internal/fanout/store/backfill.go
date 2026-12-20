@@ -150,41 +150,71 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 	return protocol.Read{Sources: b.inOrder(), FirstSeq: status.FirstSequence}, nil
 }
 
-// readAuthority is the backfill's read of the authority its repository events need: every
-// authority change and pass record stored at or after pending.Since through the first pass record
-// after pending.Through, read through the one filter of both (protocol.AuthorityRecords), so the
-// read ends at that pass record itself; the stored time of the stream's first sequence; and
-// fan-out's clock, by which, with contracts.ClockSkewBound, the core takes a record as aged out. A
-// "no message" before that pass record is no answer, the read's error, whether the pass is not
-// stored yet or the answer is stale or a failed load; so is one for the first sequence, which the
-// stream's information says holds a message.
+// readAuthority is the backfill's read of the authority its repository events need, each message
+// by sequence at ENVOY_NOTIFICATIONS' leader (chainReader): the first pass record after
+// pending.Through, the pass chain back from it past the first backfilled repository event,
+// pending.After, to a pass record stored before pending.Since; the index each of those passes
+// after pending.After names; and each of pending.Keys' chains back from each record those indexes
+// name to its first record at or below pending.After. It reads too the stored time of the stream's
+// first sequence and fan-out's clock, by which, with contracts.ClockSkewBound, the core takes a
+// window of passes as aged out. A walk leaves out a message the leader does not answer only where
+// it is proved aged out, and the core withholds a source whose authority needs it; any other "no
+// message", and a stream that holds no pass record after pending.Through yet, is the read's error,
+// and the core keeps the registration held. So no decision rests on a range read that a skip
+// could end at an older and wider set.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
+	c, err := newChainReader(ctx, b.owner.h.client, pending.Source.StreamID, b.owner.clock.Now())
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	read := protocol.Read{FirstSeq: status.FirstSequence, ReadAt: b.owner.clock.Now()}
-	if status.FirstSequence > 0 {
-		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", status.FirstSequence)
+	read := protocol.Read{FirstSeq: c.first, ReadAt: c.readAt}
+	if c.first > 0 {
+		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", c.first)
 		if err != nil {
-			return protocol.Read{}, fmt.Errorf("store: read %s's first message at %d: %w", bus.Stream, status.FirstSequence, err)
+			return protocol.Read{}, fmt.Errorf("store: read %s's first message at %d: %w", bus.Stream, c.first, err)
 		}
 		read.FirstStoredAt = first.Time
 	}
-	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, protocol.AuthorityRecords, pending.Since)
-	for {
-		if errors.Is(err, bus.ErrNoMessage) {
-			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", pending.Through)
-		}
-		if err != nil {
-			return protocol.Read{}, fmt.Errorf("store: read the authority records: %w", err)
-		}
-		read.Sources = append(read.Sources, b.source(pending, msg))
-		if msg.Subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
-			return read, nil
-		}
-		msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, protocol.AuthorityRecords, msg.Sequence+1)
+	start, _, found, err := c.firstPassAfter(ctx, pending.Through)
+	if err != nil {
+		return protocol.Read{}, err
 	}
+	if !found {
+		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after the backfill's last repository event at %d yet", pending.Through)
+	}
+	if err := c.passesBack(ctx, start, func(pass protocol.Source) bool {
+		return pass.Seq < pending.After && pass.StoredAt.Before(pending.Since)
+	}); err != nil {
+		return protocol.Read{}, err
+	}
+	walked := map[uint64]bool{}
+	for _, src := range c.sources() {
+		if src.Subject != native.AuthorityPassSubject || src.Seq <= pending.After {
+			continue
+		}
+		link, err := passLink(src)
+		if err != nil {
+			return protocol.Read{}, fmt.Errorf("store: the pass subject's message at %d: %w", src.Seq, err)
+		}
+		if link.Validation || walked[link.Record.AuthorityIndexSeq] {
+			continue
+		}
+		walked[link.Record.AuthorityIndexSeq] = true
+		index, err := c.index(ctx, link.Record.AuthorityIndexSeq, src.StoredAt)
+		if err != nil {
+			return protocol.Read{}, err
+		}
+		indexAt := c.read[link.Record.AuthorityIndexSeq].StoredAt
+		for _, key := range pending.Keys {
+			if seq, listed := index[key]; listed {
+				if _, _, err := c.keyBack(ctx, key, seq, indexAt, pending.After); err != nil {
+					return protocol.Read{}, err
+				}
+			}
+		}
+	}
+	read.Sources = c.sources()
+	return read, nil
 }
 
 // source is msg, read for pending, as the core takes a source: its stream's identity is the held
