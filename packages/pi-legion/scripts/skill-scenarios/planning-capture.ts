@@ -151,9 +151,10 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
 
 /**
  * The fixed reads of a planning case (dispatch-capture.ts `FollowReads`): what every owner may read
- * at the case's cut, for each planned issue, for each issue its turn wrote
- * to and for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends
- * it, but the issue read's, from the answers captured so far, by path (`byPath`).
+ * at the case's cut, for each planned issue, for each issue its turn wrote to, for the owner's
+ * issue (caseKeys) and for each ancestor of theirs, up the `parent` chain to an issue with none
+ * (walkUp), each path as the dispatch CLI of this repository sends it, but the issue read's, from
+ * the answers captured so far, by path (`byPath`). For each such issue:
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
@@ -161,26 +162,30 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  *   reads every issue with `referenced_by_count=none` (`DispatchClient.getIssue`), and the capture
  *   reads it without, the read every other reader of the bundle takes, from which the replay
  *   answers the CLI's (dispatch-replay.ts `issueReadForm`);
+ * - its events as `dispatch api --path /api/v1/issues/<KEY>/events` reads them, with no query;
  * - its comments, as `dispatch read --ref dispatch://<KEY>/comments` reads them (`getComments`);
  * - its asks, as `dispatch request-approval` reads them over a document that holds an ask block
  *   (`listIssueAsks`, dispatch-commands/open-decision-blocks.ts);
+ * - its documents list, which `dispatch artifact --issue <KEY>` reads before an upload
+ *   (`artifactCommand`'s `listIssueArtifacts`) and `dispatch api --path` reads as it is;
  * - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists
  *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
  *   document's text (`docRead`) and its text with its blocks (`docReadWithBlocks`, which
  *   `--blocks` reads), whose block ids the replay names the document's blocks by
  *   (replay-document-reads.ts `capturedParsed`), or the latest version of a file or a picture
- *   (`readUploadedFile`);
- * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
- * - for a planned issue and an issue the turn wrote to, the documents list `dispatch artifact
- *   --issue <KEY>` reads before an upload (`artifactCommand`'s `listIssueArtifacts`);
- * - the issue read, the comments and the asks of each ancestor, up the `parent` chain to an issue
- *   with none (walkUp).
+ *   (`readUploadedFile`).
+ *
+ * And for each planned issue, issue the turn wrote to and the owner's issue, `dispatch plans
+ * --project <PROJECT>` (`plansCommand`), its project the issue key's.
  *
  * A planned issue that the turn filed (`filedPlans`) stood at no time the cut reads, so none of its
  * reads is captured: the run serves them from the agent's own filing. An issue read of the walk
  * that holds no issue at the cut refuses the case, as the case's own issue read does.
  */
-function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedRead>): string[] {
+function planningReads(
+  input: Pick<RebuildCase, "issue" | "world">,
+  byPath: ReadonlyMap<string, CapturedRead>
+): string[] {
   const paths: string[] = [];
   // The issue as captured, or undefined while its read is not captured yet.
   const issueReads = (key: string): FollowedIssue | undefined => {
@@ -188,7 +193,9 @@ function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedR
     paths.push(
       route,
       cliRoute(["api", "v1", "issues", key, "comments"]),
-      cliRoute(["api", "v1", "issues", key, "asks"])
+      cliRoute(["api", "v1", "issues", key, "asks"]),
+      cliRoute(["api", "v1", "issues", key, "artifacts"]),
+      cliRoute(["api", "v1", "issues", key, "events"])
     );
     const read = byPath.get(route);
     if (read === undefined) return undefined;
@@ -199,6 +206,15 @@ function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedR
       limit: DEFAULT_ISSUE_READ_EVENTS,
     });
     paths.push(events, ...carriedBodyReads(byPath.get(events)));
+    for (const { id, kind, versions } of issue.data.artifacts ?? []) {
+      const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
+      if (kind === "file" || kind === "image") {
+        paths.push(cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)]));
+        continue;
+      }
+      const text = ["api", "v1", "artifacts", id, "text"];
+      paths.push(cliRoute(text), cliRoute(text, { blocks: true }));
+    }
     return issue.data;
   };
   const { planned, owner, wrote } = caseKeys(input);
@@ -206,9 +222,6 @@ function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedR
   const walked = new Set<string>();
   for (const key of new Set([...planned, owner, ...wrote])) {
     const issue = filed.has(key) ? undefined : issueReads(key);
-    if ((planned.includes(key) || wrote.includes(key)) && !filed.has(key)) {
-      paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
-    }
     const project = issueProject(key);
     if (project !== undefined) {
       paths.push(
@@ -218,24 +231,17 @@ function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedR
         })
       );
     }
-    if (issue === undefined) continue;
-    for (const { id, kind, versions } of issue.artifacts ?? []) {
-      const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
-      if (kind === "file" || kind === "image") {
-        paths.push(cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)]));
-        continue;
-      }
-      const text = ["api", "v1", "artifacts", id, "text"];
-      paths.push(cliRoute(text), cliRoute(text, { blocks: true }));
-    }
-    walkUp(issue.parent, (parent) => issueReads(parent)?.parent, walked);
+    if (issue !== undefined) walkUp(issue.parent, (parent) => issueReads(parent)?.parent, walked);
   }
   return paths;
 }
 
 /** Fixed planning reads plus the two companion reads for identities already named by a case's
  *  reads. No identity list is fetched and no linked object is followed for this closure. */
-export function caseWorldReads(input: RebuildCase, answers: readonly CapturedRead[]): string[] {
+export function caseWorldReads(
+  input: Pick<RebuildCase, "issue" | "world" | "dispatchReads">,
+  answers: readonly CapturedRead[]
+): string[] {
   const byPath = new Map(answers.map((read) => [read.path, read]));
   const paths = planningReads(input, byPath);
   const filed = filedPlans(input);

@@ -1,22 +1,23 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# The scripts' sources, @legion/test-fixtures (the tests' temporary directories), and the audit,
-# whose check-shadow the runner's test runs over the record document a wake wrote.
+# The scripts' sources and @legion/test-fixtures (the tests' temporary directories).
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/test-fixtures:srcs",
-    "//scripts/owner-proxy-audit:all_files",
 ]
 
-# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy`
+# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy/`
 # from the root). They run stand-ins for ctx, Dispatch, GitHub and the judge, and take temporary
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
+# Bun runs each test file whose path contains a filter word, and from the root that word also
+# matches the audit's tests (scripts/owner-proxy-audit), which //scripts/owner-proxy-audit:bun_test
+# runs, so the filter ends in a slash.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy"],
+    bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,
@@ -54,7 +55,6 @@ bun_script_test(
     ],
     data = glob(["**"]) + [
         "//packages/test-fixtures:srcs",
-        "//scripts/owner-proxy-audit:all_files",
     ],
     directory = "",
 )

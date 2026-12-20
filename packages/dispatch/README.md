@@ -59,7 +59,9 @@ Its accessible name does not wait for the remaining document blocks to finish bu
 An agent conversation's empty message box keeps a one-row height at every width.
 Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
 A pending session switch keeps its waiting hint instead.
-The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The session name may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The ordinary hint names only the delivery mode and recipient; the box carries no writing instructions and has no help control.
+The keyboard shortcuts that `?` opens list the box's keys under **Writing**; the [Keyboard](../../docs/site/src/content/docs/dispatch/keyboard.md) and [Agents](../../docs/site/src/content/docs/dispatch/agents.md) help pages explain them.
 A nonempty draft still grows to fit multiple lines.
 A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
@@ -349,6 +351,41 @@ A person runs these tools by hand:
   Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
   Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
   The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
+
+## Test census
+
+`bun run census:tests`, from this package, runs each rule of the test census
+(`e2e/tools/census/census.ts`, one module for each rule under `e2e/tools/census/rules/`) over the
+working tree. Each rule prints what it read and the items it found. A read that found no file
+prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
+own reading with no line, and the same two over the base's tree where a first baseline is held to
+it. Each rule prints its listing and items before the census reads the base, so a run that
+cannot reach the base (no network, or a commit origin does not hold) still shows every spec's
+choice, then fails naming `--base <rev>` and `CENSUS_BASE`.
+
+The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
+its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
+(`e2e/stub/stack-declaration.ts` is the one reader of that tag, and `e2e/stub/README.md` says what
+a declaration holds). A spec file with no declaration, a `@stack real` or `@stack stub` with no
+text, two tags, a choice that is neither, or a choice the file's name refuses, is an item, and the
+command names the file and what to write. So is a code file whose name holds `.e2e.` and does
+not end `.e2e.ts`: `e2e/playwright.config.ts` runs only that ending (`testMatch: /\.e2e\.ts$/`),
+so such a file would be a spec nobody runs.
+
+A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
+as the item's file and its content separated by one tab. An empty file allows no item, and a blank
+line or a second tab is refused by its line number. `spec-choices` starts empty, and a baseline
+only shrinks: the command fails on an item the tree's baseline does not hold, and on a line that
+baseline, or the head's where `--head` or a `pull_request` run names a commit, holds more often
+than the same file at the base. The base is `--base <rev>`, `CENSUS_BASE`, or the merge base of
+the head with `main`. Where the base holds no baseline of a rule, each line is held to the rule's
+items over the base's tree instead, so a line for an item the base already held lands, and a line
+for an item this change added, or a line that allows nothing, does not.
+
+`bun run census:tests --update` drops the lines the tree no longer holds and adds none. It makes
+no comparison with a base, so it needs no network, and it fails naming each item the pruned
+baseline does not hold; the run without `--update` is what holds a baseline to its base. It writes
+nothing for a rule that read no file. Never add a line by hand.
 
 ## Local instance
 
@@ -971,10 +1008,13 @@ A later heartbeat gives no second mark.
 For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
 The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
 
-Dispatch exposes two histograms at `/metrics`.
+These histograms at `/metrics` measure request and delivery time.
 `envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
 `envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
-Neither histogram has labels.
+Neither of these two has labels.
+`envoy_dispatch_http_request_duration_seconds` measures the server's time for each request it writes a request line for: to the end of a reply's last write, or to the first byte of a websocket upgrade, an event stream or an attachment.
+The probes, `/metrics` and the web app's pages and files write no request line, so they are not timed.
+It is labelled `method`, `route` and status class `code`, in 26 buckets from 0.005 to 60 seconds that include 0.3, 0.5, 1, 2 and 2.5 seconds.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
