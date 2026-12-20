@@ -4,7 +4,11 @@
  *  of a paragraph a page types into (`K-api-move-paragraph`), and the deliberate deletes beside a
  *  page that types elsewhere (`deliberateDeletes`), whose result is main's.
  *  Retype controls also compare head's kept IDs, unmasked, with head's own seed IDs: main
- *  deliberately used fresh IDs and each run's seed IDs are random. */
+ *  deliberately used fresh IDs and each run's seed IDs are random.
+ *  Exits 0 where every ordinary row is the same on both sides, 1 where one differs, is missing
+ *  from a side or recorded an error, 2 on a usage error, and 3 where neither directory holds an
+ *  ordinary row, so nothing was compared: scripts/e2e/structural-witness-job.sh reads 3 as the
+ *  comparison a run whose --grep selects no control cannot make. */
 import { readFileSync } from "node:fs";
 
 import { keptRetypeIdFailures, maskBlockIds } from "./control-ids";
@@ -121,8 +125,9 @@ if (import.meta.main) {
   const compared = compareControls(read(head), read(base));
   for (const { control, difference } of compared)
     console.log(`${control}: ${difference ?? "same"}`);
-  if (compared.length === 0) console.error("no control in either records directory");
-  process.exit(
-    compared.length > 0 && compared.every(({ difference }) => difference === null) ? 0 : 1
-  );
+  if (compared.length === 0) {
+    console.error("no control in either records directory");
+    process.exit(3);
+  }
+  process.exit(compared.every(({ difference }) => difference === null) ? 0 : 1);
 }

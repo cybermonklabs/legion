@@ -231,6 +231,27 @@ test(
   rowLimit("short")
 );
 
+test(
+  "compare-controls command exits 3, not a difference's 1, where neither side holds a control",
+  async () => {
+    const headDir = join(directory, "empty-head");
+    const baseDir = join(directory, "empty-base");
+    mkdirSync(headDir);
+    mkdirSync(baseDir);
+    const result = await runBounded({
+      argv: ["bun", "e2e/witness/compare-controls.ts", headDir, baseDir],
+      bound: "short",
+      cwd: dispatchPackage,
+      env: { PATH: process.env.PATH ?? "", TMPDIR: process.env.TMPDIR ?? directory },
+      from: import.meta.url,
+    });
+    expect(result.code).toBe(3);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("no control in either records directory");
+  },
+  rowLimit("short")
+);
+
 test("a carried word's textblock and list item keep the seed's block IDs on every tree surface", () => {
   const seed = fixture("witness-K-bullet").pm_json;
   // The ordered list a retype leaves, KEPT carried into item 2.

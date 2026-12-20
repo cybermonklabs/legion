@@ -161,9 +161,16 @@ type Fetch = "stalls" | "spawns" | "fetches" | "fails" | "killed";
  *  each call a line of <work>/go-lists with its directory and GOTOOLCHAIN, and a stalled one as
  *  `stallingGo`'s; one that spawns starts a child, as go starts a git, which adds its pid to
  *  <work>/child.pid and stalls as `<name>-child`, and waits for it; one that is killed ends by a
- *  KILL, as the kernel's out-of-memory killer ends a process; and whose `go build` writes its -o
- *  file, each call a line of <work>/go-builds. */
-function goFetching(work: string, name: string, fetches: Fetch[]): string {
+ *  KILL, as the kernel's out-of-memory killer ends a process; and whose `go build`, each call a line
+ *  of <work>/go-builds, names its package on stderr where GOFLAGS holds -v, as `go build -v` names
+ *  each package it compiles, then writes its -o file, or stalls as `stallingGo`'s where `build` is
+ *  "stalls". */
+function goFetching(
+  work: string,
+  name: string,
+  fetches: Fetch[],
+  build: "builds" | "stalls" = "builds"
+): string {
   const answer: Record<Fetch, string> = {
     stalls: stallingGo(work, name).go.replace("\n", "; "),
     spawns: `bash -c 'echo $$ >> ${join(work, "child.pid")}; exec -a ${name}-child sleep 600' & wait`,
@@ -183,6 +190,8 @@ function goFetching(work: string, name: string, fetches: Fetch[]): string {
       "  esac",
       "fi",
       `echo build >> ${join(work, "go-builds")}`,
+      'case " $GOFLAGS " in *" -v "*) echo example.com/m/cmd/dispatch >&2 ;; esac',
+      ...(build === "stalls" ? [stallingGo(work, name).go] : []),
       'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done',
     ].join("\n"),
   });
@@ -217,16 +226,33 @@ for (const step of builds) {
     expect(result.seconds).toBeLessThan(30);
   });
 
-  test(`a ${step} that ends inside the bound passes, and the bound and the fetch say nothing`, () => {
+  test(`a ${step} that ends inside the bound passes, its log stamping each package go names`, () => {
     const work = scratch(`${step}-ends`);
     const result = run(work, goFetching(work, `go-${step}`, ["fetches"]), buildAt(step, 30));
     expect(result.out).toContain(`${step}=0`);
     expect(result.out).toContain("returned 0");
-    expect(result.log(step)).not.toContain("did not end within");
-    expect(result.log(step)).not.toContain("== the module fetch");
+    const log = result.log(step);
+    expect(log).not.toContain("did not end within");
+    expect(log).not.toContain("== the module fetch");
+    expect(log).toMatch(/^\d\d:\d\d:\d\d == the build started$/m);
+    expect(log).toMatch(/^\d\d:\d\d:\d\d example\.com\/m\/cmd\/dispatch$/m);
+    expect(log).toMatch(/^\d\d:\d\d:\d\d == the build ended with status 0 after \d+ s$/m);
     expect(lines(join(work, "go-lists"))).toEqual([fetchLine(work, step)]);
     expect(lines(join(work, "go-builds"))).toHaveLength(1);
     expect(built(work, step)).toBe(true);
+  });
+
+  test(`a ${step} whose compile stalls after its fetch says how long it had run when stopped`, () => {
+    const work = scratch(`${step}-build-stalls`);
+    const name = `stalled-build-${step}`;
+    const result = run(work, goFetching(work, name, ["fetches"], "stalls"), buildAt(step, 3));
+    expect(leftRunning(join(work, "go.pid"), name)).toBe(false);
+    expect(result.out).toContain(`${step}=124`);
+    const log = result.log(step);
+    expect(log).toMatch(/^\d\d:\d\d:\d\d example\.com\/m\/cmd\/dispatch$/m);
+    expect(log).toMatch(/^\d\d:\d\d:\d\d == the build was stopped after \d+ s$/m);
+    expect(log).toContain(`${step} did not end within its bound of 3 s, so it was stopped`);
+    expect(built(work, step)).toBe(false);
   });
 
   test(`a ${step} whose module fetch stalls once fetches again in its checkout, and builds`, () => {
@@ -472,8 +498,13 @@ interface Answer {
   stderr: string;
   code: number;
 }
-/** The real compare-controls.ts's answer where neither side's records hold a record it compares. */
-const noControl: Answer = { stdout: "", stderr: "no control in either records directory", code: 1 };
+/** The real compare-controls.ts's answer where neither side's records hold a record it compares,
+ *  its status 3, after a line of bun's own on stderr: the driver reads the status, not the words. */
+const noControl: Answer = {
+  stdout: "",
+  stderr: "warning: a line bun writes\nno control in either records directory",
+  code: 3,
+};
 const controlKey = "K-api-move-paragraph alone 1 process(es) @default";
 const sameControl: Answer = { stdout: `${controlKey}: same`, stderr: "", code: 0 };
 const otherControl: Answer = {
@@ -652,12 +683,15 @@ const rows = (from: number, count: number) =>
  *  sizes three shards of ten rows at 4, 3 and 3 and gives each group whole to the shard whose range
  *  holds its first row (0, 4 and 8), so its shards hold 4, 4 and 2. */
 const listedOne = rows(0, 10);
-const givenOne = [listedOne.slice(0, 4), listedOne.slice(4, 8), listedOne.slice(8, 10)];
+const grouped = [listedOne.slice(0, 4), listedOne.slice(4, 8), listedOne.slice(8, 10)];
 const listedTwo = rows(100, 2);
 
-/** The head side of a run whose one-process shards ran `ranOne`, and whose one two-process shard ran
- *  every row. */
-const groupedRun = (ranOne: readonly (readonly string[])[]): Shard[] => [
+/** The head side of a run whose one-process shards' listings of their shards are `givenOne`, which
+ *  they ran as `ranOne`, and whose one two-process shard ran every row. */
+const groupedRun = (
+  ranOne: readonly (readonly string[])[],
+  givenOne: readonly (readonly string[])[] = grouped
+): Shard[] => [
   ...givenOne.map((given, i) => ({
     side: "head" as const,
     processes: 1 as const,
@@ -679,7 +713,7 @@ const groupedRun = (ranOne: readonly (readonly string[])[]): Shard[] => [
 ];
 
 test("shards that ran the rows Playwright's listing of each gave it pass, though groups unbalance them", () => {
-  const result = judge(scratch("shares-grouped"), groupedRun(givenOne), {});
+  const result = judge(scratch("shares-grouped"), groupedRun(grouped), {});
   expect(result.out).toContain(
     "head, 1 process(es): listed 10 (10 10 10), ran 10 in 3 shards, exhaustive true"
   );
@@ -699,7 +733,7 @@ test("a shard that ran other rows than Playwright's listing of it could not run,
   expect(even.code).toBe(2);
   expect(even.summary.verdict).toBe("could not run");
   expect(even.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
-    "shard head-1-2 ran 3 rows, not the 4 that Playwright's listing of its shard gives it"
+    "shard head-1-2 ran 3 rows, not the 4 of the listing Playwright made of its shard"
   );
   // As many rows as each listing gives, but the first shard ran a row of the third.
   const swapped = judge(
@@ -713,7 +747,23 @@ test("a shard that ran other rows than Playwright's listing of it could not run,
   );
   expect(swapped.code).toBe(2);
   expect(swapped.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
-    "shard head-1-1 ran 4 rows, not all of them the ones Playwright's listing of its shard gives it"
+    "shard head-1-1 ran 4 rows, not all of them in the listing Playwright made of its shard"
+  );
+});
+
+test("shards that each ran their listing could not run where the listings leave out a row the file lists", () => {
+  // The second shard's listing names the ninth row, which the third's also names, in place of the
+  // eighth, which no listing names; the counts still add up to the file's ten.
+  const listings = [
+    listedOne.slice(0, 4),
+    [...listedOne.slice(4, 7), listedOne[8] as string],
+    listedOne.slice(8, 10),
+  ];
+  const result = judge(scratch("shares-unlisted"), groupedRun(listings, listings), {});
+  expect(result.code).toBe(2);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(result.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
+    "the listings of the shards leave out 1 row(s) the file lists, and hold 0 it does not"
   );
 });
 
@@ -737,7 +787,9 @@ test("a --grep run whose records hold no control exits 4, rows only, and runs no
   expect(result.summary.comparisons).toHaveLength(2);
   for (const comparison of result.summary.comparisons) {
     expect(comparison.exit).toBeNull();
-    expect(comparison.reason).toBe("the --grep selects no control row");
+    expect(comparison.reason).toBe(
+      "neither side's records hold a record compare-controls compares"
+    );
   }
 });
 
@@ -762,5 +814,5 @@ test("a run without --grep whose records hold no control fails its comparison", 
   const result = judge(scratch("no-grep-no-control"), bothSides(), { answer: noControl });
   expect(result.code).toBe(1);
   expect(result.summary.verdict).toBe("fail");
-  expect(result.summary.comparisons.map((comparison) => comparison.exit)).toEqual([1, 1]);
+  expect(result.summary.comparisons.map((comparison) => comparison.exit)).toEqual([3, 3]);
 });
