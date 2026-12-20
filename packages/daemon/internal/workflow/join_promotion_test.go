@@ -43,3 +43,58 @@ func TestPromotingAJoinedReviewerStartsItsOwnStepAgain(t *testing.T) {
 		t.Fatalf("the reviewer's starts after its promotion = %+v, want a resume task of its own step, in reviewing, at entry %d", starts, after.Entry.Entry)
 	}
 }
+
+// A re-admitted tree's promotion of tester+reviewer while both still run starts each of them again
+// at its own step, as the promotion of a step of its own starts it: a new run under a new entry,
+// whose start is that step's own resume task and names the re-admission (R25: "Legion starts each
+// of them at that head"). Admission promotes the two in one fact, the tester first (startMidPhaseMembers).
+// The fault it catches is a fact that holds one start of a task for the core, the later
+// promotion's, so the core's start of the group finds the tester started already, or composes a
+// fresh start of it that is no resume task and names no re-admission.
+func TestPromotingBothJoinedStepsStartsEachOnItsOwnResume(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := joinRoot(t)
+	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	steps := []struct {
+		role  claim.Role
+		place int
+		phase string
+	}{{claim.RoleTester, 3, "Phase: testing."}, {claim.RoleReviewer, 4, "Phase: reviewing."}}
+	before := map[claim.Role]int64{}
+	for _, step := range steps {
+		before[step.role] = roleEntryOf(t, pool, engine, root.Key, step.role).Entry.Entry
+	}
+	readmission := &record.Readmission{Issue: root.Key, Seq: 7}
+
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		for _, step := range steps {
+			s, err := engine.PromotedScope(ctx, tx, issue, step.role)
+			if err != nil {
+				return err
+			}
+			if _, err := engine.StartPromotedWorker(ctx, tx, s, step.role, false, readmission); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	if got := joinStepStarts(t, pool, root.Key); !strings.HasPrefix(got[3], "2 open ") || !strings.HasPrefix(got[4], "2 open ") {
+		t.Fatalf("the starts of the join's steps after the promotion = %v, want each step's second run open", got)
+	}
+	for _, step := range steps {
+		after := roleEntryOf(t, pool, engine, root.Key, step.role)
+		if after.Entry.Entry != before[step.role]+1 || after.Ref.Place().Place != step.place {
+			t.Fatalf("the %s's entry after the promotion = %d on %+v, want %d on step %d", step.role, after.Entry.Entry, after.Ref.Place(),
+				before[step.role]+1, step.place)
+		}
+		starts := roleStartsOf(t, pool, root.Key, step.role)
+		if !slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
+			return start.ResumeTask && start.Readmission != nil && *start.Readmission == *readmission && start.Entry == after.Entry.Entry &&
+				strings.Contains(start.Task, step.phase)
+		}) {
+			t.Fatalf("the %s's starts after the promotion = %+v, want a resume task of its own step (%q) at entry %d naming the re-admission %+v",
+				step.role, starts, step.phase, after.Entry.Entry, *readmission)
+		}
+	}
+}
