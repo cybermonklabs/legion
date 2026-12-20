@@ -3,7 +3,7 @@
   "overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
   "producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
   "read": {
-    "ArtifactID": "3ac3f1f9-492f-4899-b069-f97a28c11e2c",
+    "ArtifactID": "53aba9d5-2669-4376-a005-04e6ba69dc1c",
     "Blocks": [
       {
         "Attributes": {

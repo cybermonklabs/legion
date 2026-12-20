@@ -10,13 +10,18 @@ body: |-
   checked an existing task. The reason names the task and how to fix the plan: `task <id> has no
   step that attests its work (R24): add a tester or reviewer step after its last step of the type
   implementation, <role> at step <n>, or a task that needs <id> with a tester or reviewer step and
-  no step of the type implementation.`
+  no step of the type implementation.` Where the issue's owner changes between register_plan's
+  read of the plan in force and the moment Legion records the version, so that the issue's first
+  step now passes over the plan the version was judged against, the version is refused
+  (`PLAN_REFUSED`, `the owner of <issue> changed while register_plan read its plan in force …`)
+  and recorded nowhere; given again, it is judged as the run's first plan.
 
   Stored input is not refused: a give again of the version in force, and a later version that
   leaves such a task of the plan in force as it was (the same id and the same steps, unchecked
   there too), are taken as before. The daemon logs one Warn line for each, event
   `plan_would_refuse`, naming the issue, its run, the document, the version, each such task and the
-  reason. A project's `default_steps` that check nothing, such as `[implementer]`, still load;
+  reason, the first 20 such tasks named and the rest counted in `left_out`. A project's
+  `default_steps` that check nothing, such as `[implementer]`, still load;
   boot logs, and `legion config check` prints, a warning naming the key and the reason. Legion's
   own default steps, and `[implementer, reviewer]`, raise none.
 

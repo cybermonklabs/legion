@@ -288,9 +288,11 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
 // comparison makes, nil for none. Before the generation's first step, a version in force that only
 // earlier owners gave is passed over (passedOver), and the version is judged as the generation's
-// first plan; a give of the version in force itself is taken (sameVersion), and compares nothing.
-// A later version is compared with the plan in force only where the route read that version before
-// the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+// first plan, but where the route read that version as one it compares with (intake.HeldPlan's
+// PassedOver false), which refuses the give (intake.HeldPlanPassedOver); a give of the version in
+// force itself is taken (sameVersion), and compares nothing. A later version is compared with the
+// plan in force only where the route read that version before the fact (intake.HeldPlan.Reads),
+// and else refused (intake.HeldPlanChanged).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -302,6 +304,12 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return nil, err
 		}
 		if earlier {
+			// The route judged the version given against this version as the plan in force
+			// (plan.UnattestedSince); taken as the run's first plan now, the version would skip
+			// the check a first plan meets.
+			if read := fact.Held; read.ArtifactID != "" && read.Reads(given.stored.Version) && !read.PassedOver {
+				return intake.PlanRefused([]plan.Refusal{intake.HeldPlanPassedOver(fact.Issue, read)}), nil
+			}
 			given.passedOver, given.stored = &given.stored.Version, nil
 		}
 	}

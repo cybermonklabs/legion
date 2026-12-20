@@ -245,20 +245,26 @@ const unattestedEvent = "plan_would_refuse"
 // warnUnattested logs, at Warn, the version of issue's plan register_plan took at generation, of
 // document artifactID, when it holds warned, each task no step attests that the plan in force held
 // unchanged (plan.UnattestedSince), with each such task and each reason, the reason a refusal
-// would give. Each line, event unattestedEvent, is the record that counts what a release that
-// refuses them too would refuse. A give again of the version logs it again, so a count reads each
-// issue, generation and version once.
+// would give. warned names the first plan.MostReasons such tasks and then counts the rest in a
+// reason of no task, which the line gives as left_out, never as a task's reason. Each line, event
+// unattestedEvent, is the record that counts what a release that refuses them too would refuse. A
+// give again of the version logs it again, so a count reads each issue, generation and version
+// once.
 func (s *server) warnUnattested(issue string, generation uint64, artifactID string, version int, warned []plan.Refusal) {
 	if len(warned) == 0 {
 		return
 	}
-	tasks, reasons := make([]string, len(warned)), make([]string, len(warned))
-	for i, refusal := range warned {
-		tasks[i], reasons[i] = refusal.Task, refusal.Reason
+	var tasks, reasons []string
+	attrs := []any{"event", unattestedEvent, "issue", issue, "generation", generation, "document", artifactID, "version", version}
+	for _, refusal := range warned {
+		if refusal.Task == "" {
+			attrs = append(attrs, "left_out", refusal.Reason)
+			continue
+		}
+		tasks, reasons = append(tasks, refusal.Task), append(reasons, refusal.Reason)
 	}
 	s.log.Warn("api: register_plan took a plan whose plan in force left the work of a task unattested as it leaves it; a later release refuses such a plan (R24)",
-		"event", unattestedEvent, "issue", issue, "generation", generation, "document", artifactID, "version", version,
-		"tasks", tasks, "reasons", reasons)
+		append(attrs, "tasks", tasks, "reasons", reasons)...)
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
@@ -273,9 +279,11 @@ func (s *server) warnUnattested(issue string, generation uint64, artifactID stri
 // those the plan in force answered is given itself, of which the check refuses no task. A give over
 // no plan, over version 0 of the default steps, which names no document, or over a version in
 // force the issue's first step passes over (versionInForce's passedOver), which the workflow
-// judges as the run's first plan, is a new registration, with no plan in force answered. The
-// workflow refuses a give whose plan in force changed after this read (intake.HeldPlanChanged), so
-// a give races no other. A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a
+// judges as the run's first plan, is a new registration, with no plan in force answered; the
+// answer says so (intake.HeldPlan's PassedOver), so the workflow refuses a give whose plan in
+// force its first step passes over now but this read compared with (intake.HeldPlanPassedOver),
+// and one whose plan in force changed after this read (intake.HeldPlanChanged), so a give races
+// no other. A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a
 // read of Dispatch as planAt answers it, each recording nothing.
 func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, *plan.Plan, bool) {
 	inForce, passedOver, err := s.versionInForce(r.Context(), issue, generation)
@@ -296,7 +304,7 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 		held, prior = intake.HeldPlanOf(read), &read
 	}
 	if passedOver {
-		prior = nil
+		held.PassedOver, prior = true, nil
 	}
 	return held, prior, true
 }
