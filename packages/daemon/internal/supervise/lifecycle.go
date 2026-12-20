@@ -457,9 +457,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // stop already ended the process (the registration deadline and a prompt retirement check before
 // they stop, so the check failed while the stop waited out its grace), or a launch whose write
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
-// it. A reserved cleanup ends its session, kept, and leaves it queued (ended) for the tree's close
-// to retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
-// the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
+// it. The tree's own refusal — a reserved cleanup, a stale epoch, a closed or an absent lifecycle —
+// ends its session, kept, and leaves it queued (ended): a launch the tree refuses is refused at
+// every try, since nothing but the next admission binds the claim to the open epoch, so the tree's
+// close retires the claim and the role's next start admits it again. Any other failure is not the
+// tree's — a store that did not answer — and ends nothing: the relaunch waits
+// (retryLaunchAtProbe), as a stop that fails does.
 //
 // A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
 // start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
@@ -477,8 +480,8 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		}
 		return err
 	}
-	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+	if treeRefusal(err) {
+		m.log.Warn("supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session", "error", err)
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
