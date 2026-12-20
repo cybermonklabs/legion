@@ -761,9 +761,14 @@ theorem releaseVerifying_of_none (C : Stepping) (h : ∀ t ∈ C.s.tasks, t.wait
   split
   · rfl
   · have hm : C.s.tasks.map releasedTask = C.s.tasks := by
-      refine List.map_id_of_mem fun t ht => ?_
-      unfold releasedTask
-      rw [if_pos (by simpa using h t ht)]
+      have hid : C.s.tasks.map releasedTask = C.s.tasks.map id :=
+        List.map_congr_left fun t ht => by
+          unfold releasedTask
+          split
+          · rfl
+          · rename_i hc
+            exact absurd (by simpa using h t ht) hc
+      rw [hid, List.map_id]
     rw [hm]
 
 /-- The release writes the tasks alone: every other field of the state, the effects and the time are as they were. -/
